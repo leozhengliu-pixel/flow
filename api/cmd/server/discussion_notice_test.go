@@ -1,0 +1,420 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+)
+
+type discussionSize struct{ recipients, replies int }
+
+func (s discussionSize) issue() string {
+	return fmt.Sprintf("issue_discussion_%d_%d", s.recipients, s.replies)
+}
+
+func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scalePlatformFixture, scaleDB) {
+	t.Helper()
+	useProductionAggregateLookups(t)
+	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	// writeRetryRule requires a coordinator for discussion writes. Exercise
+	// the same admitted writer for create, edit and resolve.
+	service := newDiscussionServer(t, cfg)
+	repo := service.store
+	host := httptest.NewServer(newTestHandler(t, service))
+	t.Cleanup(host.Close)
+	f := scaleCreateFixture(t, repo, service, host)
+	db := replayLimitDB(t, &scaleDatabase{config: cfg, repo: repo})
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, ws, team := t.Context(), f.data.Workspace, f.data.Teams[0]
+	people, projects, issues := 0, 1, len(sizes)
+	for _, size := range sizes {
+		people = max(people, size.recipients)
+	}
+	if large {
+		people, projects, issues = 799, 2500, 20000
+	}
+	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, people)
+	members, err := repo.ListMembers(ctx, ws.ID)
+	if err != nil || len(members) != people+1 {
+		t.Fatalf("members=%d: %v", len(members), err)
+	}
+	at := time.Now().UTC().Add(-time.Minute)
+	var ids []string
+	links := scaleInserter{t: t, db: db, prefix: "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin)", columns: 6}
+	for _, m := range members {
+		if m.User.ID != f.data.Viewer.ID {
+			ids = append(ids, m.User.ID)
+			links.add(ws.ID, team.ID, m.User.ID, "member", at.Format(time.RFC3339Nano), domain.TeamMemberOriginInvitation)
+		}
+	}
+	links.flush()
+	for {
+		more, err := repo.RepairRecordJournal(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
+		}
+	}
+	makeIssue := func(i int, id string) domain.Issue {
+		return domain.Issue{ID: id, Number: i + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, i+1), Title: id, Version: 1,
+			Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
+	}
+	seed := workspaceFixtureContext(store.ContextWithActor(ctx, f.data.Viewer))
+	err = repo.MutateWorkspace(seed, ws.URLKey, "test.discussion_seed", "", nil, func(d *domain.Bootstrap) error {
+		d.Members, d.Users = members, nil
+		d.NotificationPreferences = map[string]domain.NotificationPreferences{}
+		channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true}}
+		for _, m := range members {
+			id := m.User.ID
+			d.Users = append(d.Users, m.User)
+			d.NotificationPreferences[id] = domain.NotificationPreferences{UserID: id, Inbox: channel, Desktop: channel, Chat: &channel, EmailFormat: "immediate", UpdatedAt: at}
+		}
+		d.Projects = make([]domain.Project, projects)
+		for i := range d.Projects {
+			id := fmt.Sprintf("project_discussion_%d", i)
+			d.Projects[i] = domain.Project{ID: id, Name: id, TeamIDs: []string{team.ID}, Status: d.ProjectStatuses[0]}
+		}
+		d.Comments = map[string][]domain.Comment{}
+		d.Issues = nil
+		for i, size := range sizes {
+			id := size.issue()
+			issue := makeIssue(i, id)
+			issue.SubscriberIDs = slices.Clone(ids[:size.recipients])
+			d.Issues = append(d.Issues, issue)
+			root := id + "_root"
+			d.Comments[id] = []domain.Comment{{ID: root, Version: 1, Body: "Original", User: f.data.Viewer, CreatedAt: at}}
+			for j := range size.replies {
+				reply := domain.Comment{ID: fmt.Sprintf("%s_%04d", id, j), Version: 1, ParentID: &root, Body: "Reply", User: f.data.Viewer, CreatedAt: at}
+				d.Comments[id] = append(d.Comments[id], reply)
+			}
+			for j, user := range issue.SubscriberIDs {
+				n := fmt.Sprintf("notice_%s_%04d", id, j)
+				d.Notifications = append(d.Notifications, domain.Notification{ID: n, IssueID: id, RecipientID: user, Type: "comment", Category: "comments",
+					GroupKey: user + ":" + id + ":comments", OccurrenceCount: 1, Actor: f.data.Viewer, CommentID: root, CreatedAt: at, UpdatedAt: at})
+				for _, ch := range []string{"desktop", "chat"} {
+					d.NotificationDeliveries = append(d.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery_" + n + "_" + ch,
+						NotificationID: n, RecipientID: user, Channel: ch, Status: "pending", CreatedAt: at, UpdatedAt: at})
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for start := len(sizes); start < issues; start += 1000 {
+		batch := make([]domain.Issue, min(1000, issues-start))
+		for j := range batch {
+			i := start + j
+			batch[j] = makeIssue(i, fmt.Sprintf("issue_other_%05d", i))
+			project := fmt.Sprintf("project_discussion_%d", i%projects)
+			batch[j].Project = &domain.ProjectSummary{ID: project, Name: project}
+		}
+		if err := repo.ImportIssues(seed, ws.URLKey, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p, err := repo.PrepareBoundedMetadata(ctx); err != nil || !p.Ready || !repo.RecordJournalReady() {
+		t.Fatalf("prepare: ready=%t err=%v", p.Ready, err)
+	}
+	if err := repo.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	if db.driver == "postgres" {
+		for _, table := range []string{"issue_records", "workspace_content_records", "workspace_metadata_records", "workspace_memberships", "team_memberships", "record_versions"} {
+			if _, err := db.Exec("ANALYZE " + table); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return f, db
+}
+
+type discussionSample struct {
+	wall, held                                    time.Duration
+	tx, sql, notices, deliveries, children, order int
+	keys                                          []string
+	times                                         map[string]time.Duration
+}
+
+func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Recorder, driver string, size discussionSize, op string, sample int) discussionSample {
+	t.Helper()
+	id := size.issue()
+	method, path, status := "POST", "/api/issues/"+id+"/comments", http.StatusCreated
+	body := fmt.Sprintf(`{"body":"Message %d"}`, sample)
+	if op != "create" {
+		method, path, status = "PATCH", path+"/"+id+"_root", http.StatusOK
+		switch op {
+		case "delete":
+			method, body, status = "DELETE", "", http.StatusNoContent
+		case "reaction":
+			method, path, body = "POST", path+"/reactions", `{"emoji":"like"}`
+		case "resolve":
+			body = `{"resolved":true}`
+		}
+	}
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header = scaleSmallReadRequest(f, path).Header
+	r.Header.Set("Content-Type", "application/json")
+	var starts atomic.Int64
+	ctx := store.WithSQLTransactionCountForTesting(t.Context(), &starts)
+	result := discussionSample{times: map[string]time.Duration{}}
+	var stages reflect.Value
+	if rec != nil {
+		ctx = rec.BeginRequest(ctx, path, method)
+		stages = reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+	}
+	elapsed := func(stage telemetry.Stage) time.Duration {
+		if rec == nil {
+			return 0
+		}
+		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+	}
+	var mu sync.Mutex
+	var acquired, committed time.Time
+	var previous time.Duration
+	group := "other"
+	var writer, grouped bool
+	var orderKinds []string
+	var parents int
+	finish := func() {
+		total := elapsed(telemetry.SQL)
+		result.times[group] += total - previous
+		previous = total
+	}
+	// The next statement follows the drained issue header lock. SQLite
+	// has no issue row lock. Leave its commit path alone and report zero.
+	timeLock := rec != nil && driver != "sqlite"
+	if timeLock {
+		restore := f.repository.SetObservedCommitAnswerForTesting(func() error {
+			mu.Lock()
+			defer mu.Unlock()
+			if !acquired.IsZero() && committed.IsZero() {
+				committed = time.Now()
+			}
+			return nil
+		})
+		defer restore()
+	}
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if group == "issueLock" {
+			acquired = time.Now()
+		}
+		finish()
+		result.sql++
+		group = "other"
+		switch {
+		case strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?"):
+			// discussionWriteInputs.checkCollections precedes the issue lock.
+			writer = true
+			group = "metadata"
+		case writer && strings.Contains(q, "ELSE NULL END,collection_order,") && strings.Contains(q, " FROM issue_records ") && (driver == "sqlite" || strings.HasSuffix(q, " FOR UPDATE")):
+			group = "issueLock"
+		case strings.HasPrefix(q, "SELECT COUNT(*),") && strings.Contains(q, " FROM workspace_content_records ") && strings.Contains(q, "kind='comment'") && strings.Contains(q, "parent_id="):
+			group = "frontier"
+			result.children++
+			// Single parents and UNION arms each bind one parent. The earlier
+			// joined frontier bound one parent_key per queue position.
+			parents += strings.Count(q, "parent_id=?") + strings.Count(q, " AS parent_key")
+		case strings.HasPrefix(q, "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?"),
+			strings.HasPrefix(q, "SELECT id FROM workspace_content_records ") && strings.Contains(q, "CASE id WHEN"):
+			if len(args) < 5 || driver != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+				t.Errorf("%s %s invalid discussion lock with %d arguments", driver, op, len(args))
+				return
+			}
+			group = args[1].(string)
+			switch group {
+			case "delivery":
+				result.deliveries++
+			case "notification":
+				result.notices++
+			default:
+				t.Errorf("%s unexpected discussion lock kind %q", op, group)
+				return
+			}
+			count := 1
+			if strings.Contains(q, "CASE id WHEN") {
+				grouped = true
+				count = strings.Count(q, " WHEN ? THEN data=?")
+				if count == 0 || len(args) != 3+3*count {
+					t.Errorf("%s %s lock has %d comparisons and %d arguments", op, group, count, len(args))
+					return
+				}
+			}
+			for _, key := range args[3 : 3+count] {
+				result.keys = append(result.keys, group+"/"+key.(string))
+			}
+		case strings.HasPrefix(q, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind=? AND resource_id=? AND ") && strings.Contains(q, " ORDER BY id") && !strings.Contains(q, " FOR UPDATE"):
+			group = "mysqlOrder"
+			result.order++
+			orderKinds = append(orderKinds, args[1].(string))
+		case strings.Contains(q, "workspace_content_records"):
+			group = "content"
+		case strings.Contains(q, "record_journal"):
+			group = "journal"
+		case strings.Contains(q, "workspace_metadata_records"):
+			group = "metadata"
+		}
+	})
+	w, start := httptest.NewRecorder(), time.Now()
+	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+	wall := time.Since(start)
+	mu.Lock()
+	defer mu.Unlock()
+	finish()
+	result.wall, result.tx = wall, int(starts.Load())
+	if timeLock {
+		result.held = committed.Sub(acquired)
+	}
+	if rec != nil {
+		rec.EndRequest(ctx, w.Code, false, 0)
+		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait)
+		begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
+		result.times["begin"], result.times["commit"], result.times["queue"], result.times["serverResidual"] = begin, commit, wait, wall-previous-begin-commit-wait
+	}
+	if w.Code != status || !writer || acquired.IsZero() || timeLock && !committed.After(acquired) || result.tx == 0 {
+		t.Fatalf("%s %s n=%v HTTP %d discussion writer=%t issue header=%t tx=%d held=%s: %.160s", driver, op, size, w.Code, writer, !acquired.IsZero(), result.tx, result.held, w.Body)
+	}
+	if op != "create" && (result.children == 0 || parents != 1+size.replies) {
+		t.Fatalf("%s %s frontier counts=%d parents=%d want %d", driver, op, result.children, parents, 1+size.replies)
+	}
+	if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
+		t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
+	}
+	// These fixtures fit one key list per kind. Only split lock pages
+	// need a separate ordering read, deliveries before notifications.
+	var wantOrder []string
+	if driver == "mysql" && grouped {
+		if result.deliveries > 1 {
+			wantOrder = append(wantOrder, "delivery")
+		}
+		if result.notices > 1 {
+			wantOrder = append(wantOrder, "notification")
+		}
+	}
+	if !slices.Equal(orderKinds, wantOrder) {
+		t.Fatalf("%s %s recipients=%d ordering reads=%v want %v", driver, op, size.recipients, orderKinds, wantOrder)
+	}
+	if op == "create" || op == "edit" {
+		var c domain.Comment
+		if json.Unmarshal(w.Body.Bytes(), &c) != nil || c.ID == "" || c.Body != fmt.Sprintf("Message %d", sample) || op == "edit" && (c.ID != id+"_root" || c.Version != int64(sample+2)) {
+			t.Fatalf("%s sample %d returned an unexpected comment", op, sample)
+		}
+	}
+	var want []string
+	if op != "reaction" && op != "delete" {
+		for i := range size.recipients {
+			n := fmt.Sprintf("notice_%s_%04d", id, i)
+			want = append(want, "notification/"+n, "delivery/delivery_"+n+"_desktop", "delivery/delivery_"+n+"_chat")
+		}
+	}
+	slices.Sort(want)
+	if !slices.Equal(result.keys, want) {
+		t.Fatalf("%s sorted lock keys=%d want %d", op, len(result.keys), len(want))
+	}
+	result.keys = nil
+	return result
+}
+
+func TestDiscussionNoticeStatements(t *testing.T) {
+	sizes := []discussionSize{{recipients: 1}, {recipients: 5}, {recipients: 101}}
+	f, db := discussionFixture(t, sizes, false)
+	for _, size := range sizes {
+		n := size.recipients
+		for _, op := range []string{"create", "edit", "resolve"} {
+			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
+			t.Logf("%s n=%d sql=%d tx=%d notice=%d delivery=%d order=%d", op, n, s.sql, s.tx, s.notices, s.deliveries, s.order)
+			if s.notices != (n+199)/200 || s.deliveries != (2*n+199)/200 {
+				t.Errorf("%s n=%d notice locks=%d delivery locks=%d", op, n, s.notices, s.deliveries)
+			}
+		}
+		var count int
+		if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND resource_id=? AND kind='notification' AND status='unread'", f.data.Workspace.URLKey, size.issue()).Scan(&count); err != nil || count != n {
+			t.Fatalf("active notices=%d want %d: %v", count, n, err)
+		}
+	}
+}
+
+func TestDiscussionFrontierStatements(t *testing.T) {
+	sizes := []discussionSize{{replies: 5}, {replies: 201}}
+	f, db := discussionFixture(t, sizes, false)
+	for _, size := range sizes {
+		for _, op := range []string{"edit", "reaction", "delete"} {
+			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
+			if want := 1 + (size.replies+199)/200; s.children != want {
+				t.Errorf("%s replies=%d child counts=%d want %d", op, size.replies, s.children, want)
+			}
+			var count int
+			want := 1 + size.replies
+			if op == "delete" {
+				want = 0
+			}
+			if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?", f.data.Workspace.URLKey, size.issue()).Scan(&count); err != nil || count != want {
+				t.Fatalf("comments=%d want %d: %v", count, want, err)
+			}
+		}
+	}
+}
+
+func TestDiscussionNoticeCost(t *testing.T) {
+	discussionCostSamples(t, []discussionSize{{recipients: 5}, {recipients: 50}, {recipients: 799}}, 20, "create", "edit")
+}
+
+func TestDiscussionFrontierCost(t *testing.T) {
+	discussionCostSamples(t, []discussionSize{{replies: 5}, {replies: 998}}, 7, "edit")
+}
+
+func discussionCostSamples(t *testing.T, sizes []discussionSize, samples int, ops ...string) {
+	if run := flag.Lookup("test.run").Value.String(); run != "^"+t.Name()+"$" && run != t.Name() {
+		t.Skip("select by exact test name")
+	}
+	f, db := discussionFixture(t, sizes, true)
+	rec, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	defer rec.Close(context.Background())
+	var details []string
+	for _, size := range sizes {
+		line := fmt.Sprintf("%s recipients=%d replies=%d n=%d", db.driver, size.recipients, size.replies, samples)
+		for _, op := range ops {
+			var walls, holds []time.Duration
+			var counts []int
+			for i := range samples {
+				s := discussionRequest(t, f, rec, db.driver, size, op, i)
+				walls, holds, counts = append(walls, s.wall), append(holds, s.held), append(counts, s.sql)
+				details = append(details, fmt.Sprintf("%v %s #%d wall=%s held=%s tx=%d sql=%d notices=%d deliveries=%d children=%d order=%d driverSQL+stages=%v", size, op, i, s.wall, s.held, s.tx, s.sql, s.notices, s.deliveries, s.children, s.order, s.times))
+				if i == 0 {
+					line += fmt.Sprintf(" %s notice/delivery/frontier=%d/%d/%d order=%d tx=%d", op, s.notices, s.deliveries, s.children, s.order, s.tx)
+				}
+			}
+			slices.Sort(walls)
+			slices.Sort(holds)
+			slices.Sort(counts)
+			line += fmt.Sprintf(" p50=%s held_p50=%s SQL_p50=%d", walls[(samples-1)/2], holds[(samples-1)/2], counts[(samples-1)/2])
+		}
+		t.Log(line)
+	}
+	for _, line := range details {
+		t.Log(line)
+	}
+}

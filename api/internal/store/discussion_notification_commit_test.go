@@ -360,6 +360,22 @@ func TestNativeCommentFallbackPreimageAcceptsSQLiteTextNotification(t *testing.T
 	}
 }
 
+const discussionNoticePointLock = `SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=? FOR UPDATE`
+
+func holdFirstDiscussionNotice(t *testing.T, f scaleFixture, issue string) *sqlTx {
+	t.Helper()
+	holder, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held string
+	if err := holder.QueryRowContext(t.Context(), discussionNoticePointLock, f.data.Workspace.URLKey, issue, "notif_a").Scan(&held); err != nil {
+		holder.Rollback()
+		t.Fatal(err)
+	}
+	return holder
+}
+
 // On MySQL, workspace_content_records orders PRIMARY by utf8mb4_0900_ai_ci
 // ("notif_a" < "notif_B"), opposite to Go ASCII order ("notif_B" < "notif_a").
 // lockFallbackPreimages must lock in PRIMARY order so it does not deadlock with
@@ -443,16 +459,8 @@ func TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder(t *testing.T) {
 	if !declared {
 		t.Fatal("native declaration refused")
 	}
-	// Hold "notif_a" first, matching FORCE INDEX (PRIMARY) order on MySQL.
-	holder, err := f.db.BeginTx(t.Context(), f.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
+	holder := holdFirstDiscussionNotice(t, f, issue.ID)
 	defer holder.Rollback()
-	var held string
-	if err := holder.QueryRowContext(t.Context(), `SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=? FOR UPDATE`, ws, issue.ID, "notif_a").Scan(&held); err != nil {
-		t.Fatal(err)
-	}
 	firstLock, secondLock := make(chan struct{}), make(chan struct{})
 	var firstOnce, secondOnce sync.Once
 	var lockQueries atomic.Int64
@@ -491,7 +499,7 @@ func TestNativeCommentFallbackPreimageLocksInMySQLPrimaryOrder(t *testing.T) {
 		// Fixed code issued one PRIMARY-ordered lock and is waiting on notif_a.
 	}
 	var secondHeld string
-	holderErr := holder.QueryRowContext(t.Context(), `SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=? FOR UPDATE`, ws, issue.ID, "notif_B").Scan(&secondHeld)
+	holderErr := holder.QueryRowContext(t.Context(), discussionNoticePointLock, ws, issue.ID, "notif_B").Scan(&secondHeld)
 	_ = holder.Rollback()
 	writeErr := <-done
 	if holderErr != nil || writeErr != nil || calls.Load() != 1 {
