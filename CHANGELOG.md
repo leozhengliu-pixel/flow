@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Breadcrumb hints load on first interaction and follow the current link.
 - Confirmation dialogs wait for the first request before loading their controls.
 - Refreshing the same theme leaves document colours in place.
 - Team issue toolbar hints load when you interact with their controls.
