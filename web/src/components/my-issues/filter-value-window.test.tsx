@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { MyIssuesFilterMenu } from './my-issues-filter-menu'
@@ -113,4 +113,32 @@ it('retains a scrolled filter viewport on growth and resets it for a new search'
   }
   fireEvent.change(search, { target: { value: 'Choice 3' } })
   expect(list.scrollTop).toBe(0)
+})
+
+it.each([79, 81])('holds the focused issue filter from %i across the window boundary', async count => {
+  const { list, update } = await open('assignee', 'Assignee', choices.slice(0, count))
+  fireEvent.scroll(list, { target: { scrollTop: 224 } })
+  const row = within(list).getByText('Choice 9').closest('button')!
+  act(() => row.focus())
+  for (const length of [80, 160 - count, count]) {
+    update(choices.slice(0, length))
+    expect(list.scrollTop).toBe(224)
+    expect(row).toHaveFocus()
+    expect(row).toBe(within(list).getByText('Choice 9').closest('button'))
+  }
+})
+
+it.each([79, 81])('holds the nested filter search from %i across the window boundary', async count => {
+  const category = { id: 'leads', label: 'Leads', children: choices }
+  const values = (length: number) => [category, ...choices.slice(1, length)]
+  const { list, update } = await open('projectProperties', 'Project properties', values(count))
+  fireEvent.scroll(list, { target: { scrollTop: 16 } })
+  fireEvent.mouseMove(within(list).getByText('Leads'))
+  const input = await screen.findByRole('searchbox', { name: 'Filter Leads' })
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Choice 177' } })
+  update(values(160 - count))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Choice 177')
+  expect(screen.getByText('Choice 177')).toBeVisible()
 })

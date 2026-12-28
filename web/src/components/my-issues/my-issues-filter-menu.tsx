@@ -1,3 +1,4 @@
+import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { WindowedRows } from '@/components/ui/windowed-rows'
 import { useRowInput } from '@/components/initiatives/use-row-input'
 import { cloneElement, Fragment, isValidElement, useId, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react'
@@ -367,7 +368,8 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { active
   const ref = useRef<HTMLDivElement>(null)
   const desktop = useDesktopLayout()
   const { t } = useI18n()
-  const options = useRowInput(total >= 80 ? command.filteredOptions : undefined)
+  const { windowed, focus } = useWindowedRows(command.filteredOptions.length >= 80)
+  const options = useRowInput(total >= 80 || windowed ? command.filteredOptions : undefined)
   const height = usePhoneLayout() ? 46 : 32
   const index = options?.findIndex(option => option.id === command.activeId) ?? -1
   useLayoutEffect(() => {
@@ -388,7 +390,8 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { active
     return fitValueMenu(menu, options, field, t)
   }, [desktop, field, options, t])
   return {
-    list: { ref, id: options ? id : undefined },
+    windowed,
+    list: { ...focus, ref, id: options ? id : undefined },
     search: options ? { 'aria-controls': id, 'aria-activedescendant': index >= 0 ? id + '-' + index : undefined } : {},
   }
 }
@@ -462,7 +465,7 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
       </div>
       <div {...values.list} className={styles.valueList} role="listbox" aria-label={label} aria-multiselectable="true">
         {aiPending ? <div className={styles.empty} role="status">{t('Building filters…')}</div> : !command.filteredOptions.length && <div className={styles.empty}>{t('No results')}</div>}
-        <FilterValueItems listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={command.isSelected} onActive={command.setActiveId} onChoose={next=>next.id==='content-prompt'?commandInputRef.current?.focus():command.choose(next)}/>
+        <FilterValueItems windowed={values.windowed} listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={command.isSelected} onActive={command.setActiveId} onChoose={next=>next.id==='content-prompt'?commandInputRef.current?.focus():command.choose(next)}/>
       </div>
     </Popover.Content>
 }
@@ -490,8 +493,11 @@ function isSystemOption(field: MyIssuesFilterKey, option: MyIssuesFilterOption) 
   return !option.id || option.id === '*' || option.id.endsWith(':*') || option.id.endsWith(':') || Boolean(option.children?.length) || Boolean(option.numberInput) || option.kind === 'priority' || option.kind === 'projectPriority' || option.label === 'Current user' || field === 'relations' || field === 'dates' || field === 'agentSession' || valueRowKind(field, option) !== 'check'
 }
 
-function FilterValueItems({ listId, activeId, field, isSelected = () => false, layer, onActive = () => {}, onChoose, options }: { listId?: string; activeId?: string; field: MyIssuesFilterKey; isSelected?: (id: string) => boolean; layer: number; onActive?: (id: string) => void; onChoose: (option: MyIssuesFilterOption) => void; options: MyIssuesFilterOption[] }) {
-  const [openId, setOpenId] = useState<string>()
+function FilterValueItems({ windowed, listId, activeId, field, isSelected = () => false, layer, onActive = () => {}, onChoose, options }: { windowed: boolean; listId?: string; activeId?: string; field: MyIssuesFilterKey; isSelected?: (id: string) => boolean; layer: number; onActive?: (id: string) => void; onChoose: (option: MyIssuesFilterOption) => void; options: MyIssuesFilterOption[] }) {
+  // A submenu opened by hover can own a draft before the parent has focus.
+  const [submenu, setSubmenu] = useState<{ id: string; windowed: boolean }>()
+  const openId = submenu?.id
+  if (submenu && !options.some(option => option.id === openId)) setSubmenu(undefined)
   // Hovering any other row closes an open nested submenu (the reference app opens exactly one per level).
   const guides = treeGuideLevels(options.map(option => option.indent ?? 0))
   const phone = usePhoneLayout()
@@ -499,12 +505,14 @@ function FilterValueItems({ listId, activeId, field, isSelected = () => false, l
     <FilterValueItem field={field} layer={layer} option={option} treeThrough={guides[index]} active={activeId === option.id}
       position={listId ? { id: listId + '-' + index, 'aria-setsize': options.length, 'aria-posinset': index + 1 } : undefined}
       isSelected={isSelected} nestedOpen={openId === option.id} onChoose={onChoose}
-      onActive={() => { onActive(option.id); if (!option.children?.length) setOpenId(undefined) }}
-      onNestedOpen={next => setOpenId(next ? option.id : current => current === option.id ? undefined : current)}/>
+      onActive={() => { onActive(option.id); if (!option.children?.length) setSubmenu(undefined) }}
+      onNestedOpen={next => setSubmenu(current => next
+        ? current?.id === option.id ? current : { id: option.id, windowed: current?.windowed ?? windowed }
+        : current?.id === option.id ? undefined : current)}/>
   </div>
-  if (options.length < 80) return <>{options.map(row)}</>
+  if (!(submenu?.windowed ?? windowed)) return <>{options.map(row)}</>
   const target = openId ?? activeId
-  return <WindowedRows items={options} minimum={80} itemKey={option => 'v' + option.id} height={phone ? 46 : 32}
+  return <WindowedRows items={options} minimum={0} itemKey={option => 'v' + option.id} height={phone ? 46 : 32}
     scrollParent="[role=listbox]" target={target === undefined ? undefined : 'v' + target} fillViewport>{row}</WindowedRows>
 }
 
@@ -537,7 +545,7 @@ function NestedValueMenu({ isSelected, category, field, label, layer, onChoose, 
   const hideSearch = isCategoryList(field, options) || (desktopLayout && field === 'team' && options.length < 4)
   return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onEscapeKeyDown={event=>{event.preventDefault();onClose()}} onKeyDown={event=>{event.stopPropagation();command.onKeyDown(event)}}>
     <div className={styles.valueSearch} data-hidden={hideSearch || undefined}><input ref={commandInputRef} {...values.search} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={t(category?.searchPlaceholder ?? 'Filter…')} value={command.query} onChange={event=>{command.onQueryChange(event.target.value);setTyped(event.target.value)}}/></div>
-    <div {...values.list} className={styles.valueList} role="listbox" aria-label={t(label)}><FilterValueItems listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={isSelected} onActive={command.setActiveId} onChoose={command.choose}/>{!command.filteredOptions.length&&<div className={styles.empty}>{t('No results')}</div>}</div>
+    <div {...values.list} className={styles.valueList} role="listbox" aria-label={t(label)}><FilterValueItems windowed={values.windowed} listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={isSelected} onActive={command.setActiveId} onChoose={command.choose}/>{!command.filteredOptions.length&&<div className={styles.empty}>{t('No results')}</div>}</div>
   </Popover.Content>
 }
 

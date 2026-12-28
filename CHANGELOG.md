@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Dashboard and issue filters keep keyboard focus and unfinished submenu searches through live updates.
 - Property menus and issue filters keep your place when a teammate adds or removes choices.
 - Expanding a team’s documents or renaming one skips unchanged rows and their pickers.
 - Typing in a document keeps unchanged comment cards in place as their anchors follow edits.

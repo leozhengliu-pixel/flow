@@ -1,3 +1,4 @@
+import { useWindowedRows } from "@/hooks/use-windowed-rows";
 import { WindowedRows } from "@/components/ui/windowed-rows";
 import { personMatchesQuery } from "@/lib/people";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
@@ -1742,6 +1743,7 @@ function FilterGroup<T extends Team | WorkflowState | User | IssueLabel>({
   onChange: (ids: string[]) => void;
 }) {
   const long = values.length >= 80;
+  const { windowed, focus: hold } = useWindowedRows(long);
   const typed = useRef({ text: "", at: 0 });
   const [target, setTarget] = useState<string>();
   const focus = useCallback((node: HTMLInputElement | null) => {
@@ -1788,8 +1790,8 @@ function FilterGroup<T extends Team | WorkflowState | User | IssueLabel>({
   return (
     <fieldset>
       <legend>{title}</legend>
-      <div style={long ? { position: "relative" } : undefined}>
-        {long ? <WindowedRows items={values} minimum={80} itemKey={item => item.id} height={28}
+      <div {...hold} style={windowed ? { position: "relative" } : undefined}>
+        {windowed ? <WindowedRows items={values} minimum={0} itemKey={item => item.id} height={28}
           scrollParent=".dashboard-filter-fields fieldset > div" target={target} fillViewport>{row}</WindowedRows> : values.map(row)}
       </div>
     </fieldset>

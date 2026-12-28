@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -35,7 +35,7 @@ it('copies a dashboard address for the workspace that owns it', async () => {
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver })
 
-async function openFilters() {
+async function openFilters(count = 240) {
   const data = makeBootstrap({
     favorites: [],
     users: Array.from({ length: 240 }, (_, i) => ({ ...viewer, id: 'u' + i, displayName: 'Member ' + i })),
@@ -44,10 +44,10 @@ async function openFilters() {
   const page = (users = data.users) => <I18nProvider><DashboardsPage data={{ ...data, users }} dashboardId="d1"
     dashboardsHref={dashboardsPath(data.workspace.urlKey)} onNavigate={vi.fn()} onExploreIssues={vi.fn()}
     onOpenResource={vi.fn()} onOpenSidebar={vi.fn()} onOpenCreate={vi.fn()} onOpenWidget={vi.fn()} resourceHref={vi.fn()}/></I18nProvider>
-  const { rerender } = render(page())
+  const { rerender } = render(page(data.users.slice(0, count)))
   fireEvent.click(await screen.findByRole('button', { name: 'Filter' }))
   const group = (name: string) => screen.getByRole('group', { name })
-  return { group, rename: () => rerender(page(data.users.map((user, i) => i === 125 ? { ...user, displayName: 'Zelda' } : user))) }
+  return { group, resize: (size: number) => rerender(page(data.users.slice(0, size))), rename: () => rerender(page(data.users.map((user, i) => i === 125 ? { ...user, displayName: 'Zelda' } : user))) }
 }
 
 it('mounts a bounded set of dashboard checkboxes for each long group', async () => {
@@ -100,4 +100,20 @@ it('uses full label positions for arrows and leaves short statuses in their orig
   expect(last).toHaveFocus()
   fireEvent.keyDown(last, { key: 'ArrowDown' })
   expect(labels.getByLabelText('Label 0')).toHaveFocus()
+})
+
+it.each([79, 81])('holds the focused dashboard checkbox from %i across the window boundary', async count => {
+  const { group, resize } = await openFilters(count)
+  const list = group('Assignees').querySelector('div')!
+  fireEvent.scroll(list, { target: { scrollTop: 224 } })
+  const box = within(list).getByLabelText('Member 9')
+  act(() => box.focus())
+  for (const length of [80, 160 - count, count]) {
+    resize(length)
+    expect(box).toHaveFocus()
+    expect(list.scrollTop).toBe(224)
+    expect(within(list).getByLabelText('Member 9')).toBe(box)
+  }
+  await userEvent.keyboard(' ')
+  expect(box).toBeChecked()
 })
