@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
 import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from './confirmed-write'
 import { upsertDocument, upsertProject } from './realtime-entity-sync'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { FlowDocument, Initiative, Project, ProjectResource } from '@/types/flow'
 
 const created: FlowDocument = {
@@ -165,6 +165,15 @@ describe('withUpdatedInitiative', () => {
   const other = { id: 'initiative-2', name: 'Other', contributingTeamIds: [], projectIds: [], parentInitiativeIds: [] } as unknown as Initiative
   const projects = [{ id: 'project-1', initiatives: ['initiative-1'] }, { id: 'project-2', initiatives: [] }] as unknown as Project[]
   const data = makeBootstrap({ projects, initiatives: [held, other] })
+
+  it('keeps the complete initiative summary row when the owner reply arrives last', () => {
+    const first = { ...held, summary: 'Old', priority: 1, priorityLabel: 'Urgent', owner: viewer, updatedAt: '2026-12-01T10:00:00.123001Z' }
+    const second = { ...first, owner: teammate, updatedAt: '2026-12-01T10:00:00.123002Z' }
+    const third = { ...second, summary: 'New', updatedAt: '2026-12-01T10:00:00.123003Z' }
+    const prioritized = withUpdatedInitiative(data, first, {})
+    const saved = withUpdatedInitiative(prioritized, third, {})
+    expect(withUpdatedInitiative(saved, second, {}).initiatives[0]).toEqual(third)
+  })
 
   it('keeps both sides of the links when a delayed rename predates the held initiative', () => {
     const current = { ...data, initiatives: [{ ...held, updatedAt: '2026-12-01T10:00:02Z' }, other] }

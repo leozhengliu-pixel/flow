@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import * as overview from '@/components/project-detail/project-overview'
 import { I18nProvider } from '@/i18n/i18n'
 import { initiativePath, projectPath } from '@/lib/app-routes'
 import { clearNavigationCache } from '@/lib/navigation-cache'
@@ -36,7 +37,7 @@ async function openField(label: string) {
     teamSettings: {}, cycleSettings: {}, integrationConnections: [], customers: [], customerRequests: [],
   })
   const createdAt = '2026-11-01T10:00:00Z'
-  data.projects[0] = { ...data.projects[0], createdAt, updatedAt: createdAt, comments: [], descriptionRevisions: [] }
+  data.projects[0] = { ...data.projects[0], summary: 'Old', createdAt, updatedAt: createdAt, comments: [], descriptionRevisions: [] }
   data.initiatives[0] = { ...data.initiatives[0], createdAt, updatedAt: createdAt, descriptionHistory: [],
     notificationRules: { descriptionChanges: false, newUpdate: false, allProjectUpdates: false },
     updateSchedule: { cadence: 'none', weekday: 1, timeRange: '' } }
@@ -53,16 +54,27 @@ async function openField(label: string) {
   })
 
   // Apply each write when received, but hold its own snapshot until released.
-  const saves: { text: string; reply: () => void }[] = []
+  const saves: { text?: string; reply: () => void }[] = []
+  let committed = row
   const at = (n: number) => `2026-12-01T10:00:00.12300${n}Z`
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url.startsWith('/api/issue-records/bootstrap')) return Response.json(data)
     if (url === endpoint && init.method === 'PATCH') {
-      const text = JSON.parse(String(init.body))[field]
+      const input = JSON.parse(String(init.body))
+      const text = input[field]
+      if (text !== 'Refused') committed = {
+        ...committed, updatedAt: at(saves.length + 1),
+        ...(input.priority === 1 && { priority: 1, priorityLabel: 'Urgent' }),
+        ...(input.leadId === teammate.id && { lead: teammate }),
+        ...(text !== undefined && { [field]: text }),
+      }
+      const headers = new Headers()
+      const journal = 'X-Flow-Journal-Head'
+      if (new Headers(init.headers).get(journal) === 'request') headers.set(journal, 'A'.repeat(43) + '.' + (saves.length + 1))
       const response = text === 'Refused' ? Response.json({ error: text }, { status: 400 })
-        : Response.json({ ...row, [field]: text, updatedAt: at(saves.length + 1) })
+        : Response.json(committed, { headers })
       return new Promise<Response>(resolve => saves.push({ text, reply: () => resolve(response) }))
     }
     return Response.json([])
@@ -95,8 +107,33 @@ async function openField(label: string) {
     await waitFor(() => expect(screen.getByLabelText((initiative ? 'Initiative ' : 'Project ') + marker)).toHaveValue('Latest'))
     if (!restore) await waitFor(() => expect(read()).toBe('Teammate'))
   }
-  return { save, read, error, remote, saves }
+  return { save, read, error, remote, saves, at }
 }
+
+it('keeps the saved project summary and properties on reopening when the lead reply arrives last', async () => {
+  const renders = vi.spyOn(overview, 'ProjectOverview')
+  const props = () => renders.mock.lastCall![0]
+  const { save, saves, at } = await openField('Project summary')
+  await act(async () => {
+    void props().save({ priority: 1 })
+    void props().save({ leadId: teammate.id })
+  })
+  const summary = await save('New')
+  expect(saves).toHaveLength(3)
+  await act(async () => saves[0].reply())
+  await act(async () => summary())
+  await act(async () => saves[1].reply())
+  const check = () => {
+    expect(props().project).toMatchObject({ summary: 'New', priority: 1, lead: { id: teammate.id }, updatedAt: at(3) })
+    expect(screen.getByLabelText('Project summary')).toHaveValue('New')
+  }
+  check()
+  await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Activity' })) })
+  expect(screen.queryByLabelText('Project summary')).toBeNull()
+  await act(async () => { fireEvent.click(screen.getByRole('link', { name: 'Overview' })) })
+  check()
+  expect(saves).toHaveLength(3)
+})
 
 it.each(fields)('keeps a newer revision restoring the original %s', async label => {
   const { save, read, remote, saves } = await openField(label)

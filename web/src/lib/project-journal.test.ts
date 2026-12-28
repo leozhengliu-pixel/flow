@@ -37,6 +37,24 @@ afterEach(() => {
 })
 
 describe('project write and bootstrap ordering', () => {
+  it('keeps the complete summary row when the lead reply arrives last', () => {
+    const priority = beginProjectEdit(scope, project.id, { priority: 1 })
+    const lead = beginProjectEdit(scope, project.id, { leadId: teammate.id })
+    const summary = edit('New')
+    const first = { ...row('Old'), priority: 1, priorityLabel: 'Urgent', updatedAt: '2026-12-01T10:00:00.123001Z' }
+    const second = { ...first, lead: teammate, updatedAt: '2026-12-01T10:00:00.123002Z' }
+    const third = { ...second, summary: 'New', updatedAt: '2026-12-01T10:00:00.123003Z' }
+    priority.complete(first)
+    const visible = priority.merge(row('Old'), first)
+    summary.observe(response(tag + '.3'))
+    summary.complete(third)
+    expect(summary.current(scope)).toBe(true)
+    const saved = summary.merge(visible, third)
+    lead.complete(second)
+    expect(lead.merge(saved, second)).toEqual(third)
+    expect(saved).toEqual(third)
+  })
+
   it('keeps the second summary when a later rename arrives between summary replies', () => {
     const first = edit('Alpha')
     const second = edit('Beta')
