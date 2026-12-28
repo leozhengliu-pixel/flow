@@ -22,7 +22,7 @@ import (
 
 const rolloverEvent = "cycles.automatically_maintained"
 
-func seedRollover(t *testing.T, n int, now time.Time) automationCycleScheduleFixture {
+func seedRollover(t *testing.T, n int, now time.Time, edits ...func(*domain.Bootstrap)) automationCycleScheduleFixture {
 	t.Helper()
 	f := automationCycleScheduleSetup(t)
 	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.seed", "", nil, func(d *domain.Bootstrap) error {
@@ -43,6 +43,9 @@ func seedRollover(t *testing.T, n int, now time.Time) automationCycleScheduleFix
 			d.Issues[i] = domain.Issue{ID: id, Title: id, Identifier: fmt.Sprintf("TICK-%d", i+1), Number: i + 1, Version: 3,
 				Team: d.Teams[0], State: domain.WorkflowState{ID: "todo", TeamID: f.team, Type: "unstarted"},
 				Creator: d.Viewer, CycleID: stringPointer("previous"), CreatedAt: at, UpdatedAt: at}
+		}
+		for _, edit := range edits {
+			edit(d)
 		}
 		return nil
 	})
@@ -174,7 +177,11 @@ func rolloverRows(t *testing.T, f automationCycleScheduleFixture, tx *sql.Tx, n 
 
 func checkRolloverWrites(t *testing.T, n int) {
 	now := time.Now().UTC()
-	f := seedRollover(t, n, now)
+	f := seedRollover(t, n, now, func(d *domain.Bootstrap) {
+		// Complete the move during cooldown. Starting next samples a separate
+		// wall clock that would change both the stored JSON and its digest.
+		d.Cycles[1].StartsAt = cycleDay(now).AddDate(0, 0, 1)
+	})
 	s, key := &server{store: f.repository}, f.data.Workspace.URLKey
 	var reference map[string][][]sql.NullString
 	single := true
