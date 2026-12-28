@@ -21,6 +21,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Time in status updates each minute in Assigned, Cycle and saved lists.
 - Workspace issue lists and Insights keep the latest status name and color while a label change saves.
 - Person previews open after one mouse move in development builds.
+- Insights drills keep the status name returned with each issue until a newer workflow change arrives.
+- Filtered issue lists refresh the hidden issue count with the list during bursts of teammate edits.
+- Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
+- My Issues clears the split preview when an Insights drill can no longer show the selected issue.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.

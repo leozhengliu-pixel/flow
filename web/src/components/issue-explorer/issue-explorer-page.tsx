@@ -1,5 +1,8 @@
 import { useBulkChoices } from '@/lib/issue-label-choices'
 import { isIssueChoice } from '@/lib/labels'
+import { withReadCancellation } from '@/lib/api-client'
+import { accessReadWindow } from '@/lib/inbox-unread'
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { startTransition, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
@@ -265,14 +268,40 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const pagedQuery = useMemo(() => buildPagedQuery(effectiveFilters), [buildPagedQuery, effectiveFilters])
   // Compare the same scope and display settings, clearing only personal filters, never the saved view's filters.
   const clearableFilters = bandActive ? extraFilters : filters
-  const baseQuery = useMemo(() => clearableFilters.length && data.issueCollectionPaged ? buildPagedQuery(bandActive ? filters : []) : undefined, [bandActive, buildPagedQuery, data.issueCollectionPaged, clearableFilters.length, filters])
-  if (!baseQuery && baseTotal !== undefined) setBaseTotal(undefined)
+  const workspaceKey = data.workspace.urlKey
+  const baseQuery = clearableFilters.length && data.issueCollectionPaged
+    ? JSON.stringify({ ...buildPagedQuery(bandActive ? filters : []), groupBy: undefined, limit: 1, includeTotal: true }) : undefined
+  const baseRequest = useRef<AbortController>(undefined)
+  useResetOnChange([baseQuery, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch], () => setBaseTotal(undefined))
+  const readBaseTotal = useCallback(async (signal: AbortSignal) => {
+    if (!baseQuery || signal.aborted) return
+    baseRequest.current?.abort()
+    const request = new AbortController()
+    baseRequest.current = request
+    const current = withReadCancellation(signal, request.signal)
+    const page = await listIssueRecords(JSON.parse(baseQuery), current, workspaceKey).catch(() => undefined)
+    if (!current.aborted) setBaseTotal(page?.total)
+  }, [baseQuery, workspaceKey])
+  // Scoped displays and drills have no mounted paged list to schedule this read.
+  const previousIssues = useRef(data.issues)
+  const scheduleBase = useRef<(foreign: boolean) => void>(undefined)
   useEffect(() => {
-    if (!baseQuery) return
+    if (usesPagedList || !baseQuery) return
     const abort = new AbortController()
-    void listIssueRecords({ ...baseQuery, groupBy: undefined, limit: 1, includeTotal: true }, abort.signal).then(page => setBaseTotal(page.total)).catch(() => undefined)
-    return () => abort.abort()
-  }, [baseQuery])
+    const edits = accessReadWindow(3000, { quiet: 1100, maximum: 5000 })
+    const read = () => { void readBaseTotal(abort.signal) }
+    scheduleBase.current = foreign => {
+      if (foreign) edits.changed(read)
+      else { edits.cancel(); read() }
+    }
+    read()
+    return () => { edits.cancel(); abort.abort(); scheduleBase.current = undefined }
+  }, [baseQuery, readBaseTotal, usesPagedList, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
+  useEffect(() => {
+    const before = previousIssues.current
+    previousIssues.current = data.issues
+    if (before !== data.issues) scheduleBase.current?.(onlyRemoteIssues(before, data.issues))
+  }, [data.issues])
   const clientBaseCount = useMemo(() => {
     if (!clearableFilters.length || data.issueCollectionPaged) return undefined
     const issues = applyExplorerFilters(scopedIssues, bandActive ? filters : [], data).map(issue => issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data))
@@ -320,7 +349,6 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   ], [data.teams])
   const initialSaveTarget = saveTargets.find(target => target.scope === (sourceView?.scope ?? defaultSaveScope ?? scope.kind) && (target.scope !== 'team' || target.teamId === (sourceView?.teamId ?? (scope.kind === 'team' ? scope.team.id : undefined)))) ?? saveTargets[0]
 
-  const workspaceKey = data.workspace.urlKey
   // A saved view painted from a cached snapshot (or edited by a member meanwhile) shows the server's filters and
   // layout once they change; an open edit card and the personal display layer keep the user's own choices.
   useResetOnChange([savedView?.id, JSON.stringify(savedView?.filters ?? null), JSON.stringify(savedView?.display ?? null)], () => {
@@ -794,6 +822,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onShowGroup={id => changeDisplay({ ...display, hiddenGroupIds: display.hiddenGroupIds.filter(value => value !== id) })}
         onMoveIssueRecord={(issue, input) => onUpdateIssue(issue.id, input)}
         onTotalChange={setPagedTotal}
+        readBaseTotal={baseQuery ? readBaseTotal : undefined}
         onLoadedIssuesChange={issues => setPagedIssues(current => issues.length || current.length ? issues : current)}
         onGroupSummariesChange={desktop ? undefined : receiveGroups}
         emptyState={viewEmptyState}

@@ -13,10 +13,10 @@ import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { issueIndex } from './issue-index'
-import { clampPriority, issueToExplorerRow } from './issue-explorer-model'
+import { clampPriority, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from './paged-issue-invalidation'
 
-export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string, part = readParts()) {
+export async function readInsightPages(query: IssueQueryInput, signal: AbortSignal, workspace: string, part = readParts(), directory?: () => BootstrapData) {
   const items: IssueQueryPage['items'] = []
   const statusIntervals: NonNullable<IssueQueryPage['statusIntervals']> = Object.create(null)
   const seen = new Set<string>()
@@ -24,7 +24,12 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
   do {
     signal.throwIfAborted()
     if (document.visibilityState === 'hidden') await waitForVisibility(signal)
-    const page = await part(cursor ?? '', () => listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace))
+    const page = await part(cursor ?? '', async () => {
+      const snapshot = directory?.()
+      const page = await listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace)
+      if (snapshot) for (const issue of page.items) noteIssueReply(issue, snapshot)
+      return page
+    })
     signal.throwIfAborted()
     items.push(...page.items)
     Object.assign(statusIntervals, page.statusIntervals)
@@ -69,7 +74,6 @@ async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfi
 export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false) {
   const [state, setState] = useState<InsightRead & { key: string; error?: string }>()
   const [cutoff, setCutoff] = useState<string>()
-  const [pending, setPending] = useState(false)
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const [scope, moving] = useMemo(() => {
     if (typeof query !== 'function') return [JSON.stringify(query), false] as const
@@ -111,7 +115,6 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       due = undefined
       reconciling = removalQueued
       removalQueued = false
-      setPending(true)
       const controller = readController()
       active = controller
       const abort = () => controller.abort()
@@ -124,7 +127,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       void retryRead<InsightRead>(controller.signal, async part => {
         const answer = count && await part('counts', count)
         if (answer) return { answer }
-        return { page: await readInsightPages(query, controller.signal, data.workspace.urlKey, (cursor, read) => part('page:' + cursor, read)) }
+        return { page: await readInsightPages(query, controller.signal, data.workspace.urlKey, (cursor, read) => part('page:' + cursor, read), () => queryRef.current.data) }
       }, error => {
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
       }).then(result => {
@@ -138,12 +141,10 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
         active = undefined
         finished = performance.now()
         earliest = finished + Math.min(10_000, 5 * (finished - start))
-        if (due === undefined) setPending(false)
         run()
       })
     }
     request.current = (reason, remote) => {
-      setPending(true)
       const now = performance.now()
       if (now < finished) { finished = -Infinity; earliest = 0 }
       if (due === undefined) {
@@ -233,5 +234,5 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     }
   }, [ready, state, data, countsOnly])
   const stale = Boolean(moving && ready && state.page && state.cutoff !== cutoff)
-  return { rows, detail, stale, pending: Boolean(query) && pending, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && (!ready || stale), error: ready ? state.error : undefined }
+  return { rows, detail, stale, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && (!ready || stale), error: ready ? state.error : undefined }
 }
