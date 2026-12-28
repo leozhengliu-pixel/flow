@@ -14,6 +14,7 @@ import { ReleaseStatusIcon } from '@/components/releases/release-icons'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { liveActorUser } from '@/lib/actor-attribution'
+import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
 import { useLinkedIssue } from '@/components/issue/use-issues-by-id'
@@ -127,6 +128,7 @@ function ProjectGlyph({ project }: { project: Pick<Project, 'color' | 'icon'> })
 }
 
 function InitiativeCard({ data, initiative }: { data: BootstrapData; initiative: Initiative }) {
+  useRequestEntityUpdates('initiative', [initiative.health === 'noUpdate' ? undefined : initiative.id])
   const { formatDate, t } = useI18n()
   const latest = (data.initiativeUpdates?.[initiative.id] ?? [])[0]
   const status = initiative.status.charAt(0).toUpperCase() + initiative.status.slice(1)
