@@ -455,7 +455,7 @@ const singleRowError = "This row exceeds the transaction limit. Shorten the row 
 const importSizeMessages = new Set([
   "This import exceeds the transaction limit. No issues were imported.",
   "This import exceeds the transaction limit. No issues were imported. Upload a smaller file.",
-  "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again.",
+  "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file.",
   singleRowError,
   "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.",
 ]);

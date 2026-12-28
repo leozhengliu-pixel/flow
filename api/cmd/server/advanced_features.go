@@ -4003,6 +4003,7 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	workspace := workspaceKey(r)
 	var job domain.ImportJob
+	advice := "Simplify the column mapping and try again."
 	err = s.store.MutateWorkspace(r.Context(), workspace, "import.queued", id, input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.ImportJobs, func(item domain.ImportJob) bool { return item.ID == id && item.UserID == data.Viewer.ID })
 		if index < 0 {
@@ -4017,6 +4018,7 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 		job = data.ImportJobs[index]
 		limit, _ := s.store.ImportWriteLimits()
 		if s.importSizes.exceeds(job, input, limit) {
+			advice = importSizeAdvice(job.RowsTotal)
 			return store.ErrTransactionWriteBudget
 		}
 		data.ImportJobs[index].Status = "running"
@@ -4030,7 +4032,7 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		respondBudgetedMutation(w, err, http.StatusBadRequest, nil, importSizeAdvice(job.RowsTotal))
+		respondBudgetedMutation(w, err, http.StatusBadRequest, nil, advice)
 		return
 	}
 	release = !s.goBackground(func(context.Context) {
@@ -4271,7 +4273,7 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 			case linked:
 				failure = "These linked issues exceed the transaction limit. Upload a smaller, self-contained file."
 			case skipped:
-				failure = "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again."
+				failure = "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."
 			case single:
 				failure = "This row exceeds the transaction limit. Shorten the row and upload it again."
 			default:
