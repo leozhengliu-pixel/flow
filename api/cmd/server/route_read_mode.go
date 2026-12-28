@@ -123,7 +123,7 @@ func (s *server) readMode(r *http.Request, workspace string) routeReadRule {
 	}
 	if pattern == "GET /api/sync/manifest" {
 		issues := "surface=local-store&mode=issues&workspaceId=" + r.URL.Query().Get("workspaceId")
-		forms := []string{"", "surface=projects-page", "surface=initiatives-page", "surface=resource-window", "surface=local-store", issues, issues + "&counts=1"}
+		forms := []string{"", "surface=projects-page", "surface=initiatives-page", "surface=resource-window", "surface=local-store", issues, issues + "&counts=1", issues + "&counts=1&onStale=reset"}
 		if r.Header.Get("X-Workspace-Key") != workspace || !slices.Contains(forms, r.URL.RawQuery) || !s.store.HasWorkspace(workspace) {
 			return waitEvents
 		}

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- During sign-in, the issue list requests a fresh count if a teammate edits the workspace while the count loads.
 - Cycle navigation follows renames and loads the latest filter choices on first open.
 - Triage keeps its header in place while unrelated issues change.
 - Initiative details follow owner changes without redrawing for unrelated issue edits.

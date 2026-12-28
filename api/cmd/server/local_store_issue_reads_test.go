@@ -16,6 +16,45 @@ import (
 	"flow/api/internal/store"
 )
 
+func TestLocalStoreIssueManifestResetsRacedCount(t *testing.T) {
+	enableLocalStoreShadowTest(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := setupPolicyDifferential(t, repo)
+			member := f.principals[2].user
+			read := func(option string) *httptest.ResponseRecorder {
+				t.Helper()
+				r := f.literalRequest(member, nil, nil)
+				r.Method, r.URL.Path = http.MethodGet, "/api/sync/manifest"
+				r.URL.RawQuery = "surface=local-store&mode=issues&workspaceId=" + f.data.Workspace.ID + "&counts=1" + option
+				r.Header.Set(localStoreHeader, member.ID)
+				wrote := false
+				ctx := store.WithSQLStatementObserver(r.Context(), func(query string) {
+					if !wrote && strings.HasPrefix(query, "SELECT head FROM workspace_record_journal_heads") {
+						wrote = true
+						authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+							map[string]string{"title": "Created during manifest read", "teamId": f.public}, f.data.Workspace.URLKey, http.StatusCreated)
+					}
+				})
+				w := httptest.NewRecorder()
+				f.service.syncManifest(w, r.WithContext(ctx))
+				if !wrote {
+					t.Fatalf("manifest did not read the journal head: %d", w.Code)
+				}
+				return w
+			}
+			if w := read(""); w.Code != http.StatusConflict {
+				t.Fatalf("manifest without reset option: %d", w.Code)
+			}
+			w := read("&onStale=reset")
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusOK || len(body) != 1 || body["resyncRequired"] != true {
+				t.Fatalf("expected only a reset marker: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
 func TestLocalStoreIssuePageResetsRacedCheckpoint(t *testing.T) {
 	enableLocalStoreShadowTest(t)
 	for driver, repo := range scaleServerTestStores(t) {
