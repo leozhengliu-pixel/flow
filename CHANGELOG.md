@@ -22,7 +22,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Workspace issue lists and Insights keep the latest status name and color while a label change saves.
 - Person previews open after one mouse move in development builds.
 - When you select an Insights bar, issue details keep the status name returned with each issue until a newer workflow change arrives.
-- Filtered issue lists refresh the hidden issue count with the list during bursts of teammate edits.
+- Filtered issue lists refresh the hidden issue count once per local edit and share the list refresh during bursts of teammate edits.
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
 - My issues keeps a refused or removed preview closed when you leave Insights and restores your selection after a successful reconnect.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.

@@ -429,3 +429,39 @@ it.each(layouts)('publishes the filtered %s before the optional total and retrie
   expect(await screen.findByRole('option', { name: /Low/ })).toBeVisible()
   expect(records).toHaveBeenCalledTimes(4)
 })
+
+it.each(layouts)('keeps one immediate total through a local %s refresh and renews on invalidation', async layout => {
+  localStorage.setItem('workspace:issue-explorer:workspace:all:filters', JSON.stringify([high]))
+  const item = makeIssue({ priority: 2 })
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  const signals: AbortSignal[] = []
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (query, signal) => {
+    if (query?.includeTotal) {
+      signals.push(signal!)
+      if (signals.length === 2) await pending
+    }
+    return { items: [item], total: 3, hasMore: false }
+  })
+  vi.useFakeTimers()
+  try {
+    const refresh = showPage('workspace', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout, properties: new Set(['id', 'priority']) })
+    await act(async () => {})
+    fireEvent.click(document.querySelector('[data-property="priority"]')!)
+    expect(screen.getByRole('option', { name: /Low/ })).toBeVisible()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    refresh({ issues: [{ ...item, priority: 4, version: 2 }] })
+    expect(signals).toHaveLength(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    expect(groups).toHaveBeenCalledTimes(2)
+    expect(signals).toHaveLength(2)
+    expect(signals[1].aborted).toBe(false)
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
+    expect(signals[1].aborted).toBe(true)
+    expect(signals).toHaveLength(3)
+    await act(async () => release())
+    fireEvent.click(document.querySelector('[data-property="priority"]')!)
+    expect(screen.getByRole('option', { name: /High/ })).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
