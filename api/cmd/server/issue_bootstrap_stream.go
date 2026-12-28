@@ -238,9 +238,8 @@ func (s *server) decorateIssueBootstrapRead(r *http.Request, read *store.IssueBo
 		return err
 	}
 	s.applyCalendarAway(r.Context(), &data)
-	if err := s.applyLoopRunCounts(r, &data); err != nil {
-		return err
-	}
+	s.hideUnreadableLoops(r, &data)
+	s.applyLoopRunCounts(r.Context(), data.Workspace.URLKey, data.Loops)
 	data.ProjectUpdates = map[string][]domain.ProjectUpdate{}
 	data.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
 	read.Data = data

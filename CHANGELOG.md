@@ -2213,7 +2213,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
-- Loop details and run counts show a retryable error when their data is temporarily unavailable.
+- Loop list and detail requests return a retryable error when run data is temporarily unavailable.
 - Expired chat runs keep recovering when earlier replies cannot be read.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.

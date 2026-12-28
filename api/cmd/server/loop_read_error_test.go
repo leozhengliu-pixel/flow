@@ -387,7 +387,6 @@ func TestLoopRunReadFailures(t *testing.T) {
 		{"run", "LoopRun", "/api/loops/" + loop.ID + "/runs/" + run.ID, s.getLoopRun},
 		{"list", "LoopRunCounts", "/api/loops", s.listLoops},
 		{"loop", "LoopRunCounts", "/api/loops/" + loop.ID, s.getLoop},
-		{"bootstrap", "LoopRunCounts", "/api/bootstrap", s.bootstrap},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			get := func(ctx context.Context) *httptest.ResponseRecorder {
@@ -410,5 +409,41 @@ func TestLoopRunReadFailures(t *testing.T) {
 				t.Fatalf("retry HTTP %d, expected %q", w.Code, want)
 			}
 		})
+	}
+
+	cold, scope := store.WithColdScope(ctx, "GET /api/bootstrap")
+	defer scope.Close()
+	legacy, err := view.ColdRequestView(cold, key)
+	personalCheck(t, err)
+	if legacy.BoundedMetadataEnabled() {
+		t.Fatal("expected a legacy bootstrap view")
+	}
+	for name, source := range map[string]*store.SQLiteStore{"bounded": view, "legacy": legacy} {
+		service := &server{store: source, authDisabled: true}
+		for path, handler := range map[string]http.HandlerFunc{"/api/bootstrap": service.bootstrap, "/api/issue-records/bootstrap": service.issueRecordsBootstrap} {
+			t.Run(name+path, func(t *testing.T) {
+				for _, want := range []int{0, 0, 1} {
+					r := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+					fault := failRoleRead(ctx, "LoopRunCounts")
+					if want == 0 {
+						r = r.WithContext(fault)
+					}
+					r, closeOutput := beginRequestResourceReads(r)
+					w := httptest.NewRecorder()
+					handler(w, r)
+					closeOutput()
+					if want == 0 && !fault.fired.Load() {
+						t.Fatal("count read did not fire")
+					}
+					var data domain.Bootstrap
+					if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || w.Code != http.StatusOK {
+						t.Fatalf("bootstrap HTTP %d err=%v", w.Code, err)
+					}
+					if got := loopByID(&data, loop.ID); got == nil || got.RunCount30d != want {
+						t.Fatalf("expected loop with count %d", want)
+					}
+				}
+			})
+		}
 	}
 }
