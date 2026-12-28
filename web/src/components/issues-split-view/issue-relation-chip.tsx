@@ -5,9 +5,8 @@ import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
 import { StatusIcon } from '@/components/issue/issue-icons'
 import { fetchIssueRecord } from '@/lib/api'
 import { currentWorkspaceKey } from '@/lib/api-client'
-import { fetched } from './related-issue-cache'
+import { fetched, type RelatedIssue } from './related-issue-cache'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
-import type { Issue } from '@/types/flow'
 import styles from './issues-split-view.module.css'
 
 export type IssueRelationKind = 'blocked_by' | 'blocks'
@@ -17,18 +16,24 @@ const HOVER_LIMIT = 5
 function useRelatedIssue(id: string, enabled: boolean) {
   const app = useContext(ApplicationStoreContext)
   const known = app?.data?.issues.find(issue => issue.id === id)
-  const [loaded, setLoaded] = useState<Issue | undefined>()
+  const [loaded, setLoaded] = useState<RelatedIssue>()
   useEffect(() => {
     if (!enabled || known) return
     let live = true
     const workspaceKey = currentWorkspaceKey()
     const cacheKey = `${workspaceKey}\n${id}`
-    let pending = fetched.get(cacheKey)?.pending
-    if (!pending) {
-      pending = fetchIssueRecord(id).catch(() => undefined)
-      fetched.set(cacheKey, { workspaceKey, pending })
+    let entry = fetched.get(cacheKey)
+    if (!entry) {
+      const pending = fetchIssueRecord(id).then(({ identifier, title, state: { id, name, type, color } }) => ({
+        identifier, title, state: { id, name, type, color },
+      })).catch(() => undefined)
+      entry = { workspaceKey, pending }
+      fetched.set(cacheKey, entry)
+      void pending.then(issue => {
+        if (fetched.get(cacheKey)?.pending === pending) fetched.set(cacheKey, { workspaceKey, issue })
+      })
     }
-    void pending.then(issue => { if (live) setLoaded(issue) })
+    void (entry.pending ?? Promise.resolve(entry.issue)).then(issue => { if (live) setLoaded(issue) })
     return () => { live = false }
   }, [enabled, id, known])
   return known ?? loaded
