@@ -1,3 +1,4 @@
+import * as tips from '@/components/ui/tooltip'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { parseAppRoute } from '@/lib/app-routes'
@@ -131,6 +132,27 @@ describe('project overview workflow', () => {
     await user.click(screen.getByRole('button', { name: 'Add document or link…' }))
     await user.click(await screen.findByText('Create new document…'))
     expect(onCreateResource).toHaveBeenCalledWith(project.id, { type: 'document', title: '' })
+  })
+
+  it('keeps the resource menu idle and creates on the latest project after a remote addition', async () => {
+    const tip = vi.spyOn(tips, 'FlowTooltip')
+    try {
+      const page = overview()
+      const labels = () => tip.mock.calls.map(([props]) => props.label)
+      const view = render(page({ onCreateResource: vi.fn() }))
+      expect(labels()).toContain('Add document or link')
+      tip.mockClear()
+      view.rerender(page({ onCreateResource: vi.fn() }))
+      expect.soft(labels()).not.toContain('Add document or link')
+      const changed = { ...project, resources: [{ id: 'link', type: 'link', title: 'Updated link', url: '/new' }] } as typeof project
+      const create = vi.fn().mockResolvedValue(undefined)
+      view.rerender(page({ project: changed, onCreateResource: vi.fn() }))
+      view.rerender(page({ project: changed, onCreateResource: create }))
+      expect(screen.getByText('Updated link')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: 'Add document or link…' }))
+      await userEvent.click(await screen.findByText('Create new document…'))
+      expect(create).toHaveBeenCalledWith(project.id, { type: 'document', title: '' })
+    } finally { tip.mockRestore() }
   })
 
   it('shows document resources with their live title and Untitled when empty', () => {
