@@ -180,7 +180,7 @@ export const DetailPane = lazyPage(
 export const CommandMenu = lazyPage(
   () => import("@/components/command/command-menu"),
   "CommandMenu",
-  { emptyWhileLoading: true },
+  { emptyWhileLoading: true, loadingEscape: ({ open, onOpenChange }) => open ? () => onOpenChange(false) : undefined },
 );
 export const BulkActionBar = lazyPage(
   () => import("@/components/issue/bulk-action-bar"),

@@ -1,11 +1,13 @@
-import { lazy, useState, useSyncExternalStore, type ComponentType } from 'react'
+import { lazy, useLayoutEffect, useState, useSyncExternalStore, type ComponentType } from 'react'
 import { reloadForStaleChunk } from './stale-chunk-reload'
+
+type PageProps<T> = T extends ComponentType<infer Props> ? Props : never
 
 /** Share the module request between navigation and speculative preloading. */
 export function lazyPage<Module, Name extends keyof Module>(
   loader: () => Promise<Module>,
   exportName: Name,
-  options?: { mountPreloaded: boolean } | { emptyWhileLoading: true },
+  options?: { mountPreloaded: boolean } | { emptyWhileLoading: true; loadingEscape?: (props: PageProps<Module[Name]>) => (() => void) | undefined },
 ): Module[Name] extends ComponentType<infer Props> ? ComponentType<Props> & { preload: () => Promise<void> } : never {
   let pending: Promise<{ default: ComponentType<any> }> | undefined
   const load = () => pending ??= (async () => {
@@ -27,17 +29,32 @@ export function lazyPage<Module, Name extends keyof Module>(
   if (options && 'emptyWhileLoading' in options) {
     // An overlay with an empty pending state can mount as soon as its import
     // resolves, without waiting for a suspense fallback to be replaced.
-    let result: Awaited<ReturnType<typeof load>> | { error: unknown } | undefined
-    let opening: Promise<void> | undefined
-    const snapshot = () => result
-    const subscribe = (notify: () => void) => {
-      let active = true
-      void opening?.then(() => { if (active) notify() })
-      return () => { active = false }
+    // Share successes, but keep a failure with the opening that reports it.
+    let result: Awaited<ReturnType<typeof load>> | undefined
+    const open = () => {
+      let failure: { error: unknown } | undefined
+      const opening = renderLoad().then(module => { result = module }, error => { failure = { error } })
+      const subscribe = (notify: () => void) => {
+        let active = true
+        void opening.then(() => { if (active) notify() })
+        return () => { active = false }
+      }
+      return { subscribe, snapshot: () => failure ?? result }
     }
-    const Overlay = (props: Record<string, unknown>) => {
-      opening ??= renderLoad().then(module => { result = module }, error => { result = { error } })
-      const current = useSyncExternalStore(subscribe, snapshot)
+    const Overlay = (props: PageProps<Module[Name]> & Record<string, unknown>) => {
+      const [request] = useState(open)
+      const current = useSyncExternalStore(request.subscribe, request.snapshot)
+      const dismiss = !current && options.loadingEscape?.(props)
+      useLayoutEffect(() => {
+        if (!dismiss) return
+        const escape = (event: KeyboardEvent) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+          event.preventDefault()
+          dismiss()
+        }
+        window.addEventListener('keydown', escape, true)
+        return () => window.removeEventListener('keydown', escape, true)
+      }, [dismiss])
       if (!current) return null
       if ('error' in current) throw current.error
       return <current.default {...props} />

@@ -1,5 +1,5 @@
 import { Component, Suspense, type PropsWithChildren } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { lazyPage } from './lazy-page'
 
@@ -64,6 +64,44 @@ describe('lazyPage preloading', () => {
     expect(await screen.findByText('Page failed to load')).toBeInTheDocument()
     expect(load).toHaveBeenCalledTimes(2)
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed opening when the error boundary remounts the overlay', async () => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    const load = vi.fn(async () => ({ Overlay: () => <h1>Commands</h1> })).mockRejectedValueOnce(new Error('Offline'))
+    const Page = lazyPage(load, 'Overlay', { emptyWhileLoading: true })
+    const view = render(<LoadBoundary key="first"><Page/></LoadBoundary>, { onCaughtError: () => {} })
+    expect(await screen.findByText('Page failed to load')).toBeInTheDocument()
+    expect(load).toHaveBeenCalledTimes(1)
+    view.rerender(<LoadBoundary key="retry"><Page/></LoadBoundary>)
+    expect(await screen.findByRole('heading', { name: 'Commands' })).toBeInTheDocument()
+    expect(load).toHaveBeenCalledTimes(2)
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('routes Escape only to the current opening until the overlay takes over', async () => {
+    const Overlay = vi.fn(({ close }: { close: () => void }) => <button onClick={close}>Close</button>)
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const load = vi.fn(async () => { await pending; return { Overlay } })
+    const Page = lazyPage(load, 'Overlay', { emptyWhileLoading: true, loadingEscape: ({ close }) => close })
+    const first = vi.fn(), current = vi.fn()
+    const view = render(<Page close={first}/>)
+    view.rerender(<Page close={current}/>)
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true })
+    expect(current).not.toHaveBeenCalled()
+    expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(false)
+    expect(first).not.toHaveBeenCalled()
+    expect(current).toHaveBeenCalledTimes(1)
+    view.rerender(null)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    view.rerender(<Page close={current}/>)
+    await act(async () => { finish(); await Page.preload() })
+    expect(Overlay).toHaveBeenCalledTimes(1)
+    expect(load).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(current).toHaveBeenCalledTimes(1)
   })
 
   it('shares one request across preloads and rendering', async () => {
