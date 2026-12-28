@@ -13,7 +13,12 @@ export function listenForCompositionKeys() {
   }
   const leave = (event?: Event) => {
     active = ended = null
-    if (event?.type === 'compositionend' && event.target) { ended = new WeakRef(event.target); endedAt = event.timeStamp }
+    if (event?.type === 'compositionend' && event.target) {
+      const field = new WeakRef(event.target)
+      ended = field; endedAt = event.timeStamp
+      event.target.addEventListener('focusout', () => { if (ended === field) ended = null },
+        { capture: true, once: true, signal: AbortSignal.timeout(trailingKeyMs) })
+    }
     window.removeEventListener('compositionend', leave, true)
     window.removeEventListener('focusout', leave, true)
   }

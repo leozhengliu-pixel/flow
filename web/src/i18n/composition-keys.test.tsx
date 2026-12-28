@@ -90,3 +90,16 @@ it('keeps only start and keydown while idle and clears an interrupted compositio
     expect(count()).toBe(0)
   } finally { add.mockRestore(); remove.mockRestore() }
 })
+
+it('passes a 229 Enter after a quick refocus of the composing field', () => {
+  const key = vi.fn()
+  render(<I18nProvider><input onKeyDown={key}/></I18nProvider>)
+  const field = screen.getByRole('textbox')
+  field.focus()
+  fireEvent.compositionStart(field)
+  fireEvent.compositionEnd(field)
+  field.blur()
+  field.focus()
+  fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 })
+  expect(key).toHaveBeenCalledOnce()
+})
