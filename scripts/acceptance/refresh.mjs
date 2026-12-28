@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { api, ownerToken } from './load.mjs'
-import { issueRows, poll } from './journeys.mjs'
+import { checkSimilarIssues, issueRows, poll } from './journeys.mjs'
 import { p95, timeout, visible, watch, writeJSON } from './observe.mjs'
 import { withPair } from './refresh-pair.mjs'
 
@@ -143,18 +143,18 @@ async function walk(writer, arm) {
       assert.equal(report.scrollBefore, 300, 'release scroll')
     })
     // Keep the original list open, as when opening an issue in another tab.
-    // Choose a row already on screen so the click cannot move the list.
-    const titles = list.locator(releaseRows + ' [data-row-title]')
-    const index = await titles.evaluateAll(nodes => nodes.findIndex(node => {
+    // HB01-22 is already on screen, so the click cannot move the list.
+    const target = list.locator(releaseRows + '[data-issue-row-id="lr-issue-000063"] [data-row-title]')
+    assert.equal(await target.innerText(), 'Inspect harbor signal relay R05-B')
+    assert.ok(await target.evaluate(node => {
       const { top, bottom } = node.getBoundingClientRect()
       return top > innerHeight / 3 && bottom < innerHeight * 2 / 3
-    }))
-    assert.ok(index >= 0, 'no issue in the scrolled viewport')
+    }), 'HB01-22 outside the scrolled viewport')
     await during('Similar issues', async read => {
-      await read(url => url.pathname.endsWith('/similar'), async () => {
+      await read(url => url.pathname === '/api/issue-records/lr-issue-000063/similar', async () => {
         const [issue] = await Promise.all([
           context.waitForEvent('page'),
-          titles.nth(index).click({ modifiers: ['Control'] }),
+          target.click({ modifiers: ['Control'] }),
         ])
         page = issue
         await page.bringToFront()
@@ -165,7 +165,7 @@ async function walk(writer, arm) {
       })
       await track('.similar-issue-open')
       await page.locator('.similar-issue-open').first().scrollIntoViewIfNeeded()
-      assert.match(await page.locator('.similar-issue-open').first().innerText(), /Inspect harbor signal relay/)
+      checkSimilarIssues(await page.locator('.similar-issue-open').allInnerTexts())
     })
     await screen.evaluate(state => state.track(null))
     await page.setViewportSize(desktop)
