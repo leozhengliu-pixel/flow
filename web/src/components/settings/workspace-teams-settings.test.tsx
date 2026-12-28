@@ -101,3 +101,14 @@ it('lists retired teams in Chinese', async ({ onTestFinished }) => {
   await userEvent.setup().click(screen.getByLabelText('团队可见性筛选'))
   expect(screen.getByText('已停用')).toBeVisible()
 })
+
+it('keeps the team visibility filter value independent of the Chinese label', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  onTestFinished(() => { localStorage.removeItem('flow:locale'); vi.unstubAllGlobals() })
+  renderTeams(false)
+  const select = document.querySelector<HTMLSelectElement>('select.settings-select-native')!
+  await userEvent.setup().selectOptions(select, screen.getByRole('option', { name: '已停用' }))
+  expect(select).toHaveValue('retired')
+  expect(select.selectedOptions[0]).toHaveTextContent('已停用')
+})
