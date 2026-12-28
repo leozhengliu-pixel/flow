@@ -1119,8 +1119,10 @@ func TestIssueReferenceStatementCounts(t *testing.T) {
 	}{
 		{"ordinary", 2 << 10, 0, 0, 1, 0},
 		{"full page", 4 << 10, 1, 52 << 10, 1, 0},
-		{"large", 32 << 10, 0, 0, 8, 43},
-		{"mixed", 2 << 10, 3, 200 << 10, 4, 3},
+		{"large", 32 << 10, 0, 0, 1, 0},
+		{"large display", 32 << 10, 0, 0, 8, 43},
+		{"mixed", 2 << 10, 3, 200 << 10, 1, 0},
+		{"mixed display", 2 << 10, 3, 200 << 10, 4, 3},
 		{"over page", 2 << 10, 3, 300 << 10, 4, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1137,7 +1139,12 @@ func TestIssueReferenceStatementCounts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				project.Description = strings.Repeat("x", size-len(raw))
+				padding := strings.Repeat("x", size-len(raw))
+				if strings.HasSuffix(tc.name, " display") {
+					project.Color = padding
+				} else {
+					project.Description = padding
+				}
 				if got := len(catalogScalePut(t, repo, ws, "projects", id, i, project)); got != size {
 					t.Fatalf("project %s has %d bytes, want %d", id, got, size)
 				}
@@ -1185,8 +1192,8 @@ func TestIssueReferenceStatementCounts(t *testing.T) {
 	t.Run("shared key", func(t *testing.T) {
 		const id = "shared-reference"
 		catalogScalePut(t, repo, ws, "teams", id, 0, domain.Team{ID: id, Name: "Team"})
-		catalogScalePut(t, repo, ws, "projects", id, 0, domain.Project{ID: id, Name: "Project", Description: strings.Repeat("x", 180<<10)})
-		catalogScalePut(t, repo, ws, "projects", "other", 1, domain.Project{ID: "other", Name: "Other", Description: strings.Repeat("x", 100<<10)})
+		catalogScalePut(t, repo, ws, "projects", id, 0, domain.Project{ID: id, Name: "Project", Color: strings.Repeat("x", 180<<10)})
+		catalogScalePut(t, repo, ws, "projects", "other", 1, domain.Project{ID: "other", Name: "Other", Color: strings.Repeat("x", 100<<10)})
 		var reads [][]any
 		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 			if strings.Contains(q, "workspace_metadata_records") {

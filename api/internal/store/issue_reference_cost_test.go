@@ -138,7 +138,8 @@ func compareReferenceLists(t *testing.T, rounds int) {
 				}
 			}
 			old, current := samples[0][0].bodies, samples[1][0].bodies
-			if old.calls != tc.oldCalls || old.bytes < tc.projects*tc.size || current.calls != tc.calls || current.bytes > 256<<10 {
+			if old.calls != tc.oldCalls || old.bytes < tc.projects*tc.size || current.calls != tc.calls || current.bytes > 256<<10 ||
+				tc.name == "small" && old.bytes != current.bytes {
 				t.Errorf("reference SQL old=%+v new=%+v", old, current)
 			}
 			if rounds > 1 && s.dialect == "mysql" {
@@ -167,6 +168,7 @@ func TestIssueReferenceDifferential(t *testing.T) {
 		var refs [2]issueReferences
 		var names [2]IssueMilestoneNames
 		var errs [2]error
+		var sizes [2]int
 		for i := range refs {
 			c := referenceSample(s, i == 0, literal)
 			ctx := context.WithValue(t.Context(), taskCostKey{}, c)
@@ -175,9 +177,13 @@ func TestIssueReferenceDifferential(t *testing.T) {
 				ctx = names[i].Context(ctx)
 			}
 			refs[i], errs[i] = s.readIssueReferences(WithDeliveryWorkspace(ctx, f.data.Workspace.ID), ws, []string{key, key, "KEY-é", key + " "})
+			sizes[i] = c.bodies.bytes
 			if c.bodies.calls != 1 || c.bodies.rows != 1 {
 				t.Fatalf("lookup %q: %+v err=%v", key, c.bodies, errs[i])
 			}
+		}
+		if key == user && strings.Contains(raw, "appScopes") && (sizes[0] < len(raw) || sizes[1] > 1024) {
+			t.Fatalf("profile bytes old=%d new=%d", sizes[0], sizes[1])
 		}
 		if !reflect.DeepEqual(refs[0], refs[1]) || !reflect.DeepEqual(names[0], names[1]) ||
 			reflect.TypeOf(errs[0]) != reflect.TypeOf(errs[1]) || fmt.Sprint(errs[0]) != fmt.Sprint(errs[1]) {
@@ -205,6 +211,13 @@ func TestIssueReferenceDifferential(t *testing.T) {
 			}
 		}
 	}
+	for _, size := range []int{4096, 4097, 32 << 10} {
+		base := `{"id":"inside","name":"test","description":""}`
+		check(project, strings.Replace(base, `""`, `"`+strings.Repeat("x", size-len(base))+`"`, 1), false)
+	}
+	check(project, `{"id":"inside","description":"`+padding+`\"more","name":"last"}`, false)
+	check(project, `{"id":"inside","description":"`+padding+`","name":"last"} trailing`, false)
+	check(project, `{"id":"inside","description":"`+padding+`","name":true}`, false)
 	for _, raw := range []string{`null`, `[]`, `"project"`, `false`, `{"id":`, `{}{}`, `{"name":"x"}` + "\x00"} {
 		check(project, strings.Repeat(" ", 5000)+raw, false)
 	}
