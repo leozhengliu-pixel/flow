@@ -56,6 +56,32 @@ func TestDocumentBatchStatements(t *testing.T) {
 	}
 }
 
+type documentBatchPaths struct {
+	windows, points int
+}
+
+func (p *documentBatchPaths) observe(q string) {
+	if resourceSQLGroup(q) != "directory" || !calledFrom(".BeginDocumentRead") {
+		return
+	}
+	if outageInWriter("scaleDocumentMetadata") {
+		p.points++
+	} else if outageInWriter("scaleBatch") {
+		p.windows++
+	}
+}
+
+func (p documentBatchPaths) check(t *testing.T, size int, grouped bool) {
+	t.Helper()
+	want := documentBatchPaths{points: size}
+	if grouped {
+		want = documentBatchPaths{windows: 1}
+	}
+	if p != want {
+		t.Fatalf("document projections for %d keys: got %+v, want %+v", size, p, want)
+	}
+}
+
 func TestDocumentBatchDifferential(t *testing.T) {
 	useProductionAggregateLookups(t)
 	f := seedReferenceLists(t, 12, 102, 4, seedBatchResources, func(d *domain.Bootstrap) {
@@ -69,9 +95,12 @@ func TestDocumentBatchDifferential(t *testing.T) {
 	})
 	before := f.resourceState(t)
 	key := func(id string) store.RecordKey { return store.RecordKey{Kind: "documents", ID: id} }
-	read := func(keys []store.RecordKey) store.RecordBatch {
+	read := func(keys []store.RecordKey, grouped bool) store.RecordBatch {
 		t.Helper()
-		w := f.serveSync(t, f.documentRequest(t, keys), 200)
+		var paths documentBatchPaths
+		r := f.documentRequest(t, keys)
+		w := f.serveSync(t, r.WithContext(store.WithSQLStatementObserver(r.Context(), paths.observe)), 200)
+		paths.check(t, len(keys), grouped)
 		var result store.RecordBatch
 		if json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != len(keys) || result.AuthzEpoch == "" {
 			t.Fatalf("invalid batch of %d", len(keys))
@@ -81,12 +110,13 @@ func TestDocumentBatchDifferential(t *testing.T) {
 		}
 		return result
 	}
-	compare := func(keys []store.RecordKey) store.RecordBatch {
+	compare := func(keys []store.RecordKey, grouped bool) store.RecordBatch {
 		t.Helper()
+		got := read(keys, grouped)
 		var want store.RecordBatch
 		remaining := store.MetadataRecordPageMaxBytes - 4096
 		for _, k := range keys {
-			one := read([]store.RecordKey{k})
+			one := read([]store.RecordKey{k}, false)
 			want.AuthzEpoch = one.AuthzEpoch
 			item := one.Items[0]
 			if len(mustJSON(t, item))+1 > remaining && len(item.Data) > 0 {
@@ -95,14 +125,13 @@ func TestDocumentBatchDifferential(t *testing.T) {
 			remaining -= len(mustJSON(t, item)) + 1
 			want.Items = append(want.Items, item)
 		}
-		got := read(keys)
 		if !reflect.DeepEqual(got, want) {
 			t.Fatal("batch differs from individual answers, versions, history or order")
 		}
 		return got
 	}
 	keys := []store.RecordKey{batchDocumentKey(2), batchDocumentKey(1), key("missing"), key("document-000000000002"), key("former-batch-document-03"), key("renamed-000000000001"), batchDocumentKey(2)}
-	got := compare(keys)
+	got := compare(keys, true)
 	for _, i := range []int{1, 2, 3} {
 		if !reflect.DeepEqual(got.Items[i], store.MetadataRecord{Key: keys[i], Missing: true}) {
 			t.Fatalf("item %d was not an anonymous miss", i)
@@ -119,11 +148,14 @@ func TestDocumentBatchDifferential(t *testing.T) {
 		credential := &domain.APIKey{ID: "selected-reader", Scopes: []string{"read"}, TeamRestriction: "selected", TeamIDs: teams}
 		selected := func(refs []store.RecordKey) store.RecordBatch {
 			t.Helper()
-			r := f.documentRequest(t, refs).WithContext(p.literalRequest(f.viewer, credential, nil).Context())
+			var paths documentBatchPaths
+			ctx := store.WithSQLStatementObserver(p.literalRequest(f.viewer, credential, nil).Context(), paths.observe)
+			r := f.documentRequest(t, refs).WithContext(ctx)
 			r, closeReads := beginRequestResourceReads(r)
 			defer closeReads()
 			w := httptest.NewRecorder()
 			f.service.syncBatch(w, r)
+			paths.check(t, len(refs), len(refs) > 1)
 			var batch store.RecordBatch
 			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &batch) != nil || len(batch.Items) != len(refs) {
 				t.Fatalf("selected batch HTTP %d", w.Code)
@@ -138,28 +170,84 @@ func TestDocumentBatchDifferential(t *testing.T) {
 			}
 		}
 	}
-	compare([]store.RecordKey{key("removed-document"), batchDocumentKey(0)})
 	large := []store.RecordKey{batchDocumentKey(4), batchDocumentKey(5), batchDocumentKey(0)}
-	got = compare(large)
+	got = compare(large, true)
 	if !got.Items[1].Omitted || got.Items[2].Omitted {
 		t.Fatal("wrong detail boundary")
 	}
 	// Limit the read to the largest single request's measured peak.
 	f.repository.MetadataWorkPeakForTesting()
 	for _, k := range large {
-		read([]store.RecordKey{k})
+		read([]store.RecordKey{k}, false)
 	}
 	peak := f.repository.MetadataWorkPeakForTesting()
 	func() {
 		defer f.repository.SetMetadataWorkLimitForTesting(peak)()
-		if !reflect.DeepEqual(read(large), got) {
+		if !reflect.DeepEqual(read(large, false), got) {
 			t.Fatal("optional selection changed the answer under pressure")
 		}
 	}()
 	f.serveSync(t, f.documentRequest(t, append(keys, store.RecordKey{Kind: "issues", ID: referenceIssue(0)})), 400)
 	f.serveSync(t, f.documentRequest(t, make([]store.RecordKey, 51)), 400)
+	removed := key("removed-document")
+	t.Run("middle refusal", func(t *testing.T) {
+		// The trash match selects individual reads. Refuse the second
+		// projection after the first document has been added to the batch.
+		refs := []store.RecordKey{batchDocumentKey(0), batchDocumentKey(2), removed}
+		var paths documentBatchPaths
+		attempts, refusals := 0, 0
+		ctx := store.WithSQLStatementObserver(p.literalRequest(f.viewer, nil, nil).Context(), func(q string) {
+			paths.observe(q)
+			if resourceSQLGroup(q) == "projectionSizes" && outageInWriter("scaleDocumentMetadata") {
+				attempts++
+				if attempts == 2 {
+					t.Cleanup(f.repository.SetMetadataWorkLimitForTesting(1))
+				}
+			}
+		})
+		stop := f.repository.ObserveMetadataWorkForTesting(func(_, _ int, refused bool) {
+			if refused && calledFrom(".admitDocumentProjection") {
+				refusals++
+			}
+		})
+		r, closeReads := beginRequestResourceReads(f.documentRequest(t, refs).WithContext(ctx))
+		w := httptest.NewRecorder()
+		f.service.syncBatch(w, r)
+		closeReads()
+		stop()
+		paths.check(t, 1, false)
+		if attempts != 2 || refusals != 1 || w.Code != 503 || bytes.Contains(w.Body.Bytes(), []byte(`"items"`)) || bytes.Contains(w.Body.Bytes(), []byte(refs[0].ID)) {
+			t.Fatalf("point attempts=%d refusals=%d HTTP %d, want second refused without partial results", attempts, refusals, w.Code)
+		}
+		if f.repository.MetadataWorkUsedForTesting() != 0 {
+			t.Fatal("retained document work after refusal")
+		}
+	})
+	restoreKeys := []store.RecordKey{removed, batchDocumentKey(0)}
+	deleted := compare(restoreKeys, false)
+	if !reflect.DeepEqual(deleted.Items[0], store.MetadataRecord{Key: removed, Missing: true}) {
+		t.Fatal("deleted document was not an anonymous miss")
+	}
 	if !reflect.DeepEqual(before, f.resourceState(t)) {
 		t.Fatal("document reads changed records, versions, history, counts or events")
+	}
+
+	restore := p.literalRequest(f.data.Viewer, nil, nil)
+	restore.SetPathValue("id", "trash-"+removed.ID)
+	w := httptest.NewRecorder()
+	f.service.restoreTrashEntry(w, restore)
+	var restored domain.Document
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &restored) != nil || restored.ID != removed.ID || restored.Version == 0 {
+		t.Fatalf("document restore HTTP %d, want a versioned document", w.Code)
+	}
+	live := compare(restoreKeys, true)
+	item := live.Items[0]
+	var doc scaleDocumentSummary
+	if item.Missing || json.Unmarshal(item.Data, &doc) != nil || doc.ID != restored.ID || doc.Content != "restore body" || doc.Version != restored.Version {
+		t.Fatal("next batch did not return the restored document")
+	}
+	if item.Version == "" || item.Version != live.Items[1].Version || item.Version == deleted.Items[1].Version {
+		t.Fatal("restored batch did not share the new revision")
 	}
 
 	// Change the revision at delivery or revoke membership as the SQL reader
