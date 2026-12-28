@@ -414,12 +414,14 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		var ftsTerms, predicates []string
 		var patterns []any
 		var filterUnion bool
+		// Similar issues use fewer MySQL row reads with visibility inside each term.
+		groupMySQL := s.dialect == "mysql" && q.CandidateCaller != SimilarCandidates
 		for _, term := range terms {
 			size := utf8.RuneCountInString(term)
 			switch {
 			case s.dialect == "sqlite" && size >= 3:
 				ftsTerms = append(ftsTerms, term)
-			case s.dialect == "mysql" && size >= 2:
+			case groupMySQL && size >= 2:
 				// Give each phrase its own MATCH result cache. Filter required
 				// parts and LIKE hits before they enter the union.
 				phrase := mysqlBooleanPhrase(term)
