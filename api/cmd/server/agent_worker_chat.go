@@ -377,6 +377,9 @@ func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID
 		return domain.AgentMessage{}, false, err
 	}
 	data, _, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "agentSessions")
+	if err := ctx.Err(); err != nil {
+		return domain.AgentMessage{}, false, err
+	}
 	for _, session := range data.AgentSessions {
 		if session.ID == sessionID && session.UserID == owner {
 			for _, message := range session.Messages {

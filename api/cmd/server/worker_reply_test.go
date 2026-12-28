@@ -516,6 +516,15 @@ func TestWorkerReplyReadCancellation(t *testing.T) {
 			t.Fatal("expected canceled legacy read", err)
 		}
 	})
+	t.Run("legacy after admission", func(t *testing.T) {
+		done := make(chan struct{})
+		ctx := &observedContext{Context: &failingDatabase{Context: t.Context(), done: done}, checked: done}
+		s := &server{store: &store.SQLiteStore{}}
+		_, open, err := s.workerChatStoredReply(ctx, "workspace", "session", "owner", "message")
+		if ctx.Context.Err() == nil || open || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("expected deadline after admission", err)
+		}
+	})
 	for _, repo := range scaleServerTestStores(t) {
 		h, data := workerRunFixture(t, repo)
 		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)

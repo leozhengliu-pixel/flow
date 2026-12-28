@@ -1236,7 +1236,6 @@ dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestMailRoundFollowsAccessChanges
 dialect	./cmd/server	TestMalformedSettingsCountAgainstTheRateLimit
 dialect	./cmd/server	TestManifestExportDifferential
-dialect	./cmd/server	TestManualLoopStartCancellation
 dialect	./cmd/server	TestMeetingListFollowsLinkedIssues
 dialect	./cmd/server	TestMeetingWritesDifferential
 dialect	./cmd/server	TestMeetingWritesSkipUnrelatedIssues

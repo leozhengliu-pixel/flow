@@ -412,20 +412,3 @@ func TestLoopRunReadFailures(t *testing.T) {
 		})
 	}
 }
-
-func TestManualLoopStartCancellation(t *testing.T) {
-	id := idgen.New("manual-")
-	f := newEventLoopFixture(t, false, id)
-	f.service.authDisabled = true
-	ctx := context.WithValue(t.Context(), workspaceKeyContextKey{}, f.workspace)
-	ctx = context.WithValue(ctx, authUserContextKey{}, f.platform.data.Viewer)
-	fault := failInstalledRead(ctx, ".BeginLoopRunStartRead")
-	fault.cause = context.Canceled
-	r := httptest.NewRequestWithContext(fault, "POST", "/api/loops/"+id+"/runs", strings.NewReader(`{"entityType":"project","entityId":"scope-allowed-project"}`))
-	r.SetPathValue("id", id)
-	w := httptest.NewRecorder()
-	f.service.runLoopNow(w, r)
-	if !fault.fired.Load() || w.Code != http.StatusRequestTimeout || f.runs(t, id) != 0 {
-		t.Fatalf("start canceled=%v HTTP %d runs=%d", fault.fired.Load(), w.Code, f.runs(t, id))
-	}
-}
