@@ -66,6 +66,15 @@ function navigate(routes: Array<BootstrapProjection | undefined>, start?: { data
 }
 
 describe('bootstrapNavigationDecision', () => {
+  it('keeps a full paged fallback through issue navigation and repeated Projects visits', () => {
+    const loaded = `${fullKey}:local-store`
+    expect(navigate(['issue-detail', 'issue-detail', 'project-list', 'project-list'], { data: current, loaded }))
+      .toEqual(['reuse', 'reuse', 'reuse', 'reuse'])
+    const issue = { requestedWorkspaceKey: 'acme', viewerId: 'viewer-1', projection: 'issue-detail' as const, loadedRequestKey: loaded }
+    expect(canReuseWorkspaceBootstrap({ ...issue, current: { ...current, issueCollectionPaged: false } })).toBe(false)
+    expect(canReuseWorkspaceBootstrap({ ...issue, current: { ...current, resourceDetailsOmitted: true } })).toBe(false)
+  })
+
   it('keeps the directory across project tabs, an issue, Back and an initiative', () => {
     // Project Overview, project Issues, issue detail, Back, initiative Projects.
     expect(navigate([undefined, undefined, 'issue-detail', undefined, undefined])).toEqual(['fetch', 'skip', 'reuse', 'skip', 'skip'])
@@ -108,6 +117,10 @@ describe('bootstrapRefreshProjection', () => {
 
   it('refetches the full projection while an issue sits on a reused full snapshot', () => {
     expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: fullKey })).toBeUndefined()
+  })
+
+  it('keeps the full paged fallback when refreshing an open issue', () => {
+    expect(bootstrapRefreshProjection({ ...base, routeProjection: 'issue-detail', loadedRequestKey: `${fullKey}:local-store` })).toBeUndefined()
   })
 
   it('refetches the full projection while Projects sits on a reused full snapshot', () => {
