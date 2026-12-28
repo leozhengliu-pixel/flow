@@ -437,6 +437,7 @@ import { noSyncResets, noteSyncReset, syncResetKey, syncResetWait, type SyncRese
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
+import { CycleProgressContext, usePreviewCycleProgress } from '@/components/cycles/use-cycle-issue-progress'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
@@ -5468,8 +5469,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       issues.forEach(replaceIssue);
     };
     return (
-      <IssueDetails
-        key={issue.id}
+      <IssuePreview
         issue={issue}
         data={data!}
         // A preview sits beside the list it was opened from: that list is its breadcrumb context.
@@ -9080,6 +9080,14 @@ function triageOrigin(state: unknown, workspace: string) {
   const parsed = parseAppRoute(url.pathname, url.search);
   return parsed.kind === "team-triage" ? parsed : undefined;
 }
+function IssuePreview(props: React.ComponentProps<typeof IssueDetails>) {
+  const { data, issue } = props;
+  const progress = usePreviewCycleProgress(data, issue);
+  return <CycleProgressContext.Provider value={progress}>
+    <IssueDetails key={issue.id} {...props} />
+  </CycleProgressContext.Provider>;
+}
+
 function IssueDetails(
   props: Omit<
     React.ComponentProps<typeof DetailPane>,
