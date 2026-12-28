@@ -8,6 +8,7 @@ import * as ContextMenu from "@radix-ui/react-context-menu";
 import { Layers2, Link2, Pencil, Star, Trash2 } from "lucide-react";
 import { FlowFavoriteFilledIcon, FlowFavoriteIcon, FlowUrlIcon } from "@/components/issue/flow-header-icons";
 import { toast } from "@/lib/toast";
+import { sameJsonValue } from '@/lib/same-json-value';
 import { liveReads } from '@/lib/live-reads';
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch';
 import { fetchProjectIssueSummary, type IssueRecordSummary } from '@/lib/api';
@@ -78,6 +79,8 @@ import {
 
 export type { ProjectDetailTab } from "./project-detail-types";
 
+const NO_LABELS: string[] = [];
+
 export function ProjectDetailPage(props: ProjectDetailProps) {
   const { t } = useI18n();
   const [slackOpen,setSlackOpen] = useState(false);
@@ -125,11 +128,11 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     teamMembers: props.issueData?.teamMembers,
     initiatives: props.initiatives,
   }), [project, viewer.id, props.issueData?.subscriptions, props.issueData?.teamMembers, props.subscription, props.initiatives]);
-  const labelSelection = useLabelSelection(project.labelIds ?? []);
+  const labelSelection = useLabelSelection(project.labelIds ?? NO_LABELS);
   const [issueSummary, setIssueSummary] = useState<IssueRecordSummary>();
   const previousIssues = useRef(issues);
   const summaries = useMemo(() => liveReads(signal => fetchProjectIssueSummary(project.id, signal).then(
-    value => { if (!signal.aborted) setIssueSummary(value) },
+    value => { if (!signal.aborted) setIssueSummary(previous => sameJsonValue(previous, value) ? previous : value) },
   ), error => toast.error('Could not load project issue totals', { description: error instanceof Error ? error.message : undefined })), [project.id]);
   useEffect(() => summaries.cancel, [summaries, props.issueData?.issueCollectionPaged, props.issueData?.issueCollectionRevision]);
   useEffect(() => {
@@ -137,7 +140,14 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     summaries.refresh(onlyRemoteIssues(previousIssues.current, issues));
     previousIssues.current = issues;
   }, [summaries, props.issueData?.issueCollectionPaged, props.issueData?.issueCollectionRevision, issues]);
-  const displayedProject = { ...project, labelIds: labelSelection.selectedIds, ...(issueSummary ? { issueCount: issueSummary.total, progress: issueSummary.total ? issueSummary.completed / issueSummary.total * 100 : 0 } : {}) };
+  const displayedProject = useMemo(() => ({
+    ...project,
+    labelIds: labelSelection.selectedIds,
+    ...(issueSummary ? {
+      issueCount: issueSummary.total,
+      progress: issueSummary.total ? issueSummary.completed / issueSummary.total * 100 : 0,
+    } : {}),
+  }), [project, labelSelection.selectedIds, issueSummary]);
   const issueStateKey = `flow:project:${project.id}:issues`;
   // The Issues tab keeps its own filters and display (remembered per project); a saved view
   // shows its own, which never leak into the Issues tab.

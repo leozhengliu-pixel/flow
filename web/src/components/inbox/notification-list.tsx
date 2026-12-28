@@ -2,17 +2,12 @@ import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { memo, useCallback, useEffect, useRef } from 'react'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { useInboxContinuation, type InboxFill } from './use-paged-inbox'
-import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
+import { useLatestRef, useOptionalAction, useStableCallback } from '@/hooks/use-latest-ref'
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 
 import { InboxNotificationRow, type InboxNotificationRowData, type InboxNotificationRowProps } from './notification-row'
 
 const MemoNotificationRow = memo(InboxNotificationRow)
-
-function useOptionalAction<Args extends unknown[]>(action?: (...args: Args) => void | Promise<void>) {
-  const run = useStableCallback((...args: Args) => action?.(...args))
-  return action && run
-}
 
 export interface InboxNotificationListProps extends Pick<InboxNotificationRowProps, 'onOpen' | 'onReadChange' | 'onDelete' | 'onSnooze' | 'onFavoriteChange' | 'onCopyLink' | 'onCopyIdentifier' | 'pulseFrequency' | 'onPulseFrequencyChange'> {
   notifications: InboxNotificationRowData[]

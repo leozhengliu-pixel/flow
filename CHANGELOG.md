@@ -18,6 +18,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - After the last matching label disappears, Tab to Create and press Enter to create the workspace label.
 - Cycle lists redraw fewer rows and closed menus as teammates edit issues on desktop and phone.
 - Assigned keeps unchanged rows in place when teammates edit other issues.
+- Inbox skips unchanged header controls during live edits while keeping unread counts and menu actions current.
+- People filters wait for hover or keyboard focus before preparing a profile preview.
+- Project Overview skips unchanged fields during live edits and keeps description drafts in place.
+- Project Issues keeps the property pickers in place when unrelated issues change.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.
 - Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
 - Each failed comment keeps its own Retry action while you send other comments.
