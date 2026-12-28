@@ -113,7 +113,8 @@ export function rebaseBootstrapProjectUpdates(before: ReturnType<typeof projectU
   return { ...next, projectUpdates }
 }
 
-export const ProjectUpdateDates = createContext<Map<string, string | null> | undefined>(undefined)
+type UpdateDates = Map<string, { date: string | null; version: string }>
+export const ProjectUpdateDates = createContext<UpdateDates | undefined>(undefined)
 
 /** App-level loader: fetches requested entities' updates in paged mode. */
 export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetData) {
@@ -121,7 +122,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
-  const [dates, setDates] = useState(() => new Map<string, string | null>())
+  const [dates, setDates] = useState<UpdateDates>(() => new Map())
   useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => setDates(new Map()))
 
   useEffect(() => {
