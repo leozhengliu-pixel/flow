@@ -1725,12 +1725,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
   }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
+  const changeCommandOpen = useCallback((open: boolean) => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }, []);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
+    const cancel = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || document.querySelector(".command-dialog")) return;
+      e.preventDefault(); e.stopPropagation(); changeCommandOpen(false);
+    };
+    if (commandOpen) window.addEventListener("keydown", cancel, true);
     window.addEventListener(OPEN_COMMAND_MENU_EVENT, open);
-    return () => window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open);
-  }, []);
+    return () => { window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open); window.removeEventListener("keydown", cancel, true); };
+  }, [commandOpen, changeCommandOpen]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -8664,7 +8670,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         {commandOpen && (
           <CommandMenu
             open={commandOpen}
-            onOpenChange={open => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }}
+            onOpenChange={changeCommandOpen}
             initialPage={commandPage}
             initialCustomerPicker={commandCustomerPicker}
             initialDocumentPicker={commandDocumentPicker}
