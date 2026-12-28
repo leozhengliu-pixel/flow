@@ -65,11 +65,21 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 			db := f.db
 			metadataReloadSourceExec(t, db, `INSERT INTO application_agent_tasks(id,workspace_key,issue_id,app_user_id,status,version,data,created_at) VALUES(?,?,?,'app','active',1,?,?)`, session, db.key, input[1].ID, []byte(`{}`), input[1].CreatedAt.Format(time.RFC3339Nano))
 			result := deletionResult{Issues: map[string]domain.Issue{}, History: map[string]string{}, Activities: map[string]domain.ActivityMetadata{}}
+			last := input[page].ID
+			logs := captureServerLogs(t)
 			run := func(target deletionFixture, want int) int {
-				var writes atomic.Int64
-				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-					if strings.HasPrefix(q, "INSERT INTO issue_records(") {
+				var writes, pages, faultPage atomic.Int64
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+					group, _ := deletionStatement(q, args)
+					switch group {
+					case "page":
+						pages.Add(1)
+					case "issue-write":
 						writes.Add(1)
+					case "history-read":
+						if slices.Contains(args[2:], any(last)) {
+							faultPage.Store(pages.Load())
+						}
 					}
 				})
 				w := httptest.NewRecorder()
@@ -80,6 +90,16 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 				f.host.Config.Handler.ServeHTTP(w, request)
 				if w.Code != want || want == 204 && w.Body.Len() != 0 {
 					t.Fatalf("delete HTTP %d, want %d", w.Code, want)
+				}
+				if want == 500 {
+					id := w.Header().Get("X-Request-ID")
+					decoded := slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+						return strings.Contains(line, "request_id="+id) &&
+							strings.Contains(line, "cannot unmarshal array into Go value of type store.issueFieldHistory")
+					})
+					if !decoded || faultPage.Load() != 2 || pages.Load() != 2 {
+						t.Fatalf("expected history decode failure for %s on page two: decoded=%t readPage=%d pages=%d", last, decoded, faultPage.Load(), pages.Load())
+					}
 				}
 				body := w.Body.String()
 				if w.Code >= 400 {
@@ -120,7 +140,6 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 			}
 			// A history decode error at the start of the second page must also
 			// roll back the first page, its counters, activities and task change.
-			last := input[page].ID
 			var original string
 			for _, row := range hotMutationRows(t, db)["content"] {
 				if row[0].String == "issue_field_history" && row[1].String == last {
@@ -132,6 +151,12 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 			}
 			setHistory := func(payload string) {
 				metadataReloadSourceExec(t, db, `UPDATE workspace_content_records SET data=? WHERE workspace_key=? AND kind='issue_field_history' AND resource_id=? AND id=?`, []byte(payload), db.key, last, last)
+				// Raw fixture writes leave journal marks. Complete them before
+				// project authorization checks coverage, keeping the payload intact.
+				repairFixtureJournal(t, f.repository)
+				if err := f.repository.RefreshInstalledMetadataSource(t.Context(), db.key); err != nil {
+					t.Fatal(err)
+				}
 			}
 			setHistory("[]")
 			first := 1
