@@ -497,16 +497,16 @@ function FilterFieldIcon({ field }: { field: LoopFilterField }) {
 
 /** "Starting [09/29/2026] every [1] [day ▾] at [7AM ▾]" plus weekday chips for weekly schedules. */
 function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onChange: (patch: Config) => void; readOnly: boolean }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const start = scheduleStart(config);
   const interval = Math.max(1, Number(config.interval ?? 1) || 1);
   const unit = configString(config, "unit") ?? "day";
   const time = configString(config, "time") ?? "07:00";
   const weekdays = configStrings(config, "weekdays") as LoopWeekday[];
   const timeOptions = useMemo(() => {
-    const options = scheduleTimeOptions();
+    const options = scheduleTimeOptions().map(option => locale === "zh-CN" ? { ...option, label: option.value } : option);
     return options.some((option) => option.value === time) ? options : [...options, { value: time, label: time }];
-  }, [time]);
+  }, [locale, time]);
   const units = [
     { value: "hour", label: interval === 1 ? "hour" : "hours" },
     { value: "day", label: interval === 1 ? "day" : "days" },

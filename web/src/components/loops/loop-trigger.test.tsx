@@ -179,3 +179,10 @@ describe('loop model', () => {
     expect(compactAge('2026-06-29T12:00:00Z', now)).toBe('3mo')
   })
 })
+
+it('shows schedule times in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderTrigger({ triggerType: 'schedule', config: { interval: 1, unit: 'day', time: '23:00' } })
+  expect(screen.getByRole('combobox', { name: '时间' })).toHaveTextContent('23:00')
+})
