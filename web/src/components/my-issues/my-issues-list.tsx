@@ -261,6 +261,7 @@ function MyIssuesVirtualFooter({ context }: { context: MyIssuesListContext }) {
 
 export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, onSelectIssues, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
   useIssueRowShortcuts()
+  const actions = useRowActions({ onOpen: onOpenIssue, onSelect: onSelectIssue, onPropertyChange, onContextAction, onRetryMutation })
   const entries = useMemo<MyIssuesListEntry[]>(() => groups.flatMap((group, index) => {
     const collapsed = collapsedGroupIds.has(group.id)
     const header: MyIssuesListEntry = { key: `group:${group.id}`, kind: 'group', group, collapsed }
@@ -292,7 +293,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
-    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow issue={entry.issue} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/></div>
+    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow issue={entry.issue} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
@@ -320,7 +321,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
         {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
         {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
-        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} issue={issue} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/>)}</div>}
+        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} issue={issue} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
       </section>
     })}
   </div>
@@ -426,7 +427,9 @@ const RowPickerOptions = createContext<MyIssuesRowPropertyOptions>(EMPTY_OPTIONS
 
 // List callbacks capture the current page and selection. Keep their presence in the
 // render inputs and dispatch events to the latest committed handlers.
-export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
+type RowActions = Pick<RowProps, 'onOpen' | 'onSelect' | 'onPropertyChange' | 'onContextAction' | 'onRetryMutation'>
+
+function useRowActions(props: RowActions) {
   const latest = useLatestRef(props)
   const handlers = useMemo(() => ({
     onOpen: issue => latest.current.onOpen?.(issue),
@@ -434,7 +437,18 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
     onPropertyChange: (issue, property, value) => latest.current.onPropertyChange?.(issue, property, value),
     onContextAction: (issue, action) => latest.current.onContextAction?.(issue, action),
     onRetryMutation: issue => latest.current.onRetryMutation?.(issue),
-  } satisfies Partial<RowProps>), [latest])
+  } satisfies RowActions), [latest])
+  return {
+    onOpen: props.onOpen && handlers.onOpen,
+    onSelect: props.onSelect && handlers.onSelect,
+    onPropertyChange: props.onPropertyChange && handlers.onPropertyChange,
+    onContextAction: props.onContextAction && handlers.onContextAction,
+    onRetryMutation: props.onRetryMutation && handlers.onRetryMutation,
+  }
+}
+
+export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
+  const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
   const data = useIssueRowActions()?.data, index = data && explorerDataIndex(data)
   const { propertyOptions = EMPTY_OPTIONS, ...row } = props
@@ -445,10 +459,7 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
   return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
     estimateSettings={estimateSettingsFor(props.issue.teamId)}
-    onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
-    onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
-    onContextAction={props.onContextAction && handlers.onContextAction}
-    onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/></RowPickerOptions.Provider>
+    {...handlers}/></RowPickerOptions.Provider>
 })
 
 const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
