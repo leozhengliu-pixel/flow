@@ -826,6 +826,7 @@ dialect	./cmd/server	TestFormerMemberReopensWorkspaceFromNewInvitation
 dialect	./cmd/server	TestFormerMemberRequestMatrix
 dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
 dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
+dialect	./cmd/server	TestFullWriteImportStatements
 dialect	./cmd/server	TestGeneralBootstrapHTTP
 dialect	./cmd/server	TestGitHubAppWebhookSyncsReviewsAndSessionPullRequests
 dialect	./cmd/server	TestGitHubIdentityDifferential
