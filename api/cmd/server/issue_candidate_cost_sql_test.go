@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -28,97 +28,68 @@ func candidatePerTermStatement(t *testing.T, db scaleDB, product candidateStatem
 		q = regexp.MustCompile(`\$[0-9]+`).ReplaceAllString(q, "?")
 	}
 	nargs := func(text string) int { return strings.Count(text, "?") }
-	before, rest, ok := strings.Cut(q, open)
-	hits, rest, joined := strings.Cut(rest, join)
-	teams, after, scoped := strings.Cut(rest, close)
-	if !ok || !joined || !scoped || strings.Count(q, open) != 1 || db.rebind(q) != product.query || nargs(q) != len(product.args) {
+	before, _, ok := strings.Cut(q, open)
+	left, rest, joined := strings.Cut(q, join)
+	teams, _, scoped := strings.Cut(rest, close)
+	if !ok || !joined || !scoped || db.rebind(q) != product.query || nargs(q) != len(product.args) {
 		t.Fatal("unexpected candidate statement")
 	}
-	pos := nargs(before)
-	args := slices.Clone(product.args[:pos])
 	visibility := join + teams + close
-	end := pos + nargs(hits)
-	visible := product.args[end : end+nargs(visibility)]
+	visible := product.args[nargs(left) : nargs(left)+nargs(visibility)]
 	if len(visible) != 28 {
 		t.Fatal("expected workspace and 27 visible teams")
 	}
+	args := slices.Clone(product.args[:nargs(before)])
 	var branches []string
-	add := func(hit string, workspace, term any) {
-		branches = append(branches, open+hit+visibility)
-		args = append(args, workspace, term)
-		args = append(args, visible...)
-	}
-	if db.driver == "postgres" {
-		body, ok := strings.CutPrefix(hits, head+"(")
-		if !ok || !strings.HasSuffix(body, ")") {
-			t.Fatal("unexpected substring query")
+	// A branch can already have its own visibility join inside the union.
+	// Locate its binds in the original so those joins consume no term slots.
+	for _, loc := range regexp.MustCompile(regexp.QuoteMeta(head)).FindAllStringIndex(q, -1) {
+		pos := nargs(q[:loc[0]])
+		body, _, ok := strings.Cut(q[loc[1]:], join)
+		if !ok {
+			t.Fatal("unscoped search branch")
 		}
-		workspace := product.args[pos]
-		pos++
-		for _, match := range strings.Split(strings.TrimSuffix(body, ")"), " OR ") {
-			add(head+match, workspace, product.args[pos])
-			pos++
+		body, _, _ = strings.Cut(body, " UNION ")
+		if db.driver == "postgres" && strings.HasPrefix(body, "(") {
+			body = strings.TrimSuffix(body[1:], ")")
 		}
-	} else {
-		for _, hit := range strings.Split(hits, " UNION ") {
-			if !strings.HasPrefix(hit, head) || nargs(hit) != 2 {
-				t.Fatal("unexpected search branch")
+		for i, match := range strings.Split(body, " OR ") {
+			if nargs(match) != 1 {
+				t.Fatal("unexpected search predicate")
 			}
-			workspace, value := product.args[pos], product.args[pos+1].(string)
-			pos += 2
-			if !strings.Contains(hit, "MATCH(s.content)") || !strings.HasPrefix(value, `"`) {
-				add(hit, workspace, value) // LIKE or a required multi-part phrase
-				continue
-			}
-			for _, phrase := range strings.Split(value[1:len(value)-1], `" "`) {
-				add(hit, workspace, `"`+phrase+`"`)
-			}
+			branches = append(branches, open+head+match+visibility)
+			args = append(args, product.args[pos], product.args[pos+1+i])
+			args = append(args, visible...)
 		}
 	}
-	args = append(args, product.args[end+len(visible):]...)
-	old := before + strings.Join(branches, " UNION ") + after
-	if pos != end || len(branches) < 2 || nargs(old) != len(args) {
+	end := strings.LastIndex(q, close) + len(close)
+	args = append(args, product.args[nargs(q[:end]):]...)
+	old := before + strings.Join(branches, " UNION ") + q[end:]
+	if len(branches) < 2 || nargs(old) != len(args) {
 		t.Fatal("unexpected per-term argument count")
 	}
 	return candidateStatement{db.rebind(old), args}
 }
 
-func candidateHandlers(ctx context.Context, conn *sql.Conn) (map[string]int64, error) {
-	rows, err := conn.QueryContext(ctx, "SHOW SESSION STATUS LIKE 'Handler_read_%'")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	values := map[string]int64{}
-	for rows.Next() {
-		var name string
-		var count int64
-		if err := rows.Scan(&name, &count); err != nil {
-			return nil, err
-		}
-		values[name] = count
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if _, ok := values["Handler_read_key"]; !ok {
-		return nil, fmt.Errorf("missing session read counters")
-	}
-	return values, nil
-}
-
-// Take deltas on the very same connection as each warmup query.
-func candidateHandlerWork(samples []candidateSample) string {
-	means := map[string]float64{}
+// Count only base-table access iterators. MySQL reports rows per loop,
+// rounded by the tree formatter. Materialized results are not base reads.
+func candidateMySQLWork(t *testing.T, plan string) string {
+	t.Helper()
+	access := regexp.MustCompile(`(?i)(?:lookup|scan|search) on (p|child|s|vis|i|output)\b.*actual time=[^ ]+ rows=([0-9.eE+-]+) loops=([0-9.eE+-]+)`)
+	byAlias := map[string]float64{}
 	var total float64
-	for _, sample := range samples {
-		for name, delta := range sample.handlers {
-			mean := float64(delta) / float64(len(samples))
-			means[name] += mean
-			total += mean
-		}
+	for _, m := range access.FindAllStringSubmatch(strings.ReplaceAll(plan, "`", ""), -1) {
+		rows, err := strconv.ParseFloat(m[2], 64)
+		personalCheck(t, err)
+		loops, err := strconv.ParseFloat(m[3], 64)
+		personalCheck(t, err)
+		byAlias[m[1]] += rows * loops
+		total += rows * loops
 	}
-	return fmt.Sprintf("rows_examined=%.2f unit=handler_reads handlers=%v", total, means)
+	if _, ok := byAlias["s"]; !ok {
+		t.Fatal("missing search document counts in MySQL execution plan")
+	}
+	return fmt.Sprintf("rows_examined=%.0f unit=base_iterator_rows by_alias=%v", total, byAlias)
 }
 
 type candidatePlan struct {
@@ -148,6 +119,10 @@ func (p candidatePlan) examined() float64 {
 func candidateWork(t *testing.T, ctx context.Context, db scaleDB, s candidateStatement) string {
 	t.Helper()
 	switch db.driver {
+	case "mysql":
+		var plan string
+		personalCheck(t, db.QueryRowContext(ctx, "EXPLAIN ANALYZE FORMAT=TREE "+s.query, s.args...).Scan(&plan))
+		return candidateMySQLWork(t, plan)
 	case "postgres":
 		var raw []byte
 		personalCheck(t, db.QueryRowContext(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+s.query, s.args...).Scan(&raw))
@@ -192,6 +167,6 @@ func candidateWork(t *testing.T, ctx context.Context, db scaleDB, s candidateSta
 			}
 			rest, args = tail, args[n:]
 		}
-		return fmt.Sprintf("rows_examined=%d unit=logical_document_rows visibility_input_ids=%d", documents, probes)
+		return fmt.Sprintf("rows_examined=unavailable logical_document_rows=%d visibility_input_ids=%d", documents, probes)
 	}
 }
