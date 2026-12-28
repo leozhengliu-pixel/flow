@@ -6,7 +6,7 @@ import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { useStatusTime } from '@/components/issue-explorer/use-status-time'
 import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useOptionalAction } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
 import { createContext, memo, useCallback, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
@@ -349,14 +349,20 @@ function parentGroupOf(groups: MyIssuesGroupData[], group: MyIssuesGroupData): M
 }
 
 /** `estimateSum`: the group's estimate total ("Todo 2 △ 8"), shown when the issues' team uses estimates. */
-export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estimateSum: suppliedEstimate, onCreateIssue, onGroupCollapsedChange, ...menuActions }: IssueGroupMenuActions & { collapsed: boolean; createIssueLabel: string; group: MyIssuesGroupData; estimateSum?: number; onCreateIssue?: (group: MyIssuesGroupData) => void; onGroupCollapsedChange?: (groupId: string, collapsed: boolean) => void }) {
+export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estimateSum: suppliedEstimate, onCreateIssue, onGroupCollapsedChange, ...actions }: IssueGroupMenuActions & { collapsed: boolean; createIssueLabel: string; group: MyIssuesGroupData; estimateSum?: number; onCreateIssue?: (group: MyIssuesGroupData) => void; onGroupCollapsedChange?: (groupId: string, collapsed: boolean) => void }) {
   const estimateSettingsFor = useTeamEstimateSettings()
   const estimateSum = useMemo(() => suppliedEstimate ?? sumEstimatePoints(group.issues, estimateSettingsFor), [suppliedEstimate, group.issues, estimateSettingsFor])
   const translate = useOptionalTranslate()
   const desktop = useDesktopLayout()
   const [hovered, setHovered] = useState(false)
   const [countChoice, setCountChoice] = useListGroupCountMode()
-  const toggle = onGroupCollapsedChange ? () => onGroupCollapsedChange(group.id, !collapsed) : undefined
+  const toggle = useOptionalAction(onGroupCollapsedChange && (() => onGroupCollapsedChange(group.id, !collapsed)))
+  const create = useOptionalAction(onCreateIssue && (() => onCreateIssue(group)))
+  const menuActions = {
+    onCollapseAll: useOptionalAction(actions.onCollapseAll),
+    onHideGroup: useOptionalAction(actions.onHideGroup),
+    onSelectAll: useOptionalAction(actions.onSelectAll),
+  }
   // The reference app's T: collapse or expand the group whose header the pointer is over.
   const latestToggle = useRef(toggle)
   useInsertionEffect(() => { latestToggle.current = toggle })
@@ -384,14 +390,20 @@ export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estima
   const countMode = estimateSum === undefined ? <span className={styles.groupCount}>{issueCount}</span> : countChoice === 'points'
     ? <FlowTooltip key="points" raised label={<span><span className="flow-tooltip-row">{translate('Estimate points')}</span><span className="flow-tooltip-row">{translate('Click to show issue counts')}</span></span>}><button type="button" className={`estimate-chip ${styles.groupEstimate}`} aria-label={`${estimateSum} estimate points`} data-my-issues-group-count="points" onClick={() => setCountChoice('issues')}><EstimateIcon size={14}/><span className="estimate-chip__value">{formatEstimatePoints(estimateSum)}</span></button></FlowTooltip>
     : <FlowTooltip key="issues" raised label={<span><span className="flow-tooltip-row">{translate('Issue count')}</span><span className="flow-tooltip-row">{translate('Click to show estimate points')}</span></span>}><button type="button" className={styles.groupCountButton} aria-label={`${issueCount} issues`} data-my-issues-group-count="issues" onClick={() => setCountChoice('points')}>{issueCount}</button></FlowTooltip>
-  return <IssueGroupContextMenu collapsed={collapsed} onCollapse={toggle} {...menuActions}><header className={styles.groupHeader} data-subgroup={group.parentGroupId ? true : undefined} data-label-color={group.color ? true : undefined} data-label-grouping={labelGrouping || undefined} style={group.color ? { '--group-label-color': labelColors.dot(group.color), '--group-label-tint': labelColors.tint(group.color) } as CSSProperties : undefined} data-my-issues-group-header onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+  const icon = group.state ?? (desktop || labelGrouping ? undefined : group.issues[0]?.state)
+  const iconType = (desktop || labelGrouping) && !group.state && !group.id.startsWith('statustype-') ? undefined : group.stateType
+  const canCreate = Boolean(group.createContext || group.stateType)
+  return useDepsSnapshot([collapsed, toggle, create, canCreate, createIssueLabel, menuActions.onCollapseAll,
+    menuActions.onHideGroup, menuActions.onSelectAll, label, translate, translatable, labelColors, group.id,
+    group.labelPrefix, group.parentGroupId, group.color, icon, iconType, issueCount, estimateSum, countChoice], () =>
+    <IssueGroupContextMenu collapsed={collapsed} onCollapse={toggle} {...menuActions}><header className={styles.groupHeader} data-subgroup={group.parentGroupId ? true : undefined} data-label-color={group.color ? true : undefined} data-label-grouping={labelGrouping || undefined} style={group.color ? { '--group-label-color': labelColors.dot(group.color), '--group-label-tint': labelColors.tint(group.color) } as CSSProperties : undefined} data-my-issues-group-header onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     {toggle ? <FlowTooltip raised label={<span className="flow-tooltip-rows">
       <span className="flow-tooltip-row"><TooltipShortcut value="T"/>{translate(collapsed ? 'to expand group' : 'to collapse group')}</span>
       {menuActions.onCollapseAll && <span className="flow-tooltip-row"><TooltipShortcut value="⌥ Click"/>{translate('to collapse all')}</span>}
     </span>}><span className={styles.collapseTip}>{collapseButton}</span></FlowTooltip> : collapseButton}
-    <GroupStateIcon state={group.state ?? (desktop || labelGrouping ? undefined : group.issues[0]?.state)} type={(desktop || labelGrouping) && !group.state && !group.id.startsWith('statustype-') ? undefined : group.stateType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={translatable ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
-    {onCreateIssue && (group.createContext || group.stateType) && <FlowTooltip raised align="end" label={translate('Add issue…')}><button className={styles.createButton} aria-label={createIssueLabel} data-my-issues-group-add onClick={() => onCreateIssue(group)}><PlusIcon width={14} height={14}/></button></FlowTooltip>}
-  </header></IssueGroupContextMenu>
+    <GroupStateIcon state={icon} type={iconType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={translatable ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
+    {create && canCreate && <FlowTooltip raised align="end" label={translate('Add issue…')}><button className={styles.createButton} aria-label={createIssueLabel} data-my-issues-group-add onClick={create}><PlusIcon width={14} height={14}/></button></FlowTooltip>}
+  </header></IssueGroupContextMenu>)
 }
 
 /** The reference app's X: toggle selection of the row under the pointer (or the focused row); Shift+X extends a range. */

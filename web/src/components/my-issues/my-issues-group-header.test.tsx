@@ -1,3 +1,4 @@
+import * as menus from './issue-group-context-menu'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -17,6 +18,35 @@ function renderHeader(props: Partial<Parameters<typeof MyIssuesGroupHeader>[0]> 
 }
 
 describe('issue group header', () => {
+  it('keeps the group menu idle when the rows change but the count stays equal', () => {
+    const draw = vi.spyOn(menus, 'IssueGroupContextMenu')
+    try {
+      const tree = () => <I18nProvider><TooltipProvider><MyIssuesGroupHeader collapsed={false} createIssueLabel="Create"
+        group={{ ...group, issues: [], totalCount: 5 }} onSelectAll={vi.fn()} onGroupCollapsedChange={vi.fn()}/></TooltipProvider></I18nProvider>
+      const view = render(tree())
+      expect(draw).toHaveBeenCalled()
+      draw.mockClear()
+      view.rerender(tree())
+      expect(draw).not.toHaveBeenCalled()
+    } finally { draw.mockRestore() }
+  })
+
+  it('shows renamed groups and changed estimates and selects the latest rows on first menu use', async () => {
+    const tree = (label: string, points: number, select: () => void) => <I18nProvider><TooltipProvider>
+      <MyIssuesGroupHeader collapsed={false} createIssueLabel="Create" group={{ ...group, label }}
+        estimateSum={points} onSelectAll={select} onGroupCollapsedChange={vi.fn()}/>
+    </TooltipProvider></I18nProvider>
+    const old = vi.fn(), current = vi.fn()
+    const view = render(tree('Original', 2, old))
+    view.rerender(tree('Renamed', 8, old))
+    view.rerender(tree('Renamed', 8, current))
+    expect(screen.getByRole('button', { name: '8 estimate points' })).toBeVisible()
+    fireEvent.contextMenu(screen.getByText('Renamed'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    expect(current).toHaveBeenCalledOnce()
+    expect(old).not.toHaveBeenCalled()
+  })
+
   it('hints T and Option-click on the chevron and "Add issue…" on the plus, in the raised tooltip palette', async () => {
     renderHeader()
     await userEvent.hover(screen.getByRole('button', { name: 'Collapse group' }))
