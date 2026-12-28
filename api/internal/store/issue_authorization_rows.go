@@ -737,29 +737,29 @@ func (r *IssueWriteAuthorizationRead) refreshReferences(ctx context.Context, tx 
 	return nil
 }
 
+type optionalReferenceProjection struct{}
+
 const authorizationReferenceWhere = "workspace_key=? AND field=? AND record_key=?"
 
 func (r *IssueWriteAuthorizationRead) referencePage(ctx context.Context, tx *sqlTx, headers []issueAuthorizationReference, size int64, teams map[string]domain.Team, users map[string]domain.User) error {
-	var newTarget func() any
-	switch headers[0].field {
-	case "teams":
-		newTarget = func() any { return &domain.Team{} }
-	case "states":
-		newTarget = func() any { return &domain.WorkflowState{} }
-	case "users":
-		newTarget = func() any { return &domain.User{} }
-	case "labels":
-		newTarget = func() any { return &domain.IssueLabel{} }
-	case "projects":
-		newTarget = func() any { return &domain.ProjectSummary{} }
-	default:
+	newTarget := map[string]func() any{
+		"teams":    func() any { return &domain.Team{} },
+		"states":   func() any { return &domain.WorkflowState{} },
+		"users":    func() any { return &domain.User{} },
+		"labels":   func() any { return &domain.IssueLabel{} },
+		"projects": func() any { return &domain.ProjectSummary{} },
+	}[headers[0].field]
+	if newTarget == nil {
 		return nil
 	}
+	rowCtx := ctx
+	var releasePage func()
 	var rows *sql.Rows
 	if len(headers) > 1 {
-		// A declined page still gets the original single-row admission.
 		if _, release, err := r.owner.store.tryMetadataWork(ctx, int(size)*3+len(headers)*512+64<<10, true); err == nil {
 			defer release()
+			releasePage = release
+			rowCtx = context.WithValue(ctx, optionalReferenceProjection{}, true)
 			queries := make([]string, len(headers))
 			args := make([]any, 0, 4*len(headers))
 			for j, item := range headers {
@@ -773,11 +773,26 @@ func (r *IssueWriteAuthorizationRead) referencePage(ctx context.Context, tx *sql
 			defer rows.Close()
 		}
 	}
-	for i, header := range headers {
+	for i := 0; i < len(headers); {
+		held := len(r.owner.release)
 		target := newTarget()
-		if err := r.referenceRow(ctx, tx, header, rows, i, target); err != nil {
-			return err
+		if err := r.referenceRow(rowCtx, tx, headers[i], rows, i, target); err != nil {
+			if rows == nil || !errors.Is(err, ErrMetadataWorkBudget) {
+				return err
+			}
+			// Body lengths cannot predict projection charges. Retry this row and the rest singly.
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			releasePage()
+			for _, undo := range r.owner.release[held:] {
+				undo()
+			}
+			r.owner.release = slices.Delete(r.owner.release, held, len(r.owner.release))
+			rows, rowCtx = nil, ctx
+			continue
 		}
+		i++
 		switch value := target.(type) {
 		case *domain.Team:
 			teams[value.ID] = *value
