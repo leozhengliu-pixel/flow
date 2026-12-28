@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import type { ComponentProps } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { ProjectOverview } from '@/components/project-detail/project-overview'
 import { InitiativeDetailPage } from '@/components/initiatives/initiative-detail-page'
@@ -31,12 +31,56 @@ function overview(label: string, initial = 'Original') {
   return { ...page, save, refresh: (text: string) => page.rerender(view(text)), patch: () => save.mock.calls[0]?.at(-1) }
 }
 
+describe('reopening a milestone', () => {
+  it.each(['name', 'description'])('keeps a refused milestone %s in the row for retry', async field => {
+    const { save, refresh, type, blur, writes } = await editField('Milestone ' + field)
+    const request = pendingSave()
+    save.mockReturnValueOnce(request.promise)
+    type('Mine')
+    await blur()
+    if (field === 'description') fireEvent.click(screen.getByLabelText('Collapse'))
+    expect(screen.queryByLabelText('Milestone ' + field)).toBeNull()
+    await act(async () => request.refuse())
+    refresh('Foreign')
+    const box = await reopenMilestone(field)
+    expect(writes()).toEqual(['Mine'])
+    await act(async () => { box.focus(); box.blur() })
+    expect(writes()).toEqual(['Mine', 'Mine'])
+  })
+
+  it.each(['name', 'description'])('reopens a pending milestone %s without sending twice', async field => {
+    const { save, refresh, type, blur, writes } = await editField('Milestone ' + field)
+    const request = pendingSave()
+    save.mockReturnValueOnce(request.promise)
+    type('Mine')
+    await blur()
+    if (field === 'description') fireEvent.click(screen.getByLabelText('Collapse'))
+    const box = await reopenMilestone(field)
+    act(() => { box.focus(); box.blur() })
+    await act(async () => request.accept())
+    refresh('Mine')
+    refresh('Latest')
+    if (field === 'name') expect(screen.getByLabelText('Rename Latest')).toHaveTextContent('Latest')
+    else expect(box).toHaveTextContent('Latest')
+    expect(writes()).toEqual(['Mine'])
+  })
+})
+
+async function reopenMilestone(field: string) {
+  if (field === 'name') expect(screen.getByLabelText('Rename Mine')).toHaveTextContent('Mine')
+  fireEvent.click(screen.getByLabelText(field === 'name' ? 'Rename Mine' : 'Expand'))
+  const box = await screen.findByLabelText('Milestone ' + field)
+  if (field === 'name') expect(box).toHaveValue('Mine')
+  else expect(box).toHaveTextContent('Mine')
+  return box
+}
+
 it.each(['name', 'description'])('saves another milestone %s after a refused save', async field => {
   const { save } = overview('Milestone ' + field)
   save.mockRejectedValueOnce(new Error('Milestone refused'))
   for (const text of ['First', 'Second']) {
     if (field === 'name') {
-      if (text === 'Second') fireEvent.click(screen.getByLabelText('Rename Original'))
+      if (text === 'Second') fireEvent.click(screen.getByLabelText('Rename First'))
       const name = screen.getByLabelText('Milestone name')
       fireEvent.change(name, { target: { value: text } })
       fireEvent.keyDown(name, { key: 'Enter' })

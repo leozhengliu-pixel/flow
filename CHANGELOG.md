@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Milestone names and descriptions keep pending and refused edits when you reopen them.
 - Saved issue and project lists keep edited view names and descriptions through refreshes. Both fields stay read-only while saving.
 - Project view, initiative view and cycle text fields stay read-only during saves and reopen for editing if a save fails.
 - Cycle names keep your edits until you close the dialog, even when a teammate types the same name.
