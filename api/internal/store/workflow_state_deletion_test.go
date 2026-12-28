@@ -178,9 +178,17 @@ func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
 	}
 	var owners []string
 	plan := workflowDeletionPlan(old, next)
+	f.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		t.Error("status deletion took the workspace coordinator lock")
+		return run()
+	}))
+	defer f.SetWorkspaceCoordinator(nil)
 	err = f.DeleteWorkflowStateRecords(t.Context(), workspace, parent, func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
 		owner, _ := domain.WorkflowOwner(data.TeamSettings, leaf.ID)
 		owners = append(owners, owner)
+		if owner == "local" && inUse {
+			t.Error("count included an issue using the independent workflow")
+		}
 		if len(owners) == 2 && f.dialect != "sqlite" {
 			if !inUse {
 				t.Fatal("first count missed the inheriting issue")

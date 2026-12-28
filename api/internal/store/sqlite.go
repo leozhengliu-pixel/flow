@@ -204,6 +204,10 @@ func (s *SQLiteStore) workspaceMutationAttempts(ctx context.Context, key string,
 	attempt := func(ctx context.Context) error {
 		return s.workspaceMutationAttempt(ctx, key, apply)
 	}
+	return s.recordMutationAttempts(ctx, attempt)
+}
+
+func (s *SQLiteStore) recordMutationAttempts(ctx context.Context, attempt func(context.Context) error) error {
 	if s.coldWrite != nil {
 		// The caller owns the cold slot for the lifetime of the facade.
 		// Allow one immediate retry while it is borrowed.

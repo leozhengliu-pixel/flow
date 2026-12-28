@@ -61,8 +61,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			return ErrAuthForbidden
 		}
 		lock := s.lockClause()
-		metadata := domain.Bootstrap{Teams: slices.Clone(current.Teams), TeamSettings: current.TeamSettings}
-		teamClause, teamArgs := deletionTeamClause(current.TeamSettings, teamID)
+		metadata := domain.Bootstrap{TeamSettings: make(map[string]domain.TeamSettings)}
 		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace)
 		if err != nil {
 			return err
@@ -83,9 +82,42 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		state, replacement, err := validate(&metadata, false)
+		// One counter covers both parent links and inheritance, including teams
+		// added since the last install. Read it before projecting the links.
+		versions, err := (issueCreateSession{workspace: workspace}).readWorkflowVersions(ctx, tx, "")
 		if err != nil {
 			return err
+		}
+		parent := s.writeNameSQL("parentTeamId")
+		query := "SELECT record_key,COALESCE(" + parent + ",''),COALESCE(" + s.jsonText("data", "inheritWorkflowStatuses") + ",'false')" +
+			" FROM workspace_metadata_records WHERE workspace_key=? AND field='teamSettings' AND (record_key=? OR " + parent + " IS NOT NULL)"
+		rows, err = tx.QueryContext(ctx, query, workspace, teamID)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var settings domain.TeamSettings
+			if err := rows.Scan(&settings.TeamID, &settings.ParentTeamID, &settings.InheritWorkflowStatuses); err != nil {
+				rows.Close()
+				return err
+			}
+			metadata.TeamSettings[settings.TeamID] = settings
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		teamClause, teamArgs := deletionTeamClause(metadata.TeamSettings, teamID)
+		// Take the shared counter last, after issue pages and the state
+		// deletion's own version writes. A conflict rolls back every page.
+		verify := func(result error) error {
+			if err := fenceFieldVersions(tx, workspace, []string{"teamSettings"}, versions); err != nil {
+				return err
+			}
+			return result
+		}
+		state, replacement, err := validate(&metadata, false)
+		if err != nil {
+			return verify(err)
 		}
 		// Never delete a shared legacy default on behalf of one team.
 		if state.TeamID != teamID {
@@ -96,7 +128,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			return err
 		}
 		if _, _, err := validate(&metadata, count > 0); err != nil {
-			return err
+			return verify(err)
 		}
 		if count > 0 && replacement == nil {
 			return fmt.Errorf("replacement state missing")
@@ -176,6 +208,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		if _, err := tx.ExecContext(ctx, `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field='states' AND record_key=?`, workspace, state.ID); err != nil {
 			return err
 		}
+		if err := verify(nil); err != nil {
+			return err
+		}
 		replacementID := ""
 		if replacement != nil {
 			replacementID = replacement.ID
@@ -198,7 +233,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		s.setWorkspaceLocked(workspace, current)
 		return nil
 	}
-	err := s.workspaceMutationAttempts(ctx, workspace, apply)
+	err := s.recordMutationAttempts(ctx, apply)
 	if err != nil {
 		return err
 	}
@@ -214,8 +249,8 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 
 func deletionTeamClause(settings map[string]domain.TeamSettings, teamID string) (string, []any) {
 	teams := []string{teamID}
-	for candidateID, child := range settings {
-		if candidateID != teamID && child.InheritWorkflowStatuses && slices.Contains(teamChain(settings, child.ParentTeamID), teamID) {
+	for candidateID := range settings {
+		if owner, ok := domain.WorkflowOwner(settings, candidateID); ok && candidateID != teamID && owner == teamID {
 			teams = append(teams, candidateID)
 		}
 	}
