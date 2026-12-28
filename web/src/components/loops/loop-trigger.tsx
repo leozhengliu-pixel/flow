@@ -524,7 +524,7 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
   if (chinese && readOnly) {
     const days = WEEKDAYS.filter(day => weekdays.includes(day.id));
     const every = interval === 1 ? `每${t(unit)}` : `每 ${interval} ${t(unitLabel)}`;
-    const cadence = weekdaySchedule ? (interval === 1 ? "每" : `${every}的`) : every;
+    const cadence = weekdaySchedule ? (unit === "day" || interval === 1 ? "每" : `${every}的`) : every;
     return <span data-i18n-ignore>从 {displayDate(start)}起，{cadence}{weekdaySchedule && (
       <span className="loops-weekdays" role="group" aria-label={t("Weekdays")}>
         {days.map((day, index) => <Fragment key={day.id}>{index > 0 && "、"}<span className="loops-weekday is-active">{t(day.short)}</span></Fragment>)}
@@ -544,7 +544,7 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
       ) : (
         <DateTimeControl className="loops-date-control" locale={chinese ? locale : undefined} format={displayDate} label={t("Start date")} value={start} onChange={setStart} />
       )}
-      <span className="loops-sentence-text">{chinese ? "起，每" : weekdaySchedule && interval === 1 && unit === "day" ? t("every weekday") : t("every")}</span>
+      <span className="loops-sentence-text">{chinese ? "起，每" : weekdaySchedule && unit === "day" ? t("every week") : t("every")}</span>
       {!weekdaySchedule || unit !== "day" ? <>
         {readOnly ? (
           <span className="loops-sentence-token">{interval}</span>
@@ -566,7 +566,7 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
         {readOnly ? (
           <span className="loops-sentence-token">{t(unitLabel)}</span>
         ) : (
-          <SelectControl className="loops-unit-select" label={t("Interval unit")} value={unit} onChange={(value) => onChange({ unit: value, ...(value === "week" || value === "day" ? {} : { weekdays: undefined }) })} options={units.map((item) => ({ value: item.value, label: t(item.label) }))} />
+          <SelectControl className="loops-unit-select" label={t("Interval unit")} value={unit} onChange={(value) => onChange({ unit: value, weekdays: undefined })} options={units.map((item) => ({ value: item.value, label: t(item.label) }))} />
         )}
       </> : null}
       {!chinese && <span className="loops-sentence-text">{t("at")}</span>}
