@@ -266,3 +266,56 @@ func TestScaleHotDeliveryMutationAdmissionAndRollback(t *testing.T) {
 		t.Fatal("native delivery mutation leaked work or decoded full metadata")
 	}
 }
+
+func TestMailDisplayPageOverflow(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	const table, where = "workspace_content_records", "workspace_key=? AND kind='notification'"
+	const width = 768
+	fields := []string{"id", "text"}
+	ids := make([]string, 100)
+	for i := range ids {
+		// Delivery order differs from key order. Each display costs 32 KiB.
+		id := fmt.Sprintf("notice-%03d", len(ids)-i)
+		ids[i] = id
+		raw, err := json.Marshal(domain.Notification{ID: id, Text: strings.Repeat("x", width-len(id))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(t.Context(), "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data) VALUES(?,'notification','',?,'',?)", ws, id, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := WithDeliveryWorkspace(t.Context(), f.data.Workspace.ID)
+	read := func(ctx context.Context, page map[string]mailDisplay) [][]string {
+		t.Helper()
+		owner := &ResourceRead{store: f.SQLiteStore}
+		defer owner.Close()
+		var result [][]string
+		for _, id := range ids {
+			row, err := f.deliveryDisplayColumns(ctx, owner, ws, table, where+" AND id=?", id, fields, page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result = append(result, row)
+		}
+		return result
+	}
+	want := read(ctx, nil)
+	var points []string
+	statements := 0
+	observed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, "FROM "+table) {
+			statements++
+			if strings.Contains(q, " AND id=?") && strings.Contains(q, "LENGTH(") {
+				points = append(points, args[1].(string))
+			}
+		}
+	})
+	room := int64(mailDisplayScratch)
+	page := f.mailDisplayPage(observed, ws, table, where, ids, fields, &room)
+	got := read(observed, page)
+	if !reflect.DeepEqual(got, want) || room != 0 || len(page) != 96 || statements != 10 || !reflect.DeepEqual(points, ids[96:]) {
+		t.Fatalf("same values=%v room=%d admitted=%d statements=%d point reads=%v", reflect.DeepEqual(got, want), room, len(page), statements, points)
+	}
+}

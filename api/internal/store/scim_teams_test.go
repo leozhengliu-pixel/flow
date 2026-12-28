@@ -217,3 +217,43 @@ func TestNativeSCIMTeamRead(t *testing.T) {
 		t.Fatal("whole-output admission failure leaked work")
 	}
 }
+
+func TestSCIMTeamKeyProjection(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace.URLKey
+	teams := []domain.Team{
+		{ID: "short-first", Key: "SHORT"},
+		{ID: "wide-middle", Key: strings.Repeat("界", 400)},
+		{ID: "short-last", Key: "LAST"},
+	}
+	var groups []SCIMGroup
+	key := f.jsonText("data", "key")
+	for i, team := range teams {
+		catalogScalePut(t, f.SQLiteStore, ws, "teams", team.ID, 100+i, team)
+		var value string
+		if err := f.db.QueryRowContext(t.Context(), "SELECT "+key+" FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key=?", ws, team.ID).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		groups = append(groups, SCIMGroup{ExternalID: strings.ToLower(value)})
+	}
+	pages, expressions := 0, 0
+	ctx := WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "field='teams'") && !strings.HasPrefix(q, "SELECT MAX(") {
+			pages++
+			expressions += strings.Count(q, key)
+		}
+	})
+	r, found, err := f.BeginSCIMTeamRead(ctx, ws, groups)
+	if err != nil || !found {
+		t.Fatalf("team selection found=%v err=%v", found, err)
+	}
+	defer r.Close()
+	for i, team := range teams {
+		if r.TeamID(i) != team.ID {
+			t.Errorf("group %d got %q want %q", i, r.TeamID(i), team.ID)
+		}
+	}
+	if pages != 1 || expressions != 1 {
+		t.Errorf("team key reads=%d key expressions=%d, want one of each", pages, expressions)
+	}
+}

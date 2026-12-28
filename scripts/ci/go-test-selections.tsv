@@ -1233,6 +1233,7 @@ dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopExternalSyncReadRecovery
 dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
+dialect	./cmd/server	TestLoopInstructionReferenceBudget
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopLookupPropagatesReadErrors
 dialect	./cmd/server	TestLoopNextRunOutcomes
@@ -3832,6 +3833,7 @@ dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
 dialect	./internal/store	TestLostAttemptLeavesRoomForRetry
 dialect	./internal/store	TestLostAttemptReturnsWork
+dialect	./internal/store	TestMailDisplayPageOverflow
 dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
@@ -4506,6 +4508,7 @@ dialect	./internal/store	TestSCIMParentReleasedForManualEdit
 dialect	./internal/store	TestSCIMParentWaitsForDescendants
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
+dialect	./internal/store	TestSCIMTeamKeyProjection
 dialect	./internal/store	TestSCIMTeamSelectionChanged
 dialect	./internal/store	TestSCIMTeamSyncPages
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
@@ -5187,6 +5190,7 @@ dialect	./internal/store	TestTeamStartupArchiveBurst
 dialect	./internal/store	TestTeamStartupBuiltinRefresh
 dialect	./internal/store	TestTeamVisibilityIndexDifferential
 dialect	./internal/store	TestTemplatedCreationLockOrder
+dialect	./internal/store	TestTextIssueAncestorRows
 dialect	./internal/store	TestThreadActivityLocksRunBeforeSession
 dialect	./internal/store	TestThreadWriterDifferential
 dialect	./internal/store	TestThreadWriterRejectsOtherEdits

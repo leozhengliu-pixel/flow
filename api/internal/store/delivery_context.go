@@ -346,12 +346,13 @@ func (s *SQLiteStore) mailDisplayPage(ctx context.Context, workspace, table, whe
 		return nil
 	}
 	defer tx.Rollback()
-	keys, args := bindList("id", ids)
-	filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-	from := " FROM " + table + " WHERE " + where + " AND " + keys + filter + " LIMIT 101"
 	columns := s.mailDisplayColumns(fields)
 	page := map[string]mailDisplay{}
+	costs := map[string]int64{}
 	for pass, selects := range []string{s.visibilityLength(columns...), strings.Join(columns, ",")} {
+		keys, args := bindList("id", ids)
+		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
+		from := " FROM " + table + " WHERE " + where + " AND " + keys + filter + " LIMIT 101"
 		rows, err := tx.QueryContext(ctx, "SELECT id,"+selects+from, args...)
 		if err != nil {
 			return nil
@@ -361,11 +362,10 @@ func (s *SQLiteStore) mailDisplayPage(ctx context.Context, workspace, table, whe
 			var id string
 			if pass == 0 {
 				var size int64
-				if rows.Scan(&id, &size) != nil || len(page) == 100 || page[id].cost != 0 || size < 0 || size > (min(int64(metadataWorkBytes()), *room)-8192)/32 {
+				if rows.Scan(&id, &size) != nil || len(costs) == 100 || costs[id] != 0 || size < 0 {
 					return nil
 				}
-				page[id] = mailDisplay{cost: uint64(size)*32 + 8192}
-				*room -= int64(page[id].cost)
+				costs[id] = 8192 + 32*min(size, mailDisplayScratch)
 				continue
 			}
 			values, scans := make([]string, len(fields)), []any{&id}
@@ -377,7 +377,18 @@ func (s *SQLiteStore) mailDisplayPage(ctx context.Context, workspace, table, whe
 			}
 			page[id] = mailDisplay{values, page[id].cost}
 		}
-		if rows.Err() != nil {
+		if pass == 0 {
+			for _, id := range ids {
+				if cost := costs[id]; cost != 0 && page[id].cost == 0 {
+					if cost > min(int64(metadataWorkBytes()), *room) {
+						break
+					}
+					page[id], *room = mailDisplay{cost: uint64(cost)}, *room-cost
+				}
+			}
+			ids = sortedKeys(page)
+		}
+		if rows.Err() != nil || len(page) == 0 {
 			return nil
 		}
 	}
