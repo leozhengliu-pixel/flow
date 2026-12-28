@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reviews check the current side and line before sending a comment and let you copy or discard a draft when its line disappears.
 - Trash renders long lists a screenful at a time and keeps focused controls and open menus in place while you scroll.
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.

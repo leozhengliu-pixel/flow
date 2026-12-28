@@ -124,6 +124,9 @@ function ReviewDiff({
   const threads = useMemo(() => reviewCodeThreads(review), [review]);
   const [onlyCommented, setOnlyCommented] = useState(false);
   const sourceFile = (path: string) => review.files.find((file) => file.path === path);
+  const targetFile = commentLine && files.find(file => file.path === commentLine.path);
+  const hasTarget = commentLine && targetFile?.kind === "text" &&
+    targetFile.computed?.commentableLines[commentLine.side === "LEFT" ? "original" : "modified"].includes(commentLine.line);
   const commentCount = (path: string) => [...threads.entries()].filter(([key]) => key.startsWith(`${path}:`)).reduce((sum, [, list]) => sum + list.filter((thread) => !thread.resolved).length, 0);
   const openThreads = files.reduce((sum, file) => sum + commentCount(file.path), 0);
   const visibleFiles = files.filter((file) => file.path === linked?.path || (!(preferences.hideReviewed && reviewed.has(file.path)) && (!onlyCommented || commentCount(file.path) > 0)));
@@ -198,7 +201,7 @@ function ReviewDiff({
   }, [onEditLine]);
 
   const submitInlineComment = async (body: string) => {
-    if (!draft || draft.busy || !body.trim() || !sourceFile(draft.target.path)) return;
+    if (!draft || draft.busy || !body.trim() || !hasTarget || targetFile.computed?.state !== "ready") return;
     replace({ ...draft, busy: true });
     try {
       await commentOnReview(review.id, body.trim(), draft.target);
@@ -313,7 +316,7 @@ function ReviewDiff({
           </aside>
         )}
         <div className="review-changes-files">
-          {draft?.body.current && !sourceFile(draft.target.path) && (
+          {draft?.body.current && !hasTarget && (
             <section className="review-inline-comment review-missing-file">
               <strong>{t("File no longer in this diff")}</strong>
               <code data-i18n-ignore>{draft.target.path}</code>
