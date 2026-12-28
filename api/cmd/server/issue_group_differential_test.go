@@ -320,18 +320,17 @@ func TestFamilyCloseUsesLockedChild(t *testing.T) {
 	} else {
 		// Keep the title edit uncommitted until the close has planned its
 		// family and is waiting on the child at the start of the lock pass.
-		var locking, waiting, grouped atomic.Bool
+		var editing, waiting, grouped atomic.Bool
 		holdIssueReferenceWrite(t, db, first, second, func(q string) bool {
-			if strings.HasPrefix(q, "INSERT INTO issue_records(") {
-				locking.Store(true)
-				return true
-			}
-			return false
+			// The next statement of the first handler closes this window.
+			upsert := strings.HasPrefix(q, "INSERT INTO issue_records(")
+			editing.Store(upsert)
+			return upsert
 		}, func(q string, args []any) {
 			if strings.HasPrefix(q, "INSERT INTO issue_records(") && len(args) == 2*20 {
 				grouped.Store(true)
 			}
-			if locking.Load() && strings.HasPrefix(q, "SELECT id,data FROM issue_records") && strings.HasSuffix(q, " FOR UPDATE") &&
+			if editing.Load() && strings.HasPrefix(q, "SELECT id,data FROM issue_records") && strings.HasSuffix(q, " FOR UPDATE") &&
 				len(args) == 3 && args[1] == child && args[2] == parent {
 				waiting.Store(true)
 			}
