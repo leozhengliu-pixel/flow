@@ -98,17 +98,6 @@ type TeamMembershipChangeResult struct {
 	Kept    *domain.TeamMemberKept
 }
 
-type teamDescendantPointReadsKey struct{}
-
-// WithTeamDescendantPointReadsForTesting compares the same sync request
-// with the original one-team role lookup for every descendant.
-func WithTeamDescendantPointReadsForTesting(ctx context.Context) context.Context {
-	if !testing.Testing() {
-		return ctx
-	}
-	return context.WithValue(ctx, teamDescendantPointReadsKey{}, true)
-}
-
 type teamMembershipWriteHookKey struct{}
 
 // WithTeamMembershipWriteHookForTesting runs hook in every membership change
@@ -293,13 +282,16 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 			return keep(domain.TeamMemberKeptOwner, ErrTeamOwnerProtected)
 		}
 		if domain.InheritsParentTeams(workspaceRole) {
-			// Only existence affects the receipt. Keep subtree order between
-			// pages and stop at the first page with a membership.
-			pageSize := 500
-			if testing.Testing() && ctx.Value(teamDescendantPointReadsKey{}) == true {
-				pageSize = 1
-			}
-			for ids := range slices.Chunk(descendantTeamIDs(&data, teamID), pageSize) {
+			// Bound both the number of bindings and their ID bytes. A lone
+			// ID always uses the point lookup, even if it exceeds the budget.
+			for remaining := descendantTeamIDs(&data, teamID); len(remaining) > 0; {
+				end, used := 1, len(remaining[0])
+				for end < len(remaining) && end < 100 && len(remaining[end]) <= (16<<10)-used {
+					used += len(remaining[end])
+					end++
+				}
+				ids := remaining[:end]
+				remaining = remaining[end:]
 				var err error
 				if len(ids) == 1 {
 					var role string
