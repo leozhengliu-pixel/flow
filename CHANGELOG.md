@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.
 - Inline review comments no longer redraw every file as you type, and Flow asks before discarding a draft.
 - Long chats skip redrawing unchanged messages when you open a conversation, send a message or receive a reply.
