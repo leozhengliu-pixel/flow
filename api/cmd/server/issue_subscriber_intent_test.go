@@ -114,18 +114,18 @@ func TestIssueSubscriberIntentEffects(t *testing.T) {
 		issue, _ := issueByID(data, id)
 		issue.SubscriberIDs = []string{f.data.Viewer.ID}
 	}
-	run := func(body map[string]any) string {
+	run := func(body map[string]any) (string, map[string]bool) {
 		got, started := f.run(t, "warm", func(s *server) *httptest.ResponseRecorder { return f.patch(s, f.data.Viewer, nil, id, body, false) })
 		if got.Code != 200 || len(got.Webhooks) == 0 {
 			t.Fatalf("status %d webhooks %d", got.Code, len(got.Webhooks))
 		}
-		if !scaleIssueUpdateNotifications(got)[user] {
-			t.Fatal("new subscriber missing notice")
-		}
-		return scaleIssueUpdateNormalize(t, got, started)
+		return scaleIssueUpdateNormalize(t, got, started), scaleIssueUpdateNotifications(got)
 	}
-	want := run(map[string]any{"subscriberIds": []string{user}})
-	got := run(map[string]any{"addedSubscriberIds": []string{user}, "removedSubscriberIds": []string{f.data.Viewer.ID}})
+	want, fullNotices := run(map[string]any{"subscriberIds": []string{user}})
+	got, choiceNotices := run(map[string]any{"addedSubscriberIds": []string{user}, "removedSubscriberIds": []string{f.data.Viewer.ID}})
+	if !reflect.DeepEqual(fullNotices, choiceNotices) {
+		t.Fatalf("notification recipients replacement=%v choice=%v", fullNotices, choiceNotices)
+	}
 	if got != want {
 		t.Fatal(policyFirstDifference(want, got))
 	}
@@ -136,11 +136,31 @@ func TestIssueSubscriberIntentReplay(t *testing.T) { checkIssueChoiceReplay(t, t
 func TestIssueSubscriberIntentAccess(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	id := scaleIssueBatchBulk(t, f, 3)[2]
-	f.editBaseline = func(data *domain.Bootstrap) { data.Webhooks = nil }
 	guest, member := f.principals[3].user.ID, f.principals[2].user.ID
-	for _, test := range []struct{ actor, issue string }{
-		{guest, id}, {member, f.hidden.ID},
+	privateMember, privateAdmin := f.principals[4].user.ID, f.principals[1].user.ID
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		issue, _ := issueByID(data, f.hidden.ID)
+		issue.SubscriberIDs = []string{privateAdmin}
+	}
+	for _, test := range []struct {
+		name, actor, issue, target string
+		want                       int
+	}{
+		{"guest self", guest, id, guest, 200},
+		{"guest adding private team member", guest, id, privateMember, 200},
+		{"member adding guest", member, id, guest, 200},
+		{"private team admin adding guest", privateAdmin, f.hidden.ID, guest, 200},
+		{"private team outsider", member, f.hidden.ID, guest, 403},
+		{"private issue viewer", guest, f.hidden.ID, guest, 403},
+		{"guest adding suspended member", guest, id, f.former.ID, 400},
+		{"member adding suspended member", member, id, f.former.ID, 400},
 	} {
+		kept := member
+		if test.issue == f.hidden.ID {
+			kept = privateAdmin
+		}
+		wantIDs := []string{kept, test.target}
 		for _, method := range []string{http.MethodPatch, http.MethodPost} {
 			status := func(update map[string]any) int {
 				f.reset(t, "installed")
@@ -149,12 +169,19 @@ func TestIssueSubscriberIntentAccess(t *testing.T) {
 					path = "/api/issues/batch"
 					update = map[string]any{"issueIds": []string{test.issue}, "update": update}
 				}
-				return authRequestStatus(t, f.principalClients[test.actor], method, f.host.URL+path, update, f.data.Workspace.URLKey)
+				code := authRequestStatus(t, f.principalClients[test.actor], method, f.host.URL+path, update, f.data.Workspace.URLKey)
+				if code == 200 {
+					issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, test.issue)
+					if err != nil || !slices.Equal(issue.SubscriberIDs, wantIDs) {
+						t.Fatalf("%s %s subscribers=%v err=%v", method, test.name, issue.SubscriberIDs, err)
+					}
+				}
+				return code
 			}
-			full := status(map[string]any{"subscriberIds": []string{member, guest}})
-			choice := status(map[string]any{"addedSubscriberIds": []string{guest}})
-			if full != choice || test.issue == id && full != 200 || test.issue != id && full != 403 && full != 404 {
-				t.Fatalf("%s %s replacement=%d choice=%d", method, test.issue, full, choice)
+			full := status(map[string]any{"subscriberIds": wantIDs})
+			choice := status(map[string]any{"addedSubscriberIds": []string{test.target}})
+			if full != choice || full != test.want && !(test.want == 403 && full == 404) {
+				t.Fatalf("%s %s replacement=%d choice=%d", method, test.name, full, choice)
 			}
 		}
 	}
