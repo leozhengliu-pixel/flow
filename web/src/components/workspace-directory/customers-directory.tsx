@@ -342,7 +342,7 @@ function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: C
   const trigger = <button aria-haspopup="menu" aria-label={owner ? `${t('Owner')}: ${owner.displayName}` : t('Change customer owner')} className="customers-picker is-icon" title={owner?.displayName} type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     {owner ? <UserAvatar avatarUrl={owner.avatarUrl} className="avatar customers-avatar" userId={owner.id} name={owner.displayName}/> : <NoAssigneeIcon size={16}/>}
   </button>
-  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root onOpenChange={setOpen}>
+  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root open={open} onOpenChange={setOpen}>
     <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <FlowDropdownMenuContent className="customers-picker-menu" label={t('Change customer owner…')}>
