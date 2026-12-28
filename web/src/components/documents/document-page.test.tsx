@@ -748,6 +748,34 @@ describe('DocumentPage header', () => {
     await waitFor(() => expect(api.replaceDocumentPermissions).toHaveBeenCalledWith(flowDocument.id, [{ subjectType: 'user', subjectId: viewer.id, role: 'owner' }, { subjectType: 'user', subjectId: teammate.id, role: 'editor' }]))
   })
 
+  it('keeps the workspace directory live in the open Share dialog', async () => {
+    const user = userEvent.setup()
+    shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
+    const members = [viewer, teammate].map(user => ({ user, role: 'member' as const, status: 'active' as const, joinedAt: '' }))
+    directory.loadResourceMembers.mockResolvedValue(members)
+    const { data, props, rerender } = renderPage({ dataOverrides: { members } })
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+    expect(await screen.findByRole('combobox', { name: 'Access for Teammate' })).toBeVisible()
+    rerender(<I18nProvider><DocumentPage {...props} data={{ ...data, members: [members[0]], users: [viewer] }}/></I18nProvider>)
+    expect(screen.queryByRole('combobox', { name: 'Access for Teammate' })).toBeNull()
+  })
+
+  it('retries a temporary directory failure from Share', async () => {
+    const user = userEvent.setup()
+    shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))
+    directory.loadResourceMembers.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce([])
+    renderPage()
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Share' })).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Share…' }))
+    await waitFor(() => expect(toasts.error).toHaveBeenCalled())
+    expect(toasts.error).toHaveBeenCalledWith('Unavailable', { action: { label: 'Retry', onClick: expect.any(Function) } })
+    await act(async () => { await toasts.error.mock.calls[0][1].action.onClick() })
+    expect(await screen.findByRole('heading', { name: 'People with access' })).toBeVisible()
+  })
+
   it('keeps the compatibility Share dialog closed if the directory read is refused', async () => {
     const user = userEvent.setup()
     shareApi.getDocumentAccess.mockRejectedValue(new ApiError('not found', 404))

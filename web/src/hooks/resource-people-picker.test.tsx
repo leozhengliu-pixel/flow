@@ -9,7 +9,7 @@ import { PeopleMenuItems } from '@/components/property/people-menu-items'
 import { I18nProvider } from '@/i18n/i18n'
 import { SyncClient } from '@/lib/sync-client'
 import { applyMemberStatusChange } from '@/lib/member-status-realtime'
-import { loadResourcePeople, loadResourceSummaries } from '@/lib/resource-window-adapters'
+import { loadResourceMembers, loadResourcePeople, loadResourceSummaries } from '@/lib/resource-window-adapters'
 import { ApiError } from '@/lib/api-client'
 import type { FlowDocument } from '@/types/flow'
 
@@ -56,6 +56,14 @@ describe('people picker scope and completeness', () => {
     client.dispose()
     view.rerender()
     expect(view.result.current).toEqual([])
+  })
+
+  it('reuses workspace memberships for document access', async () => {
+    const members = [{ user: viewer, role: 'member' as const, status: 'active' as const, joinedAt: '' }]
+    const data = makeBootstrap({ users: [viewer], members, issueCollectionPaged: true })
+    api.request.mockResolvedValue(peoplePage([]))
+    await expect(loadResourceMembers(data, new AbortController().signal)).resolves.toEqual(members)
+    expect(api.request).not.toHaveBeenCalled()
   })
 
   it('offers a fresh retry when the owner menu needs a missing directory', async () => {
