@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -77,4 +77,56 @@ it('follows each saved group separately and drops removed mappings and provider 
   rerender(page('Guests', {}, 'other'))
   expect(screen.getByPlaceholderText('admin-group')).toHaveValue('Admins')
   expect(updateWorkspacePreferences).not.toHaveBeenCalled()
+})
+
+it('patches only edited groups, explicitly clears a team and follows normalized names', async () => {
+  vi.mocked(listSCIMTokens).mockResolvedValue([])
+  const data = makeBootstrap({ identityProviders: [provider] })
+  const team = data.teams[0]
+  const teams = [team, { ...team, id: 'other', name: 'Other' }]
+  const user = userEvent.setup()
+  const page = (admin: string, mapping: Record<string, string>) => {
+    const workspaceSettings = { ...data.workspaceSettings, scimRoleGroups: { admin, member: 'Staff' }, scimTeamGroupMapping: mapping }
+    return <I18nProvider><IdentityProviderSettingsPage data={{ ...data, teams, workspaceSettings }} providerId="idp" onReload={vi.fn()} onBack={vi.fn()}/></I18nProvider>
+  }
+  const { rerender } = render(page('Admins', { [team.id]: 'A', other: 'B' }))
+  const group = screen.getByLabelText(`IdP group for ${team.name}`)
+  const admin = screen.getByPlaceholderText('admin-group')
+  fireEvent.change(admin, { target: { value: ' Mine ' } })
+  await user.clear(group)
+  const saved = { ...data.workspaceSettings, scimTeamGroupMapping: { other: 'B' }, scimRoleGroups: { admin: 'Admins', member: 'Staff' } }
+  vi.mocked(updateWorkspacePreferences).mockResolvedValueOnce(saved).mockResolvedValueOnce({ ...saved, scimRoleGroups: { ...saved.scimRoleGroups, admin: 'Mine' } })
+  await user.click(screen.getByText('Save team groups'))
+  expect.soft(updateWorkspacePreferences).toHaveBeenNthCalledWith(1, { scimTeamGroupMapping: { [team.id]: '' } })
+  rerender(page('Admins', { other: 'B' }))
+  expect(group).toHaveValue('')
+  expect(admin).toHaveValue(' Mine ')
+  await user.click(screen.getByText('Save role groups'))
+  expect.soft(updateWorkspacePreferences).toHaveBeenNthCalledWith(2, { scimRoleGroups: { admin: 'Mine' } })
+  expect.soft(admin).toHaveValue('Mine')
+  rerender(page('Mine', { other: 'B' }))
+  rerender(page('Peer', { [team.id]: 'C', other: 'B' }))
+  expect(admin).toHaveValue('Peer')
+  expect(group).toHaveValue('C')
+})
+
+it('keeps a later edit when a submitted clear is acknowledged', async () => {
+  vi.mocked(listSCIMTokens).mockResolvedValue([])
+  const data = makeBootstrap({ identityProviders: [provider] })
+  const team = data.teams[0]
+  const page = (mapping: Record<string, string>) => <I18nProvider><IdentityProviderSettingsPage
+    data={{ ...data, workspaceSettings: { ...data.workspaceSettings, scimTeamGroupMapping: mapping } }}
+    providerId="idp" onReload={vi.fn()} onBack={vi.fn()}/></I18nProvider>
+  const { rerender } = render(page({ [team.id]: 'A' }))
+  const group = screen.getByLabelText(`IdP group for ${team.name}`)
+  let finish!: () => void
+  vi.mocked(updateWorkspacePreferences).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...data.workspaceSettings, scimTeamGroupMapping: {} })
+  }))
+  fireEvent.change(group, { target: { value: '' } })
+  fireEvent.click(screen.getByText('Save team groups'))
+  fireEvent.change(group, { target: { value: 'Later' } })
+  await act(async () => finish())
+  rerender(page({}))
+  expect(group).toHaveValue('Later')
 })

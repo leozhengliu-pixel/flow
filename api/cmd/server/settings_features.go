@@ -454,6 +454,13 @@ func (s *server) updateWorkspacePreferences(w http.ResponseWriter, r *http.Reque
 		if !validTrustedSourcesMode(input.TrustedSourcesMode) {
 			return fmt.Errorf("%w: trustedSourcesMode must be none or allowlist", errInvalid)
 		}
+		for _, groups := range []map[string]string{input.SCIMTeamGroupMapping, input.SCIMRoleGroups} {
+			for key, name := range groups {
+				if strings.TrimSpace(name) == "" {
+					delete(groups, key)
+				}
+			}
+		}
 		if err := auditSCIMSettings(data, &input); err != nil {
 			return err
 		}
