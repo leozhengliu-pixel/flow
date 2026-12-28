@@ -12,6 +12,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Long label, project and milestone menus open faster by rendering only nearby choices and keeping keyboard selections in view.
 - Dashboard filters show long lists a screenful at a time and keep checked people and labels selected as you scroll.
 - Long issue filter menus show a screenful of choices at a time while searching every name and keeping issue counts visible.
+- Searching for teams in the workspace directory and Settings skips rows that stay the same.
+- Label settings skip unchanged rows during search and editing, and keep focus in the name field when you choose Edit label name.
+- Searching Settings keeps the issue template list in place as you type.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.

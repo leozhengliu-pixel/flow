@@ -578,3 +578,31 @@ it.each([
     report.mockRestore();
   }
 });
+
+it('keeps template rows out of settings search and opens the latest edit from the first menu', async () => {
+  localStorage.setItem('flow:locale', 'en-US')
+  await preloadSettingsPage('issue-templates')
+  const user = userEvent.setup()
+  const input = props()
+  const template = { id: 'one', name: 'Bug report', scope: 'workspace' as const, priority: 0, labelIds: [], creator: input.data.viewer, createdAt: '2026-01-01', updatedAt: '' }
+  const page = (item: typeof template, open: typeof input.onOpenIssueTemplate) =>
+    <I18nProvider><MemoryRouter><SettingsPage {...input} page="issue-templates" data={{ ...input.data, issueTemplates: [item] }} onOpenIssueTemplate={open}/></MemoryRouter></I18nProvider>
+  const dates = vi.spyOn(await import('@/lib/issue-templates'), 'relativeTemplateTime')
+  try {
+    const view = render(page(template, input.onOpenIssueTemplate))
+    await screen.findByText('Bug report')
+    expect(dates).toHaveBeenCalled()
+    dates.mockClear()
+    await user.type(screen.getByPlaceholderText('Search…'), 'templates')
+    expect(view.container.querySelectorAll('[data-settings-search-result]').length).toBeGreaterThan(0)
+    expect(dates).toHaveBeenCalledTimes(0)
+    await user.click(screen.getByLabelText('Clear search'))
+    const updated = { ...template, name: 'Regression', icon: 'Bug', color: '#ff8800', body: 'New steps' }
+    const open = vi.fn()
+    view.rerender(page(updated, open))
+    expect(screen.getByText('Regression')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    expect(open).toHaveBeenCalledWith(updated)
+  } finally { dates.mockRestore() }
+})
