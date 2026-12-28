@@ -70,7 +70,7 @@ func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, ob
 	}
 	columns := strings.Join(captureTables["workspace_content_records"].columns("t"), ",")
 	prefix := "SELECT " + columns + " FROM workspace_content_records t WHERE (t.workspace_key,t.kind,t.resource_id,t.id) IN ("
-	var before, after []string
+	var before, after, writes []string
 	pages, statements, expected := 0, 0, 0
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		observe(q, args)
@@ -82,6 +82,14 @@ func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, ob
 			statements++
 			return
 		}
+		// The version and dirty-key writes carry no observer arguments.
+		// Check for repeats before moving on to another writer's SQL.
+		if slices.Contains(writes, q) {
+			t.Errorf("inbox page %d repeated capture write", pages)
+			statements++
+			return
+		}
+		writes = nil
 		if len(args) < 4 || args[1] != "notification" && args[1] != "delivery" {
 			return
 		}
@@ -111,6 +119,7 @@ func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, ob
 			"INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES " + tuples("(?,?,?,1,?)") + " ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)",
 			"INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES " + tuples("(?,?,?,?,?)") + " ON DUPLICATE KEY UPDATE source=VALUES(source)",
 		}
+		writes = after[1:]
 		expected += len(want) + len(after)
 	})
 	return ctx, func() {
