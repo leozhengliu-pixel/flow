@@ -2388,6 +2388,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Release Issues keeps the saved labels visible while the release refreshes.
 - Assigned Insights shows saved labels immediately, so the next click reverses the change.
 - After a label save times out, the selection keeps only issues whose changes could not be confirmed.
 - Issue edits that finish after an access change update only issues still in the workspace cache.

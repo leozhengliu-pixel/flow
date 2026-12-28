@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap } from '@/test/fixtures'
+import { listIssueRecords } from '@/lib/api'
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
+import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, Release, ReleasePipeline } from '@/types/flow'
 import { ReleaseDetailPage } from './release-detail-page'
 
@@ -18,6 +20,29 @@ function page(data: BootstrapData) {
 }
 
 beforeEach(() => localStorage.setItem('flow:locale', 'en'))
+
+it('removes a confirmed release label without another issue page', async () => {
+  const alpha = { ...label, id: 'alpha', name: 'Alpha', groupId: undefined }
+  const beta = { ...alpha, id: 'beta', name: 'Beta' }
+  const issue = makeIssue({ version: 1, labels: [beta] })
+  const saved = { ...issue, version: 2, labels: [alpha, beta] }
+  const current = { ...release, issueIds: [issue.id] }
+  const data = makeBootstrap({ favorites: [], labels: [alpha, beta], releasePipelines: [pipeline], releases: [current] })
+  vi.mocked(listIssueRecords).mockClear().mockResolvedValueOnce({ items: [issue], hasMore: false, total: 1 })
+  const store = createIssueChoices()
+  const write = vi.fn().mockResolvedValue([saved])
+  const view = (issues: typeof data.issues) => <MemoryRouter><I18nProvider><IssueChoices.Provider value={{ store, directory: data, write }}>
+    <ReleaseDetailPage data={{ ...data, issues }} pipeline={pipeline} release={current} tab="issues" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/>
+  </IssueChoices.Provider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view([]))
+  fireEvent.click(await screen.findByLabelText(/Change labels.*Beta/))
+  const toggle = async () => fireEvent.click(await screen.findByRole('option', { name: /Alpha/ }))
+  await toggle()
+  rerender(view([saved]))
+  await toggle()
+  expect(write.mock.calls).toEqual([[[issue.id], { addedLabelIds: ['alpha'] }], [[issue.id], { removedLabelIds: ['alpha'] }]])
+  expect(listIssueRecords).toHaveBeenCalledOnce()
+})
 
 describe('release notes painted from cached data', () => {
   it('shows the note the server confirms until the viewer edits it', () => {
