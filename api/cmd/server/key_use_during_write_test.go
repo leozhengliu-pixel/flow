@@ -44,6 +44,10 @@ func TestKeyUseDuringWritePublication(t *testing.T) {
 	checkKeyUseDuringWrite(t, http.StatusOK, 2)
 }
 
+func TestKeyUseDuringWriteRefreshNearDeadline(t *testing.T) {
+	checkKeyUseDuringWriteRefresh(t, http.StatusOK, 2, true)
+}
+
 func TestKeyUseDuringWriteRevoked(t *testing.T) {
 	checkKeyUseDuringWrite(t, http.StatusUnauthorized, 2)
 }
@@ -54,12 +58,12 @@ func TestKeyUseDuringWritePersistentLag(t *testing.T) {
 
 type heldKeyUseRefresh struct {
 	context.Context
-	hold func()
+	function string
+	hold     func()
 }
 
 func (c heldKeyUseRefresh) Value(key any) any {
-	// The leader has registered its flight before entering reloadPublication.
-	if calledFrom(".reloadPublication") {
+	if calledFrom(c.function) {
 		c.hold()
 	}
 	return c.Context.Value(key)
@@ -98,6 +102,11 @@ func TestIssuePatchSharedBackoffDeadline(t *testing.T) {
 }
 
 func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
+	t.Helper()
+	checkKeyUseDuringWriteRefresh(t, wantStatus, wantAttempts, false)
+}
+
+func checkKeyUseDuringWriteRefresh(t *testing.T, wantStatus, wantAttempts int, nearDeadline bool) {
 	t.Helper()
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, config)
@@ -175,7 +184,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	var waitStart time.Time
 	secondRefresh := false
 	request := store.WithSQLStatementObserver(client, func(query string) {
-		if (blocked || wantAttempts == 6) && waits == 0 && waitStart.IsZero() && calledFrom(".RefreshInstalledMetadataSource") {
+		if (blocked || wantAttempts == 6 || nearDeadline) && waits == 0 && waitStart.IsZero() && calledFrom(".RefreshInstalledMetadataSource") {
 			waitStart = time.Now()
 		}
 		if blocked && waits == 1 && !secondRefresh && calledFrom(".RefreshInstalledMetadataSource") {
@@ -220,7 +229,8 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 					t.Fatalf("second key publication installed=%d SQL=%d want=%d/%d: %v", next.InstalledRevision, next.MetadataRevision, lag.MetadataRevision, lag.MetadataRevision+1, err)
 				}
 				started := make(chan struct{})
-				leader := heldKeyUseRefresh{ctx, sync.OnceFunc(func() {
+				// The leader has registered its flight before entering reloadPublication.
+				leader := heldKeyUseRefresh{ctx, ".reloadPublication", sync.OnceFunc(func() {
 					close(started)
 					select {
 					case <-resumeRefresh:
@@ -247,7 +257,35 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 			}
 		}
 	}}
-	r := httptest.NewRequestWithContext(request, http.MethodPatch, f.host.URL+"/api/issues/"+issue.ID, strings.NewReader(`{"priority":2}`))
+	wantWaits := wantAttempts - 1
+	path := "/api/issues/"
+	if nearDeadline {
+		path = "/api/issue-records/"
+		wantWaits = 0
+		// Finish publication before the refresh retains its source.
+		request = heldKeyUseRefresh{request, ".RefreshInstalledMetadataSource", sync.OnceFunc(func() {
+			if attempts != 1 || !policyRead {
+				t.Fatal("expected a refresh after the first point policy read")
+			}
+			release()
+			if err := view.DrainCredentialActivity(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := view.ReloadWorkspace(ctx, ws); err != nil {
+				t.Fatal(err)
+			}
+		})}
+		clock := patchRetryUntil
+		defer func() { patchRetryUntil = clock }()
+		patchRetryUntil = func(time.Time) time.Duration {
+			// The refresh finishes at 1,985 ms. A clipped wait reaches 2 s.
+			if waits != 0 {
+				return 0
+			}
+			return 2*time.Second - 1985*time.Millisecond
+		}
+	}
+	r := httptest.NewRequestWithContext(request, http.MethodPatch, f.host.URL+path+issue.ID, strings.NewReader(`{"priority":2}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Workspace-Key", ws)
 	if revoke {
@@ -259,6 +297,9 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
+	if nearDeadline && (waitStart.IsZero() || client.Err() != nil) {
+		t.Fatalf("expected a live refresh: attempts=%d status=%d err=%v", attempts, w.Code, client.Err())
+	}
 	if blocked || wantAttempts == 6 {
 		if waitStart.IsZero() {
 			t.Fatalf("refresh SQL hook did not fire: status=%d attempts=%d waits=%d", w.Code, attempts, waits)
@@ -291,7 +332,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	if err := view.DrainCredentialActivity(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != wantStatus || attempts != wantAttempts || waits != wantAttempts-1 {
+	if w.Code != wantStatus || attempts != wantAttempts || waits != wantWaits {
 		t.Fatalf("status=%d attempts=%d waits=%d body=%s", w.Code, attempts, waits, w.Body)
 	}
 	if wantAttempts == 6 && (!policyRead || !strings.Contains(w.Body.String(), "authorization_busy")) {

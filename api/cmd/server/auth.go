@@ -1133,6 +1133,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	var evidence *store.SessionAuthentication
+	var checkedPoint, documentPoint bool
 	role, status := data.ViewerRole, "active"
 	if !s.authDisabled && !enrollment {
 		if _, apiAuthenticated := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !apiAuthenticated {
@@ -1150,8 +1151,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			} else {
 				preserveSession := inferredAccountWorkspace(r)
 				if err == nil && !checkedAge {
-					pointRead := documentPointRead(r) || issuePolicy && isIssueRecordsRequest(r)
-					if !preserveSession && !snapshot && !streamRead && r.Method == http.MethodGet && pointRead {
+					checkedPoint = !preserveSession && !snapshot && !streamRead && r.Method == http.MethodGet
+					documentPoint = checkedPoint && strings.HasPrefix(r.URL.Path, "/api/documents/") && documentPointRead(r)
+					if documentPoint || checkedPoint && issuePolicy && isIssueRecordsRequest(r) {
 						var auth store.SessionAuthentication
 						var memberRole, memberStatus string
 						auth, memberRole, memberStatus, err = s.store.EnforceReadSession(r.Context(), cookie.Value, durationDays, data.Workspace.ID, user.ID, !issuePolicy)
@@ -1357,7 +1359,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	if !s.authorizeResourceRequest(w, r, key, user.ID) {
+	if !s.authorizeResourceRoute(w, r, key, user.ID, documentPoint || !checkedPoint && documentPointRead(r)) {
 		return false
 	}
 	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" ||
@@ -1380,6 +1382,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string, sourceErr ...*error) bool {
+	return s.authorizeResourceRoute(w, r, workspace, userID, documentPointRead(r), sourceErr...)
+}
+
+func (s *server) authorizeResourceRoute(w http.ResponseWriter, r *http.Request, workspace, userID string, documentPoint bool, sourceErr ...*error) bool {
 	if writeRequestCanceled(w, r.Context().Err()) {
 		return false
 	}
@@ -1412,7 +1418,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if ref, ok := pointTriageReference(r); ok && s.pointRoute(r) {
 		allowed = s.triagePointAuthorization(r, ref)
 	} else {
-		allowed = s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
+		allowed = s.authDisabled || documentPoint || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
 	}
 	if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 		return false

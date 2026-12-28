@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"maps"
 	"slices"
 	"strings"
 
@@ -181,52 +180,17 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	if err := checkNewIssueLabelReferences(ctx, tx, workspace, addedLabels); err != nil {
 		return err
 	}
-	if len(previous) > 0 {
-		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(columns[:keyColumns], "=? AND ") + "=?"
-		keys := slices.SortedFunc(maps.Values(previous), slices.Compare[[]string])
-		// Keep one journal capture and epoch change per permission.
-		limit := 1
-		if len(keys) > 1 && table != "issue_permission_records" {
-			if err := tx.readImportPacket(ctx); err != nil {
-				return err
-			}
-			if tx.dialect != "mysql" || tx.importPacket >= 1<<20 {
-				limit = 200
-			}
+	predicates := make([]string, keyColumns)
+	for i, c := range columns[:keyColumns] {
+		predicates[i] = c + "=?"
+	}
+	for _, row := range previous {
+		args := []any{workspace}
+		for _, v := range row[:keyColumns] {
+			args = append(args, v)
 		}
-		for len(keys) > 0 {
-			args := make([]any, 0, min(limit, len(keys))*(keyColumns+1))
-			n, size := 0, 0
-			for _, row := range keys[:min(limit, len(keys))] {
-				row = row[:keyColumns]
-				cost := len(single) + len(workspace)
-				for _, v := range row {
-					cost += len(v)
-				}
-				if n > 0 && size+cost > 64<<10 {
-					break
-				}
-				size += cost
-				n++
-				args = append(args, workspace)
-				for _, v := range row {
-					args = append(args, v)
-				}
-			}
-			query := single
-			if n > 1 {
-				tuple := "(?" + strings.Repeat(",?", keyColumns) + ")"
-				query = "DELETE FROM " + table + " WHERE (workspace_key," + strings.Join(columns[:keyColumns], ",") +
-					") IN (" + strings.Repeat(tuple+",", n-1) + tuple + ")"
-			}
-			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
-				return err
-			}
-			// Charge the remaining point SQL after Exec checks first-write errors.
-			if err := tx.admitStatementWriteBytes(n*len(single) - len(query)); err != nil {
-				return err
-			}
-			keys = keys[n:]
+		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE workspace_key=? AND "+strings.Join(predicates, " AND "), args...); err != nil {
+			return err
 		}
 	}
 	conflict := " ON CONFLICT DO NOTHING"

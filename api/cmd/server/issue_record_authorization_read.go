@@ -48,6 +48,8 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 	})
 }
 
+var patchRetryUntil = time.Until
+
 func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && !s.authDisabled && s.store != nil && s.store.BoundedMetadataEnabled() && canRetryComment(r) {
@@ -128,6 +130,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 					patchDeadline = restart.patchDeadline
 				}
 			}
+			refreshed := false
 			switch {
 			case retry.read.workspaceID != "":
 				r = r.WithContext(context.WithValue(r.Context(), issueReadRetryKey{}, retry.read))
@@ -144,6 +147,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 				if !time.Now().Before(patchDeadline) {
 					break attemptsLoop
 				}
+				refreshed = err == nil
 				if err != nil && !store.IsStaleMetadataRefresh(err) {
 					if errors.Is(err, sql.ErrNoRows) {
 						writeError(w, http.StatusNotFound, "workspace not found")
@@ -163,11 +167,15 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 				// preflights. Give the next attempt a fresh read window.
 				delay := 25 * time.Millisecond << attempt
 				if patch {
-					delay = min(delay, time.Until(patchDeadline))
+					remaining := patchRetryUntil(patchDeadline)
+					if refreshed && remaining > 0 && remaining <= delay && r.Context().Err() == nil {
+						continue
+					}
+					delay = min(delay, remaining)
 				}
 				select {
 				case <-time.After(delay):
-					if patch && !time.Now().Before(patchDeadline) {
+					if patch && patchRetryUntil(patchDeadline) <= 0 {
 						break attemptsLoop
 					}
 				case <-r.Context().Done():
