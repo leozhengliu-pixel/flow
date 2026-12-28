@@ -272,7 +272,7 @@ it.each([
   const display = { layout: 'board', grouping: 'label', properties: ['labels'] }
   if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
   const update = renderReloadView(data, display, cycle)
-  const chips = () => Array.from(document.querySelectorAll<HTMLElement>('[data-board-column][aria-label="B"] [data-property="labels"]'))
+  const chips = () => Array.from(screen.queryByRole('listitem', { name: 'B' })?.querySelectorAll<HTMLElement>('[data-property="labels"]') ?? [])
   const original = () => mode === 'overflow' ? chips().at(-1)! : chips()[mode === 'second chip' ? 1 : 0]
   await waitFor(() => expect(chips()).toHaveLength(labels.length))
   expect(original()).toHaveTextContent(mode === 'overflow' ? '+1 labels' : mode === 'second chip' ? 'B' : 'A')
@@ -320,7 +320,8 @@ it.each(['paged chip', 'cycle last label', 'cycle overflow', 'cycle click'])('ke
   const store = createIssueChoices()
   const update = renderReloadView(data, display, cycle, store)
   update.mockImplementation(async (_, input) => { store.begin([item.id], input); return item })
-  const trigger = () => within(document.querySelector<HTMLElement>(cycle ? '[data-board-card]' : '[data-board-column][aria-label="B"]')!).getByText(mode === 'cycle overflow' ? '+1 labels' : 'Bug')
+  const trigger = () => within(cycle ? document.querySelector<HTMLElement>('[data-board-card]')! : screen.getByRole('listitem', { name: 'B' }))
+    .getByText(mode === 'cycle overflow' ? '+1 labels' : 'Bug')
   const user = userEvent.setup()
   await user.click(await waitFor(trigger))
   const placeholder = 'Change or add labels...'
