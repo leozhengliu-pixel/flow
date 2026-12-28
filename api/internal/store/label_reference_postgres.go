@@ -144,7 +144,38 @@ func (s labelReferenceSource) checkQuery(workspace string, ids []string) (string
 	return query, append(append([]any{workspace}, fields...), patterns...)
 }
 
-func (b *labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead, tail string, tailArgs []any) error {
+func labelDataLength(tx *sqlTx) string {
+	if tx.dialect == "sqlite" {
+		return "length(data)"
+	}
+	return "octet_length(data)"
+}
+
+// Keep the one-row path for large pages and when there is no room for
+// both the prefetch and the callback's retained changes and scratch space.
+func admitLabelPage(ctx context.Context, work *ResourceRead, keys []RecordKey, sizes []uint64) func() {
+	var bytes uint64
+	for i, size := range sizes {
+		bytes += size + uint64(len(keys[i].ID))
+	}
+	if len(keys) < 2 || bytes > MetadataRecordPageMaxBytes || ctx.Value(labelPointReadsKey{}) == true {
+		return nil
+	}
+	cost := 8*int(bytes) + 2048*len(keys)
+	_, release, err := work.store.tryMetadataWork(ctx, cost, true)
+	if err != nil {
+		return nil
+	}
+	_, spare, err := work.store.tryMetadataWork(ctx, 3*cost+metadataRecordChunkBytes+8192, true)
+	if err != nil {
+		release()
+		return nil
+	}
+	spare()
+	return release
+}
+
+func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead, tail string, tailArgs []any) error {
 	where, args := recordFencePredicate(workspace, keys, false)
 	if b.indexed {
 		// The catalog identified candidates. Check the current label IDs
@@ -153,13 +184,18 @@ func (b *labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, works
 		for _, id := range b.ids {
 			args = append(args, id)
 		}
-	} else {
+	} else if len(b.ids) > 0 {
 		_, match, patterns := labelReferenceMatch(tx.dialect, b.ids, false)
 		where += " AND " + match
 		args = append(args, patterns...)
 	}
-	from := " FROM workspace_metadata_records WHERE " + where + " ORDER BY " + rowLockOrder(tx.dialect, "field,record_key") + " FOR UPDATE"
-	if work == nil {
+	order := " ORDER BY " + rowLockOrder(tx.dialect, "field,record_key")
+	table := " FROM workspace_metadata_records"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
+	}
+	from := table + " WHERE " + where + order + fenceLock(tx, true)
+	visitPage := func(from string, args []any) error {
 		page, err := readLabelReferencePage(ctx, tx, "SELECT field,record_key,collection_order,data"+from, args, false)
 		if err != nil {
 			return err
@@ -167,15 +203,20 @@ func (b *labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, works
 		if len(page) != len(keys) {
 			return ErrConcurrentWrite
 		}
-		for _, item := range page {
+		for i, item := range page {
+			if item.key != (metadataRecordKey{keys[i].Kind, keys[i].ID}) {
+				return ErrConcurrentWrite
+			}
 			if err := visit(item.key, item.row); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	// Lock the page but only admit one body at a time.
-	rows, err := tx.QueryContext(ctx, "SELECT octet_length(data)"+from, args...)
+	if work == nil {
+		return visitPage(from, args)
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT "+labelDataLength(tx)+from, args...)
 	if err != nil {
 		return err
 	}
@@ -193,6 +234,14 @@ func (b *labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, works
 	}
 	if len(sizes) != len(keys) {
 		return ErrConcurrentWrite
+	}
+	if release := admitLabelPage(ctx, work, keys, sizes); release != nil {
+		defer release()
+		where, args := recordFencePredicate(workspace, keys, false)
+		if tail != "" {
+			args = append(args, tailArgs...)
+		}
+		return visitPage(table+" WHERE "+where+tail+order, args)
 	}
 	for i, key := range keys {
 		release, err := work.retain(ctx, 8*sizes[i]+2048)

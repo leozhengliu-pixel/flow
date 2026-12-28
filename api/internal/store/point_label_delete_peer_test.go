@@ -457,7 +457,7 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 			defer work.Close()
 		}
 		var pages int
-		var lockArgs []int
+		var lockArgs, bodyArgs []int
 		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 			if strings.Contains(q, " LIMIT 100") {
 				pages++
@@ -470,9 +470,23 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 				}
 			}
 			if strings.Contains(q, "(field,record_key) IN (") {
-				lockArgs = append(lockArgs, len(args))
-				if !strings.HasSuffix(q, ` ORDER BY field COLLATE "C",record_key COLLATE "C" FOR UPDATE`) {
-					t.Errorf("unexpected page lock %s (%d arguments)", q, len(args))
+				order := " ORDER BY field,record_key"
+				if f.dialect == "postgres" {
+					order = ` ORDER BY field COLLATE "C",record_key COLLATE "C"`
+				}
+				if work != nil && strings.HasPrefix(q, "SELECT field,record_key,collection_order,data") {
+					bodyArgs = append(bodyArgs, len(args))
+				} else {
+					lockArgs = append(lockArgs, len(args))
+					if f.dialect != "sqlite" {
+						order += " FOR UPDATE"
+					}
+					if f.dialect == "mysql" && !strings.Contains(q, " FORCE INDEX (PRIMARY)") {
+						t.Error("expected primary key lock order")
+					}
+				}
+				if !strings.HasSuffix(q, order) {
+					t.Errorf("unexpected page query %s (%d arguments)", q, len(args))
 				}
 			}
 		})
@@ -488,12 +502,15 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 			visited = append(visited, key.key)
 			return nil
 		}, work)
-		var wantArgs []int
+		var wantArgs, wantBodies []int
+		if work != nil {
+			wantArgs, wantBodies = []int{201}, []int{201}
+		}
 		if f.dialect == "postgres" {
 			wantArgs = []int{202, 4} // Workspace, one pair per key and the label pattern.
 		}
-		if err != nil || pages != 2 || !slices.Equal(lockArgs, wantArgs) || len(visited) != 101 {
-			t.Fatalf("pages=%d lock arguments=%v visits=%d err=%v", pages, lockArgs, len(visited), err)
+		if err != nil || pages != 2 || !slices.Equal(lockArgs, wantArgs) || !slices.Equal(bodyArgs, wantBodies) || len(visited) != 101 {
+			t.Fatalf("pages=%d lock arguments=%v body arguments=%v visits=%d err=%v", pages, lockArgs, bodyArgs, len(visited), err)
 		}
 		if f.dialect == "postgres" && !slices.IsSorted(visited) {
 			t.Fatal("page sequence not in byte order")

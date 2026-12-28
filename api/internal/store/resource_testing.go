@@ -277,3 +277,10 @@ func ObserveRefreshWaitForTesting(t testing.TB) <-chan context.Context {
 	t.Cleanup(func() { refreshWaitObserver.Store(old) })
 	return wait
 }
+
+type labelPointReadsKey struct{}
+
+// WithLabelPointReadsForTesting selects the original per-record reference reads.
+func WithLabelPointReadsForTesting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, labelPointReadsKey{}, testing.Testing())
+}

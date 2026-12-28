@@ -112,10 +112,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		}
 		return work.reserve(ctx, cost)
 	}
-	lock := ""
-	if s.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
+	lock := fenceLock(tx, true)
 	field := "labels"
 	if group {
 		field = "labelGroups"
@@ -350,15 +347,11 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 		return visitPostgresLabelReferences(ctx, tx, workspace, ids, visit, work, labelReferenceSource{fields, indexed})
 	}
 	clause, fieldArgs := bindList("field", fields)
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
 	const pageSize = 100
 	columns := "field,record_key,collection_order,data"
 	const cursor = "(field>? OR (field=? AND record_key>?))"
 	const order = "field,record_key"
-	scanLock := lock
+	scanLock := fenceLock(tx, true)
 	keysOnly := work != nil
 	if keysOnly {
 		columns = "field,record_key"
@@ -388,35 +381,45 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 				break
 			}
 			last = batch[len(batch)-1].key
+			var keys []RecordKey
 			for _, item := range batch {
 				key := item.key
-				if !seen[key] {
-					if work != nil {
-						if err := work.reserve(ctx, uint64(len(key.key))+128); err != nil {
-							return err
-						}
-						scratch := &ResourceRead{store: work.store}
-						err := func() error {
-							defer scratch.Close()
-							row, err := readLabelCascadeRow(ctx, tx, workspace, key, lock, scratch)
-							if errors.Is(err, sql.ErrNoRows) {
-								return ErrConcurrentWrite
-							}
-							if err != nil {
-								return err
-							}
-							return visit(key, row)
-						}()
-						if err != nil {
-							return err
-						}
-						seen[key] = true
-						continue
-					}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if work == nil {
 					if err := visit(key, item.row); err != nil {
 						return err
 					}
-					seen[key] = true
+					continue
+				}
+				if err := work.reserve(ctx, uint64(len(key.key))+128); err != nil {
+					return err
+				}
+				if ctx.Value(labelPointReadsKey{}) == true || len(batch) == 1 {
+					err := func() error {
+						scratch := &ResourceRead{store: work.store}
+						defer scratch.Close()
+						row, err := readLabelCascadeRow(ctx, tx, workspace, key, fenceLock(tx, true), scratch)
+						if errors.Is(err, sql.ErrNoRows) {
+							return ErrConcurrentWrite
+						}
+						if err != nil {
+							return err
+						}
+						return visit(key, row)
+					}()
+					if err != nil {
+						return err
+					}
+					continue
+				}
+				keys = append(keys, RecordKey{key.field, key.key})
+			}
+			if len(keys) > 0 {
+				if err := (labelReferenceBatch{}).lockAndVisit(ctx, tx, workspace, keys, visit, work, "", nil); err != nil {
+					return err
 				}
 			}
 			if len(batch) < pageSize {
@@ -463,13 +466,9 @@ func readLabelCascadeRow(ctx context.Context, tx *sqlTx, workspace string, key m
 	var row metadataRecord
 	const where = ` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
 	if work != nil {
-		length := "octet_length(data)"
-		if tx.dialect == "sqlite" {
-			length = "length(data)"
-		}
 		var size uint64
 		load := func() error {
-			return tx.QueryRowContext(ctx, `SELECT `+length+where+lock, workspace, key.field, key.key).Scan(&size)
+			return tx.QueryRowContext(ctx, `SELECT `+labelDataLength(tx)+where+lock, workspace, key.field, key.key).Scan(&size)
 		}
 		var err error
 		if lock != "" && (key.field == "labels" || key.field == "labelGroups") {
