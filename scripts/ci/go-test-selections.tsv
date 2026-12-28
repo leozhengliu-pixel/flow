@@ -2223,6 +2223,7 @@ dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
 dialect	./cmd/server	TestTeamSyncDescendantCost
 dialect	./cmd/server	TestTeamSyncDescendantDifferential
+dialect	./cmd/server	TestTeamSyncDescendantMySQLExplain
 dialect	./cmd/server	TestTeamSyncDescendantStatements
 dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
