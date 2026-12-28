@@ -190,7 +190,7 @@ function sameFields<T extends object>(a: T, b: T) {
   return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && Object.is(a[key], b[key]));
 }
 
-function sameSidebarData(a: BootstrapData, b: BootstrapData) {
+function sameSidebarData(a: BootstrapData, b: BootstrapData, countsHandled = false) {
   if (a === b) return true;
   const { issues: left, userSettings: previous, issueCollectionRevision: oldRevision, ...before } = a;
   const { issues: right, userSettings: current, issueCollectionRevision: revision, ...after } = b;
@@ -200,6 +200,7 @@ function sameSidebarData(a: BootstrapData, b: BootstrapData) {
   const ids = new Set(a.favorites?.filter(f => f.userId === a.viewer.id && f.resourceType === 'issue').map(f => f.resourceId));
   const starred = (issues: Issue[]) => issues.filter(issue => ids.has(issue.id) || ids.has(issue.identifier));
   if (ids.size && !sameFields(starred(left), starred(right))) return false;
+  if (countsHandled) return true;
   const enabled = a.teams.filter(team => !team.retiredAt && a.teamSettings[team.id]?.triageEnabled);
   if (!enabled.length) return true;
   const joined = new Set(a.teamMembers.filter(member => member.userId === a.viewer.id).map(member => member.teamId));
@@ -213,22 +214,7 @@ function sameSidebarData(a: BootstrapData, b: BootstrapData) {
   return !oldCounts.expired && oldCounts.signature === newCounts.signature && sameFields(Object.fromEntries(oldCounts.local), Object.fromEntries(newCounts.local));
 }
 
-export const Sidebar = memo(function Sidebar({
-  localIssues,
-  account,
-  data,
-  page,
-  sourcePath,
-  open = false,
-  onOpenChange,
-  onSearch,
-  onCreate,
-  onOpenSettings,
-  onSwitchWorkspace,
-  onCreateWorkspace,
-  onLogout,
-  onReload,
-}: {
+interface SidebarProps {
   account: AccountBootstrap;
   localIssues?: boolean;
   data: BootstrapData;
@@ -243,7 +229,37 @@ export const Sidebar = memo(function Sidebar({
   onCreateWorkspace: () => void;
   onLogout: () => Promise<void>;
   onReload?: (teamId?: string) => Promise<void>;
-}) {
+}
+
+export const Sidebar = memo(function Sidebar(props: SidebarProps) {
+  const { data } = props;
+  const sidebarTeams = useMemo(() => {
+    const viewerTeamIds = new Set(data.teamMembers.filter(member => member.userId === data.viewer.id).map(member => member.teamId));
+    return teamHierarchy(data.teams, data.teamSettings, data.teamParents).rows(data.teams.filter(team => !team.retiredAt && viewerTeamIds.has(team.id)), undefined, 'sidebar');
+  }, [data.teamMembers, data.teamParents, data.teams, data.teamSettings, data.viewer.id]);
+  const visibleTeams = useMemo(() => sidebarTeams.map(row => row.team), [sidebarTeams]);
+  const triageCounts = useTriageCounts(data, visibleTeams);
+  return <SidebarNavigation {...props} sidebarTeams={sidebarTeams} triageCounts={triageCounts}/>;
+}, ({ data: a, ...prev }, { data: b, ...next }) => sameFields(prev, next) && sameSidebarData(a, b));
+
+const SidebarNavigation = memo(function SidebarNavigation({
+  sidebarTeams,
+  triageCounts,
+  localIssues,
+  account,
+  data,
+  page,
+  sourcePath,
+  open = false,
+  onOpenChange,
+  onSearch,
+  onCreate,
+  onOpenSettings,
+  onSwitchWorkspace,
+  onCreateWorkspace,
+  onLogout,
+  onReload,
+}: SidebarProps & { sidebarTeams: Parameters<typeof teamRowTree>[0]; triageCounts: ReadonlyMap<string, number> }) {
   const { surfaceRef: sidebarSurfaceRef, ...layout } = useSidebarLayout(open, onOpenChange);
   const phone = usePhoneLayout();
   const navigationRef = useRef<HTMLElement>(null);
@@ -285,13 +301,7 @@ export const Sidebar = memo(function Sidebar({
   const featureFlags = data.workspaceSettings?.featureFlags;
   const featureEnabled = (feature: string) =>
     workspaceFeatureEnabled(featureFlags, feature);
-  const sidebarTeams = useMemo(() => {
-    const viewerTeamIds = new Set(data.teamMembers.filter(member => member.userId === data.viewer.id).map(member => member.teamId));
-    return teamHierarchy(data.teams, data.teamSettings, data.teamParents).rows(data.teams.filter(team => !team.retiredAt && viewerTeamIds.has(team.id)), undefined, 'sidebar');
-  }, [data.teamMembers, data.teamParents, data.teams, data.teamSettings, data.viewer.id]);
   const sidebarTeamTree = useMemo(() => teamRowTree(sidebarTeams), [sidebarTeams]);
-  const visibleTeams = useMemo(() => sidebarTeams.map(row => row.team), [sidebarTeams]);
-  const triageCounts = useTriageCounts(data, visibleTeams);
   const canCreateTeam = roleAllowed(data.viewerRole, data.workspaceSettings?.teamCreatePermission);
   const canJoinTeam = data.viewerRole !== 'guest' && data.teams.some(team => !team.retiredAt && !team.private && !data.teamMembers.some(member => member.teamId === team.id && member.userId === data.viewer.id) && data.teamSettings[team.id]?.access !== 'private' && (!data.teamSettings[team.id]?.membershipRestriction || data.teamSettings[team.id]?.membershipRestriction === 'open') && !teamJoinRefused(data, team));
   const emptyTeamsLabel = canCreateTeam && canJoinTeam ? 'Join or create a team' : canCreateTeam ? 'Create a team' : canJoinTeam ? 'Join a team' : undefined;
@@ -956,7 +966,9 @@ export const Sidebar = memo(function Sidebar({
       />
     </>
   );
-}, ({ data: a, ...prev }, { data: b, ...next }) => sameFields(prev, next) && sameSidebarData(a, b));
+}, ({ data: a, triageCounts: left, ...prev }, { data: b, triageCounts: right, ...next }) =>
+  sameFields(prev, next) && sameSidebarData(a, b, true) && left.size === right.size &&
+  [...left].every(([id, n]) => right.get(id) === n));
 
 function favoriteItemKey(item: FavoriteDescriptor) {
   return favoriteResourceKey(item.favorite.resourceType, item.favorite.resourceId, item.favorite.tab);
