@@ -102,6 +102,14 @@ it.each(['workspace', 'activity'] as const)('keeps the My activity date in a pag
   expect(screen.getByLabelText(/^My activity /)).toHaveAttribute('datetime', activityDate)
 })
 
+async function refreshDrill(change: () => void) {
+  vi.useFakeTimers()
+  try {
+    act(change)
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+  } finally { vi.useRealTimers() }
+}
+
 async function splitDrill() {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 801px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   const first = makeIssue({ priority: 1 })
@@ -149,7 +157,7 @@ it('follows a refreshed drill record when the same issue stays selected', async 
   await act(async () => { fireEvent.click(link) })
   expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', second.title)
   matches[1] = { ...second, version: 2, title: 'Updated off page' }
-  await act(async () => refresh({ issueCollectionRevision: 1 }))
+  await refreshDrill(() => refresh({ issueCollectionRevision: 1 }))
   expect(screen.getByText(matches[1].title)).toBeVisible()
   expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', matches[1].title)
   expect(counts()).toEqual([1, 3, 2])
@@ -164,7 +172,7 @@ it('falls back to the current drill row when refreshing its older detail fails',
   expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', second.title)
   matches[1] = { ...second, version: 2, title: 'Updated off page' }
   vi.mocked(api.fetchIssueRecord).mockRejectedValueOnce(new api.ApiError('Unavailable', 503))
-  await act(async () => refresh({ issueCollectionRevision: 1 }))
+  await refreshDrill(() => refresh({ issueCollectionRevision: 1 }))
   expect(screen.getAllByText(matches[1].title).length).toBeGreaterThan(0)
   expect(screen.queryByText('Preview TST-2')).toBeNull()
 })
@@ -178,7 +186,7 @@ it.each(['removal', 'access reset'])('drops the off-page preview immediately on 
   records.mockImplementationOnce(() => new Promise(resolve => {
     finish = () => resolve({ items: [makeIssue(), second], total: 2, hasMore: false })
   }))
-  await act(async () => refresh({ issueCollectionRevision: 1 }))
+  await refreshDrill(() => refresh({ issueCollectionRevision: 1 }))
   const signal = records.mock.lastCall?.[1]
   records.mockResolvedValue({ items: [makeIssue()], total: 1, hasMore: false })
   const detail = { workspaceKey: 'workspace', ...(reason === 'removal' ? { removedIssueIds: [second.id] } : { force: true }) }
@@ -202,11 +210,18 @@ it('reads the off-page preview again after closing and reopening Insights', asyn
 })
 
 it.each([403, 404])('drops a drill result when the detail read returns %s', async status => {
-  const { link, second } = await splitDrill()
+  const { link, second, matches } = await splitDrill()
   vi.mocked(api.fetchIssueRecord).mockRejectedValueOnce(new api.ApiError('Unavailable', status))
-  await act(async () => { fireEvent.click(link) })
-  expect(screen.queryAllByText(second.title)).toHaveLength(0)
-  expect(screen.getByText('Preview TST-1')).toBeVisible()
+  vi.useFakeTimers()
+  try {
+    await act(async () => { fireEvent.click(link) })
+    expect(screen.queryAllByText(second.title)).toHaveLength(0)
+    expect(screen.queryByText('Preview TST-1')).toBeNull()
+    matches.pop()
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(screen.queryAllByText(second.title)).toHaveLength(0)
+    expect(screen.getByText('Preview TST-1')).toBeVisible()
+  } finally { vi.useRealTimers() }
 })
 
 it.each(pages)('loads the whole %s drill on demand from a count chart', async page => {
@@ -244,6 +259,7 @@ it('rebuilds a rolling workspace filter after waking on the same day', async () 
     await act(async () => { showPage('workspace', data, {}) })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^Open insights$/i })) })
     expect(filter()).toContain(since())
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
     vi.setSystemTime(Date.now() + 120000)
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
     expect(filter()).toContain(since())

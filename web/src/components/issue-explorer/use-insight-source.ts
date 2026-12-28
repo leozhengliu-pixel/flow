@@ -83,28 +83,29 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useLatestRef({ query, data, config, drilled })
   const previous = useRef(data.issues)
-  const request = useRef<(immediate: boolean, remote?: boolean) => void>(undefined)
+  const request = useRef<(reason: 'edit' | 'clock' | 'explicit', remote?: boolean) => void>(undefined)
   useEffect(() => {
     if (!queryRef.current.query) return
     const resolve = () => {
       const query = queryRef.current.query!
       return typeof query === 'function' ? query(Date.now()) : query
     }
-    let lastQuery: string | undefined, renew = false
+    let lastQuery: string | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let active: AbortController | undefined
-    let earliest = 0, finished = 0
-    // Zero means an explicit read. Edits during a read share one trailing deadline.
+    let earliest = 0, finished = -Infinity
+    // Only explicit reads bypass the quiet period and the last completion.
+    const immediate = -Infinity
     let due: number | undefined, deadline = 0, remoteOnly = false
     const lifetime = new AbortController()
     const run = () => {
       clearTimeout(timer)
-      if (due === undefined || document.visibilityState === 'hidden' || (active && due !== 0)) return
+      if (due === undefined || document.visibilityState === 'hidden' || active) return
       const start = performance.now()
-      const delay = due && Math.max(earliest, due) - start
+      // If the running read consumed the deadline, start as soon as the three-second gap permits.
+      const delay = due === immediate ? 0 : Math.max(finished + 3000, Math.min(deadline, Math.max(earliest, due))) - start
       if (delay > 0) { timer = setTimeout(run, delay); return }
       due = undefined
-      renew = false
       setPending(true)
       const controller = readController()
       active = controller
@@ -122,9 +123,6 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
       }).then(result => {
         if (active !== controller) return
-        const end = performance.now()
-        finished = end
-        earliest = end + Math.max(3000, 5 * (end - start))
         setState({ key, ...result })
       }).catch(error => {
         if (active === controller) setState({ key, error: String(error.message ?? error) })
@@ -132,20 +130,25 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
         lifetime.signal.removeEventListener('abort', abort)
         if (active !== controller) return
         active = undefined
-        if (renew) due = 0
+        finished = performance.now()
+        earliest = finished + Math.min(10_000, 5 * (finished - start))
         if (due === undefined) setPending(false)
         run()
       })
     }
-    request.current = (immediate, remote) => {
+    request.current = (reason, remote) => {
       setPending(true)
       const now = performance.now()
-      if (now < finished) earliest = 0
+      if (now < finished) { finished = -Infinity; earliest = 0 }
       if (due === undefined) { deadline = now + 10_000; remoteOnly = true }
       // Local edits shorten the quiet period but keep the first edit's deadline.
       if (!remote) remoteOnly = false
-      if (immediate) due = 0
-      else if (due !== 0 && (!remote || remoteOnly)) due = Math.min(deadline, now + (remote ? 1100 : 120))
+      if (reason === 'explicit') {
+        active?.abort()
+        active = undefined
+        due = immediate
+      } else if (reason === 'clock') due = Math.min(due ?? now, now)
+      else if (due !== immediate && (!remote || remoteOnly)) due = Math.min(deadline, now + (remote ? 1100 : 120))
       run()
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
@@ -155,20 +158,18 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
         active?.abort(); active = undefined
         setState({ key })
       }
-      request.current?.(false)
+      request.current?.('edit')
     }, { signal: lifetime.signal })
     const tick = () => {
       if (document.visibilityState === 'hidden' || lastQuery === JSON.stringify(resolve())) return
-      if (active) { renew = true; return }
-      due = 0
-      run()
+      request.current?.('clock')
     }
     let clock: ReturnType<typeof setTimeout>
     const schedule = () => { clock = setTimeout(() => { tick(); schedule() }, 60000 - Date.now() % 60000) }
     if (moving) schedule()
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden' && active) {
-        active.abort(); active = undefined; due = 0
+        active.abort(); active = undefined; due = immediate
       } else if (document.visibilityState !== 'hidden') {
         if (moving) tick()
         if (!active) run()
@@ -184,10 +185,10 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     })
   }, [readController, key, queryRef, data.workspace.urlKey, refresh, moving])
   useEffect(() => {
-    request.current?.(false, onlyRemoteIssues(previous.current, data.issues))
+    request.current?.('edit', onlyRemoteIssues(previous.current, data.issues))
     previous.current = data.issues
-  }, [data.issues, data.projects, data.states, data.teams, data.teamSettings, data.cycles, data.releases, data.customerRequests, data.labels, data.users])
-  useEffect(() => request.current?.(true), [key, refresh, data.issueCollectionRevision])
+  }, [data.issues, data.projects, data.states, data.teams, data.teamSettings, data.cycles, data.releases, data.customerRequests, data.labels, data.users, data.issueCollectionRevision])
+  useEffect(() => request.current?.('explicit'), [key, refresh])
   // Reapply workflow membership and order when the directory catches up with the counts.
   const insight = useMemo(() => state?.answer && config && buildInsightCounts(state.answer, config, data), [state?.answer, config, data])
   const ready = state?.key === key && Boolean(state.page || insight || state.error)

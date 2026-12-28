@@ -182,7 +182,7 @@ describe('live insight refreshes', () => {
     expect(starts).toHaveLength(2)
   })
 
-  it('refreshes immediately on request, collection change or new query and retires the old timer', async () => {
+  it('queues revisions and aborts superseded reads on explicit refresh, new query and unmount', async () => {
     const { props, edit, starts, rerender, read, unmount } = await setup(1000)
     edit()
     rerender({ ...props, refresh: 1 })
@@ -190,13 +190,19 @@ describe('live insight refreshes', () => {
     const data = { ...props.data, issueCollectionRevision: 1 }
     rerender({ ...props, data, refresh: 1 })
     await advance(0)
+    expect(starts).toHaveLength(2)
+    const previous = read.mock.calls[3][1]
+    expect(previous?.aborted).toBe(false)
+    rerender({ ...props, data, refresh: 2 })
+    await advance(0)
     expect(starts).toHaveLength(3)
-    const previous = read.mock.calls.slice(3).map(call => call[1])
-    expect(previous.map(signal => signal?.aborted)).toEqual([false, false])
-    rerender({ data, refresh: 1, query: { q: 'changed' } })
+    expect(previous?.aborted).toBe(true)
+    const replacement = read.mock.calls[4][1]
+    expect(replacement?.aborted).toBe(false)
+    rerender({ data, refresh: 2, query: { q: 'changed' } })
     await advance(0)
     expect(starts).toHaveLength(4)
-    expect(previous.map(signal => signal?.aborted)).toEqual([true, true])
+    expect(replacement?.aborted).toBe(true)
     const pending = read.mock.calls.at(-1)?.[1]
     unmount()
     expect(pending?.aborted).toBe(true)
