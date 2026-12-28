@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Rich text editors wait for the first text selection before rendering formatting controls.
 - Opening a project, a new document from an issue or a new release pipeline skips an extra redraw of the previous page.
 - Cycle charts combine other people’s edits and refresh when the tab becomes visible.
 - Viewers stay present on an issue when its title changes.

@@ -6,6 +6,7 @@ import { Markdown } from '@tiptap/markdown'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import * as glyphs from './selection-toolbar-glyphs'
 import { SelectionToolbar } from './selection-toolbar'
 import { structuredBlocks } from './structured-blocks'
 import type { DescriptionSelectionActions } from './structured-blocks'
@@ -29,6 +30,46 @@ const layout = () => [...toolbar().children].map(item => item.getAttribute('role
 
 const FORMATTING = ['Regular text','Bold','Italic','Strikethrough','Underline','Link','Quote','Collapse','Inline code','Code block','List']
 const GLYPHS = ['textStyle','bold','italic','strikethrough','underline','link','quote','collapse','inlineCode','codeBlock','bulletList']
+
+it('renders no formatting controls before the first eligible selection', () => {
+  const renders = vi.spyOn(glyphs, 'ToolbarGlyph')
+  try {
+    editor = new Editor({ extensions: [StarterKit], content: '<p>Some text</p><pre><code>example</code></pre>' })
+    render(<I18nProvider><SelectionToolbar editor={editor}/></I18nProvider>)
+    act(() => { editor.commands.setTextSelection(3) })
+    act(() => { editor.commands.setTextSelection({ from: 12, to: 15 }) })
+    expect(editor.isActive('codeBlock')).toBe(true)
+    expect(renders).toHaveBeenCalledTimes(0)
+    act(() => { editor.commands.setTextSelection({ from: 1, to: 5 }) })
+    expect(renders).toHaveBeenCalled()
+    expect(buttonLabels()).toEqual(FORMATTING)
+  } finally { renders.mockRestore() }
+})
+
+it('handles the link shortcut in the same turn as the first selection', () => {
+  editor = new Editor({ extensions: [StarterKit], content: '<p>Some text</p>' })
+  render(<I18nProvider><SelectionToolbar editor={editor}/></I18nProvider>)
+  const event = new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })
+  act(() => {
+    editor.commands.setTextSelection({ from: 1, to: 5 })
+    editor.view.dom.dispatchEvent(event)
+  })
+  expect(event.defaultPrevented).toBe(true)
+  expect(screen.getByRole('textbox', { name: 'Link URL' })).toHaveFocus()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.queryByRole('textbox', { name: 'Link URL' })).toBeNull()
+})
+
+it('keeps the read-only comment action current as the selection changes', async () => {
+  const onComment = vi.fn()
+  editor = new Editor({ extensions: [StarterKit], content: '<p>Some text</p>', editable: false })
+  render(<I18nProvider><SelectionToolbar editor={editor} actions={{ onComment }}/></I18nProvider>)
+  act(() => { editor.commands.setTextSelection({ from: 1, to: 5 }) })
+  expect(buttonLabels()).toEqual(['Comment'])
+  act(() => { editor.commands.setTextSelection({ from: 6, to: 10 }) })
+  await userEvent.click(screen.getByRole('button', { name: 'Comment' }))
+  expect(onComment).toHaveBeenCalledWith({ from: 6, to: 10, text: 'text' }, editor)
+})
 
 describe('selection toolbar icon set per surface', () => {
   it('documents and issue descriptions: 11 formatting buttons, one hairline, create issue / ask agent / comment', () => {
