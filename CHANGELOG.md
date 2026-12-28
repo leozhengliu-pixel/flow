@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Page Up follows the visible rows in short label menus.
 - Cycle charts refresh promptly when you change the dates during live edits.
 - My issues previews follow refreshed Insights results and close when the issue is removed or unavailable.
 - When you start a second issue while the first is saving, the second issue and its attachments stay open.

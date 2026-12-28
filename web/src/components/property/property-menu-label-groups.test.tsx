@@ -273,3 +273,14 @@ it('handles Enter inside a nested option menu without reopening the parent choic
   expect(onChoose).toHaveBeenCalledExactlyOnceWith('green')
   expect(onChange).not.toHaveBeenCalled()
 })
+
+it('wraps Page Up over three visible label rows when the groups contain more than a page of labels', async () => {
+  const extra = Array.from({ length: 7 }, (_, index) => ({ ...options[0], id: 'extra-' + index, label: 'Extra ' + index }))
+  const { onChange } = renderMenu([], { options: [...options, ...extra] })
+  const { user, dialog } = await openMenu()
+  const input = within(dialog).getByRole('textbox')
+  await user.click(input)
+  await user.keyboard('{Home}{PageUp}')
+  expect(groupRow(dialog, longGroup)).toHaveAttribute('aria-selected', 'true')
+  expect(onChange).not.toHaveBeenCalled()
+})

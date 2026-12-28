@@ -83,7 +83,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     const enabled = rows.filter(option => !option.disabled)
     if (!enabled.length) return
     const current = enabled.findIndex(option => option.id === activeId)
-    const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : (current + offset + enabled.length) % enabled.length
+    const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : ((current + offset) % enabled.length + enabled.length) % enabled.length
     setActiveId(enabled[next].id)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLElement>, visibleRows?: T[]) => {
