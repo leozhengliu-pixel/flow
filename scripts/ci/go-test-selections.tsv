@@ -2133,6 +2133,7 @@ dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStaleSweepCost
 dialect	./cmd/server	TestStaleSweepDifferential
+dialect	./cmd/server	TestStaleSweepSettingsDifferential
 dialect	./cmd/server	TestStaleSweepStatements
 dialect	./cmd/server	TestStandaloneOpenDocumentSaveWhileThePolicyMoves
 dialect	./cmd/server	TestStandaloneSessionPolicyStatements

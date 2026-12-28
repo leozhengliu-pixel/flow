@@ -49,8 +49,9 @@ type scaleIssueUpdateOutcome struct {
 
 type scaleIssueUpdateFixture struct {
 	scaleTeamMoveFixture
-	former       domain.User
-	reloadOracle *store.SQLiteStore
+	former           domain.User
+	reloadOracle     *store.SQLiteStore
+	afterIssueUpdate func(string)
 }
 
 type scaleIssueUpdateCase struct {
@@ -219,7 +220,12 @@ func (f scaleIssueUpdateFixture) run(t *testing.T, source string, call func(*ser
 			"clientId": event.ClientID, "payload": event.Payload,
 		}))
 	}
-	service.store.SetRealtimeSink(realtime)
+	service.store.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
+		realtime(workspace, event)
+		if event.Type == "issue.updated" && f.afterIssueUpdate != nil {
+			f.afterIssueUpdate(event.AggregateID)
+		}
+	})
 	// A test view shares the database of the store that opened it, whose
 	// commit hook publishes notification.created through its own sink.
 	f.repository.SetRealtimeSink(realtime)

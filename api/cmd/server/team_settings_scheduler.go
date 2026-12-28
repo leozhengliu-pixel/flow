@@ -75,8 +75,7 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 			if err != nil {
 				return err
 			}
-			// Only the immutable scheduling inputs are shared. Each callback
-			// checks the current team policy on its own locked issue.
+			// Each callback checks its own mutation inputs.
 			var perTeam [teamsPerPage]struct {
 				count int
 				scope store.IssueMutationScope
