@@ -132,8 +132,8 @@ html:root .settings-app .settings-main .team-prompt-textarea::placeholder { colo
 /* Team project statuses: the inherit row is a card; inherited statuses are dimmed and read-only. */
 html:root .settings-app .settings-main .settings-section.team-project-inherit { margin-bottom: 12px; }
 html:root .settings-app .settings-main .team-project-statuses-page [data-disabled] .ip-status-section { opacity: .5; }
-html:root .settings-app .settings-main .team-project-statuses-page [data-disabled] button[aria-label^="Create new"],
-html:root .settings-app .settings-main .team-project-statuses-page [data-disabled] button[aria-label="Open menu"],
+html:root .settings-app .settings-main .team-project-statuses-page [data-disabled] button.pst-add,
+html:root .settings-app .settings-main .team-project-statuses-page [data-disabled] button.pst-more,
 html:root .settings-app .settings-main .team-project-statuses-page [data-disabled] .ip-status-more { display: none; }
 
 /* Team label lists: the filter field sits half a pixel further left and has a 16px search glyph. */

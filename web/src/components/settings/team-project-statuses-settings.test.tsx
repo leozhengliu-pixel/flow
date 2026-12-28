@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nProvider } from '@/i18n/i18n'
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import type { BootstrapData, Team } from '@/types/flow'
 import { TeamProjectStatusesSettingsPage } from './team-project-statuses-settings'
 import {
@@ -61,6 +62,19 @@ describe('TeamProjectStatusesSettingsPage (LS-0595)', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Inherit statuses from workspace' }))
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(screen.getByText(/Inherit project statuses from workspace/)).toBeInTheDocument()
+  })
+
+  it('matches the inherited status visibility rule in Chinese', ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const { data, team } = fixture(true, 'team-0')
+    render(<I18nProvider><div className="settings-app"><main className="settings-main">
+      <TeamProjectStatusesSettingsPage data={data} team={team} onBack={vi.fn()} onReload={vi.fn()}/>
+    </main></div></I18nProvider>)
+    const add = document.querySelector('.pst-add')!
+    expect(add).toBeDisabled()
+    expect(add).toHaveAccessibleName('创建新的项目状态')
+    expect(add.matches(visibilitySelectors('settings/team-subpages', '.team-project-statuses-page [data-disabled]'))).toBe(true)
   })
 
   it('dims the statuses when inherit is on', () => {
