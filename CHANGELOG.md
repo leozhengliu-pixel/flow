@@ -2388,6 +2388,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Issue edits that finish after an access change update only issues still in the workspace cache.
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
 - Team Documents shows the creator’s current name on documents without an explicit permissions list.
