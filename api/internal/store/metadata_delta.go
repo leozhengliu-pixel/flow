@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,9 @@ import (
 
 	"flow/api/internal/domain"
 )
+
+// The full writer records the locked SQL bytes before rebase normalizes counts.
+type fullProjectRowsKey struct{}
 
 type metadataField struct {
 	index int
@@ -893,12 +897,17 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 	for i := 0; i < before.Len(); i++ {
 		positions[idOf(before, i)] = i
 	}
+	locked, _ := ctx.Value(fullProjectRowsKey{}).(map[string][32]byte)
 	seen := make(map[string]bool, after.Len())
 	first, last, lastPosition, tail := -1, -1, -1, false
 	for i := 0; i < after.Len(); i++ {
 		id := idOf(after, i)
 		if id == "" || len(id) > 191 || seen[id] {
 			return false, nil
+		}
+		// PostgreSQL strips NULs, so an earlier upsert can alias any locked key.
+		if locked != nil && tx.dialect == "postgres" && strings.ContainsRune(id, 0) {
+			locked = nil
 		}
 		seen[id] = true
 		position, existed := positions[id]
@@ -936,6 +945,7 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 	orders := map[string]int{}
 	budget := legacyMetadataDeltaBudget(ctx)
 	if budget != nil {
+		locked = nil
 		selected, err := budget.arrayOrders(ctx, tx, workspace, field.name, lookup)
 		if err != nil {
 			return false, err
@@ -943,16 +953,27 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 		orders = selected
 	} else {
 		clause, args := bindList("record_key", lookup)
-		rows, err := tx.QueryContext(ctx, `SELECT record_key,collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause, append([]any{workspace, field.name}, args...)...)
+		columns := "record_key,collection_order"
+		var key, storage string
+		var order int
+		dest := []any{&key, &order}
+		checkType := tx.dialect == "sqlite" && field.name == "projects" && len(locked) > 0
+		if checkType {
+			// SQLite also compares the storage class when updating record versions.
+			columns += ",typeof(data)"
+			dest = append(dest, &storage)
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause, append([]any{workspace, field.name}, args...)...)
 		if err != nil {
 			return false, err
 		}
 		for rows.Next() {
-			var key string
-			var order int
-			if err := rows.Scan(&key, &order); err != nil {
+			if err := rows.Scan(dest...); err != nil {
 				rows.Close()
 				return false, err
+			}
+			if checkType && storage != "blob" {
+				delete(locked, key)
 			}
 			orders[key] = order
 		}
@@ -969,6 +990,23 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 		}
 	}
 	firstOrder, lastOrder := orders[idOf(after, first)], orders[idOf(after, last)]
+	var search []any
+	flush := func() error {
+		if len(search) == 0 {
+			return nil
+		}
+		one := metadataSQLStageLegacySearchSQL(tx.dialect)
+		const tuple = "(?,?,?,?)"
+		n := len(search) / 4
+		q := strings.Replace(one, tuple, strings.TrimSuffix(strings.Repeat(tuple+",", n), ","), 1)
+		// Keep the single-row bill, including the journal repair threshold.
+		if err := tx.admitStatementWriteBytes(n*len(one) - len(q)); err != nil {
+			return err
+		}
+		err := writeSearchIndexRepair(ctx, tx, workspace, q, search...)
+		search = nil
+		return err
+	}
 	owner := legacyMetadataDeltaOwner(ctx)
 	write := func(i, order int, previous []byte) error {
 		raw, release, err := encodeLegacyDeltaJSON(ctx, owner, after.Index(i))
@@ -987,6 +1025,45 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 			return nil
 		}
 		key, record := metadataRecordKey{field.name, idOf(after, i)}, metadataRecord{data: raw, order: order}
+		// Surviving entries on this path keep the exact stored order.
+		// A matching project still needs the ordinary search repair.
+		if field.name == "projects" && previous != nil && owner == nil && !tx.deltaInserts[key] {
+			if hash, ok := locked[key.key]; ok && hash == sha256.Sum256(StripJSONNUL(raw)) {
+				tx.metadataWritten = true
+				if err := tx.checkProjectWriter(ctx, workspace); err != nil {
+					return err
+				}
+				data := StripJSONNUL(raw)
+				if err := tx.admitStatementWriteBytes(len(metadataSQLStageLegacyRowSQL) + len(workspace) + len(field.name) + len(key.key) + 16 + len(data)); err != nil {
+					return err
+				}
+				if err := syncNewCommentMentions(ctx, tx, workspace, key.key, data, previous); err != nil {
+					return err
+				}
+				text := metadataSearchText(data)
+				content := capSearchText(text, tx.database.searchMaxChars)
+				if tx.dialect == "mysql" {
+					return repairImportProjectSearch(ctx, tx, workspace, key.key, content)
+				}
+				if len(content) > 2048 {
+					if err := flush(); err != nil {
+						return err
+					}
+					return writeSearchIndexRepair(ctx, tx, workspace, metadataSQLStageLegacySearchSQL(tx.dialect), workspace, field.name, key.key, content)
+				}
+				if len(content) < len(text) {
+					content = strings.Clone(content)
+				}
+				search = append(search, workspace, field.name, key.key, content)
+				if len(search) == 64*4 {
+					return flush()
+				}
+				return nil
+			}
+		}
+		if err := flush(); err != nil {
+			return err
+		}
 		if owner != nil {
 			return writeOwnedMetadataRecordRow(ctx, owner.store, tx, workspace, key, record, previous)
 		}
@@ -1014,6 +1091,9 @@ func writeArrayFieldDelta(ctx context.Context, tx *sqlTx, workspace string, refs
 		if err != nil {
 			return false, err
 		}
+	}
+	if err := flush(); err != nil {
+		return false, err
 	}
 	for i := 0; i < before.Len(); i++ {
 		if id := idOf(before, i); !seen[id] {
@@ -1154,4 +1234,32 @@ func writeUpdatesFieldDelta(ctx context.Context, tx *sqlTx, workspace string, re
 		}
 	}
 	return true, applyMetadataRecords(ctx, tx, workspace, refs, map[string]string{field.name: "updates"}, wanted, previous, nil)
+}
+
+// Use the column's comparison and a single binding of the text per statement.
+// Existing MySQL full-text documents need in-place updates. Preserve the
+// original single upsert charge even when the document already matches.
+func repairImportProjectSearch(ctx context.Context, tx *sqlTx, workspace, key, content string) error {
+	var different bool
+	err := tx.QueryRowContext(ctx, "SELECT content<>? FROM metadata_search_documents WHERE workspace_key=? AND field=? AND record_key=?", content, workspace, "projects", key).Scan(&different)
+	bill := len(metadataSQLStageLegacySearchSQL("mysql"))
+	if err == nil && !different {
+		return tx.admitStatementWriteBytes(bill + len(workspace) + len("projects") + len(key) + len(content))
+	}
+	q := "UPDATE metadata_search_documents SET content=? WHERE workspace_key=? AND field=? AND record_key=?"
+	args := []any{content, workspace, "projects", key}
+	if errors.Is(err, sql.ErrNoRows) {
+		q = "INSERT INTO metadata_search_documents(workspace_key,field,record_key,content) VALUES(?,?,?,?)"
+		args = []any{workspace, "projects", key, content}
+	} else if err != nil {
+		return err
+	}
+	if err := tx.admitStatementWriteBytes(bill - len(q)); err != nil {
+		return err
+	}
+	err = writeSearchIndexRepair(ctx, tx, workspace, q, args...)
+	if DatabaseErrorCode(err) == "mysql_1062" {
+		return ErrConcurrentWrite
+	}
+	return err
 }

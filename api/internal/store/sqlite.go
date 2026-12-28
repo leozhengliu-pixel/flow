@@ -2791,6 +2791,13 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 				deltaBefore.Projects = deltaAfter.Projects
 			}
 		}
+		if event != nil && event.Type == "import.committed" && base.issueRecords() != nil && tx.journalToken != "" && len(deltaAfter.Projects) > 0 {
+			// Locked digests and one page of capped search documents.
+			if _, done, err := repository.tryMetadataWork(ctx, 256<<10+128*len(deltaAfter.Projects), true); err == nil {
+				defer done()
+				ctx = context.WithValue(ctx, fullProjectRowsKey{}, make(map[string][32]byte, len(deltaAfter.Projects)))
+			}
+		}
 		if _, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspaceKey, deltaBefore, &deltaAfter); err != nil {
 			return err
 		}
