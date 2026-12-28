@@ -1243,7 +1243,7 @@ it("protects the Inbox draft across review tabs and Back", async () => {
 
 it("keeps separate drafts while switching Inbox notifications", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => { vi.unstubAllGlobals(); });
   const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(false);
   onTestFinished(() => ask.mockRestore());
   const reviews = ["First review", "Second review"].map((title, index) => ({
@@ -1310,4 +1310,32 @@ it("leaves a recoverable draft if the file vanishes", async () => {
   await user.click(screen.getByRole("button", { name: "Discard" }));
   expect(screen.queryByText("Keep this")).toBeNull();
   expect(blocksUnload()).toBe(false);
+});
+
+it("does not prompt to discard when only the same diff query changes", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(true);
+  onTestFinished(() => ask.mockRestore());
+  const router = mountDraftPage(<DiffView review={{ ...review, files: changedFiles(1) }} onReload={vi.fn()}/>);
+  await typeDraft();
+  await act(() => router.navigate("/?showAgent=true"));
+  expect(screen.getByLabelText("Inline comment")).toHaveValue("Keep this");
+  expect(ask).not.toHaveBeenCalled();
+  expect(blocksUnload()).toBe(true);
+  await act(() => router.navigate("/away"));
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+it("keeps the review draft protected across Inbox filters in the same workspace", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(false);
+  const router = createMemoryRouter([
+    { path: "/:workspace/inbox/*", element: <DiffView review={{ ...review, files: changedFiles(1) }} onReload={vi.fn()}/> },
+  ], { initialEntries: ["/workspace/inbox"] });
+  onTestFinished(() => { ask.mockRestore(); router.dispose(); });
+  renderUI(<I18nProvider><RouterProvider router={router}/></I18nProvider>);
+  await typeDraft();
+  await act(() => router.navigate("/workspace/inbox/priority"));
+  expect(ask).not.toHaveBeenCalled();
+  await act(() => router.navigate("/other/inbox"));
+  expect(ask).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Inline comment")).toHaveValue("Keep this");
 });

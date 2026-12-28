@@ -10,7 +10,8 @@ import { ArrowRight, Columns2, Copy, ExternalLink, GitCommitHorizontal, ListTree
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiffContentRows, DiffInlineComposer, type DiffCommentTarget } from "@/components/reviews/diff-content";
-import { ReviewDraftHost, useReviewDraft } from "./review-drafts";
+import { ReviewDraftHost } from "./review-drafts";
+import { useReviewDraft } from "./use-review-draft";
 import { useStableCallback } from "@/hooks/use-latest-ref";
 import { Toggle } from "@/components/ui/toggle";
 import { DisplayIcon } from "@/components/ui/view-action-icons";

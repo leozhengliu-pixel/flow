@@ -1,20 +1,8 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
-import { UNSAFE_DataRouterContext } from "react-router-dom";
-import { confirmAction } from "@/components/ui/action-dialog-service";
+import { useContext, type ReactNode } from "react";
+import { UNSAFE_DataRouterContext, type BlockerFunction } from "react-router-dom";
 import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
-import { useI18n } from "@/i18n/i18n";
-import type { DiffCommentTarget } from "./diff-content";
-
-type Draft = { target: DiffCommentTarget; body: { current: string }; busy: boolean };
-
-function useDraftStore() {
-  const [drafts, setDrafts] = useState(() => new Map<string, Draft>());
-  const { t } = useI18n();
-  const confirmDiscard = () => confirmAction(t("Discard changes?"), { confirmLabel: t("Discard"), danger: true });
-  return { drafts, setDrafts, confirmDiscard };
-}
-
-const DraftContext = createContext<ReturnType<typeof useDraftStore> | null>(null);
+import { parseAppRoute } from "@/lib/app-routes";
+import { DraftContext, useDraftStore } from "./use-review-draft";
 
 // Inbox outlives its notifications, and an embedded review outlives its tabs.
 // Only the outermost host owns drafts and registers a navigation blocker.
@@ -31,24 +19,15 @@ function DraftProvider({ children }: { children: ReactNode }) {
   </DraftContext.Provider>;
 }
 
+const leavesDraftHost: BlockerFunction = ({ currentLocation, nextLocation }) => {
+  if (currentLocation.pathname === nextLocation.pathname) return false;
+  const from = parseAppRoute(currentLocation.pathname);
+  const to = parseAppRoute(nextLocation.pathname);
+  return from.kind !== "inbox" || to.kind !== "inbox" || from.workspaceSlug !== to.workspaceSlug;
+};
+
 function DraftNavigation() {
   const { drafts, confirmDiscard } = useContext(DraftContext)!;
-  useUnsavedNavigation(() => [...drafts.values()].some(draft => draft.body.current), confirmDiscard);
+  useUnsavedNavigation(() => [...drafts.values()].some(draft => draft.body.current), confirmDiscard, leavesDraftHost);
   return null;
-}
-
-export function useReviewDraft(reviewId: string) {
-  const { drafts, setDrafts, confirmDiscard } = useContext(DraftContext)!;
-  const draft = drafts.get(reviewId);
-  function replace(next?: Draft) {
-    setDrafts(current => {
-      // A send can finish after the reviewer starts another comment on the same line.
-      if (current.get(reviewId)?.target !== draft?.target) return current;
-      const updated = new Map(current);
-      if (next) updated.set(reviewId, next);
-      else updated.delete(reviewId);
-      return updated;
-    });
-  }
-  return { draft, replace, confirmDiscard };
 }
