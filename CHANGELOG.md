@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - My Issues keeps the same relative date filter while grouped results load.
 - Filtered lists and boards show matching issues or a loading error while the hidden issue count is still being fetched.
 - Filtered lists and boards share a date cutoff for rows and totals. They refresh in place at local midnight and keep your page when you return to the tab.
+- Escape closes the innermost issue filter menu and keeps the focused category available.
 - A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.

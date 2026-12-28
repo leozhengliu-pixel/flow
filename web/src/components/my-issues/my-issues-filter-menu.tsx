@@ -461,7 +461,11 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
   }
 
   const hideSearch = isCategoryList(field, options) || (minSearchOptions !== undefined && options.length < minSearchOptions)
-  return <Popover.Content data-flow-motion="floating" className={styles.valueMenu} data-field={field} data-level={1} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }} onKeyDown={command.onKeyDown}>
+  return <Popover.Content data-flow-motion="floating" className={styles.valueMenu} data-field={field} data-level={1} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }}
+    onKeyDown={event => {
+      // A nested popover can handle Escape while its trigger still has focus.
+      if (event.key !== 'Escape' || !event.defaultPrevented) command.onKeyDown(event)
+    }}>
       <div className={styles.valueSearch} data-hidden={hideSearch || undefined}>
         <input ref={commandInputRef} {...values.search} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={field==='content'?t('Filter by content…'):field==='ai'?t('AI filter'):t('Filter…')} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event=>{if(event.key!=='Enter'||!command.query.trim())return;if(field==='content'){event.preventDefault();event.stopPropagation();onToggle(field,{id:`query:${command.query.trim()}`,label:command.query.trim()})}else if(field==='ai'){event.preventDefault();event.stopPropagation();if(!aiPending)runAIFilter(command.query)}}}/>
       </div>
@@ -528,8 +532,26 @@ function FilterValueItem({ position, field, layer, option, treeThrough, active, 
   const mark = kind === 'plain' || option.kind === 'customerTier' ? null : <span className={styles.optionSlot} aria-hidden="true"><OptionMark field={field} option={option}/></span>
   // The reference app shows counts on selectable values and on the Dates presets (not on categories or one-click relation rows).
   const count = (optionCount(option)??0)>0 && (kind === 'check' || option.kind === 'dueDate') ? <span className={styles.valueMetaLine}>{desktop ? <span className={styles.countLine}><span className={styles.count}>{optionCount(option)} {t(optionCount(option)===1?'issue':'issues')}</span></span> : <span className={styles.count}>{optionCount(option)} {t(optionCount(option)===1?'issue':'issues')}</span>}</span> : null
-  if(option.numberInput)return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}><Popover.Trigger asChild><button type="button" role="option" {...position} aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind} onMouseMove={()=>{onActive();onNestedOpen(true)}}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span></button></Popover.Trigger><Popover.Portal><NumberValueMenu field={field} layer={layer} option={option} onChoose={onChoose} onClose={()=>onNestedOpen(false)}/></Popover.Portal></Popover.Root>
-  if(option.children&&(nestedOpen||option.children.length||field==='customers'))return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}><Popover.Trigger asChild><button type="button" role="option" {...position} aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind} onMouseMove={()=>{onActive();onNestedOpen(true)}}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span></button></Popover.Trigger><Popover.Portal><NestedValueMenu isSelected={isSelected} category={option} field={field} label={option.label} layer={layer} options={option.children} onChoose={onChoose} onClose={()=>onNestedOpen(false)}/></Popover.Portal></Popover.Root>
+  if (option.numberInput || (option.children && (nestedOpen || option.children.length || field === 'customers'))) {
+    return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}>
+      <Popover.Trigger asChild>
+        <button type="button" role="option" {...position} aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind}
+          onPointerMove={event => {
+            // A tap also sends a compatibility mousemove. Let the trigger handle the tap once.
+            if (event.pointerType !== 'mouse') return
+            onActive()
+            onNestedOpen(true)
+          }}>
+          {mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span>
+        </button>
+      </Popover.Trigger>
+      <Popover.Portal>
+        {option.numberInput
+          ? <NumberValueMenu field={field} layer={layer} option={option} onChoose={onChoose} onClose={() => onNestedOpen(false)}/>
+          : <NestedValueMenu isSelected={isSelected} category={option} field={field} label={option.label} layer={layer} options={option.children ?? []} onChoose={onChoose} onClose={() => onNestedOpen(false)}/>}
+      </Popover.Portal>
+    </Popover.Root>
+  }
   if(kind!=='check')return <button type="button" role="option" {...position} aria-selected={active} className={styles.valueItem} data-row-kind={kind} onMouseMove={onActive} onClick={()=>onChoose(option)}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span>{count}</button>
   return <PersonHover userId={isPeopleProperty(option.kind ?? field) ? option.id : undefined}><button type="button" role="option" {...position} aria-selected={active} aria-checked={selected} className={styles.valueItem} data-row-kind={kind} data-label-value={field==='labels'||undefined} data-team={option.kind==='team'||undefined} data-indent={option.indent||undefined} style={option.indent?{'--option-indent':option.indent} as CSSProperties:undefined} onMouseMove={onActive} onClick={()=>onChoose(option)}>{option.indent?<TreeElbow through={treeThrough}/>:null}<span className={styles.checkbox} role="checkbox" aria-checked={selected}>{selected&&<CheckboxMark/>}</span>{mark}{option.groupLabel&&(field==='labels'||option.kind==='labels')?<><span className={styles.valueGroup} data-i18n-ignore>{option.groupLabel}</span><svg className={styles.valueGroupChevron} aria-hidden="true" width="5" height="9" viewBox="0 0 5 9"><path d="M1 1.25 3.75 4.5 1 7.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25"/></svg><span className={`${styles.valueLabel} ${styles.valueGroupLabel}`} data-i18n-ignore>{label}</span></>:<span className={styles.valueLabel} data-i18n-ignore>{label}</span>}{option.agent&&<AgentBadge/>}{count}</button></PersonHover>
 }
