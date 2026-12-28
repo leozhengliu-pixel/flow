@@ -421,6 +421,7 @@ func TestInsightCountCost(t *testing.T) {
 		member, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("cost-")+"@example.test", "member", team.ID)
 		clients := []*http.Client{f.admin, member}
 		for len(clients) < 10 {
+			f.service.authLimiter = newAuthRateLimiter() // Every reader signs in from one address.
 			viewer, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("cost-")+"@example.test", "member", team.ID)
 			clients = append(clients, viewer)
 		}
