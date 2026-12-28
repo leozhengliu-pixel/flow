@@ -1232,6 +1232,7 @@ dialect	./cmd/server	TestMCPRunProjectRetryWarning
 dialect	./cmd/server	TestMCPSaveDocumentHistory
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
+dialect	./cmd/server	TestMailPreparationCost
 dialect	./cmd/server	TestMailRoundFollowsAccessChanges
 dialect	./cmd/server	TestMalformedSettingsCountAgainstTheRateLimit
 dialect	./cmd/server	TestManifestExportDifferential
