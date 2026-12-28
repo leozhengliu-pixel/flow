@@ -205,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		// Only a size comparison survives the scoped workflow read.
-		"workflow_state_deletion.go": "b80cc69403df8075a10db1a35b92a8b01413a7264283f49d4f38becf48667a9a",
+		"workflow_state_deletion.go": "19eb7e86718b4000045d216831fa34260dd87491a688c06b253ff6463a74c18f",
 		"issue_records.go":           "84eb27f34d46fc7ce932df203077e038ed20c3acab89b86aaf6c353dba822a15",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
@@ -256,7 +256,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "da147d00f78fa8ddd6e7db21b46a3aafb67663a659cda67315b23384dbd631de",
+		"../../cmd/server/main.go":               "15a2fbec65fc301d7a76d87e9c51061b0603648facd21e3b619ad70757e215d4",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",

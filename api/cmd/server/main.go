@@ -3962,11 +3962,12 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		delete(data.ProjectUpdates, id)
 		return nil
 	}
+	workspace := s.store.ResolveWorkspaceKey(workspaceKey(r))
 	err := store.ErrTransactionWriteBudget
-	if !s.store.DeletionTooLarge(r.Context(), workspaceKey(r), id, "", nil) {
-		err = s.store.MutateWorkspace(ctx, workspaceKey(r), "project.deleted", id, map[string]string{"id": id}, mutate)
+	if !s.store.DeletionTooLarge(r.Context(), workspace, id, "", nil) {
+		err = s.store.MutateWorkspace(ctx, workspace, "project.deleted", id, map[string]string{"id": id}, mutate)
 	}
-	respondBudgetedMutation(w, err, http.StatusNoContent, nil, "Move some issues out of the project first. If you archive them, also remove them from the project.")
+	respondBudgetedMutation(w, err, http.StatusNoContent, nil, deletionAdvice)
 }
 
 func (s *server) createInitiative(w http.ResponseWriter, r *http.Request) {

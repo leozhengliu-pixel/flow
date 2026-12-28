@@ -582,6 +582,8 @@ func respondWorkflowMutation(w http.ResponseWriter, err error, success int, valu
 	respondBudgetedMutation(w, err, success, value, "An administrator can temporarily raise server.database.maxTransactionBytes for this change.")
 }
 
+const deletionAdvice = "If there are linked issues, move some first, including archived issues. An administrator can temporarily raise server.database.maxTransactionBytes."
+
 func respondBudgetedMutation(w http.ResponseWriter, err error, success int, value any, advice string) {
 	if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
 		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This change exceeds the configured transaction limit. Nothing was changed. "+advice)
@@ -769,15 +771,16 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 		}
 		return *state, replacement, nil
 	}
+	workspace := s.store.ResolveWorkspaceKey(workspaceKey(r))
 	err := store.ErrTransactionWriteBudget
-	if !s.store.DeletionTooLarge(r.Context(), workspaceKey(r), stateID, teamID, validate) {
-		err = s.store.DeleteWorkflowStateRecords(r.Context(), workspaceKey(r), teamID, validate)
+	if !s.store.DeletionTooLarge(r.Context(), workspace, stateID, teamID, validate) {
+		err = s.store.DeleteWorkflowStateRecords(r.Context(), workspace, teamID, validate)
 	}
 	if errors.Is(err, errInvalid) {
 		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
 		return
 	}
-	respondBudgetedMutation(w, err, http.StatusNoContent, nil, "Move some issues to another status first.")
+	respondBudgetedMutation(w, err, http.StatusNoContent, nil, deletionAdvice)
 }
 
 func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {

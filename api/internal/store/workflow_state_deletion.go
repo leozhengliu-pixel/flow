@@ -15,6 +15,7 @@ import (
 // The transaction keeps the state, issue records, list projections and counters
 // consistent; a failed batch cannot leave a partially migrated workflow.
 func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace, teamID string, validate func(*domain.Bootstrap, bool) (domain.WorkflowState, *domain.WorkflowState, error)) error {
+	workspace = s.ResolveWorkspaceKey(workspace)
 	var event domain.DomainEvent
 	apply := func(ctx context.Context) error {
 		var tx *sqlTx
@@ -40,11 +41,6 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 				base.release()
 				s.writeMu.Unlock()
 			}()
-			if workspace == "" {
-				s.mu.RLock()
-				workspace = s.lastWorkspaceKey
-				s.mu.RUnlock()
-			}
 			var reason string
 			if base, reason = s.captureColdPublishBase(ctx, workspace); base == nil {
 				noteColdPublishFallback(reason)
@@ -59,9 +55,6 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			defer s.mu.Unlock()
 		}
 		defer tx.Rollback()
-		if workspace == "" {
-			workspace = s.lastWorkspaceKey
-		}
 		current, ok := s.workspaces[workspace]
 		if !ok {
 			return ErrAuthForbidden

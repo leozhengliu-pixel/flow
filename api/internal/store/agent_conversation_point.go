@@ -63,19 +63,10 @@ type agentPointQuery interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-func (s *SQLiteStore) agentWorkspaceKey(workspace string) string {
-	if workspace != "" {
-		return workspace
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.lastWorkspaceKey
-}
-
 // ReadAgentConversation looks up an active conversation by ID or slug, within
 // the specified owner's records. The caller resolves workspace membership.
 func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, ownerID, ref string, bodies bool) (_ *AgentConversationRead, err error) {
-	workspace = s.agentWorkspaceKey(workspace)
+	workspace = s.ResolveWorkspaceKey(workspace)
 	read := &AgentConversationRead{owner: &ResourceRead{store: s}}
 	defer func() {
 		if err != nil {
@@ -286,7 +277,7 @@ func (s *SQLiteStore) MutateAgentConversation(ctx context.Context, workspace, ow
 	ctx = telemetry.WithWork(metadataLogicalUnpinnedContext(ctx), telemetry.WorkWrite)
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	defer telemetry.BeginMutation(ctx, eventType).End()
-	workspace = s.agentWorkspaceKey(workspace)
+	workspace = s.ResolveWorkspaceKey(workspace)
 	err := mutationAttempts(ctx, fullMutationAttempts, func(ctx context.Context) error {
 		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, callbackStarted func()) error {
 			apply := func() error {
