@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Cleared project and initiative comments and updates stay empty after reload.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts and project history use the status type recorded when an issue entered that status.
+- Bulk actions, agent chat, the release editor and the PDF viewer appear as soon as their code loads.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
