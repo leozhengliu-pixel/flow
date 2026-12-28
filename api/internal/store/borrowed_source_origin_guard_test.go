@@ -381,7 +381,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/internal_record_requirements.go": "2f992dd89f37ea70e71e320f246e64788717ee424572cf2ebd5122920374043b",
 		"read_leaf_rows.go": "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		// Initiative updates check the source and linked team grants at the same stamp as detail.
-		"resource_authorization_read.go": "824e00699435a2e6aa2dc1419edb44136d2f4cb2f58e08c3ff08eda235771b1f",
+		"resource_authorization_read.go": "2b6181e5d7c99cf08987199e806c30c36442d7b9da3a2942dca95cb33371edef",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
@@ -569,7 +569,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"project_route_authority.go:projectUpdateReference:sql":             1,
 		"snapshot_read.go:snapshotAt:metadata":                              1,
 		"read_leaf_rows.go:readLeafBegin:clear":                             1,
-		"resource_authorization_read.go:BeginResourceAuthorizationRead:sql": 1,
+		"resource_authorization_read.go:beginResourceAuthorizationRead:sql": 1,
 		"resource_directory_read.go:beginResourceDirectoryRead:sql":         1,
 		"public_directory_read.go:ProjectedDirectory:sql":                   1,
 		"resource_read.go:BeginResourceRead:sql":                            1,

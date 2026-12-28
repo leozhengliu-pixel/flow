@@ -1151,6 +1151,8 @@ dialect	./cmd/server	TestLegacyProjectBatchBoundary
 dialect	./cmd/server	TestLegacyProjectFirstBatchOrder
 dialect	./cmd/server	TestLegacyViewLaneBoundedWait
 dialect	./cmd/server	TestLinkAuthorizationCost
+dialect	./cmd/server	TestLinkAuthorizationDifferential
+dialect	./cmd/server	TestLinkAuthorizationStatements
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestListDraftsCursorPages
 dialect	./cmd/server	TestListReferenceReads
