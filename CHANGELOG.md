@@ -27,6 +27,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
 - In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups. The highlighted choice follows it only while still visible and available.
 - Choosing a status closes the picker even when the issue moves to a different group.
+- Boards ignore drops on another copy of the same issue and skip labels already on the card. You can still reorder cards within a column.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.
