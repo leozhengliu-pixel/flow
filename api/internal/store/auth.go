@@ -2420,6 +2420,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				}
 			}
 		}
+		confirmed := newConfirmedParents(ctx)
 		for _, teamID := range allowed {
 			teamRole := "member"
 			if role == "owner" && invited == "owner" {
@@ -2438,14 +2439,14 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				}
 				changes = append(changes, change)
 			}
-			inherited, err := addTeamAncestorMemberships(ctx, tx, policy, teamChain(policy.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false)
+			inherited, err := addTeamAncestorMemberships(ctx, tx, policy, teamChain(policy.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false, confirmed)
 			if err != nil {
 				return err
 			}
 			changes = append(changes, inherited...)
 		}
 		if restore {
-			added, err := addExistingTeamParents(ctx, tx, policy, userID, role)
+			added, err := addExistingTeamParents(ctx, tx, policy, userID, role, confirmed)
 			if err != nil {
 				return err
 			}
@@ -3890,7 +3891,7 @@ func (s *SQLiteStore) restoreSCIMParents(ctx context.Context, ws, user string) [
 		if err != nil {
 			return err
 		}
-		changes, err = addExistingTeamParents(ctx, tx, data, user, role)
+		changes, err = addExistingTeamParents(ctx, tx, data, user, role, newConfirmedParents(ctx))
 		return err
 	}); err != nil {
 		slog.WarnContext(ctx, "directory parent membership update failed", "workspace", ws, "error", err)

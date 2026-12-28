@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -180,13 +181,31 @@ func (s *SQLiteStore) writeApplicationInstallationTx(ctx context.Context, tx *sq
 	if a.ClientID == "" || a.Name == "" || len(a.Name) > 200 || a.Builtin && !a.AllPublicTeams && !a.AllTeams && len(a.TeamIDs) == 0 {
 		return current, a, ErrIssueQuery
 	}
-	for _, id := range a.TeamIDs {
-		var raw []byte
-		if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key=?`, a.WorkspaceKey, id).Scan(&raw); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
+	// This check requires only existence. ResolveTeamAccess still uses the
+	// same policy below, including its archive and retirement rules.
+	for page := range slices.Chunk(a.TeamIDs, 500) {
+		if len(page) > 1 && ctx.Value(individualMembershipSQLKey{}) == nil && !slices.ContainsFunc(page, func(id string) bool {
+			return !validMetadataKey(RecordKey{Kind: "teams", ID: id}) || !utf8.ValidString(id)
+		}) {
+			keys := slices.Compact(slices.Sorted(slices.Values(page)))
+			clause, args := bindList("record_key", keys)
+			found, err := queryStrings(ctx, tx, "SELECT record_key FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND "+clause, append([]any{a.WorkspaceKey}, args...)...)
+			if err != nil {
+				return current, a, PreWriteDatabaseError(err)
+			}
+			if len(found) != len(keys) {
 				return current, a, ErrAuthForbidden
 			}
-			return current, a, PreWriteDatabaseError(err)
+			continue
+		}
+		for _, id := range page {
+			var raw []byte
+			if err := tx.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='teams' AND record_key=?`, a.WorkspaceKey, id).Scan(&raw); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return current, a, ErrAuthForbidden
+				}
+				return current, a, PreWriteDatabaseError(err)
+			}
 		}
 	}
 	var raw []byte
