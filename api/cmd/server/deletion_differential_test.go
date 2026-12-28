@@ -81,7 +81,15 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 				if w.Code != want || want == 204 && w.Body.Len() != 0 {
 					t.Fatalf("delete HTTP %d, want %d", w.Code, want)
 				}
-				result.Answers = append(result.Answers, fmt.Sprintf("%d %s", w.Code, w.Body.String()))
+				body := w.Body.String()
+				if w.Code >= 400 {
+					id := w.Header().Get("X-Request-ID")
+					if id == "" || decodeErrorBody(t, w)["requestId"] != id {
+						t.Fatalf("HTTP %d request ID differs from its header", w.Code)
+					}
+					body = strings.Replace(body, `"requestId":"`+id+`"`, `"requestId":"-"`, 1)
+				}
+				result.Answers = append(result.Answers, fmt.Sprintf("%d %s", w.Code, body))
 				return int(writes.Load())
 			}
 			checkTask := func(want string, v int) {
@@ -246,8 +254,15 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 			result.Issues = nil
 			if large {
 				single = result
-			} else if !reflect.DeepEqual(single, result) {
-				t.Fatal(policyFirstDifference(single, result))
+				return
+			}
+			// Report response and persistence differences independently.
+			if !slices.Equal(single.Answers, result.Answers) {
+				t.Error(policyFirstDifference(single.Answers, result.Answers))
+			}
+			single.Answers, result.Answers = nil, nil
+			if !reflect.DeepEqual(single, result) {
+				t.Error(policyFirstDifference(single, result))
 			}
 		})
 	}
