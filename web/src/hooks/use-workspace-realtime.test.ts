@@ -48,6 +48,32 @@ describe('useWorkspaceRealtime', () => {
     vi.restoreAllMocks()
   })
 
+  it('publishes every heartbeat without rendering for another empty roster', async () => {
+    const draws = vi.fn()
+    const { result, unmount } = renderHook(() => {
+      draws()
+      return useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: viewer.id, route: '/acme', onRemoteSync: vi.fn() })
+    })
+    const beat = () => act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    await act(async () => { FakeEventSource.all[0].onopen?.() })
+    const empty = result.current.presence
+    draws.mockClear()
+    await beat()
+    expect(updatePresence).toHaveBeenCalledTimes(2)
+    expect.soft(draws.mock.calls.length).toBe(0)
+    expect.soft(result.current.presence).toBe(empty)
+    const joined = [{ clientId: 'other', user: teammate, lastSeenAt: new Date().toISOString() }]
+    vi.mocked(updatePresence).mockResolvedValueOnce(joined)
+    await beat()
+    expect(result.current.presence).toEqual(joined)
+    await beat()
+    expect(result.current.presence).toEqual([])
+    draws.mockClear()
+    await beat()
+    expect(draws.mock.calls.length).toBe(0)
+    unmount()
+  })
+
   it('applies own and remote events in order, skips presence echoes, and closes on unmount', async () => {
     const onRemoteSync = vi.fn(async () => undefined)
     const onJournalActivity = vi.fn()

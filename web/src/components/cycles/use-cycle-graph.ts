@@ -11,7 +11,7 @@ import { getCycleGraph, type CycleGraphData } from '@/lib/api'
  * issues change so the history is refetched; the previous graph stays visible
  * while a refresh is in flight.
  */
-export function useCycleGraph(cycleId: string | undefined, refreshKey = '', issues?: Issue[]) {
+export function useCycleGraph(cycleId: string | undefined, refreshKey = '', issues?: Issue[], settingsKey = '') {
   const [state, setState] = useState<{ cycleId?: string; graph?: CycleGraphData; error?: boolean }>({})
   if (!cycleId && state.cycleId) setState({})
   const deadline = useRef(0)
@@ -26,7 +26,7 @@ export function useCycleGraph(cycleId: string | undefined, refreshKey = '', issu
       if (!signal.aborted) setState(current => current.cycleId === cycleId ? { ...current, error: true } : { cycleId, error: true })
     }
   }), [cycleId])
-  useEffect(() => () => { deadline.current = 0; previous.current = undefined; reads.cancel() }, [reads])
+  useEffect(() => () => { deadline.current = 0; previous.current = undefined; reads.cancel() }, [reads, settingsKey])
   useEffect(() => {
     if (!cycleId) return
     const remote = previous.current && latest.current && onlyRemoteIssues(previous.current, latest.current)

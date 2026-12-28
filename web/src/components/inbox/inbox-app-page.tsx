@@ -251,7 +251,8 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     const prior = new Map(notifications.map(row => [row.id, row]))
     setNotifications(source.map(row => {
       const previous = prior.get(row.id)
-      return row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp, timeLabel: relativeTime(previous.timestamp) } : row
+      const next = row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp, timeLabel: relativeTime(previous.timestamp) } : row
+      return previous && sameProjectionValue(previous, next) ? previous : next
     }))
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }
@@ -634,6 +635,16 @@ function decodeInboxFilters(value: string): unknown {
   const binary = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='))
   const bytes = Uint8Array.from(binary, character => character.charCodeAt(0))
   return JSON.parse(new TextDecoder().decode(bytes))
+}
+
+// Projections contain plain data, including fresh team and initiative arrays on every refresh.
+function sameProjectionValue(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left) !== Array.isArray(right)) return false
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every(key =>
+    Object.hasOwn(right, key) && sameProjectionValue(Reflect.get(left, key), Reflect.get(right, key)))
 }
 
 function projectInbox(data: BootstrapData, t: (source: string) => string, changes: ReturnType<typeof readPriorityInboxOverrides>): InboxProjection[] {

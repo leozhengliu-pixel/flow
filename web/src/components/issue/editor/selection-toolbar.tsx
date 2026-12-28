@@ -7,6 +7,7 @@ import { FlowTooltip, TooltipProvider } from '@/components/ui/tooltip'
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import type { DescriptionSelectionActions } from './structured-blocks'
+import { showsSelectionToolbar } from './selection-toolbar-visibility'
 import { LinkEditor } from './link-editor'
 import { ToolbarGlyph, type ToolbarGlyphName } from './selection-toolbar-glyphs'
 import { useDismissibleLayer } from '@/hooks/use-dismissible-layer'
@@ -37,6 +38,11 @@ const TOOLBAR_SHORTCUTS = {
   'Inline code': '⌘E', 'Code block': '⌘⇧\\', 'Create issue from selection': '⌘⇧O', 'Ask agent': '⌘J', Comment: '⌘⌥M',
 } as const
 
+function eligibleSelection(editor: Editor) {
+  const { from, to } = editor.state.selection
+  return showsSelectionToolbar({ editor, from, to })
+}
+
 /**
  * The floating toolbar over a text selection, shared by every rich-text editor (issue, project and initiative
  * descriptions, documents, comments, updates). Laid out like the reference: a 42px text-style button, 26px buttons
@@ -47,14 +53,17 @@ export function SelectionToolbar({ editor, actions }: { editor: Editor; actions?
   const phone = usePhoneLayout()
   const [open, setOpen] = useState<'block' | 'list' | 'link' | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  // Keep the shortcut and the selection subscription live. Once the controls mount,
+  // leave hiding and positioning to the bubble menu, including while a field has focus.
+  const [mountedFor, setMountedFor] = useState<Editor>()
   const state = useEditorState({
     editor,
-    selector: ({ editor: current }) => ({
-      block: TEXT_STYLES.find(style => style.level ? current.isActive('heading', { level: style.level }) : false)?.id ?? 'paragraph',
-      bold: current.isActive('bold'), italic: current.isActive('italic'), strike: current.isActive('strike'), underline: current.isActive('underline'),
-      link: current.isActive('link'), blockquote: current.isActive('blockquote'), details: current.isActive('details'), code: current.isActive('code'), codeBlock: current.isActive('codeBlock'),
-      bulletList: current.isActive('bulletList'), orderedList: current.isActive('orderedList'), taskList: current.isActive('taskList'),
-      editable: current.isEditable,
+    selector: () => mountedFor !== editor ? eligibleSelection(editor) : ({
+      block: TEXT_STYLES.find(style => style.level ? editor.isActive('heading', { level: style.level }) : false)?.id ?? 'paragraph',
+      bold: editor.isActive('bold'), italic: editor.isActive('italic'), strike: editor.isActive('strike'), underline: editor.isActive('underline'),
+      link: editor.isActive('link'), blockquote: editor.isActive('blockquote'), details: editor.isActive('details'), code: editor.isActive('code'), codeBlock: editor.isActive('codeBlock'),
+      bulletList: editor.isActive('bulletList'), orderedList: editor.isActive('orderedList'), taskList: editor.isActive('taskList'),
+      editable: editor.isEditable,
     }),
   })
   const selection = () => { const { from, to } = editor.state.selection; return { from, to, text: editor.state.doc.textBetween(from, to, '\n') } }
@@ -80,6 +89,10 @@ export function SelectionToolbar({ editor, actions }: { editor: Editor; actions?
     dom.addEventListener('keydown', onKeyDown)
     return () => dom.removeEventListener('keydown', onKeyDown)
   }, [editor])
+  if (typeof state === 'boolean') {
+    if (state) setMountedFor(editor)
+    return null
+  }
   const heading = state.block !== 'paragraph'
   const style = TEXT_STYLES.find(item => item.id === state.block) ?? TEXT_STYLES[0]
   const hasActions = Boolean(actions?.onCreateIssue || actions?.onMoveToNewDocument || actions?.onAskAgent || actions?.onComment)

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { subDays, subMonths, subYears } from 'date-fns'
 import type { Team, User } from '@/types/flow'
 import { Calendar, Check, ChevronRight, Filter, SlidersHorizontal, UserRound, X } from 'lucide-react'
@@ -21,7 +21,7 @@ import { searchFields, searchDateLabel, isSearchConditionValid, searchConditionV
 const searchStatuses = [{id:'backlog',label:'Backlog'},{id:'unstarted',label:'Unstarted'},{id:'started',label:'Started'},{id:'completed',label:'Completed'},{id:'canceled',label:'Canceled'}] as const
 const orderOptions: Array<{id:SearchOrder;label:string}> = [{id:'relevance',label:'Most relevant'},{id:'updatedAt',label:'Last updated'},{id:'createdAt',label:'Last created'},{id:'title',label:'Title'}]
 
-export function SearchMenus({state,onChange,users,teams=[]}:{state:SearchPageState;onChange:(state:SearchPageState)=>void;users?:User[];teams?:Team[]}) {
+export const SearchMenus = memo(function SearchMenus({state,onChange,users,teams=[]}:{state:SearchPageState;onChange:(state:SearchPageState)=>void;users?:User[];teams?:Team[]}) {
   const {t}=useI18n()
   const [filterOpen,setFilterOpen]=useState(false)
   const [filterField,setFilterField]=useState<SearchFilterField>()
@@ -80,7 +80,7 @@ export function SearchMenus({state,onChange,users,teams=[]}:{state:SearchPageSta
       <footer><button type="button" onClick={()=>setAdvanced({...advanced,filters:[...advanced.filters,{id:crypto.randomUUID(),field:'statusType',operator:'is',value:''}]})}>{t('Add filter')}</button><button type="button" onClick={()=>{onChange({...state,match:advanced.match,filters:advanced.filters.filter(isSearchConditionValid)});setAdvancedOpen(false)}}>{t('Apply filters')}</button></footer>
     </DialogContent></Dialog>
   </>
-}
+})
 
 function searchDatePresets(now = new Date()) {
   const presets: Array<[string,Date]> = [

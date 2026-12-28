@@ -6,7 +6,7 @@ import { refreshResourcePreferences } from '@/lib/resource-preferences'
 import { Archive, ChevronDown, ChevronRight, Merge, RotateCcw, Star, Trash2, X } from 'lucide-react'
 import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { useServerDraft } from '@/hooks/use-server-draft'
 import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { toast } from '@/lib/toast'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -558,9 +558,9 @@ function PaletteMark({ color }: { color: string }) { return <svg aria-hidden="tr
 function SelectionCell({ kind, selected, onToggle }: { kind: 'label'|'group'; selected: boolean; onToggle: (shift: boolean) => void }) { const { t } = useI18n(); return <label className="domain-label-indent domain-label-select"><input type="checkbox" aria-label={t(kind === 'group' ? 'Select group' : 'Select label')} checked={selected} onChange={event => onToggle((event.nativeEvent as MouseEvent).shiftKey)}/></label> }
 
 function LabelEditableText({ value, field, editing, archived, onEdit, onCancel, onSave }: { value: string; field: string; editing: boolean; archived: boolean; onEdit: () => void; onCancel: () => void; onSave: (value: string) => Promise<void> }) {
-  const [draft, setDraft] = useState(value)
+  const [draft, setDraft] = useServerDraft(value)
   const inputRef=useRef<HTMLInputElement>(null)
-  useResetOnChange([value], () => setDraft(value))
+  if (!editing && draft !== value) setDraft(value)
   useEffect(()=>{if(editing){inputRef.current?.focus();inputRef.current?.select()}},[editing])
   if (!editing) return <div className="domain-label-inline-input domain-label-name-input"><input aria-label={value} readOnly value={value} disabled={archived} onFocus={()=>{if(!archived)onEdit()}} onClick={()=>{if(!archived)onEdit()}}/><span data-testid="domain-label-name">{value}</span></div>
   return <input ref={inputRef} className="domain-label-inline-input domain-label-name-input is-editing" aria-label={`Edit ${field}`} value={draft} onChange={event=>setDraft(event.target.value)} onBlur={()=>{const next=draft.trim();if(next&&next!==value)void onSave(next);else onCancel()}} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();if(event.key==='Escape'){event.preventDefault();setDraft(value);onCancel();requestAnimationFrame(()=>inputRef.current?.blur())}}}/>
@@ -568,9 +568,9 @@ function LabelEditableText({ value, field, editing, archived, onEdit, onCancel, 
 
 function EditableDescription({ value, editing, archived, onEdit, onCancel, onSave }: { value: string; editing: boolean; archived: boolean; onEdit: () => void; onCancel: () => void; onSave: (value: string) => Promise<void> }) {
   const { t } = useI18n()
-  const [draft, setDraft] = useState(value)
+  const [draft, setDraft] = useServerDraft(value)
   const editorRef = useRef<HTMLTextAreaElement>(null)
-  useResetOnChange([value], () => setDraft(value))
+  if (!editing && draft !== value) setDraft(value)
   useEffect(() => { if (editing) { editorRef.current?.focus(); editorRef.current?.select() } }, [editing])
   if (editing) return <textarea ref={editorRef} rows={1} className="domain-label-description domain-label-description-editor" aria-label={t('Edit description')} placeholder={t('Add label description…')} value={draft} onChange={event => setDraft(event.target.value.replace(/[\r\n]+/g, ' '))} onBlur={() => { if (draft !== value) void onSave(draft); else onCancel() }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur() } if (event.key === 'Escape') { event.preventDefault(); setDraft(value); onCancel(); requestAnimationFrame(() => editorRef.current?.blur()) } }}/>
   return <button type="button" tabIndex={-1} className={`domain-label-description domain-label-description-button${value ? '' : ' is-empty'}`} disabled={archived} onClick={onEdit}>{value || t('Add label description…')}</button>

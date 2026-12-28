@@ -7,7 +7,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider, useAccountLanguage } from '@/i18n/i18n'
 import { loadChineseDictionary } from '@/i18n/translate'
-import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { PeopleProvider } from '@/components/property/people-provider'
+import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
+import { label, makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
@@ -39,6 +41,79 @@ it('renders only the changed row while using the latest list actions', async () 
   await user.click(screen.getAllByRole('checkbox')[0])
   expect(select).toHaveBeenCalledWith(first.id, true, false)
   expect(initial).not.toHaveBeenCalled()
+})
+
+it('redraws only the affected list row on directory renames and refreshes the other picker', async () => {
+  const data = makeBootstrap()
+  const properties = new Set(['labels', 'project', 'assignee', 'creator'] as const)
+  const changed = makeIssue({ project, assignee: viewer })
+  const other = { ...label, id: 'other', name: 'Other', groupId: undefined }
+  const stable = issueToExplorerRow(makeIssue({ id: 'second', labels: [other], assignee: undefined }), 'flow', [], data)
+  const title = vi.fn(() => stable.title)
+  const row = { ...stable, get title() { return title() } }
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><PeopleProvider users={snapshot.users} projects={snapshot.projects}>
+      <IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={issueToExplorerRow(changed, 'flow', [], snapshot)} displayProperties={properties} propertyOptions={pickerOptions}/>
+        <MyIssuesRow issue={row} displayProperties={properties} propertyOptions={pickerOptions}/>
+      </IssueRowActionsProvider>
+    </PeopleProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={{ ...data, labels: [label, other] }}/>)
+  expect(title).toHaveBeenCalled()
+  title.mockClear()
+  page.rerender(<List snapshot={{ ...data, labels: [{ ...label, name: 'Blueberry', groupId: undefined }, other],
+    projects: [{ ...project, name: 'Winter' }], users: [teammate, { ...viewer, displayName: 'Ari' }] }}/>)
+  expect.soft(title).not.toHaveBeenCalled()
+  expect(screen.getByText('Winter')).toBeVisible()
+  expect(screen.getByText('Blueberry')).toBeVisible()
+  expect(screen.getByLabelText(/Current assignee is Ari/)).toBeVisible()
+  await userEvent.click(screen.getByText('Other'))
+  expect(await screen.findByRole('option', { name: /Blueberry/ })).toBeVisible()
+})
+
+it('refreshes an open project picker without rereading the title when its selected entry is replaced', async () => {
+  const data = makeBootstrap({ projects: [project] })
+  const stable = issueToExplorerRow(makeIssue({ project }), 'flow', [], data)
+  const title = vi.fn(() => stable.title)
+  const issue = { ...stable, get title() { return title() } }
+  const properties = new Set(['project'] as const)
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
+    </IssueRowActionsProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={data}/>)
+  await userEvent.click(screen.getByRole('combobox', { name: /Change project/ }))
+  expect(await screen.findByRole('option', { name: new RegExp(project.name) })).toBeVisible()
+  title.mockClear()
+  page.rerender(<List snapshot={{ ...data, projects: [{ ...project }, { ...project, id: 'new', name: 'Winter' }] }}/>)
+  expect(screen.getByRole('option', { name: /Winter/ })).toBeVisible()
+  expect(title).not.toHaveBeenCalled()
+})
+
+it('updates agent choices in a bound assignee picker when guest settings change', async () => {
+  const agent = { ...teammate, id: 'app_review', name: 'Helper', displayName: 'Helper', app: true, active: true, appScopes: ['app:assignable'] }
+  const data = makeBootstrap({ users: [viewer, agent], viewerRole: 'guest' })
+  const issue = issueToExplorerRow(makeIssue({ assignee: viewer }), 'flow', [], data)
+  const properties = new Set(['assignee'] as const)
+  const snapshotFor = (blocked: boolean) => ({ ...data, workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: blocked } })
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
+    </IssueRowActionsProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={snapshotFor(false)}/>)
+  await userEvent.click(screen.getByRole('combobox'))
+  expect(await screen.findByRole('option', { name: /Helper/ })).toBeVisible()
+  page.rerender(<List snapshot={snapshotFor(true)}/>)
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(screen.queryByRole('option', { name: /Helper/ })).toBeNull()
+  page.rerender(<List snapshot={snapshotFor(false)}/>)
+  expect(screen.getByRole('option', { name: /Helper/ })).toBeVisible()
 })
 
 it('redraws a stable row for language and estimate settings', async () => {

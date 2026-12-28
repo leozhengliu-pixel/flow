@@ -4,6 +4,7 @@ import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-action
 import { availableIssueGroupings, unavailableDisplayProperties } from '@/components/my-issues/display-property-availability'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { useActionGroupsForSelection } from '@/hooks/use-action-groups-for-selection'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { clearSelectedModels, setSelectedModels } from '@/lib/selected-models-store'
@@ -50,7 +51,7 @@ import { useIsSplitView } from '@/components/split-view'
 import { MyIssuesSummaryCard } from '@/components/my-issues/my-issues-summary-card'
 import { SkeletonRows } from '@/components/state/state-view'
 import { useIssueViewSummary } from '@/components/my-issues/use-issue-view-summary'
-import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from './issue-grouping'
+import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from './issue-grouping'
 import { readScopedIssueRecords, useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { isActiveSubscription } from '@/lib/subscription-records'
 import { BacklogEmptyState } from './backlog-empty-state'
@@ -270,9 +271,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     return new Set(buildExplorerIssueGroups(issues, display, data, view).flatMap(group => group.issues.map(issue => issue.id))).size
   }, [bandActive, data, clearableFilters.length, display, filters, scopedIssues, view])
   // Keep the same scope as the list. Insights has its own archived-issues option.
-  const insightQuery = useDepsSnapshot([effectiveFilters, view, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
+  const insightQuery = useDepsSnapshot([effectiveFilters, view, scopedDisplayQuery.includeViewerActivity, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
     teamId: scopedDisplayQuery.teamId,
     includeSubTeams: scopedDisplayQuery.includeSubTeams,
+    includeViewerActivity: scopedDisplayQuery.includeViewerActivity,
     filter: scopedDisplayQuery.filter,
   }))
   const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
@@ -334,7 +336,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (!detailsOpen && !split) setPreviewIssueId(undefined)
   }
   // Split layout (the reference app `split`: narrow list beside the selected issue) always has a selection.
-  const flatRowIds = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.id)), [groups])
+  const flatRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   if (split && !usesPagedList && (!previewIssueId || !flatRowIds.includes(previewIssueId)) && flatRowIds[0]) setPreviewIssueId(flatRowIds[0])
   useEffect(() => {
     if (!split || usesPagedList) return
@@ -379,16 +381,16 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (url.href !== location.href) history.replaceState(history.state, '', url)
   }, [extraFilters, savedView, viewEditor])
   const viewDefault = savedView ? displayFromSavedView(savedView, savedView.view) : creatingView ? draftDisplay(view, boardRoute, teamDefault, defaultDisplayOverrides) : withTeamDefault({ ...defaultDisplay(view, defaultDisplayOverrides), ...(boardRoute ? BOARD_ROUTE_DISPLAY : {}) }, teamDefault)
-  const changeDisplay = (next: MyIssuesDisplayOptions) => {
+  const changeDisplay = useStableCallback((next: MyIssuesDisplayOptions) => {
     setDisplay(next)
     // Never write through to a shared saved view; "Save as default for view" does that explicitly.
     // A new view draft starts from the defaults every time; only a saved view or team page remembers its display.
     if (!creatingView) writeValue(personalViewKey ?? `${preferencesKey}:display`, JSON.stringify({ ...next, properties: [...next.properties] }))
-  }
-  const resetDisplay = () => {
+  })
+  const resetDisplay = useStableCallback(() => {
     setDisplay(viewDefault)
     if (!creatingView) removeValue(personalViewKey ?? `${preferencesKey}:display`)
-  }
+  })
   const saveDisplayAsViewDefault = savedView && onUpdateSavedView ? () => {
     void onUpdateSavedView(savedView.id, { display: displaySnapshot(display) })
       .then(() => { if (personalViewKey) removeValue(personalViewKey); toast.success('Saved as default for view') })
@@ -399,9 +401,11 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       .then(() => { setTeamDefault(snapshot); removeValue(`${preferencesKey}:display`); toast.success(`Saved as ${scope.team.name} default`) })
       .catch(() => toast.error('Could not save team default'))
   } : undefined
-  const menuGroups = usesPagedList ? pagedGroups : groupSummaries(groups)
+  const saveDefault = useStableCallback(() => saveDisplayAsViewDefault?.())
+  const canSaveDefault = Boolean(saveDisplayAsViewDefault)
+  const menuGroups = useMemo(() => usesPagedList ? pagedGroups : groupSummaries(groups), [usesPagedList, pagedGroups, groups])
   const displayModified = !issueDisplayEqual(display, viewDefault)
-  const displayMenuProps = {
+  const displayMenuProps = useMemo(() => ({
     phoneIssueMenu: true,
     desktopIssueMenu: desktop,
     hiddenProperties: desktop ? unavailableDisplayProperties(data, scopeTeamIds ? [...scopeTeamIds] : undefined) : undefined,
@@ -413,9 +417,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     modified: displayModified,
     onReset: displayModified ? resetDisplay : undefined,
     resetLabel: desktop ? 'Reset' : savedView ? 'Reset to view default' : teamDefault ? 'Reset to team default' : 'Reset to default',
-    onSaveDefault: displayModified ? saveDisplayAsViewDefault : undefined,
+    onSaveDefault: displayModified && canSaveDefault ? saveDefault : undefined,
     saveDefaultLabel: desktop && scope.kind === 'team' && !savedView ? 'Set default for everyone' : savedView ? 'Save as default for view' : 'Save as team default',
-  }
+  }), [desktop, data, scopeTeamIds, view, menuGroups, scope, displayModified, resetDisplay, savedView, teamDefault, canSaveDefault, saveDefault])
   // ⌘K: the reference app's customer display commands (Grouping › Customer, View ordering › By customer count…).
   useRegisterDisplayCommands(!refreshing && data.workspaceSettings.featureFlags['customer-requests'] !== false ? () => [
     { id: 'display-grouping-customer', kind: 'grouping', path: ['Grouping', 'Customer'], value: 'customer', current: display.grouping === 'customer', run: () => changeDisplay({ ...display, grouping: 'customer', subGrouping: display.subGrouping === 'customer' ? 'none' : display.subGrouping }) },
@@ -906,7 +910,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           </>
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => changeDisplay({ ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(flatRowIds).size} onShow={() => changeDisplay(showDrillMatches(display, drillRows))}/>}
       {insightsView && insightsOpen && <SavedViewInsightsPanel
         allRows={insightRows}
         data={data}

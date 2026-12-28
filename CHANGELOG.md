@@ -8,12 +8,43 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Back and Forward remember your place in issue lists, board columns and Projects.
+- My issues shows the current Insights row if its updated preview cannot load.
+- Page Up follows the visible rows in short label menus.
+- Cycle charts refresh promptly when you change the dates during live edits.
+- My issues previews follow refreshed Insights results and close when the issue is removed or unavailable.
+- When you start a second issue while the first is saving, the second issue and its attachments stay open.
+- Inbox checks for changes to visible notifications when issue sharing changes.
+- Project totals, cycle charts, presence and Inbox check pending changes when you switch back to the tab.
+- Workspace guidance, label names and descriptions keep your edits when someone else saves a change.
+- Team agent guidance keeps your unsaved edits and asks before leaving when someone else saves a change.
+- Typing in Search keeps unchanged filter and display menus in place.
+- The workspace skips a redraw when a presence check again finds no other viewers.
+- Moving through the Inbox with arrow keys redraws only the notifications that change.
+- Rich text editors wait for the first text selection before rendering formatting controls.
+- Opening a project, a new document from an issue or a new release pipeline skips an extra redraw of the previous page.
 - Cycle charts combine other people’s edits and refresh when the tab becomes visible.
 - Viewers stay present on an issue when its title changes.
 - An open Inbox combines first-page checks during busy periods and keeps your own changes immediate.
 - Project totals combine updates from other people and catch up when the tab becomes visible.
+- Issue property tooltips follow quick focus changes and open promptly when you move between controls.
+- Sidebar triage badges update when a loaded snooze ends and keep teammate updates grouped after your own edits.
+- Issue boards show the first card sooner and keep existing card properties and the Display menu from redrawing when another column loads.
+- Issue lists load and scroll with less work by preparing property menus when you first use them.
+- Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
+- Long label menus scroll to the highlighted label when you use the keyboard.
+- In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
+- The sidebar redraws less often during startup, presence updates and live issue edits.
+- Issue lists refresh renamed projects, cycles and open picker choices while keeping unrelated rows in place.
 - Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
+- Time in status updates every minute on visible board cards.
+- In My issues, split view opens the selected Insights result even when it is outside the loaded pages.
+- The My activity date stays visible when you open issues from an Insights chart.
+- Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
+- Insights tells you when hidden groups leave matching issues out of the list.
+- Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
+- Long label menus scroll to the highlighted label when you use the keyboard.
+- In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
@@ -23,7 +54,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Dismissing the Save to drafts prompt with Escape returns focus to the previous issue control.
 - Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
-- Cleared project and initiative comments and updates stay empty after reload.
+- Cleared project and initiative comments and updates stay empty after reload, including drafts saved only on this device.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.
 - Cycle charts use the recorded status type at entry, including the initial status of newly created issues.

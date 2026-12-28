@@ -1,6 +1,6 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { EntityStoreContext } from '@/store/application-store-contexts'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Building2, Search, UserRound, X } from 'lucide-react'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -70,7 +70,7 @@ export function WorkspaceSearchPage({ onOpenSidebar, onOpenResult, getResultHref
   const requestKey=JSON.stringify([normalizedQuery,tab,options])
   const currentResults=completedRequest===requestKey&&!loading&&!error
   const inputPending=draft!==query
-  const updateState=(next:SearchPageState)=>setParams(writeSearchState(next))
+  const updateState = useCallback((next: SearchPageState) => setParams(writeSearchState(next)), [setParams])
 
   const types = useMemo<SearchResourceType[]>(() => tab === 'all' ? [] : [tab], [tab])
   const results = response.results

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { EditorShell } from './mention-field-shell'
 import * as navigationDialogs from '@/components/ui/action-dialog-service'
@@ -76,6 +77,23 @@ describe('TeamAgentGuidanceSettings', () => {
     expect(inheritedTeamAgentGuidance(fixture(), 'team-web').map((item) => item.body)).toEqual(['Workspace rule', 'Engineering rule'])
   })
 
+  it('follows refreshed guidance when clean and resets edits on a team switch', async () => {
+    const data = fixture()
+    const page = (snapshot: BootstrapData, current = team) => <I18nProvider>
+      <TeamAgentGuidanceSettings data={snapshot} team={current} onReload={vi.fn()}/>
+    </I18nProvider>
+    const view = render(page(data))
+    const field = screen.getByRole('textbox', { name: 'Team agent guidance' })
+    await userEvent.type(field, ' ')
+    const updated = fixture()
+    updated.teamSettings[team.id].agentGuidance = 'Updated rule'
+    view.rerender(page(updated))
+    expect(field).toHaveValue('Updated rule')
+    await userEvent.type(field, '!')
+    view.rerender(page(updated, updated.teams[0]))
+    expect(field).toHaveValue('Engineering rule')
+  })
+
   it('is read-only for team members when settings are owner-managed', () => {
     renderGuidance(fixture({ role: 'member', settingsPermission: 'owners', member: true }))
     expect(screen.getByRole('textbox', { name: 'Team agent guidance' })).toBeDisabled()
@@ -107,5 +125,32 @@ it('keeps unsaved changes on canceled navigation', async () => {
     await userEvent.click(screen.getByText('Leave editor'))
     expect(confirm).toHaveBeenCalledOnce()
     expect(field).toHaveValue('Web rule!')
+  } finally { confirm.mockRestore() }
+})
+
+it('keeps the local edit and its navigation warning when another editor saves guidance', async () => {
+  const data = fixture()
+  const updated = fixture()
+  updated.teamSettings[team.id].agentGuidance = 'Updated rule'
+  function Guidance() {
+    const [snapshot, setSnapshot] = useState(data)
+    return <>
+      <button onClick={() => setSnapshot(updated)}>Refresh</button>
+      <Link to="/other">Leave editor</Link>
+      <TeamAgentGuidanceSettings data={snapshot} team={team} onReload={vi.fn()}/>
+    </>
+  }
+  const confirm = vi.spyOn(navigationDialogs, 'confirmAction').mockResolvedValue(false)
+  try {
+    const user = userEvent.setup()
+    render(<EditorShell data={data}><Guidance/></EditorShell>)
+    const field = screen.getByRole('textbox', { name: 'Team agent guidance' })
+    await user.type(field, '!')
+    await user.click(screen.getByText('Refresh'))
+    await user.click(screen.getByText('Leave editor'))
+    expect.soft(confirm).toHaveBeenCalledOnce()
+    expect(field).toHaveValue('Web rule!')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(field).toHaveValue('Updated rule')
   } finally { confirm.mockRestore() }
 })

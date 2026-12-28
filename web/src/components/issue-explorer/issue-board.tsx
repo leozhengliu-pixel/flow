@@ -8,7 +8,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
-import { useIssueRowActions, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
+import { IssueEstimateContext, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { IssueReleaseChip } from '@/components/issue/issue-release-chip'
 import { Virtuoso } from 'react-virtuoso'
@@ -24,6 +24,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
 import { labelChips, toggleGroupedLabelIds } from '@/lib/labels'
+import { timeInStatusMinutes } from './issue-explorer-model'
 import { boardDropRejectReason } from './issue-board-drop'
 
 const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
@@ -453,9 +454,9 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   const chips = labelChips(labels)
   const shownLabels = chips.slice(0, 4)
   const hiddenLabelCount = chips.length - shownLabels.length
-  const estimateSettings = useTeamEstimateSettings()(issue.teamId)
-  const hasEstimateContext = Boolean(useIssueRowActions())
-  const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!hasEstimateContext || teamUsesEstimates(estimateSettings))
+  const estimateSettingsFor = useContext(IssueEstimateContext)
+  const estimateSettings = estimateSettingsFor?.(issue.teamId)
+  const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!estimateSettingsFor || teamUsesEstimates(estimateSettings))
   const hasSubIssues = Boolean(issue.subIssueProgress && issue.subIssues?.length)
   const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
   const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={propertyOptions.labels} onSelect={value => onPropertyChange('labels', toggleGroupedLabelIds(labels.map(label => label.id), value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={content}/>
@@ -468,7 +469,7 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
     {properties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.badge} iconSize={12} releases={issue.releases}/> : null}
     {properties.has('links') && issue.linkCount ? <span className={styles.badge}><Link2 size={12}/><span>{issue.linkCount}</span></span> : null}
     {((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) ? <span className={styles.badge}><IssueWidgetAdornments showPullRequests={properties.has('pullRequests')} pullRequestLifecycle={issue.pullRequestLifecycle} pullRequestCount={issue.pullRequestCount ?? 0} blockedByCount={issue.blockedByCount ?? 0} blockingCount={issue.blockingCount ?? 0} blockedByIds={issue.blockedByIds} blockingIds={issue.blockingIds} compact/></span> : null}
-    {properties.has('timeInStatus') && issue.timeInStatusMinutes != null ? <span className={styles.badge}><Clock3 size={12}/><span>{formatTimeInStatus(issue.timeInStatusMinutes)}</span></span> : null}
+    {properties.has('timeInStatus') && issue.timeInStatusMinutes != null ? <StatusTimeBadge issue={issue}/> : null}
     {properties.has('myActivity') && issue.myActivityAt ? <span className={styles.badge}><span>{formatDate(issue.myActivityAt)}</span></span> : null}
     {properties.has('project') && issue.project && <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={propertyOptions.project} onSelect={value => onPropertyChange('project', value)} triggerClassName={`${styles.metaTrigger} ${styles.projectBadge}`} trigger={<><ProjectGlyph project={issue.project} size={14}/><span data-i18n-ignore>{issue.project.name}</span></>}/>}
     {properties.has('cycle') && issue.cycleId && <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={(propertyOptions.cycle ?? []).filter(option => !option.teamId || !issue.teamId || option.teamId === issue.teamId)} onSelect={value => onPropertyChange('cycle', value)} triggerClassName={styles.metaTrigger} trigger={<><CycleIcon size={14}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></>}/>}
@@ -481,6 +482,25 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   </div>
 }
 
+const statusBadges = new Map<Element, (visible: boolean) => void>()
+const visibleBadges = new Set<(now: number) => void>()
+let badgeTimer: number, badgeObserver: IntersectionObserver | undefined
+function StatusTimeBadge({ issue }: { issue: MyIssuesRowData }) {
+  const [now, setNow] = useState(Date.now)
+  const ref = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const el = ref.current!
+    if (!statusBadges.size) badgeTimer = window.setInterval(() => { if (!document.hidden) visibleBadges.forEach(update => update(Date.now())) }, 60_000)
+    if (typeof IntersectionObserver !== 'undefined') badgeObserver ??= new IntersectionObserver(entries => {
+      for (const entry of entries) statusBadges.get(entry.target)?.(entry.isIntersecting)
+    })
+    statusBadges.set(el, visible => { if (visible) { visibleBadges.add(setNow); setNow(Date.now()) } else visibleBadges.delete(setNow) })
+    if (badgeObserver) badgeObserver.observe(el)
+    else visibleBadges.add(setNow)
+    return () => { badgeObserver?.unobserve(el); statusBadges.delete(el); visibleBadges.delete(setNow); if (!statusBadges.size) window.clearInterval(badgeTimer) }
+  }, [])
+  return <span ref={ref} className={styles.badge}><Clock3 size={12}/><span>{formatTimeInStatus(Math.max(issue.timeInStatusMinutes!, timeInStatusMinutes(issue.statusIntervals ?? [], now) ?? 0))}</span></span>
+}
 function Badge({ children, color }: { children: string; color: string }) { const labelColors = useLabelColors(); return <span className={styles.badge}><i className={styles.labelDot} style={{ backgroundColor: labelColors.dot(color) }}/><span data-i18n-ignore>{children}</span></span> }
 const CARD_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 function formatDate(value: string) { return CARD_DATE_FORMAT.format(new Date(value.length === 10 ? `${value}T00:00:00` : value)) }

@@ -236,7 +236,7 @@ import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-lis
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { useRouteNavigation } from "@/hooks/use-route-navigation";
-import { useLatestRef } from "@/hooks/use-latest-ref";
+import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { usePrefilledIssueRoute } from "@/hooks/use-prefilled-issue-route";
 import { applyDocumentTitle, routeInfo } from "@/lib/route-info";
 import { useAccountLanguage, useI18n } from "@/i18n/i18n";
@@ -1159,7 +1159,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     });
   };
   const logout = useRef<Promise<void> | undefined>(undefined);
-  const signOut = () => {
+  const signOut = useStableCallback(() => {
     if (logout.current) return logout.current;
     const pending = logout.current = logoutAccount(endSession).then(result => {
       if (result !== false) navigateTo('/login', { replace: true });
@@ -1169,7 +1169,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const clear = () => { logout.current = undefined; };
     pending.then(clear, clear);
     return pending;
-  };
+  });
   const retryBootstrap = () => {
     if (retryWorkspace.current) return retryWorkspace.current();
     setError(false);
@@ -3538,12 +3538,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }),
       "Could not create document",
     );
-    setData((current) =>
-      current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
-        ? withCreatedDocument(current, document)
-        : current,
-    );
-    navigateTo(documentPath(data.workspace.urlKey, document));
+    startTransition(() => {
+      setData((current) =>
+        current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
+          ? withCreatedDocument(current, document)
+          : current,
+      );
+      navigateTo(documentPath(data.workspace.urlKey, document));
+    });
   };
   const toggleSelectedRelease = async (releaseId: string) => {
     if (!selectedIssue) return;
@@ -5609,14 +5611,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     refreshAccountAfterWrite(created.viewer.id);
     return created;
   };
-  const switchWorkspace = (workspace: Workspace) => {
+  const switchWorkspace = useStableCallback((workspace: Workspace) => {
     if (workspace.id === data?.workspace.id) return;
     void setLastWorkspace(workspace.urlKey).catch(() =>
       toast.error("Could not remember workspace"),
     );
     setData(null);
     navigateTo(`/${encodeURIComponent(workspace.urlKey)}`);
-  };
+  });
   const changeWorkspace = async (input: WorkspaceMutationInput) => {
     if (!data) return;
     const previousKey = data.workspace.urlKey;
@@ -6204,21 +6206,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       {other}
     </Suspense>
   );
-  const workspaceSidebar = (snapshot: BootstrapData, page: ReturnType<typeof pageForRoute>, refreshing = false) => account && (
+  const sidebarSnapshot = data ?? issueRefresh?.view;
+  const sidebarKey = sidebarSnapshot?.workspace.urlKey;
+  const sidebarRole = sidebarSnapshot?.viewerRole;
+  const sidebarActions = useMemo(() => sidebarKey === undefined ? undefined : ({
+    onReload: (teamId?: string) => refreshMembershipBehindWrite(sidebarKey, teamId),
+    onSearch: () => navigateTo(searchPath(sidebarKey)),
+    onOpenSettings: (page: "workspace" | "members" = "workspace") => navigateTo(settingsPath(sidebarKey, sidebarRole === "admin" ? page : "preferences")),
+    onCreateWorkspace: () => navigateTo(workspaceOnboardingPath()),
+  }), [navigateTo, refreshMembershipBehindWrite, sidebarKey, sidebarRole]);
+  const workspaceSidebar = (snapshot: BootstrapData, page: ReturnType<typeof pageForRoute>, refreshing = false) => account && sidebarActions && (
     <Sidebar
       localIssues={realtime.localIssues}
-      onReload={refreshing ? undefined : teamId => refreshMembershipBehindWrite(snapshot.workspace.urlKey, teamId)}
       account={account}
       data={snapshot}
       page={page}
       sourcePath={sidebarOriginPath(location.state, location.pathname, snapshot.workspace.urlKey) ?? (page === 'issue-detail' && selectedIssue ? issueReturnPath(location.state, snapshot.workspace.urlKey, selectedIssue) : undefined)}
       open={mobileSidebarOpen}
       onOpenChange={setMobileSidebarOpen}
-      onSearch={() => navigateTo(searchPath(snapshot.workspace.urlKey))}
-      onCreate={refreshing ? undefined : () => openCreateIssue()}
-      onOpenSettings={(page = 'workspace') => navigateTo(settingsPath(snapshot.workspace.urlKey, snapshot.viewerRole === 'admin' ? page : 'preferences'))}
+      {...sidebarActions}
+      onReload={refreshing ? undefined : sidebarActions.onReload}
+      onCreate={refreshing ? undefined : openCreateIssue}
       onSwitchWorkspace={switchWorkspace}
-      onCreateWorkspace={() => navigateTo(workspaceOnboardingPath())}
       onLogout={signOut}
     />
   );
@@ -6761,7 +6770,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           onCreateReleasePipeline={() =>
             navigateTo(newReleasePipelinePath(data.workspace.urlKey))
           }
-          onOpenReleasePipeline={(pipeline) => {
+          onOpenReleasePipeline={(pipeline) => startTransition(() => {
             setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id && !current.releasePipelines.some(item => item.id === pipeline.id)
               ? { ...current, releasePipelines: [pipeline, ...current.releasePipelines] } : current);
             navigateTo(
@@ -6770,7 +6779,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 pipeline.slugId || pipeline.id,
               ),
             );
-          }}
+          })}
           onOpenIntegration={(provider) =>
             navigateTo(integrationSettingsPath(data.workspace.urlKey, provider))
           }
@@ -6982,14 +6991,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
     });
   };
-  const openProject = (project: Project) => {
+  const openProject = (project: Project, tab: "overview" | "issues" = "overview") => startTransition(() => {
     setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    navigateTo(projectPath(data.workspace.urlKey, project));
-  };
-  const openProjectIssues = (project: Project) => {
-    setData(current => current ? { ...current, projects: [project, ...current.projects.filter(item => item.id !== project.id)] } : current);
-    navigateTo(projectPath(data.workspace.urlKey, project, "issues"));
-  };
+    navigateTo(projectPath(data.workspace.urlKey, project, tab));
+  });
+  const openProjectIssues = (project: Project) => openProject(project, "issues");
   const openInitiative = (
     initiative: Initiative,
     tab: import("@/lib/app-routes").InitiativeRouteTab = "overview",

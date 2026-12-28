@@ -103,6 +103,7 @@ describe('AgentChatHistoryPopover', () => {
     const signal = api.listAgentSessions.mock.calls[0][1]
     expect(signal?.aborted).toBe(false)
     update({ open: false })
+    expect(api.listAgentSessions).toHaveBeenCalledOnce()
     expect(signal.aborted).toBe(true)
   })
 
@@ -332,9 +333,11 @@ describe('AgentChatHistoryPopover', () => {
 
   it('keeps live edits and deletions when a stale page arrives', async () => {
     let finish!: () => void
-    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'older' })
+    const first = Promise.resolve({ items: [sessions[0]], nextCursor: 'older' })
+    api.listAgentSessions.mockReturnValueOnce(first)
       .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: sessions.slice(0, 3), nextCursor: '' }) }))
     const { update } = renderPopover({ sessions: sessions.slice(0, 2) })
+    await act(async () => { await first })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
     fireEvent.scroll(screen.getByRole('listbox').parentElement!)
     const edited = session('a', 'Renamed', MINUTE)

@@ -2,7 +2,7 @@ import { simulateMenuExit } from '@/test/menu-exit'
 import { controlAnimationFrames } from '@/test/animation-frames'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { PropertyMenu, type PropertyOption } from './property-menu'
@@ -31,6 +31,35 @@ async function openMenu() {
 const groupRow = (dialog: HTMLElement, name: string) => [...dialog.querySelectorAll<HTMLElement>('.property-command-label-group-option')].find(row => row.querySelector('.property-command-group-copy > .property-command-label')?.textContent === name)!
 
 describe('label group rows', () => {
+  it('opens the first visible group from the keyboard before choosing a label', async () => {
+    onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+    const { onChange } = renderMenu([], { groupHeading: 'Workspace labels' })
+    const { user, dialog } = await openMenu()
+    const input = within(dialog).getByRole('textbox')
+    const first = groupRow(dialog, '团队范围的标签组')
+    await user.click(input)
+    await user.keyboard('{ArrowDown}{Enter}')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toBe(first)
+    expect(first).toHaveAttribute('aria-selected', 'true')
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '团队范围的标签组' })).toHaveFocus())
+    await user.keyboard('{Enter}')
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('team-a')
+  })
+
+  it('only chooses a grouped search result when its path is visible', () => {
+    onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+    const { onChange } = renderMenu([], { embedded: true, onCreate: undefined })
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '缺' } })
+    expect(screen.queryByRole('option')).toBeNull()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: '缺陷' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('defect')
+  })
+
   it('returns to the label search when a live edit removes the last label in a group', async () => {
     const menu = (labels: PropertyOption[]) => <I18nProvider><PropertyMenu multiple kind="labels" label="Labels" options={labels}/></I18nProvider>
     const { rerender } = render(menu([options[0], options[3]]))
@@ -242,5 +271,17 @@ it('handles Enter inside a nested option menu without reopening the parent choic
   fireEvent.click(screen.getByText('More'))
   fireEvent.keyDown(screen.getByPlaceholderText('Find team'), { key: 'Enter' })
   expect(onChoose).toHaveBeenCalledExactlyOnceWith('green')
+  expect(onChange).not.toHaveBeenCalled()
+})
+
+it('wraps Page Up over three visible label rows when the groups contain more than a page of labels', async () => {
+  const extra = Array.from({ length: 7 }, (_, index) => ({ ...options[0], id: 'extra-' + index, label: 'Extra ' + index }))
+  const { onChange } = renderMenu([], { options: [...options, ...extra], groupHeading: 'Workspace labels' })
+  const { user, dialog } = await openMenu()
+  expect(within(dialog).getAllByRole('option')).toHaveLength(3)
+  const input = within(dialog).getByRole('textbox')
+  await user.click(input)
+  await user.keyboard('{Home}{PageUp}')
+  expect(groupRow(dialog, longGroup)).toHaveAttribute('aria-selected', 'true')
   expect(onChange).not.toHaveBeenCalled()
 })
