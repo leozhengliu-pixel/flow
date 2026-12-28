@@ -724,6 +724,8 @@ dialect	./cmd/server	TestDocumentCheckpointUnversionedBody
 dialect	./cmd/server	TestDocumentCheckpointWaiterBase
 dialect	./cmd/server	TestDocumentCheckpointWaiterReceipt
 dialect	./cmd/server	TestDocumentCommentEpochRetry
+dialect	./cmd/server	TestDocumentCommentInboxCost
+dialect	./cmd/server	TestDocumentCommentInboxStatements
 dialect	./cmd/server	TestDocumentCreatorTrashAccess
 dialect	./cmd/server	TestDocumentDetailAndTeamSettingsSQLBudget
 dialect	./cmd/server	TestDocumentDetailDuringPeerLag
@@ -3092,6 +3094,8 @@ dialect	./internal/store	TestDocumentBodyDeltaRevokedSession
 dialect	./internal/store	TestDocumentBodyGenerationRejoin
 dialect	./internal/store	TestDocumentCanonicalTypedOracle
 dialect	./internal/store	TestDocumentCapturedConflictOwnership
+dialect	./internal/store	TestDocumentCommentInboxDifferential
+dialect	./internal/store	TestDocumentCommentInboxDuplicateKey
 dialect	./internal/store	TestDocumentDeleteScopedReleaseFailure
 dialect	./internal/store	TestDocumentDetailPinnedReaderBinding
 dialect	./internal/store	TestDocumentDirectoryPinnedSnapshot
