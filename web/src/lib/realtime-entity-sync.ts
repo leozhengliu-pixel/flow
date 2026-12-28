@@ -2,6 +2,7 @@ import { ApiError } from '@/lib/api-client'
 import { retainCreatedDocumentBody, withCreatedDocumentLinks } from '@/lib/confirmed-write'
 import { retainProjectRead } from '@/lib/project-journal'
 import { deriveResourceCounts } from '@/lib/resource-counts'
+import { isOlderTimestamp } from '@/lib/updated-at'
 import { archiveProjectUpdateReminders, syncIssueProjectSummaries } from '@/lib/workspace-metadata-refresh'
 import type { BootstrapData, Comment, DocumentContentDraft, Draft, FlowDocument, Initiative, InitiativeUpdate, Project, ProjectUpdate, RealtimeEvent, Team } from '@/types/flow'
 
@@ -182,11 +183,10 @@ export function supersedingEntityKey(event: RealtimeEvent): string | undefined {
   return undefined
 }
 
-/** An incoming copy older than the held one: a lower version, else an earlier updatedAt. */
+/** An incoming copy older than the held one: an earlier updatedAt or a lower version. */
 function older(incoming: { version?: number; updatedAt?: string }, held: { version?: number; updatedAt?: string }): boolean {
-  if (typeof incoming.version === 'number' && typeof held.version === 'number' && incoming.version !== held.version) return incoming.version < held.version
-  const next = Date.parse(incoming.updatedAt ?? ''), previous = Date.parse(held.updatedAt ?? '')
-  return Number.isFinite(next) && Number.isFinite(previous) && next < previous
+  return isOlderTimestamp(incoming.updatedAt, held.updatedAt) ||
+    (typeof incoming.version === 'number' && typeof held.version === 'number' && incoming.version < held.version)
 }
 
 const list = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? value : []

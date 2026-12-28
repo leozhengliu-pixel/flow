@@ -109,6 +109,14 @@ describe('entity realtime classification', () => {
 })
 
 describe('entity patches', () => {
+  it.each(['project', 'initiative'])('orders %s edits within a millisecond', kind => {
+    const latest = { name: 'New', updatedAt: '2026-11-01T00:00:00.123005Z' }
+    const current = snapshot({ projects: [project(latest)], initiatives: [initiative(latest)] })
+    const held = kind === 'project' ? current.projects[0] : current.initiatives[0]
+    const entity = { ...held, name: 'Old', updatedAt: '2026-11-01T00:00:00.123001Z' }
+    expect(apply(current, event(kind + '.updated', held.id, { entity }))).toBe(current)
+  })
+
   it('upserts a document, keeping the viewer\'s favorite, and ignores an older copy (out of order)', () => {
     const current = snapshot()
     const edited = apply(current, event('document.updated', 'doc-1', { entity: doc({ content: 'v3', version: 3, favorite: false }) }))
