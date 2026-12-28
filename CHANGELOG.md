@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Opening a project through an old address takes fewer database reads when several projects have used it.
 - Opening several documents together takes fewer database reads.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.

@@ -17,7 +17,7 @@ import (
 	"flow/api/internal/telemetry"
 )
 
-type optionalDocumentWindowKey struct{}
+type optionalResourceWindowKey struct{}
 
 // DocumentReadRequest describes the repository's document selection contracts.
 // Ref is empty for list authorization; Suffix is the indexed document API's
@@ -208,7 +208,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		if !s.BoundedMetadataEnabled() || len(request.Window) > MetadataRecordBatchMaxKeys {
 			return nil, ErrMetadataRecordQuery
 		}
-		ctx = context.WithValue(ctx, optionalDocumentWindowKey{}, true)
+		ctx = context.WithValue(ctx, optionalResourceWindowKey{}, true)
 		request = DocumentReadRequest{Window: request.Window, ReadOnly: true, Suffix: true}
 	}
 	if !s.BoundedMetadataEnabled() {
