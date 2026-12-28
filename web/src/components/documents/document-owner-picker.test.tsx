@@ -8,6 +8,20 @@ import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { FlowDocument } from '@/types/flow'
 import { DocumentOwnerPicker } from './document-owner-picker'
 
+it.each(['Alexandra Montgomery', '王明'])('keeps the creator checked when searching for their current name %s', async displayName => {
+  const user = userEvent.setup()
+  const creator = { ...viewer, name: 'Flow user', displayName: 'Flow user' }
+  const current = { ...creator, displayName }
+  const data = makeBootstrap({ viewer: current, users: [current, teammate] })
+  const ctx = { data, reload: vi.fn(), navigate: vi.fn(), t: (source: string) => source }
+  const document = { id: 'doc', creator, permissions: [{ subjectId: creator.id, subjectType: 'user', role: 'owner' }] } as FlowDocument
+  render(<I18nProvider><DocumentOwnerPicker open ctx={ctx} document={document} trigger="Owner"/></I18nProvider>)
+  await user.type(screen.getByRole('textbox'), displayName)
+  const owner = screen.getByRole('option', { name: displayName, selected: true })
+  expect(owner).toBeVisible()
+  expect(owner).toHaveAttribute('aria-checked', 'true')
+})
+
 it('builds the owner options on open and shows the current selection', async () => {
   const user = userEvent.setup()
   const data = makeBootstrap()

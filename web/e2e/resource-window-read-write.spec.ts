@@ -111,9 +111,11 @@ for (const width of [1440, 390]) {
         await owner.press('Enter')
       }
       const ownerSearch = page.getByRole('textbox', { name: /Change owner|更改所有者/ })
-      const creatorName = doc.creator.displayName || doc.creator.name
-      await ownerSearch.fill(creatorName)
-      await expect(page.getByRole('option', { name: creatorName, exact: true, selected: true })).toBeVisible()
+      // The picker shows the viewer's current profile name. The document stores a creator snapshot.
+      await ownerSearch.fill(displayName)
+      const ownerOption = page.getByRole('option', { name: displayName, exact: true, selected: true })
+      await expect(ownerOption).toBeVisible()
+      await expect(ownerOption).toHaveAttribute('aria-checked', 'true')
       await capture(page, `owner-${suffix}`, ownerSearch.locator('xpath=ancestor::*[@role="dialog"][1]'))
       await page.keyboard.press('Escape')
       await page.keyboard.press('Escape')

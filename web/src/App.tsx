@@ -1782,10 +1782,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const changeCommandOpen = useCallback((open: boolean) => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }, []);
   const navigationType = useNavigationType();
   const commandLocation = useRef({ location, pathRoute });
+  const commandShortcutKey = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const previous = commandLocation.current;
     commandLocation.current = { location, pathRoute };
     if (previous.location.key === location.key) return;
+    // History can advance before the new screen commits. Keep a shortcut pressed for that entry.
+    const shortcutKey = commandShortcutKey.current;
+    commandShortcutKey.current = undefined;
+    if (shortcutKey === location.key && "workspaceSlug" in pathRoute && "workspaceSlug" in previous.pathRoute &&
+        pathRoute.workspaceSlug === previous.pathRoute.workspaceSlug) return;
     // A late issue response can fill in the title slug while the menu is opening.
     if (navigationType === "REPLACE" && pathRoute.kind === "issue" && previous.pathRoute.kind === "issue" &&
         pathRoute.workspaceSlug === previous.pathRoute.workspaceSlug && pathRoute.identifier === previous.pathRoute.identifier &&
@@ -1806,6 +1812,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const targetEditable = inComposer ? !(e.metaKey || e.ctrlKey || e.altKey) : isEditableTarget(e.target);
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        commandShortcutKey.current = window.history.state?.key;
         setCommandOpen((open) => !open);
         return;
       }
@@ -6350,10 +6357,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <IssueChoices.Provider value={choiceContext ?? undefined}><ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider></IssueChoices.Provider>
     </WorkspaceStoreProvider>
   );
-  const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode, chat?: ReactNode) => withStore(
+  const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode, chat?: ReactNode, commands?: ReactNode) => withStore(
     <PeopleProvider users={snapshot?.users ?? []} viewerId={snapshot?.viewer.id} workspaceName={snapshot?.workspace.name} workspaceKey={snapshot?.workspace.urlKey} presence={snapshot && realtime.connected ? realtime.presence : undefined} members={snapshot?.members} teams={snapshot?.teams} teamMembers={snapshot?.teamMembers} projects={snapshot?.projects} documents={snapshot?.documents} teamSettings={snapshot?.teamSettings}>
       <ActiveTeamProvider><div className="app"><SkipToContent />{children}</div></ActiveTeamProvider>
       {issueComposer}
+      {commands}
       <Suspense key="floating-chat" fallback={null}>{chat}</Suspense>
     </PeopleProvider>
   );
@@ -9008,7 +9016,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           />
         )}
       </Suspense>
-      {commandDialogs}
       {data.resourceDetailsOmitted && (page === 'project-detail' || page === 'document-detail' && !pageDocument && !openingSearchDocument) && <main className="main-panel" aria-busy="true"><div role="status">Loading…</div></main>}
       <Suspense fallback={null}>
       {toolbarAgentSession && (
@@ -9092,7 +9099,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         sessions={data.agentSessions}
         toolbarSessionIds={[toolbarAgentSession?.id, floatingAgentSession?.id].filter((id): id is string => Boolean(id))}
       />
-    </>, floatingChat(page)
+    </>, floatingChat(page), commandDialogs
   );
 }
 

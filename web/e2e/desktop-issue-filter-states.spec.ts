@@ -94,28 +94,46 @@ test('Escape returns to the customer filter trigger after Enter or Space', async
 })
 
 test.describe('Customer filter triggers', () => {
-  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  // On a phone the status menu opens over its trigger, so a second tap can only reach the trigger on a wider touch screen.
+  for (const { name, width } of [{ name: 'Customer count', width: 390 }, { name: 'Customer status', width: 1024 }]) {
+    test.describe(`${name} at ${width}px`, () => {
+      test.use({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true })
 
-  for (const name of ['Customer count', 'Customer status']) {
-    test(`one tap toggles ${name} once`, async ({ page, workspaceKey }) => {
+      test(`one tap toggles ${name} once`, async ({ page, workspaceKey }) => {
+        await page.goto(`/${workspaceKey}/issues/all`)
+        await page.getByRole('button', { name: 'Add filter', exact: true }).tap()
+        await page.locator('[data-variant=root] [cmdk-item][data-value=Customers]').tap()
+        const trigger = page.locator('[data-level="1"]').getByRole('option', { name, exact: true })
+        const submenu = page.locator('[data-level="2"]')
+        await trigger.tap()
+        await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+        await expect(submenu).toBeVisible()
+        await trigger.tap()
+        await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+        await expect(submenu).toBeHidden()
+        await expect(trigger).toBeFocused()
+        await trigger.tap()
+        await expect(submenu).toBeVisible()
+        await page.touchscreen.tap(2, 2)
+        await expect(submenu).toBeHidden()
+      })
+    })
+  }
+
+  test.describe('Customer status at 390px', () => {
+    test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+
+    test('one tap opens Customer status and a tap outside closes it', async ({ page, workspaceKey }) => {
       await page.goto(`/${workspaceKey}/issues/all`)
       await page.getByRole('button', { name: 'Add filter', exact: true }).tap()
       await page.locator('[data-variant=root] [cmdk-item][data-value=Customers]').tap()
-      const trigger = page.locator('[data-level="1"]').getByRole('option', { name, exact: true })
       const submenu = page.locator('[data-level="2"]')
-      await trigger.tap()
-      await expect(trigger).toHaveAttribute('aria-expanded', 'true')
-      await expect(submenu).toBeVisible()
-      await trigger.tap()
-      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
-      await expect(submenu).toBeHidden()
-      await expect(trigger).toBeFocused()
-      await trigger.tap()
+      await page.locator('[data-level="1"]').getByRole('option', { name: 'Customer status', exact: true }).tap()
       await expect(submenu).toBeVisible()
       await page.touchscreen.tap(2, 2)
       await expect(submenu).toBeHidden()
     })
-  }
+  })
 })
 
 for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as const) for (const locale of ['en-US', 'zh-CN'] as const) {
