@@ -2,7 +2,8 @@ import { inboxOwnsKey } from './inbox-shortcuts'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Select from '@radix-ui/react-select'
 import type { ButtonHTMLAttributes, CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent, ReactNode } from 'react'
-import { forwardRef, useEffect, useRef, useState } from 'react'
+import { useOptionalAction, useStableCallback } from '@/hooks/use-latest-ref'
+import { forwardRef, memo, useEffect, useRef, useState } from 'react'
 
 import { InboxFilterBuilder, type InboxFilterCondition, type InboxFilterOptions } from './inbox-filter-builder'
 import './inbox.css'
@@ -80,11 +81,18 @@ export function InboxPageShell({
   onMarkAllRead,
   onOpenSettings,
   onOpenSidebar,
-  activeTab = 'all',
-  onTabChange,
-  tabCounts,
   unreadCount,
 }: InboxPageShellProps) {
+  const headerActions = {
+    onFiltersChange: useOptionalAction(onFiltersChange),
+    onDisplayOptionsChange: useStableCallback(onDisplayOptionsChange),
+    onDeleteAll: useStableCallback(onDeleteAll),
+    onDeleteAllRead: useStableCallback(onDeleteAllRead),
+    onDeleteAllReadCompleted: useStableCallback(onDeleteAllReadCompleted),
+    onMarkAllRead: useOptionalAction(onMarkAllRead),
+    onOpenSettings: useOptionalAction(onOpenSettings),
+    onOpenSidebar: useOptionalAction(onOpenSidebar),
+  }
   const shellRef = useRef<HTMLElement>(null)
   const dragRef = useRef({ active: false, pointerId: -1 })
   const [preferredListWidth, setPreferredListWidth] = useState(readInboxListWidth)
@@ -157,22 +165,12 @@ export function InboxPageShell({
     >
       <section className="flow-inbox__list-pane">
         <InboxHeader
+          {...headerActions}
           filters={filters}
           filterOptions={filterOptions}
           bulkPending={bulkPending}
-          onFiltersChange={onFiltersChange}
           displayOptions={displayOptions}
-          onDisplayOptionsChange={onDisplayOptionsChange}
-          onDeleteAll={onDeleteAll}
-          onDeleteAllRead={onDeleteAllRead}
-          onDeleteAllReadCompleted={onDeleteAllReadCompleted}
-          onMarkAllRead={onMarkAllRead}
-          onOpenSettings={onOpenSettings}
-          onOpenSidebar={onOpenSidebar}
           unreadCount={unreadCount}
-          activeTab={activeTab}
-          onTabChange={onTabChange}
-          tabCounts={tabCounts}
         />
         <div className="flow-inbox__list">
           {children}
@@ -218,7 +216,7 @@ function clamp(value: number, minimum: number, maximum: number) {
 
 interface InboxHeaderProps extends Omit<InboxPageShellProps, 'children' | 'detail'> {}
 
-export function InboxHeader({
+export const InboxHeader = memo(function InboxHeader({
   filters,
   filterOptions,
   bulkPending = false,
@@ -287,7 +285,7 @@ export function InboxHeader({
       </header>
     </div>
   )
-}
+})
 
 function NotificationActionsMenu({
   pending = false,

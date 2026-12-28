@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Inbox skips unchanged header controls during live edits while keeping unread counts and menu actions current.
 - People filters wait for hover or keyboard focus before preparing a profile preview.
 - Project Overview skips unchanged fields during live edits and keeps description drafts in place.
 - Project Issues keeps the property pickers in place when unrelated issues change.

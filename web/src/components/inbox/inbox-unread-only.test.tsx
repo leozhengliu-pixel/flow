@@ -15,6 +15,9 @@ import type { CodeReview, Notification, NotificationList } from '@/types/flow'
 import { defaultPriorityInboxRuleState, writePriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, type PriorityInboxRuleId } from './hosts'
 import { InboxAppPage } from './inbox-app-page'
 
+import { UnreadFilterIcon } from './inbox-icons'
+
+vi.mock('./inbox-icons', { spy: true })
 const tabCounts = vi.hoisted(() => vi.fn())
 vi.mock('./inbox-page', async original => {
   const { InboxPage } = await original<typeof import('./inbox-page')>()
@@ -61,9 +64,9 @@ function list(notifications: Notification[]): NotificationList {
 function renderInbox(reviews: CodeReview[] = [], onTabChange = vi.fn()) {
   const noop = vi.fn(async () => undefined)
   const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
-  const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
+  const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey, loaded = issues) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
+      <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, issues: loaded, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
     </TooltipProvider></I18nProvider>
   )
   const view = render(element('all'))
@@ -99,6 +102,28 @@ afterEach(() => {
 })
 
 describe('inbox with unreads only', () => {
+  it('keeps the header idle across unrelated issue revisions', async () => {
+    const inbox = renderInbox()
+    await screen.findByText('Alpha')
+    expect(UnreadFilterIcon).toHaveBeenCalled()
+    vi.mocked(UnreadFilterIcon).mockClear()
+    for (let version = 1; version <= 5; version++) {
+      inbox.change('all', undefined, [...issues, makeIssue({ id: 'other', version })])
+    }
+    expect(UnreadFilterIcon).not.toHaveBeenCalled()
+  })
+
+  it('acts on the first row menu after a remote title edit and updates unreads', async () => {
+    const inbox = renderInbox()
+    await screen.findByText('Alpha')
+    inbox.change('all', undefined, [{ ...issues[0], title: 'Changed elsewhere', version: 2 }, ...issues.slice(1)])
+    await screen.findByText('Changed elsewhere')
+    fireEvent.contextMenu(row('Changed elsewhere'))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Mark as read/ }))
+    await waitFor(() => expect(updateInboxNotification).toHaveBeenCalledWith('n-1', { read: true }))
+    expect(await screen.findByText('2 unread notifications')).toBeVisible()
+  })
+
   it('keeps a clicked notification listed and selected once opening marks it read', async () => {
     renderInbox()
     await screen.findByText('Alpha')
