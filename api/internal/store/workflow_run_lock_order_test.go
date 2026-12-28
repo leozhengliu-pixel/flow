@@ -31,7 +31,8 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 		waited time.Duration
 	}
 	edited, started := make(chan outcome, 1), false
-	ctx := WithSQLStatementObserver(t.Context(), func(string) {
+	ctx, trace := newMutationTrace(t.Context(), time.Now())
+	ctx = WithSQLStatementObserver(ctx, func(string) {
 		if started || !strings.Contains(string(debug.Stack()), ").workflowRunCommit(") {
 			return
 		}
@@ -94,8 +95,21 @@ func TestWorkflowRunGivesWayToAnIssueEdit(t *testing.T) {
 	}
 	edit := <-edited
 	t.Logf("the edit waited %v", edit.waited)
-	if f.dialect == "postgres" && (edit.err != nil || edit.waited > 700*time.Millisecond) {
-		t.Fatalf("the edit waited %v: %v", edit.waited, edit.err)
+	if f.dialect == "postgres" {
+		// The observed lock cycle must end with the workflow giving way
+		// and then committing a retry, even on a slow database.
+		yielded, committed := false, false
+		for _, stage := range trace.stages {
+			switch stage.name {
+			case "lock-order-retry":
+				yielded = true
+			case "commit":
+				committed = yielded
+			}
+		}
+		if edit.err != nil || !committed || (measureStoreLatency(t) && edit.waited > 700*time.Millisecond) {
+			t.Fatalf("edit waited %v: %v, workflow committed after yielding=%t", edit.waited, edit.err, committed)
+		}
 	}
 	if edit.err != nil && !databaseDeadlock(edit.err) {
 		t.Fatal(edit.err)

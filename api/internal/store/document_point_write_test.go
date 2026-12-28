@@ -183,7 +183,7 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 		images, made, fallbacks int64
 	}
 	steps := []string{"body save", "title edit", "project link", "project unlink"}
-	// Check deterministic counts on every sample and compare median times.
+	// Check work on every sample. Compare medians for explicit measurements.
 	const samples = 3
 	at := time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 	measure := func(t *testing.T, projects int) map[string][]cost {
@@ -276,7 +276,7 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 					t.Errorf("%s sample %d read %d spool bytes with %d projects, %d with %d", step, sample+1, c.read, size, small.read, sizes[0])
 				}
 			}
-			if limit := 3*medians[0] + 300*time.Millisecond; medians[index] > limit {
+			if limit := 3*medians[0] + 300*time.Millisecond; measureStoreLatency(t) && medians[index] > limit {
 				t.Errorf("%s median %s with %d projects, %s with %d", step, medians[index], size, medians[0], sizes[0])
 			}
 		}

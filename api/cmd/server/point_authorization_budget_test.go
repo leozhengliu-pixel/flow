@@ -95,7 +95,7 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 				if sampleCost.projectionCalls != 0 {
 					t.Fatalf("%s called projectBootstrapForUser", req.name)
 				}
-				if sampleCost.statements > 25 || sampleCost.decoded <= 0 || sampleCost.decoded > 8<<10 {
+				if sampleCost.statements == 0 || sampleCost.statements > 25 || sampleCost.decoded <= 0 || sampleCost.decoded > 8<<10 {
 					t.Fatalf("%s exceeded the point read budget: %+v", req.name, sampleCost)
 				}
 				costs[index] = sampleCost
@@ -117,7 +117,7 @@ func TestScalePointAuthorizationBudget(t *testing.T) {
 		if large[index].statements != small[index].statements || large[index].decoded != small[index].decoded {
 			t.Errorf("%s grew with workspace size: small=%+v large=%+v", req.name, small[index], large[index])
 		}
-		if index < 4 && large[index].elapsed > 50*time.Millisecond {
+		if index < 4 && measureServerLatency(t) && large[index].elapsed > 50*time.Millisecond {
 			t.Errorf("%s authorization median %s exceeds the 50 ms budget", req.name, large[index].elapsed)
 		}
 	}

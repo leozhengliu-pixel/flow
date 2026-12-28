@@ -181,6 +181,7 @@ dialect	./cmd/server	TestAgentRunOwnerDifferential
 dialect	./cmd/server	TestAgentRunRequeueChecksMarker
 dialect	./cmd/server	TestAgentRunRequeueKeepsNewToken
 dialect	./cmd/server	TestAgentRunTokenActsLikeTheInProcessChatAgent
+dialect	./cmd/server	TestAgentRuntimeCancelLongPoll
 dialect	./cmd/server	TestAgentSessionAttachmentPolicyRetry
 dialect	./cmd/server	TestAgentSessionDeliveriesFollowAMovedIssue
 dialect	./cmd/server	TestAgentSessionDeliveriesJudgeTheirResource
@@ -196,6 +197,7 @@ dialect	./cmd/server	TestAgentSessionLifecycleMatrixWorker
 dialect	./cmd/server	TestAgentSessionReplyCosts
 dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
+dialect	./cmd/server	TestAgentTaskActivityPostSavesWithoutWorkspaceProjection
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
 dialect	./cmd/server	TestAgentTeamArgumentUndoRestore
 dialect	./cmd/server	TestAgentTeamFormerIdentifierUndoRestore

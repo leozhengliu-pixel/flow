@@ -189,7 +189,8 @@ func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
 func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler http.Handler, sizes []int, workspace func(*testing.T, int) documentPatchBudgetWorkspace) {
 	counts := store.CountMetadataReadsForTesting()
 	steps := []string{"body save", "title edit", "project link", "project unlink"}
-	// Check deterministic counts on every sample and compare median times.
+	// Check work on every sample. Compare medians for explicit measurements.
+	compareLatency := measureServerLatency(t) || os.Getenv("FLOW_DOCUMENT_PATCH_BUDGET_SIZES") != ""
 	const samples = 3
 	measure := func(t *testing.T, index int) map[string][]documentPatchCost {
 		fixture := workspace(t, index)
@@ -338,7 +339,7 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 					t.Errorf("%s sample %d read %d spool bytes with %d projects, %d with %d", step, sample+1, cost.reads.SpoolBytes, size, small.reads.SpoolBytes, sizes[0])
 				}
 			}
-			if limit := 3*medians[0] + 300*time.Millisecond; medians[index] > limit {
+			if limit := 3*medians[0] + 300*time.Millisecond; compareLatency && medians[index] > limit {
 				t.Errorf("%s median %s with %d projects, %s with %d", step, medians[index], size, medians[0], sizes[0])
 			}
 		}

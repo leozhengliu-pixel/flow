@@ -108,6 +108,20 @@ func TestAgentRunTokenInvalidArgumentsAreToolErrors(t *testing.T) {
 // The cancel long-poll answers as soon as a held run should stop (a requested cancel or a stopped session),
 // re-checks the database for stops made elsewhere, and skips runs the worker already stops.
 func TestAgentRuntimeCancelLongPoll(t *testing.T) {
+	if measureServerLatency(t) {
+		checkAgentRuntimeCancelLongPoll(t)
+		return
+	}
+	// Start the store and the worker on the same test clock. The stop
+	// must wake the poll before the periodic recheck advances that clock.
+	start := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(start))
+		checkAgentRuntimeCancelLongPoll(t)
+	})
+}
+
+func checkAgentRuntimeCancelLongPoll(t *testing.T) {
 	f := newAgentAttributionFixture(t)
 	f.s.agent.WorkerSecret = testWorkerSecret
 	issue := requestJSON[domain.Issue](t, f.handler, "POST", "/api/issues", map[string]any{"title": "Stopped quickly", "teamId": f.data.Teams[0].ID, "delegateId": f.app.UserID}, 201)
@@ -130,31 +144,49 @@ func TestAgentRuntimeCancelLongPoll(t *testing.T) {
 		t.Fatalf("nothing to stop = %+v", got)
 	}
 
-	// A requested cancel wakes the poll at once.
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		_, _ = f.s.store.CancelAgentRun(context.Background(), chat.ID)
-	}()
-	got, took := poll(map[string]any{"waitMs": 5000})
-	if len(got.Cancel) != 1 || got.Cancel[0] != chat.ID || took > 700*time.Millisecond {
-		t.Fatalf("cancel = %+v after %s", got, took)
+	// Observe the channel the worker selects on before reading its runs.
+	// A periodic recheck can return the same IDs without a wakeup.
+	checkStop := func(id string, ignore []string, stop func() error) {
+		t.Helper()
+		wake := f.s.store.AgentRunCancelWake()
+		stopped := make(chan error, 1)
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			stopped <- stop()
+		}()
+		body := map[string]any{"waitMs": 5000}
+		if ignore != nil {
+			body["ignore"] = ignore
+		}
+		got, took := poll(body)
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-wake:
+		default:
+			t.Fatal("stop did not wake the worker")
+		}
+		if len(got.Cancel) != 1 || got.Cancel[0] != id || took > 700*time.Millisecond {
+			t.Fatalf("cancel = %+v after %s, want %s", got, took, id)
+		}
+		t.Logf("cancel poll returned after %s", took)
 	}
-	t.Logf("cancel reached the poll %s after it was requested", took-100*time.Millisecond)
-
-	// A person's stop signal in the thread wakes it too; the run being stopped already is ignored.
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		current, _ := f.s.store.AgentTask(context.Background(), f.data.Workspace.URLKey, task.ID)
-		_, _ = f.s.store.AppendAgentActivity(context.Background(), current.WorkspaceKey, current.ID, current.Version, domain.AgentActivity{ActorID: f.data.Viewer.ID, Type: "prompt", Signal: "stop"})
-	}()
-	got, took = poll(map[string]any{"waitMs": 5000, "ignore": []string{chat.ID}})
-	if len(got.Cancel) != 1 || got.Cancel[0] != thread.ID || took > 700*time.Millisecond {
-		t.Fatalf("session stop = %+v after %s", got, took)
-	}
-	t.Logf("session stop reached the poll %s after the stop signal", took-100*time.Millisecond)
+	checkStop(chat.ID, nil, func() error {
+		_, err := f.s.store.CancelAgentRun(t.Context(), chat.ID)
+		return err
+	})
+	checkStop(thread.ID, []string{chat.ID}, func() error {
+		current, err := f.s.store.AgentTask(t.Context(), f.data.Workspace.URLKey, task.ID)
+		if err != nil {
+			return err
+		}
+		_, err = f.s.store.AppendAgentActivity(t.Context(), current.WorkspaceKey, current.ID, current.Version, domain.AgentActivity{ActorID: f.data.Viewer.ID, Type: "prompt", Signal: "stop"})
+		return err
+	})
 
 	// Nothing new: the poll waits out its time.
-	got, took = poll(map[string]any{"waitMs": 300, "ignore": []string{chat.ID, thread.ID}})
+	got, took := poll(map[string]any{"waitMs": 300, "ignore": []string{chat.ID, thread.ID}})
 	if len(got.Cancel) != 0 || took < 250*time.Millisecond {
 		t.Fatalf("idle poll = %+v after %s", got, took)
 	}

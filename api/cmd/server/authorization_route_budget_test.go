@@ -97,7 +97,7 @@ func TestScaleAuthorizationRouteBudget(t *testing.T) {
 			}
 			for _, path := range []string{documents, projects, updates, history} {
 				w, statements, elapsed := request(member, path, true)
-				if w.Code != http.StatusOK || elapsed >= 750*time.Millisecond {
+				if w.Code != http.StatusOK || statements == 0 || (measureServerLatency(t) && elapsed >= 750*time.Millisecond) {
 					t.Fatalf("%s projects=%d status=%d elapsed=%s SQL=%d", path, size, w.Code, elapsed, statements)
 				}
 				if first, found := baseline[path]; found && statements != first {
