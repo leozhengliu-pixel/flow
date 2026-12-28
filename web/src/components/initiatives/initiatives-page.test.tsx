@@ -1,3 +1,5 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { Editor } from '@tiptap/core'
@@ -90,4 +92,27 @@ describe('InitiativesPage display default', () => {
     expect(screen.getByRole('button', { name: 'Order by Priority' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Order by Status' })).not.toBeInTheDocument()
   })
+})
+
+it('keeps the initiative draft on Escape before priority search takes focus', async () => {
+  const user = userEvent.setup()
+  render(listPage()())
+  await user.click(screen.getByRole('button', { name: 'New initiative' }))
+  const name = screen.getByRole('textbox', { name: 'Initiative name' })
+  await user.type(name, 'Launch draft')
+  await user.keyboard('{Tab}{Tab}{Tab}')
+  const priority = screen.getByRole('combobox', { name: 'Change priority' })
+  expect(priority).toHaveFocus()
+  const nextFrame = controlAnimationFrames()
+  await user.keyboard('{ArrowDown}')
+  expect(priority).toHaveAttribute('aria-expanded', 'true')
+  expect(priority).toHaveFocus()
+  await user.keyboard('{Escape}')
+  nextFrame()
+  expect(name).toBeInTheDocument()
+  expect(name).toHaveValue('Launch draft')
+  expect(priority).toHaveAttribute('aria-expanded', 'false')
+  expect(priority).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(name).not.toBeInTheDocument()
 })
