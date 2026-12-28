@@ -157,7 +157,7 @@ function ThreadComment({ comment, viewer, users, canComment, canModerate, action
     </header>
     <div className="document-thread-body">
       {editing
-        ? <Composer compact users={users} initialValue={comment.body} initialData={comment.bodyData} placeholder={t('Edit comment…')} onCancel={() => setEditing(false)} onSubmit={async (body, bodyData) => { await actions.edit(comment, body, bodyData); setEditing(false) }}/>
+        ? <Composer compact users={users} initialValue={comment.body} initialData={comment.bodyData} placeholder={t('Edit comment…')} onCancel={() => setEditing(false)} onSubmit={(body, bodyData) => actions.edit(comment, body, bodyData)} onSent={() => setEditing(false)}/>
         : <ActivityComment body={comment.body} data={comment.bodyData} version={comment.version}/>}
     </div>
     <ReactionPills reactions={comment.reactions} viewerId={viewer.id} onToggle={emoji => canComment ? actions.react(comment, emoji) : undefined}/>

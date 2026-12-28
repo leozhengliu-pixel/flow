@@ -11,6 +11,29 @@ import { ActivityTimeline } from './activity-timeline'
 type Cursor = { commentsCursor?: string; activitiesCursor?: string }
 type Page = IssueHistoryPage
 
+function refreshedPage(result: Page, newest: Page['comments'], before: Page, current: Page) {
+  // A reply posted after the older cursor can be on the newest page while its parent stays here.
+  const comments = new Map(result.comments.map(comment => [comment.id, comment]))
+  for (const reply of newest) {
+    if (reply.parentId && comments.has(reply.parentId) && !comments.has(reply.id) && !reply.id.startsWith('optimistic-')) {
+      comments.set(reply.id, reply)
+    }
+  }
+  if (current !== before) {
+    // Writes replace only the affected comments. Keep those changes and apply the read everywhere else.
+    const previous = new Map(before.comments.map(comment => [comment.id, comment]))
+    for (const comment of current.comments) {
+      if (previous.get(comment.id) !== comment) comments.set(comment.id, comment)
+      previous.delete(comment.id)
+    }
+    // IDs left over were deleted during the read, along with their replies.
+    for (const comment of comments.values()) {
+      if (previous.has(comment.id) || (comment.parentId && previous.has(comment.parentId))) comments.delete(comment.id)
+    }
+  }
+  return { ...result, comments: [...comments.values()] }
+}
+
 export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onNewest?: () => void; onAccessLost?: (id: string) => void }) {
   const { t } = useI18n()
   const [page, setPage] = useState<Page>()
@@ -53,7 +76,9 @@ export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost
   const reply: typeof props.onReply = async (body, bodyData, parentId, creationKey) => {
     if (!page) return props.onReply(body, bodyData, parentId, creationKey)
     const saved = await createComment(issueId, body, bodyData, parentId, creationKey)
-    setPage(current => current ? { ...current, comments: [...current.comments, saved] } : current); changed()
+    setPage(current => current && !current.comments.some(comment => comment.id === saved.id)
+      ? { ...current, comments: [...current.comments, saved] } : current)
+    changed()
   }
   const react: typeof props.onReaction = async (id, emoji) => {
     if (!page) return props.onReaction(id, emoji)
@@ -72,7 +97,7 @@ export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost
       const scope = props.context && localSliceScope({ viewer: { id: props.viewerId }, workspace: props.context.workspace })
       const result = await loadLocalIssueHistory(issueId, scope, controller.signal, target, direction === 'refresh')
       if (controller.signal.aborted) return
-      if (direction === 'refresh') return setPage(current => current === page ? result : current)
+      if (direction === 'refresh') return setPage(current => page && current ? refreshedPage(result, props.comments, page, current) : current)
       setPrevious(current => direction === 'older' ? [...current, request] : current.slice(0, -1))
       setRequest(target); setPage(result)
     } catch (error) {
