@@ -1,3 +1,5 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import pageStyles from './agent-page.module.css'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,4 +34,15 @@ describe('phone chat actions', () => {
     expect(onCopy).toHaveBeenCalledOnce()
     expect(screen.queryByRole('dialog', { name: 'Chat options' })).not.toBeInTheDocument()
   })
+})
+
+testLocalizedStyle('open chat options', async t => {
+  render(<I18nProvider><main className={pageStyles.page}><header><div className={pageStyles.headerRow}>
+    <AgentChatMenu className={pageStyles.headerIcon} onCopy={vi.fn()} onDelete={vi.fn()} onFeedback={vi.fn()} onRename={vi.fn()}/>
+  </div></header></main></I18nProvider>)
+  const button = screen.getByRole('button', { name: t('Chat options') })
+  await userEvent.click(button)
+  loadStyleRules('components/agent/agent-page.module', '[class*="headerIcon"]', pageStyles)
+  expect(getComputedStyle(button).color).toBe('var(--cs-agent-toggle-on-fg)')
+  expect(getComputedStyle(button.querySelector('svg')!).color).toBe('var(--cs-agent-toggle-on-fg)')
 })
