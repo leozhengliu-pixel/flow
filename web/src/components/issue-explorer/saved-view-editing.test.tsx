@@ -245,6 +245,39 @@ describe('editing a saved view', () => {
     expect(finish).toHaveBeenCalledOnce()
   })
 
+  it.each([true, false])('keeps only untouched personal display settings after saving Priority, personal board %s', async board => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const display = { layout: 'list', properties: [], showEmptyGroups: false }
+    const { data, savedView } = setup({ display })
+    localStorage.setItem(key, JSON.stringify({ ...display, layout: board ? 'board' : 'list' }))
+    const update = vi.fn().mockResolvedValue(savedView)
+    const edit = (view: SavedView) => page(data, { savedView: view, editingView: true, onUpdateSavedView: update })
+    const { rerender, unmount } = render(edit(savedView))
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    rerender(edit({ ...savedView, display: { ...display, showEmptyGroups: true } }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, {
+      display: { ...display, properties: ['priority'], showEmptyGroups: true },
+    })
+    unmount()
+    const reopen = async (layout: 'Board' | 'List') => {
+      const viewer = render(page(data, { savedView: { ...savedView, ...update.mock.calls[0][1] } }))
+      await open()
+      expect(screen.getByRole('tab', { name: layout })).toHaveAttribute('aria-selected', 'true')
+      expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+      expect(screen.getByRole('checkbox', { name: layout === 'Board' ? 'Show empty columns' : 'Show empty groups' })).toBeChecked()
+      viewer.unmount()
+    }
+    await reopen(board ? 'Board' : 'List')
+    expect(JSON.parse(localStorage.getItem(key) ?? 'null')).toEqual(board ? { layout: 'board' } : null)
+    localStorage.removeItem(key)
+    await reopen('List')
+  })
+
   it('keeps newer display options while changing layout', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ display: { layout: 'list', showEmptyGroups: false } })

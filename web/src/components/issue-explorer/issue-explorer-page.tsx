@@ -35,7 +35,7 @@ import { fetchIssueRecord, listIssueRecords, updateStructuredTeamSettings } from
 import { toast } from '@/lib/toast'
 import { IssueExplorerSurface } from './issue-explorer-surface'
 import { IssueBoard } from './issue-board'
-import { savedViewEdits } from './saved-view-edits'
+import { remainingIssueDisplay, savedViewEdits } from './saved-view-edits'
 import { SavedViewEditor, SavedViewMenu, type SavedViewDraft, type SavedViewTarget } from './saved-view-editor'
 import { HiddenByFiltersFooter, NoMatchingIssues, SavedViewBandCommands } from './saved-view-filter-band'
 import bandStyles from './saved-view-filter-band.module.css'
@@ -603,9 +603,15 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: the owner and resource stay; scope moves only through "Save to".
-        const patch = savedViewEdits(savedView, { filters: savableFilters(openedSettings.filters), display: displaySnapshot(openedSettings.display) }, { ...savedViewSnapshot(), name, description, ...visual }, target === initialSaveTarget ? undefined : target)
+        const opened = { filters: savableFilters(openedSettings.filters), display: displaySnapshot(openedSettings.display) }
+        const draft = { ...savedViewSnapshot(), name, description, ...visual }
+        const patch = savedViewEdits(savedView, opened, draft, target === initialSaveTarget ? undefined : target)
         await onUpdateSavedView(savedView.id, patch)
-        if (patch.display && personalViewKey) removeValue(personalViewKey)
+        if (patch.display && personalViewKey) {
+          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
+          if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
+          else removeValue(personalViewKey)
+        }
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
         const origin = window.location.pathname
@@ -674,7 +680,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   }, [bandActive, creatingView, extraFilters.length, refreshing, savedView, viewEditor, viewSaving])
   const editorMode = viewEditor === 'edit' && savedView ? 'edit' : viewEditor ? 'create' : undefined
   // Suggestions follow filter changes: a view being edited keeps its own icon / description until its filters change.
-  const openedSettings = useDepsSnapshot([editorMode, savedView?.id], () => ({ filters, display }))
+  const openedSettings = useDepsSnapshot([editorMode, savedView?.id], () => ({ filters, display, viewDefault }))
   const filtersChanged = editorMode !== 'edit' || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(openedSettings.filters))
   const suggestion = useMemo(() => editorMode && filtersChanged ? suggestView(filters, { states: data.states, locale }) : {}, [data.states, editorMode, filters, filtersChanged, locale])
   const shownSavedView = savedView && editorMode === 'edit' && editorDraft ? { ...savedView, name: editorDraft.name.trim() || savedView.name, description: editorDraft.description, icon: editorDraft.visual.icon, color: editorDraft.visual.color } : savedView

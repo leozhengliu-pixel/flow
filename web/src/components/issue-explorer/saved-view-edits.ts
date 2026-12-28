@@ -20,3 +20,9 @@ function displayEdits(opened: SavedView['display'] = {}, draft: SavedView['displ
   }
   return changes
 }
+
+export function remainingIssueDisplay(defaults: SavedView['display'], opened: SavedView['display'], draft: SavedView['display']) {
+  const personal = displayEdits(defaults, opened, 'orderDirection')
+  for (const key of Object.keys(displayEdits(opened, draft, 'orderDirection'))) delete personal[key]
+  return personal
+}
