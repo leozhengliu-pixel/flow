@@ -234,3 +234,80 @@ func TestReferenceTextCost(t *testing.T) {
 	}
 	referenceTextRequests(t, runs, func(string, int, map[string]int) {})
 }
+
+func TestReferenceTextStatements(t *testing.T) {
+	referenceTextRequests(t, 0, func(name string, n int, counts map[string]int) {
+		switch name {
+		case "/api/agent/sessions":
+			// Message validation and prompt building each select the references afresh.
+			wantMembers := 0
+			if n > 1 {
+				wantMembers = 2
+			}
+			if counts["members"] != wantMembers || counts["lengths"] != 2 || counts["projects"] != 2 {
+				t.Errorf("%s size=%d statements=%v", name, n, counts)
+			}
+		}
+	})
+}
+
+func TestReferenceTextDifferential(t *testing.T) {
+	useProductionAggregateLookups(t)
+	f := seedReferenceLists(t, 52, 4, 8)
+	policy := f.data
+	policy.Viewer, policy.ViewerRole = f.viewer, "guest"
+	policy.Users, policy.Projects = nil, nil
+	policy.TeamMembers = []domain.TeamMember{{TeamID: policy.Teams[0].ID, UserID: f.viewer.ID, Role: "member"}}
+	read := func(sel store.AgentPromptSelection) (domain.Bootstrap, int) {
+		t.Helper()
+		before := f.repository.MetadataWorkUsedForTesting()
+		r, err := f.repository.ReadAgentPromptRecords(t.Context(), policy, sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := f.repository.MetadataWorkUsedForTesting() - before
+		data := r.Data
+		r.Close()
+		if f.repository.MetadataWorkUsedForTesting() != before {
+			t.Fatal("prompt retained work")
+		}
+		return data, held
+	}
+	for _, sel := range []store.AgentPromptSelection{
+		{}, {Unrestricted: true}, {AllowedTeams: []string{}},
+	} {
+		_, base := read(sel)
+		ids := append(slices.Clone(f.people), "missing", f.viewer.ID)
+		slices.Reverse(ids)
+		var users []domain.User
+		for _, id := range ids {
+			sel.Users = []string{id}
+			d, _ := read(sel)
+			users = append(users, d.Users...)
+		}
+		sel.Users = ids
+		d, _ := read(sel)
+		if !reflect.DeepEqual(d.Users, users) {
+			t.Fatal("member visibility, order or duplicates differ from point reads")
+		}
+		sel.Users = nil
+		var projects []domain.Project
+		wantBytes := base
+		for _, id := range []string{"reference-project-0000", "reference-project-0001", "reference-project-0003"} {
+			sel.Projects = []string{id}
+			d, size := read(sel)
+			wantBytes += size - base
+			projects = append(projects, d.Projects...)
+		}
+		sel.Projects = []string{"reference-project-0003", "missing", "reference-project-0001", "bad\x00key", "reference-project-0000"}
+		d, size := read(sel)
+		if !reflect.DeepEqual(d.Projects, projects) || size != wantBytes {
+			t.Fatalf("project projection or admission differs from points, held %d want %d", size, wantBytes)
+		}
+		sel.Projects = append(sel.Projects, sel.Projects[0])
+		again, _ := read(sel)
+		if !reflect.DeepEqual(again.Projects, projects) {
+			t.Fatal("duplicate project changed the result")
+		}
+	}
+}
