@@ -9,6 +9,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
+- Time in status updates every minute on visible board cards.
+- In My issues, split view opens the selected Insights result even when it is outside the loaded pages.
+- The My activity date stays visible when you open issues from an Insights chart.
+- Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
+- Insights tells you when hidden groups leave matching issues out of the list.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
