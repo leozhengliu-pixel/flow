@@ -297,10 +297,10 @@ export function currentStatusTime(row: MyIssuesRowData) {
   return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
 }
 
-function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>) {
+export function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>, now = Date.now()) {
   const current = intervals.at(-1)
   if (!current?.enteredAt || current.exitedAt) return undefined
-  const elapsed = Math.floor((Date.now() - Date.parse(current.enteredAt)) / 60000)
+  const elapsed = Math.floor((now - Date.parse(current.enteredAt)) / 60000)
   return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : undefined
 }
 

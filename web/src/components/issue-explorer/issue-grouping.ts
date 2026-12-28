@@ -344,6 +344,14 @@ export function isTriage(row: Pick<MyIssuesRowData, 'state' | 'triagedAt' | 'tri
   return row.triage ?? ((row.state.type as string) === 'triage')
 }
 
+export function showDrillMatches(display: MyIssuesDisplayOptions, rows: MyIssuesRowData[]): MyIssuesDisplayOptions {
+  return {
+    ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [],
+    showArchived: rows.some(row => row.archivedAt) ? true : display.showArchived,
+    showTriageIssues: rows.some(isTriage) ? true : display.showTriageIssues,
+  }
+}
+
 function slaDescriptor(row: MyIssuesRowData, now: number): GroupDescriptor {
   const sla = row.sla
   if (!sla || sla.status === 'removed') return { id: 'sla-none', label: 'No SLA', rank: 9 }

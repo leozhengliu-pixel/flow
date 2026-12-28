@@ -23,6 +23,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
 import { labelChips, toggleGroupedLabelIds } from '@/lib/labels'
+import { timeInStatusMinutes } from './issue-explorer-model'
 import { boardDropRejectReason } from './issue-board-drop'
 
 const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
@@ -466,7 +467,7 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
     {properties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.badge} iconSize={12} releases={issue.releases}/> : null}
     {properties.has('links') && issue.linkCount ? <span className={styles.badge}><Link2 size={12}/><span>{issue.linkCount}</span></span> : null}
     {((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) ? <span className={styles.badge}><IssueWidgetAdornments showPullRequests={properties.has('pullRequests')} pullRequestLifecycle={issue.pullRequestLifecycle} pullRequestCount={issue.pullRequestCount ?? 0} blockedByCount={issue.blockedByCount ?? 0} blockingCount={issue.blockingCount ?? 0} blockedByIds={issue.blockedByIds} blockingIds={issue.blockingIds} compact/></span> : null}
-    {properties.has('timeInStatus') && issue.timeInStatusMinutes != null ? <span className={styles.badge}><Clock3 size={12}/><span>{formatTimeInStatus(issue.timeInStatusMinutes)}</span></span> : null}
+    {properties.has('timeInStatus') && issue.timeInStatusMinutes != null ? <StatusTimeBadge issue={issue}/> : null}
     {properties.has('myActivity') && issue.myActivityAt ? <span className={styles.badge}><span>{formatDate(issue.myActivityAt)}</span></span> : null}
     {properties.has('project') && issue.project && <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={propertyOptions.project} onSelect={value => onPropertyChange('project', value)} triggerClassName={`${styles.metaTrigger} ${styles.projectBadge}`} trigger={<><ProjectGlyph project={issue.project} size={14}/><span data-i18n-ignore>{issue.project.name}</span></>}/>}
     {properties.has('cycle') && issue.cycleId && <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={(propertyOptions.cycle ?? []).filter(option => !option.teamId || !issue.teamId || option.teamId === issue.teamId)} onSelect={value => onPropertyChange('cycle', value)} triggerClassName={styles.metaTrigger} trigger={<><CycleIcon size={14}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></>}/>}
@@ -479,6 +480,25 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   </div>
 }
 
+const statusBadges = new Map<Element, (visible: boolean) => void>()
+const visibleBadges = new Set<(now: number) => void>()
+let badgeTimer: number, badgeObserver: IntersectionObserver | undefined
+function StatusTimeBadge({ issue }: { issue: MyIssuesRowData }) {
+  const [now, setNow] = useState(Date.now)
+  const ref = useRef<HTMLSpanElement>(null)
+  useEffect(() => {
+    const el = ref.current!
+    if (!statusBadges.size) badgeTimer = window.setInterval(() => { if (!document.hidden) visibleBadges.forEach(update => update(Date.now())) }, 60_000)
+    if (typeof IntersectionObserver !== 'undefined') badgeObserver ??= new IntersectionObserver(entries => {
+      for (const entry of entries) statusBadges.get(entry.target)?.(entry.isIntersecting)
+    })
+    statusBadges.set(el, visible => { if (visible) { visibleBadges.add(setNow); setNow(Date.now()) } else visibleBadges.delete(setNow) })
+    if (badgeObserver) badgeObserver.observe(el)
+    else visibleBadges.add(setNow)
+    return () => { badgeObserver?.unobserve(el); statusBadges.delete(el); visibleBadges.delete(setNow); if (!statusBadges.size) window.clearInterval(badgeTimer) }
+  }, [])
+  return <span ref={ref} className={styles.badge}><Clock3 size={12}/><span>{formatTimeInStatus(Math.max(issue.timeInStatusMinutes!, timeInStatusMinutes(issue.statusIntervals ?? [], now) ?? 0))}</span></span>
+}
 function Badge({ children, color }: { children: string; color: string }) { const labelColors = useLabelColors(); return <span className={styles.badge}><i className={styles.labelDot} style={{ backgroundColor: labelColors.dot(color) }}/><span data-i18n-ignore>{children}</span></span> }
 const CARD_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 function formatDate(value: string) { return CARD_DATE_FORMAT.format(new Date(value.length === 10 ? `${value}T00:00:00` : value)) }

@@ -50,7 +50,7 @@ import { useIsSplitView } from '@/components/split-view'
 import { MyIssuesSummaryCard } from '@/components/my-issues/my-issues-summary-card'
 import { SkeletonRows } from '@/components/state/state-view'
 import { useIssueViewSummary } from '@/components/my-issues/use-issue-view-summary'
-import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from './issue-grouping'
+import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from './issue-grouping'
 import { readScopedIssueRecords, useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { isActiveSubscription } from '@/lib/subscription-records'
 import { BacklogEmptyState } from './backlog-empty-state'
@@ -270,9 +270,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     return new Set(buildExplorerIssueGroups(issues, display, data, view).flatMap(group => group.issues.map(issue => issue.id))).size
   }, [bandActive, data, clearableFilters.length, display, filters, scopedIssues, view])
   // Keep the same scope as the list. Insights has its own archived-issues option.
-  const insightQuery = useDepsSnapshot([effectiveFilters, view, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
+  const insightQuery = useDepsSnapshot([effectiveFilters, view, scopedDisplayQuery.includeViewerActivity, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
     teamId: scopedDisplayQuery.teamId,
     includeSubTeams: scopedDisplayQuery.includeSubTeams,
+    includeViewerActivity: scopedDisplayQuery.includeViewerActivity,
     filter: scopedDisplayQuery.filter,
   }))
   const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
@@ -334,7 +335,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (!detailsOpen && !split) setPreviewIssueId(undefined)
   }
   // Split layout (the reference app `split`: narrow list beside the selected issue) always has a selection.
-  const flatRowIds = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.id)), [groups])
+  const flatRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   if (split && !usesPagedList && (!previewIssueId || !flatRowIds.includes(previewIssueId)) && flatRowIds[0]) setPreviewIssueId(flatRowIds[0])
   useEffect(() => {
     if (!split || usesPagedList) return
@@ -906,7 +907,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           </>
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => changeDisplay({ ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(flatRowIds).size} onShow={() => changeDisplay(showDrillMatches(display, drillRows))}/>}
       {insightsView && insightsOpen && <SavedViewInsightsPanel
         allRows={insightRows}
         data={data}

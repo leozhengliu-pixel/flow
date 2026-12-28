@@ -4,7 +4,7 @@ import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
+import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { issueFiltersToQueryAst } from './my-issues-filter-types'
@@ -216,10 +216,14 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const boardGroups = displayedGroups
   const allInsightRows=useMemo(()=>insightsOpen?applyExplorerFilters(issuesForView(data,projectedView,true),controller.filters,data).map(issue=>issueToExplorerRow(issue,workspaceSlug,data.issues,data)):[],[controller.filters,data,insightsOpen,projectedView,workspaceSlug])
   const insightRows = useMemo(() => allInsightRows.filter(row => !row.archivedAt), [allInsightRows])
-  const insightQuery = useDepsSnapshot([controller.filters, membershipKey], () => ({ filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership] } }))
+  const insightQuery = useDepsSnapshot([controller.filters, membershipKey, myIssuesPagedQuery.includeViewerActivity], () => ({
+    includeViewerActivity: myIssuesPagedQuery.includeViewerActivity,
+    filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership] },
+  }))
   const insightsView:SavedView={id:`my-issues-${controller.view}`,name:({assigned:'Assigned to me',created:'Created by me',subscribed:'Subscribed',activity:'Activity',shared:'Shared with me'} as const)[controller.view],description:'',resource:'issues',scope:'personal',ownerId:data.viewer.id,view:'all',filters:controller.filters,display:{},insights:insightsConfig,createdAt:'',updatedAt:''}
   const split = controller.display.layout === 'split'
-  const splitRowIds = useMemo(() => displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), [displayedGroups])
+  const listGroups = useMemo(() => displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [displayedGroups, controller.display.hiddenGroupIds])
+  const splitRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) setPreviewIssueId(splitRowIds[0])
   useEffect(() => {
     if (!split || usesPagedList) return
@@ -236,8 +240,21 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     return () => removeEventListener('keydown', onKey)
   }, [previewIssueId, split, splitRowIds, usesPagedList])
   const splitProperties = useMemo(() => new Set([...controller.display.properties].filter(property => property === 'id' || property === 'status' || property === 'priority' || property === 'assignee')), [controller.display.properties])
-  const previewIssue = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
-  const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : undefined
+  const loadedPreview = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
+  const drillRow = split && drillRows && !loadedPreview && previewIssueId && splitRowIds.includes(previewIssueId) ? drillRows.find(row => row.id === previewIssueId) : undefined
+  const missingId = drillRow?.id
+  const [drillPreview, setDrillPreview] = useState<Issue>()
+  if (drillPreview && drillPreview.id !== missingId) setDrillPreview(undefined)
+  useEffect(() => {
+    if (!missingId) return
+    const request = new AbortController()
+    void fetchIssueRecord(missingId, request.signal, workspaceSlug).then(issue => {
+      if (!request.signal.aborted) setDrillPreview(issue)
+    }).catch(() => { if (!request.signal.aborted) toast.error('Could not load issue') })
+    return () => request.abort()
+  }, [missingId, workspaceSlug])
+  const previewIssue = loadedPreview ?? (drillPreview?.id === missingId ? drillPreview : undefined)
+  const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : drillRow
   const openRow = (row: MyIssuesRowData) => {
     // The issue's list position spans every visible group.
     const sequence = boundedIssueSequence(displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), row.id)
@@ -350,7 +367,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       /> : <MyIssuesList
         windowed={windowedList}
         emptyState={desktop && controller.view === 'assigned' && !controller.filters.length ? <MyIssuesAssignedEmpty onCreateIssue={onCreateIssue ? () => onCreateIssue() : undefined}/> : undefined}
-        groups={displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? ''))}
+        groups={listGroups}
         loading={loading || controller.scopedDisplay.loading}
         error={error ?? controller.scopedDisplay.error}
         selectedIds={controller.selectedIds}
@@ -396,7 +413,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
           />
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(displayedGroups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => controller.changeDisplay({ ...controller.display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(splitRowIds).size} onShow={() => controller.changeDisplay(showDrillMatches(controller.display, drillRows))}/>}
       {insightsOpen && <SavedViewInsightsPanel
         allRows={allInsightRows}
         data={data}

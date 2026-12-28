@@ -1,5 +1,5 @@
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -7,7 +7,9 @@ import type { MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/m
 import { ApplicationStoreContext, type ApplicationStoreValue } from '@/store/application-store-contexts'
 import { IssueBoard, IssueBoardGroupHeader } from './issue-board'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
-import { makeBootstrap } from '@/test/fixtures'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { editorViewport } from '@/test/editor-viewport'
+import { issueToExplorerRow } from './issue-explorer-model'
 import type { TeamSettings } from '@/types/flow'
 
 const row: MyIssuesRowData = {
@@ -32,6 +34,46 @@ function setup(selected = false, properties = new Set<'status' | 'id' | 'cycle' 
 
 describe('issue board cards', () => {
   beforeEach(() => localStorage.clear())
+
+  it('ticks only visible time in status badges with one clock and no card redraw', () => {
+    vi.useFakeTimers()
+    const show = editorViewport()
+    const interval = vi.spyOn(window, 'setInterval')
+    try {
+      const statusChangedAt = new Date().toISOString()
+      const title = vi.fn(() => row.title)
+      const issues = [1, 2, 3].map(id => ({
+        ...issueToExplorerRow(makeIssue({ id: String(id), identifier: `TST-${id}`, statusChangedAt }), 'workspace'),
+        get title() { return title() },
+      }))
+      const { unmount } = render(<I18nProvider>
+        <IssueBoard groups={[{ id: 'started', label: 'In progress', issues }]} properties={new Set(['timeInStatus'])}
+          selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/>
+      </I18nProvider>)
+      const cards = screen.getAllByRole('link', { name: /Inspect card behavior/ })
+      expect(screen.getAllByText('0m')).toHaveLength(3)
+      show(cards.slice(0, 2))
+      title.mockClear()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(title).not.toHaveBeenCalled()
+      expect(cards[0]).toHaveTextContent('1m')
+      expect(cards[1]).toHaveTextContent('1m')
+      expect(cards[2]).toHaveTextContent('0m')
+      show([cards[2]])
+      expect(cards[2]).toHaveTextContent('1m')
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(cards[0]).toHaveTextContent('1m')
+      expect(cards[2]).toHaveTextContent('2m')
+      expect(title).not.toHaveBeenCalled()
+      expect(interval.mock.calls.filter(([, ms]) => ms === 60_000)).toHaveLength(1)
+      unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      interval.mockRestore()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
 
   it('keeps a visible card through a viewport update and follows the latest open handler', async () => {
     const title = vi.fn(() => row.title)
