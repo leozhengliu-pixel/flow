@@ -235,6 +235,10 @@ func TestImportSizeFailureReload(t *testing.T) {
 	if got.Status != "failed" || got.Error != "This import exceeds the transaction limit. No issues were imported." || got.Imported != 0 || got.SuggestedRows != 20 {
 		t.Fatalf("after reload: %+v", got)
 	}
+	list := authRequest[[]result](t, f.admin, http.MethodGet, f.host.URL+"/api/imports", nil, ws, http.StatusOK)
+	if len(list) != 1 || list[0] != got {
+		t.Fatalf("list after reload: %+v", list)
+	}
 	if retry := authRequest[result](t, f.admin, http.MethodPost, url+"/retry", nil, ws, http.StatusOK); retry.Error != "" || retry.SuggestedRows != 0 {
 		t.Fatalf("stale guidance: %+v", retry)
 	}
@@ -242,5 +246,76 @@ func TestImportSizeFailureReload(t *testing.T) {
 	authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
 	if done := waitSizeImport(t, f, job.ID); done.Imported != 40 {
 		t.Fatalf("expected all source IDs available, imported %d", done.Imported)
+	}
+}
+
+func TestImportSizeSourceRows(t *testing.T) {
+	f := importSizeFixture(t)
+	ws := f.data.Workspace.URLKey
+	for _, tc := range []struct {
+		name, rows, reason string
+		width              int
+	}{
+		{"duplicates", strings.Repeat("A,dup,,body\n", 40), "", 15000},
+		{"linked", "A,x,,body\nB,y,x,body\n", "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.", 300000},
+		{"single", "A,z,,body\n", "This row exceeds the transaction limit. Shorten the row and upload it again.", 600000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := "title,id,parent,notes\n" + strings.ReplaceAll(tc.rows, "body", strings.Repeat("x", tc.width))
+			w := sizePreview(t, t.Context(), f, "/api/imports/preview", "issues.csv", rows, "")
+			var job domain.ImportJob
+			if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+				t.Fatalf("preview HTTP %d", w.Code)
+			}
+			input := importCommitInput{TeamID: f.data.Teams[0].ID, Mapping: map[string]string{"title": "title", "description": "notes", "sourceId": "id", "parentId": "parent"}}
+			url := f.host.URL + "/api/imports/" + job.ID
+			authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
+			result := waitSizeImport(t, f, job.ID)
+			if tc.reason == "" {
+				if result.Status != "completed" || result.Imported != 1 || len(result.Errors) != 39 {
+					t.Fatalf("duplicate handling: %s, %d imported, %d warnings", result.Status, result.Imported, len(result.Errors))
+				}
+			} else if result.Status != "failed" || result.Error != tc.reason || result.SuggestedRows != 0 {
+				t.Fatalf("status %s, guidance %q, %d rows", result.Status, result.Error, result.SuggestedRows)
+			}
+		})
+	}
+}
+
+func TestImportSizeEstimate(t *testing.T) {
+	var sizes importSizeCache
+	job := domain.ImportJob{ID: "import_12345678901234567890", UserID: "user_12345678901234567890", Headers: []string{"name", "notes"}, RowsTotal: 5000}
+	row := map[string]string{"name": "Work item", "notes": strings.Repeat("x", 2000)}
+	for range job.RowsTotal {
+		job.Rows = append(job.Rows, row)
+	}
+	input := importCommitInput{TeamID: "team_12345678901234567890", Mapping: map[string]string{"title": "name", "description": "notes"}}
+	const limit = 32 << 20
+	if sizes.exceeds(job, input, limit) {
+		t.Fatal("a cache miss must defer to the worker")
+	}
+	sizes.remember(job, 20000)
+	if !sizes.exceeds(job, input, limit) {
+		t.Fatal("expected the mapped issue writes to exceed the limit")
+	}
+	for _, field := range []string{"sourceId", "parentId"} {
+		input.Mapping[field] = "name"
+		if sizes.exceeds(job, input, limit) {
+			t.Fatalf("must defer %s to the worker", field)
+		}
+		delete(input.Mapping, field)
+	}
+	job.ID = "skipped"
+	job.Rows[0] = map[string]string{"name": "", "notes": "skipped"}
+	sizes.remember(job, 20000)
+	if sizes.exceeds(job, input, limit) {
+		t.Fatal("must defer skipped rows to the worker")
+	}
+	job.ID = "capped"
+	job.Rows = []map[string]string{{"name": "title", "notes": strings.Repeat("字", 200000)}}
+	job.RowsTotal = 1
+	sizes.remember(job, 20000)
+	if sizes.exceeds(job, input, importTestBytes) {
+		t.Fatal("the capped index fits beside the multibyte description")
 	}
 }

@@ -927,6 +927,7 @@ dialect	./cmd/server	TestImportSizeCSVBoundary
 dialect	./cmd/server	TestImportSizeFailureReload
 dialect	./cmd/server	TestImportSizeMapping
 dialect	./cmd/server	TestImportSizePreviewAndCreateKey
+dialect	./cmd/server	TestImportSizeSourceRows
 dialect	./cmd/server	TestImportSizeUncertainPreviewKeepsKey
 dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision

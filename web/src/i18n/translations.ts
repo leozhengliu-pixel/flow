@@ -3813,6 +3813,7 @@ export const zhCN: Record<string, string> = {
   "This change exceeds the configured transaction limit. Nothing was changed. Export a smaller, self-contained bundle and upload it again.": "此次写入超过了事务大小限制，未保存任何更改。请导出较小且包含所有关联数据的迁移包后重新上传。",
   "Upload a file of 20 MiB or less.": "请上传不超过 20 MiB 的文件。",
   "Upload a self-contained bundle of 128 MiB or less.": "请上传不超过 128 MiB 且包含所有关联数据的迁移包。",
+  "The import could not finish.": "导入未能完成。",
   "This import exceeds the transaction limit. No issues were imported.": "此次导入超过了事务大小限制，未导入任何事项。",
   "This row exceeds the transaction limit. Shorten the row and upload it again.": "该行超过了事务大小限制。请缩短该行内容后重新上传。",
   "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.": "这些关联事项超过了事务大小限制。请上传较小且包含所有关联数据的文件。",

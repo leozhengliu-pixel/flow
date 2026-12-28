@@ -18,6 +18,8 @@ import (
 // constructors. Fingerprints deliberately require re-audit even for harmless
 // changes to a carrier: metadata can escape through an existing captured value.
 func TestBorrowedSourceOriginGuard(t *testing.T) {
+	// Import sizing saves only generated job IDs, cloned column names and
+	// scalar counts. Statement sizing reads arguments without retaining them.
 	// Empty content scopes inspect only the input lengths before returning.
 	// Paged projection keeps only IDs, slugs and membership flags in
 	// lookup tables local to the current viewer's request.
@@ -252,13 +254,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "7ae7b74929d0f6a435ca44e3d847608ed65003f2e4b8b854e14e4f0718aa195a",
+		"../../cmd/server/advanced_features.go": "ee22aeb17a53e0e228443dff721892a2e94be72454ebd9b916715a3c969246e7",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "ec266aff1a83b11a94c0983f9571e88de74431d23055b21145ec91da9ae53f03",
+		"../../cmd/server/main.go":               "4506695a3aa6f1e8e2ef7642dd2ebe55b23615a78655e413f3c14a66100756c1",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -290,7 +292,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "4af7e10aa062a93a50828ade445cef34520e20f0c053dd14b410f52fd6d065cb",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "7a6b060a5afe46f2c0d34406c72a650c151c33dc01338da2592e2de734b9bf35",
-		"database.go":                                         "0f7dba9c19887bcc3f5d8489eb358fc93874b059e79498cb8ab8335add9183b5",
+		"database.go":                                         "f4ec982f9bed231efa1aaefcfa15b97bf48f32ff35432190edc17ac354fb7a01",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
 		"metadata_delta.go":                                   "57c454baa12a1beffb40a301fb12030b3647bdbca6fb2e97d1beb1af50230824",

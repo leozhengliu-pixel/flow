@@ -3942,6 +3942,10 @@ func (s *server) previewImport(w http.ResponseWriter, r *http.Request) {
 		appendAudit(data, "previewed", "import", created.ID, map[string]any{"filename": created.Filename, "rows": len(rows)})
 		return created.ID, nil
 	})
+	if err == nil {
+		_, searchChars := s.store.ImportWriteLimits()
+		s.importSizes.remember(created, searchChars)
+	}
 	respondBudgetedMutation(w, err, http.StatusCreated, created, importSizeAdvice(len(rows)))
 }
 
@@ -4003,6 +4007,11 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 		}
 		if data.ImportJobs[index].Status == "completed" || data.ImportJobs[index].Status == "running" {
 			return errInvalid
+		}
+		job = data.ImportJobs[index]
+		limit, _ := s.store.ImportWriteLimits()
+		if s.importSizes.exceeds(job, input, limit) {
+			return store.ErrTransactionWriteBudget
 		}
 		data.ImportJobs[index].Status = "running"
 		data.ImportJobs[index].Mapping = input.Mapping
