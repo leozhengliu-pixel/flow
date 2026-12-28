@@ -7,8 +7,13 @@ import type { AgentSession } from '@/types/flow'
  * replacing a newer copy. Whatever they keep is never kept silently stale: a newer summary over loaded messages marks
  * the chat `needsDetailRefresh`, so the surface showing it reads it again.
  */
-export function mergeAgentSession(previous: AgentSession | undefined, incoming: AgentSession): AgentSession {
+export function mergeAgentSession(previous: AgentSession | undefined, incoming: AgentSession, ratedMessageId?: string): AgentSession {
   if (!previous || previous.id !== incoming.id) return incoming
+  if (ratedMessageId) {
+    const reply = incoming.messages.find(item => item.id === ratedMessageId)
+    if (!reply || !previous.messages.some(item => item.id === ratedMessageId)) return previous
+    return { ...previous, messages: previous.messages.map(item => item.id === ratedMessageId ? { ...item, feedback: reply.feedback } : item) }
+  }
   const older = stamp(incoming) < stamp(previous)
   const newer = stamp(incoming) > stamp(previous)
   if (!incoming.messagesOmitted) {

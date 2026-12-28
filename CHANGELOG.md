@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Rating a chat reply updates only that reply and keeps your latest choice, including when you remove a rating.
 - When the focused Trash entry disappears, keyboard focus moves to the next action, the previous action or the active tab.
 - Recently deleted lists print every entry and return to your place after printing.
 - Reviews check the current side and line before sending a comment and let you copy or discard a draft when its line disappears.

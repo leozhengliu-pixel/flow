@@ -82,6 +82,7 @@ export function AgentPage({
   onNavigate,
   onOpenSidebar,
   onSessionChange,
+  onMessageFeedback,
 }: {
   chatSlug?: string;
   data: BootstrapData;
@@ -89,6 +90,7 @@ export function AgentPage({
   onOpenSidebar: () => void;
   /** Saves a chat the page changed into the workspace data (no session removes it), without reloading the workspace. */
   onSessionChange: (id: string, session?: AgentSession) => void;
+  onMessageFeedback?: (next: AgentSession, messageId: string) => void;
 }) {
   const { t } = useI18n();
   const [sessions, setSessions] = useState(data.agentSessions ?? []),
@@ -257,9 +259,14 @@ export function AgentPage({
     setInput(value);
     writeInputToEditor(editorRef, value);
   };
-  const mergeSessionChange = (next: AgentSession) => {
-    setSessions(list => list.map(item => item.id === next.id ? mergeAgentSession(item, next) : item));
-    onSessionChange(next.id, next);
+  const latestChat = useLatestRef(current);
+  const mergeSessionChange = (next: AgentSession, ratedMessageId?: string) => {
+    if (ratedMessageId && (!mountedRef.current || latestChat.current?.id !== next.id)) return;
+    setSessions(list => list.map(item => item.id === next.id ? mergeAgentSession(item, next, ratedMessageId) : item));
+    if (!ratedMessageId) return onSessionChange(next.id, next);
+    if (onMessageFeedback) return onMessageFeedback(next, ratedMessageId);
+    const { messagesOmitted, needsDetailRefresh, ...full } = mergeAgentSession(latestChat.current, next, ratedMessageId);
+    if (!messagesOmitted && !needsDetailRefresh) onSessionChange(next.id, full);
   };
   const saveSession = (next: AgentSession) => {
     setSessions((list) => [
@@ -949,7 +956,7 @@ type ConversationProps = {
   /** Incremented when a new user message is sent, even if the reader was scrolled up. */
   scrollRequest?: number;
   /** A reply's rating changed on the server. */
-  onSessionChange: (session: AgentSession) => void;
+  onSessionChange: (session: AgentSession, ratedMessageId?: string) => void;
   data: BootstrapData;
   /** Sends a follow-up suggestion chip as the next message. */
   onSuggestion?: (message: string) => void;
