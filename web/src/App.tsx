@@ -8,6 +8,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -1520,12 +1521,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return reuse();
     // Reuse keeps the loaded request key so Back can keep the same directory.
     if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return reuse();
+    // The paged fallback has no retained journal to catch up a disconnected directory.
+    const refreshDirectory = bootstrapProjection === 'issue-detail' && loadedBootstrapRequestKey.current.endsWith(':local-store') && !directoryConnected();
     const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
       viewerId: account.viewer.id,
       projection: bootstrapProjection,
-      loadedRequestKey: loadedBootstrapRequestKey.current,
+      loadedRequestKey: refreshDirectory ? undefined : loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
     });
     if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return reuse();
@@ -1730,14 +1733,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
-    const cancel = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || document.querySelector(".command-dialog")) return;
-      e.preventDefault(); e.stopPropagation(); changeCommandOpen(false);
-    };
-    if (commandOpen) window.addEventListener("keydown", cancel, true);
     window.addEventListener(OPEN_COMMAND_MENU_EVENT, open);
-    return () => { window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open); window.removeEventListener("keydown", cancel, true); };
-  }, [commandOpen, changeCommandOpen]);
+    return () => window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open);
+  }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
@@ -2069,13 +2067,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = `${detailWorkspaceKey}:${recordIdentifier}`;
     const controller = new AbortController();
     const signal = syncClient?.requestSignal(controller.signal) ?? controller.signal;
-    const workspaceId = dataRef.current?.workspace.id;
+    const directory = dataRef.current;
+    const workspaceId = directory?.workspace.id;
     const warmRecord = workspaceId && detailVersion !== undefined
       ? issueVisit.current?.takeRecord(detailLookupId, { viewerId, workspaceId, workspaceKey: detailWorkspaceKey }, detailVersion, syncClient)
       : undefined;
     if (!warmRecord) setIssueContextLoading(true);
     void (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey)).then(issue => {
       if (signal.aborted || !syncScopeMatches(dataRef.current, syncClient) || sessionViewerRef.current!==viewerId) return;
+      if (!warmRecord && directory?.workspace.urlKey === detailWorkspaceKey && directory.viewer.id === viewerId) noteIssueReply(issue, directory);
       if (warmRecord && localCheckpointRef.current) performance.mark('flow:local-store:detail-record-ready');
       issueContextKey.current = key;
       initialIssueRef.current={key,viewerId,issue};
@@ -2835,6 +2835,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
+  const directoryConnected = useEffectEvent(() => realtime.connected);
   useEffect(() => {
     // A resumed workspace has already checked the journal. Its stream starts
     // at the confirmed domain cursor and wakes the store for subsequent events.
@@ -6777,7 +6778,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const retained = Boolean(localCheckpointRef.current && localSliceScope(data));
     issueVisit.current?.abort();
     issueVisit.current = viewerId === sessionViewerRef.current && (retained || issue.isSummary || issue.needsDetailRefresh)
-      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient) : undefined;
+      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient, record => noteIssueReply(record, data)) : undefined;
     if (!retained) rememberResult("issue", issue.id);
     // Install the selected summary in the same transition as its route.
     // Updating it first would render the list we are about to leave again.

@@ -17,6 +17,52 @@ afterEach(() => {
 })
 
 describe('lazyPage preloading', () => {
+  it('lets only the last opening handle Escape, even after a callback changes', () => {
+    const Overlay = (_props: { close: () => void }) => null
+    const Page = lazyPage(() => new Promise<{ Overlay: typeof Overlay }>(() => {}), 'Overlay',
+      { emptyWhileLoading: true, loadingEscape: ({ close }) => close })
+    const first = vi.fn(), second = vi.fn(), underlying = vi.fn()
+    const view = render(<Page close={first}/>)
+    view.rerender(<><Page close={first}/><Page close={second}/></>)
+    document.addEventListener('keydown', underlying, { once: true })
+    try {
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(second).toHaveBeenCalledOnce()
+      expect(first).not.toHaveBeenCalled()
+      expect(underlying).not.toHaveBeenCalled()
+      view.rerender(<><Page close={() => first()}/><Page close={second}/></>)
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+      expect(second).toHaveBeenCalledTimes(2)
+    } finally { document.removeEventListener('keydown', underlying) }
+  })
+
+  it('leaves Escape with a menu opened above a pending overlay', () => {
+    const Overlay = () => null
+    const close = vi.fn()
+    const Page = lazyPage(() => new Promise<{ Overlay: typeof Overlay }>(() => {}), 'Overlay',
+      { emptyWhileLoading: true, loadingEscape: () => close })
+    render(<Page/>)
+    render(<div role="menu" data-state="open"><button>Action</button></div>)
+    fireEvent.keyDown(screen.getByText('Action'), { key: 'Escape' })
+    expect(close).not.toHaveBeenCalled()
+  })
+
+  it.each(['unmounted', 'closed'])('ignores a late chunk failure when the overlay is %s', async state => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    const Overlay = (_props: { open: boolean }) => null
+    let fail!: () => void
+    const pending = new Promise<{ Overlay: typeof Overlay }>((_, reject) => { fail = () => reject(missingChunk) })
+    const Page = lazyPage(() => pending, 'Overlay', { emptyWhileLoading: true, loadingEscape: ({ open }) => open ? vi.fn() : undefined })
+    const show = (open: boolean) => <LoadBoundary><Page open={open}/></LoadBoundary>
+    const view = render(show(true), { onCaughtError: () => {} })
+    if (state === 'unmounted') view.unmount()
+    else view.rerender(show(false))
+    await act(async () => { fail(); await pending.catch(() => {}) })
+    expect(reload).not.toHaveBeenCalled()
+    expect(screen.queryByText('Page failed to load')).toBeNull()
+  })
+
   it('opens an on-demand overlay with one import and no suspense fallback renders', async () => {
     const Overlay = vi.fn(({ title }: { title: string }) => <h1>{title}</h1>)
     let finish!: () => void

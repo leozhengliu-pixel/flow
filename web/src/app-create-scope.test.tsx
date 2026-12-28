@@ -3,7 +3,6 @@ import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
-import { lazyPage } from '@/lib/lazy-page'
 import { toast } from '@/lib/toast'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
@@ -28,7 +27,8 @@ vi.mock('@/components/layout/sidebar', async original => ({
 }))
 
 let realComposer = false
-let DeferredMenu: React.ComponentType | undefined
+type MenuProps = React.ComponentProps<typeof import('@/lib/route-pages').CommandMenu>
+let DeferredMenu: React.ComponentType<MenuProps> | undefined
 const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
 const file = new File(['Note'], 'note.txt')
 const attached = { ...input, attachments: [file] }
@@ -48,9 +48,9 @@ vi.mock('@/lib/route-pages', () => {
     }, { preload: page.preload }),
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
     ProjectDetailPage: page, BulkActionBar: page, SettingsPage: page,
-    CommandMenu: ({ onNavigateCustomers, onCreateIssue, onOpenChange }: { onNavigateCustomers: () => void; onCreateIssue: () => void; onOpenChange: (open: boolean) => void }) => DeferredMenu ? <DeferredMenu/> : <>
-      <button onClick={() => { onOpenChange(false); onNavigateCustomers() }}>Customer command</button>
-      <button onClick={() => { onOpenChange(false); onCreateIssue() }}>Issue command</button>
+    CommandMenu: (props: MenuProps) => DeferredMenu ? <DeferredMenu {...props}/> : <>
+      <button onClick={() => { props.onOpenChange(false); props.onNavigateCustomers() }}>Customer command</button>
+      <button onClick={() => { props.onOpenChange(false); props.onCreateIssue() }}>Issue command</button>
     </>,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
@@ -335,19 +335,20 @@ it('focuses an issue opened over a customer and returns to each draft in order',
 it('cancels the pending command menu on Escape and reuses the loaded menu on the next opening', async () => {
   let finish!: () => void
   const chunk = new Promise<void>(resolve => { finish = resolve })
-  const load = vi.fn(async () => { await chunk; return { Menu: () => <div className="command-dialog">Loaded commands</div> } })
-  const Menu = lazyPage(load, 'Menu', { emptyWhileLoading: true })
+  const load = vi.fn(async () => { await chunk; return { CommandMenu: () => <div className="command-dialog">Loaded commands</div> } })
+  vi.doMock('@/components/command/command-menu', load)
+  const { CommandMenu: Menu } = await vi.importActual<typeof import('@/lib/route-pages')>('@/lib/route-pages')
   DeferredMenu = Menu
   try {
     await openIssueWorkspace()
     const open = () => fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
     open()
-    expect(load).toHaveBeenCalledOnce()
+    await waitFor(() => expect(load).toHaveBeenCalledOnce())
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await act(async () => { finish(); await Menu.preload() })
     expect(screen.queryByText('Loaded commands')).toBeNull()
     open()
     expect(screen.getByText('Loaded commands')).toBeVisible()
     expect(load).toHaveBeenCalledOnce()
-  } finally { DeferredMenu = undefined }
+  } finally { DeferredMenu = undefined; vi.doUnmock('@/components/command/command-menu') }
 })

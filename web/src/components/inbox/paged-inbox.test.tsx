@@ -9,6 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { INBOX_ACTIVITY_EVENT, inboxUnread, useInboxUnread } from '@/lib/inbox-unread'
 import { mergeIssueRecords } from '@/lib/issue-detail-cache'
+import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, IssueQueryPage, Notification, NotificationList } from '@/types/flow'
 
@@ -130,6 +131,15 @@ describe('paged inbox', () => {
     await screen.findByText('Paged issue')
     await userEvent.setup().click(row('Paged issue'))
     await waitFor(() => expect(onLoadIssueContext).toHaveBeenCalledWith('issue-9'))
+  })
+
+  it('shows the missing issue state when context returns 404 after the summary', async () => {
+    const load = vi.fn(async () => undefined).mockRejectedValueOnce(new ApiError('Not found', 404))
+    renderInbox(pagedData({ issues: [pagedIssue] }), load)
+    await userEvent.click(await screen.findByText('Paged issue'))
+    expect(await screen.findByText('Issue is no longer available')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(load).toHaveBeenCalledOnce()
   })
 
   it('offers a retry in the open issue when its context request fails', async () => {
