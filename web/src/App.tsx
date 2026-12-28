@@ -236,7 +236,7 @@ import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-lis
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { useRouteNavigation } from "@/hooks/use-route-navigation";
-import { historyComments, useIssueHistory } from "@/hooks/use-issue-history";
+import { historyComments, IssueHistoryRequests, useIssueHistory } from "@/hooks/use-issue-history";
 import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { usePrefilledIssueRoute } from "@/hooks/use-prefilled-issue-route";
 import { applyDocumentTitle, routeInfo } from "@/lib/route-info";
@@ -2103,9 +2103,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient]);
   const historyIssueId=selectedIssue?.id;
   const historyIssueSummary=Boolean(selectedIssue?.isSummary);
-  const openPreviewId = useRef<string | undefined>(undefined);
-  const { props: historyProps, historyUnverified, beginRefresh } = useIssueHistory({
-    data, issue: selectedIssue, setData, visit: issueVisit, checkpoint: Boolean(localCheckpointRef.current),
+  const historyRequests = useMemo(() => new IssueHistoryRequests(), [data?.viewer.id, data?.workspace.id, data?.workspace.urlKey]);
+  const { props: historyProps, historyUnverified } = useIssueHistory({
+    requests: historyRequests, data, issue: selectedIssue, setData, visit: issueVisit, checkpoint: Boolean(localCheckpointRef.current),
     enabled: data?.workspace.urlKey === detailWorkspaceKey && data.viewer.id === detailViewerId,
     accessPending: detailAccessPending === detailWorkspaceKey,
   });
@@ -2582,9 +2582,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // Everything below is an entity patch, an issue patch, a metadata reload, a refetch of just the affected
       // issues, or (only for overflow, an expired cursor and unknown event types) a full resync. See realtime-dispatch.
       const action = classifyRealtimeEvent(event, Boolean(data.issueCollectionPaged));
-      const openHistoryId = historyIssueId ?? openPreviewId.current;
-      if (openPreviewId.current && event.aggregateId === openPreviewId.current && event.type.startsWith('comment.') && action.kind !== 'patch') {
-        window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: openPreviewId.current }));
+      const openHistoryId = historyRequests.reader?.id;
+      if (!historyIssueId && openHistoryId && event.aggregateId === openHistoryId && event.type.startsWith('comment.') && action.kind !== 'patch') {
+        window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: openHistoryId }));
         return;
       }
       if (event.type === 'issue.updated' && openHistoryId && event.aggregateId === openHistoryId && action.kind === 'patch') {
@@ -3059,9 +3059,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id &&
       current.viewer.id === sessionViewerRef.current && syncScopeMatches(current, syncClient);
     if (!inWorkspace(dataRef.current)) return;
-    const refresh = beginRefresh(issueId);
+    const reader = historyRequests.reader?.id === issueId ? historyRequests.reader : undefined;
+    const refresh = historyRequests.begin(issueId);
     const scope = localSliceScope(data);
-    const signal = syncClient?.requestSignal();
+    const signal = syncClient?.requestSignal(reader?.signal) ?? reader?.signal;
     const recordIds = includeIssue ? [issueId] : [];
     if (relatedIssueId && relatedIssueId !== issueId) recordIds.push(relatedIssueId);
     const historyRead = scope
@@ -3069,8 +3070,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       : fetchIssueHistory(issueId, signal, undefined, workspaceKey);
     const [records, history] = await Promise.all([
       Promise.allSettled(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey))),
-      historyRead.catch(() => undefined),
+      historyRead.catch(error => {
+        if (!signal?.aborted && error instanceof ApiError && [403, 404].includes(error.status)) reader?.lost?.();
+        return undefined;
+      }),
     ]);
+    refresh.done();
     if (signal?.aborted || !inWorkspace(dataRef.current)) return;
     const issues = records.flatMap(record => record.status === 'fulfilled' ? [record.value] : []);
     setData(current => {
@@ -3078,7 +3083,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const next = current.issueCollectionPaged && issues.length
         ? { ...current, issues: mergeIssueRecords(current.issues, issues) }
         : mergeRefreshedIssues(current, issues);
-      if (!history || refresh.superseded()) return next;
+      if (!history || refresh.stale) return next;
       return {
         ...next,
         comments: { ...next.comments, [issueId]: historyComments(data.comments[issueId], current.comments[issueId], history.comments ?? [], data.viewer.id) },
@@ -3086,7 +3091,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         activities: { ...next.activities, [issueId]: history.activities ?? [] },
       };
     });
-    refresh.finish(Boolean(history));
+    if (!refresh.stale && reader === historyRequests.reader) reader?.finish(Boolean(history));
   };
   const updateSelected = async (input: IssueUpdateInput) => {
     if (!selectedIssue) return;
@@ -5380,7 +5385,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const details = (
       <IssuePreview
         key={JSON.stringify([data.viewer.id, data.workspace.id, issue.id])}
-        openPreviewId={openPreviewId}
+        requests={historyRequests}
         setData={setData}
         enabled={detailAccessPending !== data.workspace.urlKey}
         checkpoint={Boolean(localCheckpointRef.current)}
@@ -9002,8 +9007,8 @@ function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; 
 
 type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities"> & { historyUnverified?: boolean };
 
-function IssuePreview({ openPreviewId, setData, enabled, checkpoint, ...props }: IssueDetailsProps & {
-  openPreviewId: React.RefObject<string | undefined>;
+function IssuePreview({ requests, setData, enabled, checkpoint, ...props }: IssueDetailsProps & {
+  requests: IssueHistoryRequests;
   setData: React.Dispatch<SetStateAction<BootstrapData | null>>;
   enabled: boolean;
   checkpoint: boolean;
@@ -9017,16 +9022,16 @@ function IssuePreview({ openPreviewId, setData, enabled, checkpoint, ...props }:
     const visit = access.current = new AbortController();
     const release = retainOpenIssueDetail(issueId);
     // Key repeats change the selection faster than a reader can use the detail.
-    const timer = setTimeout(() => { openPreviewId.current = issueId; setReady(true); }, 120);
-    return () => { visit.abort(); clearTimeout(timer); release(); if (openPreviewId.current === issueId) openPreviewId.current = undefined; };
-  }, [issueId, openPreviewId]);
+    const timer = setTimeout(() => setReady(true), 120);
+    return () => { visit.abort(); clearTimeout(timer); release(); };
+  }, [issueId]);
   const lost = useStableCallback(() => {
     if (!access.current || access.current.signal.aborted) return;
     access.current.abort();
     onIssueAccessLost?.(issueId);
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
   });
-  const history = useIssueHistory({ data, issue, setData, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
+  const history = useIssueHistory({ requests, data, issue, setData, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
   const updated = useLatestRef(onIssueUpdated);
   useEffect(() => {
     if (!ready || !enabled || !access.current || !(isSummary || needsDetailRefresh)) return;

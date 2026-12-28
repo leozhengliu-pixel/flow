@@ -8,7 +8,7 @@ import { accessReadWindow } from '@/lib/inbox-unread'
 import { loadLocalIssueHistory, localSliceScope, type IssueVisit } from '@/lib/local-store-slices'
 import { syncClientFor, syncScopeMatches } from '@/lib/sync-client'
 import type { BootstrapData, Comment, Issue } from '@/types/flow'
-import { useLatestRef, useStableCallback } from './use-latest-ref'
+import { useStableCallback } from './use-latest-ref'
 
 // A post can finish before an older history response, or still be awaiting its server ID.
 export function historyComments(before: Comment[] = [], current: Comment[] = [], page: Comment[] = [], viewerId: string) {
@@ -19,7 +19,22 @@ export function historyComments(before: Comment[] = [], current: Comment[] = [],
   return posted.length ? [...page, ...posted] : page
 }
 
-export function useIssueHistory({ data, issue, setData, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
+// One workspace can have record writes in flight for several issues, but only one open timeline.
+export class IssueHistoryRequests {
+  reader?: { id: string; signal?: AbortSignal; lost?: () => void; finish: (success: boolean) => void }
+  private latest = new Map<string, { stale: boolean }>()
+
+  begin(id: string) {
+    const previous = this.latest.get(id)
+    if (previous) previous.stale = true
+    const request = { stale: false, done: () => { if (!request.stale) this.latest.delete(id) } }
+    this.latest.set(id, request)
+    return request
+  }
+}
+
+export function useIssueHistory({ requests, data, issue, setData, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
+  requests: IssueHistoryRequests
   data: BootstrapData | null
   issue?: Issue | null
   setData: Dispatch<SetStateAction<BootstrapData | null>>
@@ -44,26 +59,10 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
   // Preview rows can stay summaries in the list cache even after the detail read.
   const needed = retained ? historyUnverified || !loaded :
     !loaded && (!issue?.isSummary || Boolean(onAccessLost)) && (data?.issueCollectionPaged || checkpoint)
-  const view = useLatestRef({ id, location, navigationKey })
-  const historyRefreshSequence = useRef(0)
   const [state, setIssueHistoryState] = useState<{ key: string; loading: boolean; error: boolean }>()
   const initial = useRef<AbortController | undefined>(undefined)
   const active = useRef<AbortController | undefined>(undefined)
   const key = `${workspace}:${id}`
-  // A write can refresh several issue records together with the active timeline.
-  const beginRefresh = (issueId: string) => {
-    const target = view.current
-    const selected = target.id === issueId
-    const sequence = selected ? ++historyRefreshSequence.current : historyRefreshSequence.current
-    const superseded = () => view.current.id === issueId && sequence !== historyRefreshSequence.current
-    const finish = (success: boolean) => {
-      if (!selected || view.current.location !== target.location || view.current.id !== issueId || superseded()) return
-      if (success && target.navigationKey) setVerifiedHistory({ location: target.location, key: target.navigationKey })
-      setIssueHistoryState({ key: `${workspace}:${issueId}`, loading: false, error: !success })
-    }
-    return { superseded, finish }
-  }
-
   const read = useStableCallback(async (first: boolean, verify = false) => {
     if (!enabled || !id || !workspace || !viewerId || !data) return
     const request = first ? initial : active
@@ -71,8 +70,8 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
     const controller = request.current = new AbortController()
     const local = access?.current ? AbortSignal.any([controller.signal, access.current.signal]) : controller.signal
     const signal = client?.requestSignal(local) ?? local
-    const sequence = ++historyRefreshSequence.current
-    const currentRead = () => !signal.aborted && sequence === historyRefreshSequence.current
+    const refresh = requests.begin(id)
+    const currentRead = () => !signal.aborted && !refresh.stale
     const scope = localSliceScope(data)
     const warm = first && scope ? visit?.current?.takeHistory(id, scope, client) : undefined
     if ((first && !warm) || state?.error) setIssueHistoryState({ key, loading: true, error: false })
@@ -103,7 +102,7 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
       if (!signal.aborted && onAccessLost && error instanceof ApiError && [403, 404].includes(error.status)) return onAccessLost()
       if (!currentRead()) return
       setIssueHistoryState({ key, loading: false, error: true })
-    }
+    } finally { refresh.done() }
   })
   useEffect(() => {
     if (!enabled || accessPending || !id || !needed) return
@@ -114,6 +113,10 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
 
   useEffect(() => {
     if (!id || !enabled) return
+    requests.reader = { id, signal: access?.current?.signal, lost: onAccessLost, finish(success) {
+      if (success && historyLocation) setVerifiedHistory({ location: historyLocation, key: navigationKey })
+      setIssueHistoryState({ key, loading: false, error: !success })
+    } }
     let lastForce: string | undefined
     const edits = accessReadWindow(910)
     const listener = (event: Event) => {
@@ -133,6 +136,7 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     window.addEventListener('flow-issue-history-changed', listener)
     return () => {
+      requests.reader = undefined
       if (active.current || edits.pending()) setData(current => {
         if (!current || current.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current
         const issueHistoryCursors = { ...current.issueHistoryCursors }
@@ -143,7 +147,7 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       window.removeEventListener('flow-issue-history-changed', listener)
     }
-  }, [enabled, id, historyLocation, workspace, workspaceId, viewerId, client, setData, read])
+  }, [enabled, id, historyLocation, workspace, workspaceId, viewerId, client, setData, read, requests, key, navigationKey, access, onAccessLost])
 
   const error = state?.key === key && state.error
   const props = {
@@ -152,5 +156,5 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
     historyError: error ? t('Could not load issue history') : undefined,
     onRetryHistory: () => void read(false),
   }
-  return { props, historyUnverified, beginRefresh }
+  return { props, historyUnverified }
 }
