@@ -30,8 +30,13 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 	t.Helper()
 	useProductionAggregateLookups(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	repo := openScaleServerTestStore(t, cfg)
-	f := resourceAccessScaleFixture(t, repo)
+	// writeRetryRule requires a coordinator for discussion writes. Exercise
+	// the same admitted writer for create, edit and resolve.
+	service := newDiscussionServer(t, cfg)
+	repo := service.store
+	host := httptest.NewServer(newTestHandler(t, service))
+	t.Cleanup(host.Close)
+	f := scaleCreateFixture(t, repo, service, host)
 	db := replayLimitDB(t, &scaleDatabase{config: cfg, repo: repo})
 	t.Cleanup(func() { _ = db.Close() })
 	ctx, ws, team := t.Context(), f.data.Workspace, f.data.Teams[0]
@@ -185,6 +190,8 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	var acquired, committed time.Time
 	var previous time.Duration
 	group := "other"
+	var writer, grouped, orderedNotices, orderedDeliveries bool
+	var parents int
 	finish := func() {
 		total := elapsed(telemetry.SQL)
 		result.times[group] += total - previous
@@ -214,29 +221,51 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		result.sql++
 		group = "other"
 		switch {
-		case strings.Contains(q, "ELSE NULL END,collection_order,") && strings.Contains(q, " FROM issue_records ") && (strings.HasSuffix(q, " FOR UPDATE") || !strings.Contains(q, " ORDER BY ")):
+		case strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?"):
+			// discussionWriteInputs.checkCollections precedes the issue lock.
+			writer = true
+			group = "metadata"
+		case writer && strings.Contains(q, "ELSE NULL END,collection_order,") && strings.Contains(q, " FROM issue_records ") && (driver == "sqlite" || strings.HasSuffix(q, " FOR UPDATE")):
 			group = "issueLock"
-		case strings.Contains(q, "discussion_selection") && strings.Contains(q, "parent_id") && strings.Contains(q, "kind='comment'"):
+		case strings.HasPrefix(q, "SELECT COUNT(*),") && strings.Contains(q, " FROM workspace_content_records ") && strings.Contains(q, "kind='comment'") && strings.Contains(q, "parent_id="):
 			group = "frontier"
 			result.children++
+			// Single parents and UNION arms each bind one parent. The earlier
+			// joined frontier bound one parent_key per queue position.
+			parents += strings.Count(q, "parent_id=?") + strings.Count(q, " AS parent_key")
 		case strings.HasPrefix(q, "SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?"),
 			strings.HasPrefix(q, "SELECT id FROM workspace_content_records ") && strings.Contains(q, "CASE id WHEN"):
+			if len(args) < 5 || driver != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+				t.Errorf("%s %s invalid discussion lock with %d arguments", driver, op, len(args))
+				return
+			}
 			group = args[1].(string)
-			if group == "delivery" {
+			switch group {
+			case "delivery":
 				result.deliveries++
-			} else {
+			case "notification":
 				result.notices++
+			default:
+				t.Errorf("%s unexpected discussion lock kind %q", op, group)
+				return
 			}
 			count := 1
 			if strings.Contains(q, "CASE id WHEN") {
-				count = (len(args) - 3) / 3
+				grouped = true
+				count = strings.Count(q, " WHEN ? THEN data=?")
+				if count == 0 || len(args) != 3+3*count {
+					t.Errorf("%s %s lock has %d comparisons and %d arguments", op, group, count, len(args))
+					return
+				}
 			}
 			for _, key := range args[3 : 3+count] {
 				result.keys = append(result.keys, group+"/"+key.(string))
 			}
-		case strings.HasPrefix(q, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY)") && strings.Contains(q, "resource_id=? AND id IN ("):
+		case strings.HasPrefix(q, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind=? AND resource_id=? AND ") && strings.Contains(q, " ORDER BY id") && !strings.Contains(q, " FOR UPDATE"):
 			group = "mysqlOrder"
 			result.order++
+			orderedNotices = orderedNotices || args[1] == "notification"
+			orderedDeliveries = orderedDeliveries || args[1] == "delivery"
 		case strings.Contains(q, "workspace_content_records"):
 			group = "content"
 		case strings.Contains(q, "record_journal"):
@@ -261,8 +290,17 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
 		result.times["begin"], result.times["commit"], result.times["queue"], result.times["serverResidual"] = begin, commit, wait, wall-previous-begin-commit-wait
 	}
-	if w.Code != status || acquired.IsZero() || timeLock && !committed.After(acquired) || result.tx == 0 {
-		t.Fatalf("%s n=%v HTTP %d tx=%d held=%s: %.160s", op, size, w.Code, result.tx, result.held, w.Body)
+	if w.Code != status || !writer || acquired.IsZero() || timeLock && !committed.After(acquired) || result.tx == 0 {
+		t.Fatalf("%s %s n=%v HTTP %d discussion writer=%t issue header=%t tx=%d held=%s: %.160s", driver, op, size, w.Code, writer, !acquired.IsZero(), result.tx, result.held, w.Body)
+	}
+	if op != "create" && (result.children == 0 || parents != 1+size.replies) {
+		t.Fatalf("%s %s frontier counts=%d parents=%d want %d", driver, op, result.children, parents, 1+size.replies)
+	}
+	if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
+		t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
+	}
+	if driver == "mysql" && grouped && size.recipients > 1 && (!orderedNotices || !orderedDeliveries) {
+		t.Fatalf("%s recipients=%d missing MySQL ordering reads: notices=%t deliveries=%t", op, size.recipients, orderedNotices, orderedDeliveries)
 	}
 	if op == "create" || op == "edit" {
 		var c domain.Comment
