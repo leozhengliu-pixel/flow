@@ -279,7 +279,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
   const { windowed: virtual, focus } = useWindowedRows(entries.length > (windowed ? 24 : VIRTUALIZATION_THRESHOLD))
   const identifierTarget = windowed ? `${listId}-${virtual ? 'virtual' : 'static'}` : undefined
   const identifiers = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.identifier)), [groups])
-  const identifierColumn = useIdentifierColumnWidth(identifiers, identifierTarget)
+  const identifierColumn = useIdentifierColumnWidth(identifiers, windowed && (loading || error || !identifiers.length) ? '' : identifierTarget)
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const groupMenuActions = (group: MyIssuesGroupData): IssueGroupMenuActions => ({
     onCollapseAll: onGroupCollapsedChange ? () => groups.forEach(item => onGroupCollapsedChange(item.id, true)) : undefined,
