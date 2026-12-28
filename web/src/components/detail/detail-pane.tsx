@@ -295,7 +295,7 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
         </SelectionIssueProvider>
       </article></IssueAgentTasksProvider>
       {/* The issue page has no docked agent: the floating chat (⌘J) is the agent, with this issue as context. */}
-      {!phoneLayout && <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-properties-rail">
+      {!phoneLayout && !triageView && <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-properties-rail">
         <IssueProperties issue={display} data={data} activities={activities} onOpenIssue={openIssue} onDeleteRelation={onDeleteRelation} presence={peoplePresence} releasesEnabled={releasesEnabled} onCreateMilestone={onCreateProjectMilestone} onCreateProject={onCreateProject} onCreateLabel={createLabel} onUpdate={onUpdate} onToggleLabel={toggleLabel}/>
       </div></fieldset>}
     </div></div>
