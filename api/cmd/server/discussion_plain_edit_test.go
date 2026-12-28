@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,19 +72,27 @@ func TestDiscussionPlainEditDifferential(t *testing.T) {
 		}
 		got := discussionWriteOutcome{Code: http.StatusOK, Response: sample.response, Events: []domain.DomainEvent{event}}
 		var activity domain.ActivityEvent
+		kinds := map[string]int{}
 		for _, row := range rows.Content {
 			if row.Resource != id || row.Kind == "notification" {
 				continue
 			}
 			got.Rows.Content = append(got.Rows.Content, row)
+			kinds[row.Kind]++
+			if row.Kind == "issue_field_history" || row.Kind == "comment" && row.ID != id+"_root" {
+				if !slices.ContainsFunc(before.Content, func(seed discussionWriteContent) bool { return reflect.DeepEqual(seed, row) }) {
+					t.Fatalf("%s changed stored %s %s", op, row.Kind, row.ID)
+				}
+			}
 			if row.Kind == "activity" {
-				if json.Unmarshal(row.Data, &activity) != nil || activity.Type != "comment.updated" || activity.Metadata["commentId"] != id+"_root" || activity.Actor.ID != record.ActorID {
+				if json.Unmarshal(row.Data, &activity) != nil || activity.ID != row.ID || activity.Type != "comment.updated" || activity.Metadata["commentId"] != id+"_root" || activity.Actor.ID != record.ActorID {
 					t.Fatalf("%s wrong activity", op)
 				}
 			}
 		}
-		if activity.ID == "" || len(got.Rows.Content) != 4 {
-			t.Fatalf("%s missing stored thread or activity", op)
+		want := map[string]int{"comment": 1 + sizes[i].replies, "activity": 1, "issue_field_history": 1}
+		if activity.ID == "" || !reflect.DeepEqual(kinds, want) {
+			t.Fatalf("%s stored rows=%v want %v, activity=%q", op, kinds, want, activity.ID)
 		}
 		checkDiscussionComment(t, got, op, id, id+"_root", "", "", record.ActorID, false)
 		// Compare record versions and keys. Transaction IDs and stream
