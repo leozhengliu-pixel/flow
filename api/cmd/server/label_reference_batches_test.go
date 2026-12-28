@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -58,7 +59,11 @@ func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			requestJSON[any](t, db.handler(t, true), "DELETE", path, nil, 204)
+			if route == "large-projects" {
+				requestJSON[any](t, db.handler(t, true), "DELETE", path, nil, 204)
+			} else {
+				checkProjectLabelCatalogStatements(t, db, path)
+			}
 			for _, state := range []string{"installed", "reloaded"} {
 				if state == "reloaded" {
 					if err := db.repo.ReloadWorkspaceFromSQLForTesting(t.Context(), db.key); err != nil {
@@ -91,6 +96,42 @@ func TestLabelDeletionAcrossReferenceBatches(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func checkProjectLabelCatalogStatements(t *testing.T, db *scaleDatabase, path string) {
+	t.Helper()
+	statements := map[string]int{}
+	keys := map[string][]string{}
+	observe := func(q string, args []any) {
+		if len(args) < 3 || args[0] != db.key || args[1] != "projects" {
+			return
+		}
+		shape, rows := labelDeletionShape(q, args)
+		if shape != "catalog" && shape != "clearRelations" {
+			return
+		}
+		stride := 1
+		if shape == "catalog" {
+			stride = 11
+		}
+		statements[shape]++
+		for i := range rows {
+			keys[shape] = append(keys[shape], args[2+i*stride].(string))
+		}
+	}
+	handler := db.handler(t, true)
+	requestJSON[any](t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementArgsObserverForTesting(r.Context(), observe)))
+	}), "DELETE", path, nil, 204)
+	var want []string
+	for i := range 60 {
+		want = append(want, fmt.Sprintf("batch-ref-%02d", i))
+	}
+	for _, shape := range []string{"catalog", "clearRelations"} {
+		if statements[shape] != 2 || !slices.Equal(keys[shape], want) {
+			t.Errorf("%s: got %d statements for %v, want two covering all 60 projects", shape, statements[shape], keys[shape])
+		}
 	}
 }
 
