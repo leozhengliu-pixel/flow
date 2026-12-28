@@ -194,6 +194,23 @@ test('queue reports session startup failure without sending a prompt', async t =
   assert.doesNotMatch(result.errors[0], /private detail/)
 })
 
+for (const status of [403, 409]) {
+  test(`queue stops requesting a token after ${status}`, async t => {
+    const result = await startup(t, { kind: 'chat', tokenErrors: [status] })
+    assert.deepEqual(result.tokens, [0])
+    assert.deepEqual(result.completions, status === 409 ? [] : ['failed'])
+    assert.equal(result.sessions, 0)
+  })
+}
+
+test('a thread activity conflict stops the session and never reports failure', async t => {
+  const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'hello' }] } }
+  const result = await startup(t, { kind: 'thread', details, responseErrors: [409] })
+  assert.equal(result.activities.length, 1)
+  assert.deepEqual(result.completions, ['canceled'])
+  assert.deepEqual(result.errors, [])
+})
+
 test('queue reports token failure', async t => {
   const result = await startup(t, { kind: 'loop', tokenErrors: [503, 503, 503, 503] })
   assert.deepEqual(result.completions, ['failed'])

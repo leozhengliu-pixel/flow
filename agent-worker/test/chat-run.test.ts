@@ -122,6 +122,77 @@ test('chat keeps the result after four unavailable receipt reads', async () => {
   }
 })
 
+for (const stopRetry of [false, true]) {
+  test(`a dropped model stream retries within its turn (stop at retry=${stopRetry})`, async () => {
+    async function* dropped() {
+      yield { type: 'output_text_delta' as const, delta: 'Partial' }
+      throw new Error('ECONNRESET')
+    }
+    const model = new ScriptedModel([
+      { type: 'stream', events: dropped() },
+      [assistantMessage('Recovered.')],
+      [assistantMessage('Next.')],
+    ])
+    const session = new FlowAgentWorker(config(), { model }).session({
+      sessionId: 'drop', systemPrompt: 'test', mcpServers: [], history: new MemorySession('drop'),
+    })
+    let retries = 0
+    const first = await session.send('First', activity => {
+      if (activity.type === 'thought' && activity.body.includes('retrying')) {
+        retries++
+        if (stopRetry) session.stop()
+      }
+    })
+    assert.equal(retries, 1)
+    assert.equal(first.status, stopRetry ? 'canceled' : 'response')
+    assert.equal(model.calls.length, stopRetry ? 1 : 2)
+    if (!stopRetry) assert.equal(first.body, 'Recovered.')
+    session.stop()
+    const next = await session.send('Second')
+    assert.equal(next.status, 'response')
+    assert.equal(next.body, stopRetry ? 'Recovered.' : 'Next.')
+    await session.close()
+  })
+}
+
+test('Stop while saving an approval ends the turn without posting a question', async () => {
+  const held = tool<any>({ name: 'external_tag', description: 'Tag', strict: false, needsApproval: true,
+    parameters: { type: 'object', properties: {}, additionalProperties: true },
+    execute: async () => { throw new Error('unexpected dispatch') },
+  })
+  const model = new ScriptedModel([[functionCall('external_tag', {}, { callId: 'first' })]])
+  let cleared = false
+  const session = new FlowAgentWorker(config(), { model }).session({
+    sessionId: 'saving', systemPrompt: 'test', tools: [held], mcpServers: [], history: new MemorySession('saving'),
+    suspended: { save: async () => session.stop(), load: async () => undefined, clear: async () => { cleared = true } },
+  })
+  const posts: ChatActivity[] = []
+  const poster = new ChatActivityPoster(async post => { posts.push(post); return {} })
+  const outcome = await session.send('Tag', activity => poster.push(activity))
+  await poster.drain()
+  assert.equal(outcome.status, 'canceled')
+  assert.equal(cleared, true)
+  assert.equal(posts.some(post => post.type === 'elicitation'), false)
+  assert.equal(posts.at(-1)?.body, 'Generation stopped')
+})
+
+test('Stop while checking the turn limit keeps the reply canceled', async () => {
+  const read = tool<any>({ name: 'list_issues', description: 'List', strict: false,
+    parameters: { type: 'object', properties: {}, additionalProperties: true },
+    execute: async () => 'Results',
+  })
+  const model = new ScriptedModel([[functionCall('list_issues', {}, { callId: 'read' })]])
+  const session = new FlowAgentWorker(config(), { model }).session({
+    sessionId: 'limit', systemPrompt: 'test', tools: [read], maxTurns: 1, mcpServers: [], history: new MemorySession('limit'),
+    guard: async request => {
+      if (request.op === 'finish' && request.phase === 'turnLimit') session.stop()
+      return { enabled: true, codingDue: false, decisionRound: -1, reply: 'Limit reached.' }
+    },
+  })
+  const outcome = await session.send('List issues')
+  assert.equal(outcome.status, 'canceled')
+})
+
 for (const stage of ['history', 'start', 'tool']) {
   test(`Stop during ${stage} prevents the next approved call and keeps returned changes`, async () => {
     const model = new ScriptedModel([[assistantMessage('Done.')]])

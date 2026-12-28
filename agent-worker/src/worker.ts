@@ -411,6 +411,8 @@ export class FlowAgentSession {
         const elicitation = toElicitation(interruptions)
         // Long waits must not hold the process: the run is serialized and dropped; resume() can run anywhere.
         await this.suspendedStore().save(result.state.toString(), { elicitation })
+        if (controller.signal.aborted && !this.options.runId && !(input instanceof RunState)) await this.suspendedStore().clear()
+        controller.signal.throwIfAborted()
         emit({ type: 'elicitation', at: Date.now(), elicitation })
         return this.finish(outcome, 'awaiting', elicitation.body, elicitation)
       }
@@ -467,6 +469,7 @@ export class FlowAgentSession {
         // At the turn limit a run that must enter Coding is moved into it, and one that started Coding reports the
         // session's state rather than a failed run.
         const last = await guard.finish('turnLimit', '')
+        if (controller.signal.aborted) return await this.canceled(outcome, emit, produced)
         if (last.reply) {
           emit({ type: 'response', at: Date.now(), body: last.reply, usage: summarizeUsage(outcome.modelCalls) })
           return this.finish(outcome, 'response', last.reply)
