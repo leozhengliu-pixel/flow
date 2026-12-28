@@ -122,6 +122,31 @@ describe('recurring issues settings', () => {
     } finally { vi.restoreAllMocks(); vi.useRealTimers() }
   })
 
+  it.each(['row', 'actions', 'moved', 'removed'])('restores the confirmed schedule after a forced reload (%s)', async mode => {
+    const data = bootstrap({ issues: [] })
+    const item = makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })
+    let finish!: () => void
+    api.listRecurringIssues.mockResolvedValueOnce({ issues: [item] }).mockImplementationOnce(() =>
+      new Promise(resolve => { finish = () => resolve({ issues: [{ ...item, title: 'Returned', id: mode === 'removed' ? 'other' : item.id }] }) }))
+    renderPage(data)
+    const control = (title: string) => {
+      const row = screen.getByText(title).closest<HTMLElement>('.recurring-issue-row')!
+      return mode === 'actions' ? within(row).getByRole('button') : row
+    }
+    await screen.findByText(item.title)
+    const old = control(item.title)
+    old.focus()
+    expect(old).toHaveFocus()
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    expect(old).not.toBeInTheDocument()
+    const other = screen.getByRole('button', { name: 'New recurring issue' })
+    if (mode === 'moved') other.focus()
+    await act(async () => finish())
+    await screen.findByText('Returned')
+    await act(async () => { await new Promise(requestAnimationFrame) })
+    expect(mode === 'moved' ? other : mode === 'removed' ? document.body : control('Returned')).toHaveFocus()
+  })
+
   it('retries a busy recurring issue refresh', async () => {
     const data = bootstrap({ issues: [] })
     const issue = makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })

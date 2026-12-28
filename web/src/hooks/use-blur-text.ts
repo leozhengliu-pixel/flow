@@ -1,19 +1,26 @@
-import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { createContext, useContext, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+import { beginOverviewSave, discardOverviewRecovery, readOverviewRecovery } from '@/lib/issue-title-recovery'
 
+export const OverviewRecovery = createContext<string | undefined>(undefined)
 type Field = HTMLInputElement | HTMLTextAreaElement
 type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 'cancel'; done?: () => void }
 
 /** A completed save can precede the record refresh. Show its text until the next server value. */
-export function useBlurDraft(value: string, commit: (next: string) => Promise<unknown>, format = (text: string) => text.trim(), setEdit?: (text: string | undefined) => void) {
-  const raw = useRef<string | undefined>(undefined)
+export function useBlurDraft(value: string, commit: (next: string) => Promise<unknown>, format = (text: string) => text.trim(), setEdit?: (text: string | undefined) => void, field?: string) {
+  const scope = useContext(OverviewRecovery)
+  const key = scope && field ? 'overview:' + scope + ':' + field : undefined
+  const [recovered, setRecovered] = useState(() => key && readOverviewRecovery(key))
+  const raw = useRef(recovered)
   const revision = useRef(0)
-  const refused = useRef<number | undefined>(undefined)
+  const refused = useRef(recovered === undefined ? undefined : 0)
   const pending = useRef<{ text: string; revision: number } | undefined>(undefined)
   const [accepted, setAccepted] = useState<{ source: string; text: string }>()
   if (accepted && accepted.source !== value) setAccepted(undefined)
   const saved = accepted?.source === value ? accepted.text : value
 
   const onChange = (text?: string) => {
+    if (recovered !== undefined) setRecovered(undefined)
+    if (key && text === undefined) discardOverviewRecovery(key)
     revision.current++
     raw.current = text
     setEdit?.(text)
@@ -28,9 +35,12 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
     }
     if (!pending.current && refused.current !== revision.current && text === saved) return onChange(undefined)
     const request = { text, revision: revision.current }
+    const finish = key ? beginOverviewSave(key, request, raw.current) : undefined
     pending.current = request
     void Promise.resolve(commit(text)).then(result => {
       if (pending.current !== request) return
+      finish?.(true)
+      setRecovered(undefined)
       pending.current = undefined
       // Team writes return the accepted field before the directory refresh.
       setAccepted({ source: value, text: typeof result === 'string' ? result : text })
@@ -39,16 +49,17 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
     }, () => {
       if (pending.current !== request) return
       pending.current = undefined
+      finish?.(false)
       refused.current = request.revision
       setEdit?.(raw.current)
     })
   }
-  return { value: saved, blurDraft: () => raw.current, onChange, onBlur }
+  return { value: recovered ?? saved, blurDraft: () => raw.current, onChange, onBlur }
 }
 
 export function useBlurText(value: string, commit: (next: string) => Promise<unknown>, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {
   const [edit, setEdit] = useState<string>()
-  const draft = useBlurDraft(value, commit, text => text.replace(/\n/g, ' ').trim(), setEdit)
+  const draft = useBlurDraft(value, commit, text => text.replace(/\n/g, ' ').trim(), setEdit, done ? undefined : allowEmpty ? 'summary' : 'name')
   const cancelled = useRef(false)
   return {
     value: edit ?? draft.value,

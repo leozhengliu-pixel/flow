@@ -1,4 +1,4 @@
-import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
+import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { useProjectMemberOptions } from './project-member-options'
 import { useProjectHistory } from '@/lib/entity-updates'
 import { useStableCallback } from '@/hooks/use-latest-ref'
@@ -91,7 +91,8 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   }), [commentEntity, issueData, startComment])
   const reloadComments = useCallback(async () => { await onReloadWorkspace?.() }, [onReloadWorkspace])
 
-  return <TooltipProvider delayDuration={450} skipDelayDuration={400}><div className={`project-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={attachOverviewShell}>
+  const scope = issueData && JSON.stringify([issueData.viewer.id, issueData.workspace.id, 'project', project.id])
+  return <OverviewRecovery key={scope} value={scope}><TooltipProvider delayDuration={450} skipDelayDuration={400}><div className={`project-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={attachOverviewShell}>
     {outline.length > 1 && <ProjectOutlineRail items={outline}/>}
     <section className="project-overview__intro">
       <ViewIconPicker surface="page" color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void save(visual)} triggerClassName="project-overview__icon"/>
@@ -135,7 +136,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
     </section>
     {issueData && <EntityInlineComments state={inlineComments} entity={commentEntity} data={issueData} railOpen={sidePanelOpen || resolvedCommentsOpen} onReload={reloadComments}/>}
     {issueData && resolvedCommentsOpen && <EntityResolvedCommentsPanel state={inlineComments} entity={commentEntity} data={issueData} onReload={reloadComments} onClose={() => onResolvedCommentsClose?.()}/>}
-  </div></TooltipProvider>
+  </div></TooltipProvider></OverviewRecovery>
 }
 
 type OverviewFieldsProps = Pick<Props, 'project' | 'users' | 'teams' | 'projectStatuses' | 'save'> & {
@@ -293,7 +294,7 @@ function ProjectEditableText({ allowEmpty, ariaLabel, className, onCommit, place
 }
 
 const ProjectDescriptionEditor = memo(function ProjectDescriptionEditor({ users, value, onCommit, selection, editorRef }: { users: Props['users']; value: string; onCommit: (value: string) => Promise<void>; selection: Parameters<typeof useEntityDescriptionSelectionActions>[0]; editorRef?: (editor: Editor | null) => void }) {
-  const draft = useBlurDraft(value, onCommit)
+  const draft = useBlurDraft(value, onCommit, undefined, undefined, 'description')
   // Selecting text offers "Create issue from selection", "Ask agent" and "Comment", as in an issue description.
   const { actions, panels } = useEntityDescriptionSelectionActions(selection)
   return <>

@@ -1,3 +1,4 @@
+import { endsSession, registerSessionCacheClearer } from './session-cache-registry'
 import { ClientStorage } from './client-storage'
 export const titleRecoveryKey = (viewer: string, workspace: string, issue: string) =>
   'flow:title-recovery:' + [viewer, workspace, issue].map(encodeURIComponent).join(':')
@@ -31,3 +32,21 @@ export function watchTitleRecovery(refresh: () => void) {
   window.addEventListener('storage', refresh)
   return () => window.removeEventListener('storage', refresh)
 }
+// Overview fields share the in-memory fallback. Descriptions can exceed the title limit and a cleared field is an edit.
+const overviewSaves = new Map<string, object>()
+export const readOverviewRecovery = (key: string) => fallback.get(key)
+export const discardOverviewRecovery = (key: string) => fallback.delete(key)
+export function beginOverviewSave(key: string, request: object, text: string) {
+  overviewSaves.set(key, request)
+  fallback.delete(key)
+  return (accepted: boolean) => {
+    if (overviewSaves.get(key) !== request) return
+    overviewSaves.delete(key)
+    if (!accepted) fallback.set(key, text)
+  }
+}
+registerSessionCacheClearer((_, workspace) => {
+  if (!endsSession(workspace)) return
+  overviewSaves.clear()
+  for (const key of fallback.keys()) if (key.startsWith('overview:')) fallback.delete(key)
+})
