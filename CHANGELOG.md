@@ -17,6 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Posting a comment uses fewer database queries when many subscribers have unread notifications.
 - Plain text comment edits use fewer database queries on issues with many subscribers or long threads.
 - Deleting a label shared by many projects updates their catalog entries in batches.
+- Chat history finds each page once and loads only the selected chats.
 - Repeating an approval decision posts only one notice, even in long coding session threads.
 - Flow sends comment events after confirming the saved event ID when the database reply is lost.
 - Deleting a status checks which teams currently inherit it and requires a replacement if any of their issues use it.
