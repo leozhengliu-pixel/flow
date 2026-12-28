@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
 - Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.

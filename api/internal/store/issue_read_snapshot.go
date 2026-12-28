@@ -346,8 +346,7 @@ func (s *SQLiteStore) searchViewerEpoch(ctx context.Context, workspace, workspac
 	return read.epoch
 }
 
-// The member and account may be joined only when the original two
-// statements already saw the same pinned, repeatable SQL snapshot.
+// Only the original repeatable snapshot may supply a remembered principal.
 func (s *SQLiteStore) pinnedIssueViewer(ctx context.Context, workspace, workspaceID string) bool {
 	binding, _ := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding)
 	held, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)

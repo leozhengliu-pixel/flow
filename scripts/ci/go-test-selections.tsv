@@ -1135,6 +1135,13 @@ dialect	./cmd/server	TestIssueWriteRoutesGolden
 dialect	./cmd/server	TestIssueWritesKeepPolicyEpoch
 dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
+dialect	./cmd/server	TestJoinedAccessRoleChangesHTTP
+dialect	./cmd/server	TestJoinedAccessStatementCounts
+dialect	./cmd/server	TestJoinedReadDenialOrder
+dialect	./cmd/server	TestJoinedReadFailuresHTTP
+dialect	./cmd/server	TestJoinedRoleChangeBetweenReadsHTTP
+dialect	./cmd/server	TestJoinedSessionMissingAccountHTTP
+dialect	./cmd/server	TestJoinedSignInDifferential
 dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
 dialect	./cmd/server	TestJournalFlushCost
@@ -1739,6 +1746,8 @@ dialect	./cmd/server	TestScaleActivationRealtimeReplaysDelayedAndMissingHints
 dialect	./cmd/server	TestScaleActivationViewCreateAuthorizationBudget
 dialect	./cmd/server	TestScaleAdvancedPointSurvivesReload
 dialect	./cmd/server	TestScaleAgentReplyNotificationOutcomes
+dialect	./cmd/server	TestScaleAgentTaskAppPollWork
+dialect	./cmd/server	TestScaleAgentTaskPollingCredentialMatrix
 dialect	./cmd/server	TestScaleAgentWebhookScanDifferential
 dialect	./cmd/server	TestScaleApplicationAccessServerLifetimeDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextAccess
@@ -2130,6 +2139,7 @@ dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
+dialect	./cmd/server	TestSettingsReadsSQLBudget
 dialect	./cmd/server	TestSettingsRedeliveryReadFailure
 dialect	./cmd/server	TestSettingsRepairConcurrentCycleAssignment
 dialect	./cmd/server	TestSettingsRepairCycleLocks
@@ -3536,6 +3546,8 @@ dialect	./internal/store	TestJSONStringRandomDifferential
 dialect	./internal/store	TestJSONStringScopeConcurrentDrainAndRelease
 dialect	./internal/store	TestJSONStringScopeRetainsOnlyActiveViews
 dialect	./internal/store	TestJSONStringSourceExactBytesAndSeeks
+dialect	./internal/store	TestJoinedAccessDifferential
+dialect	./internal/store	TestJoinedViewerRoleChange
 dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
@@ -4455,6 +4467,7 @@ dialect	./internal/store	TestSQLStageOpenCommitRefused
 dialect	./internal/store	TestSQLStageRejectsAccountingForgery
 dialect	./internal/store	TestSQLStageRootBudgetBoundaries
 dialect	./internal/store	TestSQLStageScopedWritesAndCommit
+dialect	./internal/store	TestSQLiteAccessMissingAccount
 dialect	./internal/store	TestSQLiteBusyCommitWriters
 dialect	./internal/store	TestSQLiteBusyWriteAttempts
 dialect	./internal/store	TestSQLiteConflictWaitBudget

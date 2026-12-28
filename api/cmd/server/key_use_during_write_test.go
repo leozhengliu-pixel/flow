@@ -99,7 +99,8 @@ func TestIssuePatchSharedBackoffDeadline(t *testing.T) {
 
 func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	t.Helper()
-	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
 	f := resourceAccessScaleFixture(t, repo)
 	ws := f.data.Workspace.URLKey
 	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
@@ -160,7 +161,10 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}
 
 	revoke := wantStatus == http.StatusUnauthorized
-	credential := "SELECT user_id,expires_at,last_seen_at FROM auth_sessions"
+	credential := joinedSessionProfile + " WHERE s.token_hash=?"
+	if config.Driver == "sqlite" {
+		credential = separateSessionProfile
+	}
 	if revoke {
 		credential = "FROM api_key_lookup locator"
 	}

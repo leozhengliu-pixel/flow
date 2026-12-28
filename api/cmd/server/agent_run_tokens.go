@@ -168,13 +168,12 @@ func (s *server) agentRunRequest(r *http.Request, grant *agentRunGrant) (*http.R
 	if !ok {
 		return r, domain.Bootstrap{}, store.ErrAuthForbidden
 	}
-	user, err := s.store.UserByID(ctx, principal.UserID)
+	user, role, status, err := s.store.AgentRunActor(ctx, metadata.Workspace.ID, principal.UserID)
 	if err != nil || !user.Active || user.App {
 		return r, domain.Bootstrap{}, toolAccessError(err, store.ErrAuthForbidden)
 	}
-	role, status, err := s.store.WorkspaceRole(ctx, metadata.Workspace.ID, user.ID)
-	if err != nil || status != "active" || agentWorkspacePolicy(metadata.WorkspaceSettings, role) != nil {
-		return r, domain.Bootstrap{}, toolAccessError(err, store.ErrAuthForbidden)
+	if status != "active" || agentWorkspacePolicy(metadata.WorkspaceSettings, role) != nil {
+		return r, domain.Bootstrap{}, store.ErrAuthForbidden
 	}
 	data := domain.Bootstrap{Workspace: metadata.Workspace, WorkspaceSettings: metadata.WorkspaceSettings}
 	ctx = context.WithValue(ctx, workspaceKeyContextKey{}, grant.run.WorkspaceKey)
