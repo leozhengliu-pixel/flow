@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
-import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
+import { mixedIssueEdits, RealtimeEventQueue } from '@/lib/realtime-event-queue'
+import { inboxRealtimeRelevant } from '@/lib/inbox-unread'
 import { label, makeBootstrap, makeIssue, project as baseProject, viewer } from '@/test/fixtures'
 import type { BootstrapData, Comment, DocumentContentDraft, FlowDocument, Initiative, Project, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
@@ -424,6 +425,19 @@ describe('entity plan runner', () => {
 })
 
 describe('realtime queue', () => {
+  it.each([[viewer.id, 'other'], ['other', viewer.id]])('retains both authors when project edits by %s then %s share one delivery', (first, last) => {
+    const queue = new RealtimeEventQueue()
+    for (const [index, actorId] of [first, last, last].entries()) {
+      const entity = project({ version: index + 1 })
+      queue.push(event('project.updated', entity.id, { entity }, { actorId, id: String(index) }), 100)
+    }
+    expect(queue.length).toBe(1)
+    const delivered = queue.shift()!
+    expect(delivered.id).toBe('2')
+    expect(inboxRealtimeRelevant(delivered, viewer.id)).toBe(true)
+    expect(mixedIssueEdits.has(delivered)).toBe(true)
+  })
+
   it('keeps an edit that can notify the viewer when the worker sends the same project', () => {
     const queue = new RealtimeEventQueue()
     const entity = project()

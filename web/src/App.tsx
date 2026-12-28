@@ -2682,7 +2682,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           update: apply => setData(current => {
             if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
             const pending = pendingViewerDrafts.get(current.drafts), next = apply(current);
-            if (action.plan.op === 'upsert-project' && event.actorId && event.actorId !== viewerId && next.issues !== current.issues) linkRemoteIssues(current.issues, next.issues);
+            if (action.plan.op === 'upsert-project' && event.actorId && event.actorId !== viewerId && !mixedIssueEdits.has(event) && next.issues !== current.issues) linkRemoteIssues(current.issues, next.issues);
             if (pending && action.plan.op === 'remove-user-draft') pending.deleted.add(action.plan.id);
             if (pending && action.plan.op === 'remove-user-drafts') for (const id of action.plan.ids) pending.deleted.add(id);
             if (pending && action.plan.op !== 'fetch-user-drafts' && next.drafts !== current.drafts) pendingViewerDrafts.set(next.drafts, pending);
