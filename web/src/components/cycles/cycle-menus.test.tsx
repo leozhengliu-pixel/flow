@@ -460,3 +460,36 @@ it('keeps typing in a focused cycle description through a matching update and a 
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: 'Old draft' }))
 })
+
+async function cycleDraft() {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (name: string, description: string) => <MentionShell data={data}>
+    <CycleActions cycle={{ ...data.cycles[0], name, description }} onUpdate={save} onReload={vi.fn()}/>
+  </MentionShell>
+  const { rerender } = render(page('Original', 'Old'))
+  const open = async () => {
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+    return screen.findByLabelText('Cycle name')
+  }
+  const name = await open()
+  const box = screen.getByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  return { name, box, user, save, open, refresh: (next: string, description = 'Old') => rerender(page(next, description)) }
+}
+
+it.each(['before', 'after'])('releases an undone cycle description when a change arrives %s blur', async timing => {
+  const { name, box, user, save, refresh } = await cycleDraft()
+  act(() => { box.focus(); box.editor.commands.setTextSelection(4); box.editor.commands.insertContent(' suffix') })
+  expect(box).toHaveTextContent('Old suffix')
+  act(() => { box.editor.commands.undo(); box.editor.commands.setTextSelection({ from: 1, to: 3 }) })
+  expect(box).toHaveTextContent(/^Old$/)
+  if (timing === 'before') refresh('Original', 'Peer')
+  expect(box).toHaveFocus()
+  expect(box.editor.state.selection).toMatchObject({ from: 1, to: 3 })
+  await user.click(name)
+  if (timing === 'after') refresh('Original', 'Peer')
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.change(name, { target: { value: 'Renamed' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Renamed', description: 'Peer' }))
+})
