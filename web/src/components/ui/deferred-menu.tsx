@@ -23,6 +23,8 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
   const [bound, setBound] = useState<TriggerProps>()
   const pending = useRef<(props: TriggerProps) => void>(undefined)
   const pointerFocus = useRef(false)
+  const endPress = useRef<() => void>(undefined)
+  useLayoutEffect(() => () => endPress.current?.(), [])
   const keyboardMenu = useRef(false)
   const active = started || open || !!bound
   // Binding updates the trigger alone. Keep the menu element stable across that update.
@@ -40,7 +42,9 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
     onClick: event => { if (!event.defaultPrevented) onFirstClick() },
   } : contextMenu ? {
     'data-state': 'closed',
-    onFocus: event => { if (!pointerFocus.current && event.target.matches('a:focus-visible,button:not([aria-haspopup])')) setStarted(true) },
+    onFocus: ({ target }) => {
+      if (target.matches('button:not([aria-haspopup])') || (!pointerFocus.current && target.matches('a:focus-visible'))) setStarted(true)
+    },
     onKeyDownCapture: ({ key, shiftKey }) => { keyboardMenu.current = key === 'ContextMenu' || (shiftKey && key === 'F10') },
     // The browser can dispatch contextmenu as the default action of keyup.
     onKeyUpCapture: () => { if (keyboardMenu.current) setTimeout(() => { keyboardMenu.current = false }, 0) },
@@ -48,9 +52,12 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
     onPointerDownCapture: ({ currentTarget, pointerType, button }) => {
       keyboardMenu.current = false
       if (pointerType !== 'mouse' || button === 2) return start()
+      endPress.current?.()
       pointerFocus.current = true
       const press = new AbortController()
-      const release = () => { pointerFocus.current = false; press.abort() }
+      const release = () => { pointerFocus.current = false; press.abort(); endPress.current = undefined }
+      endPress.current = release
+      currentTarget.ownerDocument.defaultView?.addEventListener('blur', release, { signal: press.signal })
       const options = { capture: true, signal: press.signal }
       currentTarget.ownerDocument.addEventListener('pointerup', release, options)
       currentTarget.ownerDocument.addEventListener('pointercancel', release, options)

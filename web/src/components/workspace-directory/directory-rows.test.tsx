@@ -147,6 +147,39 @@ it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the
   expect(props.onOpen).not.toHaveBeenCalled()
 })
 
+it.each(['Enter', 'Space'])('opens Edit with %s after releasing a View actions press outside the row', async key => {
+  const user = userEvent.setup()
+  const { props } = viewsPage()
+  const button = screen.getAllByRole('button', { name: 'View actions' })[0]
+  await user.pointer([{ target: button, keys: '[MouseLeft>]' }, { target: document.body, keys: '[/MouseLeft]' }])
+  expect(button).toHaveFocus()
+  expect(screen.queryByRole('menu')).toBeNull()
+  await user.keyboard(key === 'Space' ? ' ' : '{Enter}')
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(props.onEdit).toHaveBeenCalledWith(views[0])
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it('keeps focus on the menu for a mouse click on View actions', async () => {
+  viewsPage()
+  await userEvent.click(screen.getAllByRole('button', { name: 'View actions' })[0])
+  expect(await screen.findByRole('menu')).toHaveFocus()
+})
+
+it.each(['unmount', 'window blur'])('removes both row press listeners on %s', end => {
+  const { unmount } = viewsPage()
+  const row = screen.getAllByTestId('views-row')[0]
+  const added = vi.spyOn(document, 'addEventListener')
+  fireEvent.pointerDown(row, { pointerType: 'mouse', button: 0 })
+  const signals = added.mock.calls.flatMap(([type, , options]) =>
+    (type === 'pointerup' || type === 'pointercancel') && typeof options === 'object' && options.signal ? [options.signal] : [])
+  expect(signals.map(signal => signal.aborted)).toEqual([false, false])
+  if (end === 'unmount') unmount()
+  else fireEvent.blur(window)
+  expect(signals.map(signal => signal.aborted)).toEqual([true, true])
+})
+
 it.each(['{Enter}', 'Space'])('focuses Edit after reverse Tab to View actions and %s', async key => {
   const user = userEvent.setup()
   viewsPage()
