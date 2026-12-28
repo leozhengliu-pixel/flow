@@ -221,7 +221,7 @@ describe("Coding sessions settings page", () => {
     await user.click(await screen.findByRole("button", { name: "New environment" }));
     const first = await screen.findByRole("button", { name: "acme/web" });
     const input = screen.getByLabelText("Search repositories");
-    fireEvent.keyDown(input, { key: "ArrowDown", keyCode: 229 });
+    fireEvent.keyDown(input, { key: "ArrowDown", keyCode: 229, isComposing: true });
     expect(input).toHaveFocus();
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     expect(createCodingEnvironment).not.toHaveBeenCalled();

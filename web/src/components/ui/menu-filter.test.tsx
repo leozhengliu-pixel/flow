@@ -50,7 +50,7 @@ it('keeps menu filter focus during composition', () => {
   const input = screen.getByRole('textbox')
   input.focus()
   fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
-  fireEvent.keyDown(input, { key: 'ArrowUp', keyCode: 229 })
+  fireEvent.keyDown(input, { key: 'ArrowUp', keyCode: 229, isComposing: true })
   expect(input).toHaveFocus()
   fireEvent.keyDown(input, { key: 'ArrowDown' })
   expect(screen.getByRole('menuitem')).toHaveFocus()

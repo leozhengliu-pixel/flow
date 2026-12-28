@@ -122,7 +122,7 @@ describe('DateFilterDialog', () => {
     fireEvent.change(input, { target: { value: '2027 年第 4 季度' } })
     expect(fireEvent.keyDown(input, { key: 'Escape', isComposing: true })).toBe(true)
     expect(onClose).not.toHaveBeenCalled()
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
     expect(onApply).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onApply).toHaveBeenCalledExactlyOnceWith('2027-Q4', 'within')

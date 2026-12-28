@@ -10,7 +10,7 @@ it('keeps project actions pending during composition', () => {
     <button role="menuitem" onClick={choose}>项目</button>
   </div></I18nProvider>)
   const input = screen.getByRole('textbox')
-  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
   expect(choose).not.toHaveBeenCalled()
   fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
   expect(input).toHaveFocus()

@@ -62,7 +62,7 @@ it('keeps Enter in the issue title during composition', async () => {
   const onEnter = vi.fn()
   render(<I18nProvider><IssueTitleEditor value="東京" onChange={vi.fn()} onEnter={onEnter}/></I18nProvider>)
   const title = await screen.findByLabelText('Issue title')
-  fireEvent.keyDown(title, { key: 'Enter', keyCode: 229 })
+  fireEvent.keyDown(title, { key: 'Enter', keyCode: 229, isComposing: true })
   expect(onEnter).not.toHaveBeenCalled()
   fireEvent.keyDown(title, { key: 'Enter' })
   expect(onEnter).toHaveBeenCalledOnce()

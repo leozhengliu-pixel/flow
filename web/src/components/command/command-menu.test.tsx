@@ -456,7 +456,7 @@ describe('context-aware command menu', () => {
   it('keeps Tab in the command query during composition', async () => {
     const { user, onAskAgentQuery, onOpenChange } = setup()
     await user.type(input(), '進捗')
-    fireEvent.keyDown(input(), { key: 'Tab', keyCode: 229 })
+    fireEvent.keyDown(input(), { key: 'Tab', keyCode: 229, isComposing: true })
     expect(onAskAgentQuery).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalled()
     await user.keyboard('{Tab}')

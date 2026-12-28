@@ -65,7 +65,7 @@ describe('ColorSwatchPicker', () => {
     render(<I18nProvider><Harness initial="#bb87fc" onChange={change}/></I18nProvider>)
     const input = screen.getByRole('textbox', { name: 'HEX color' })
     fireEvent.change(input, { target: { value: '123' } })
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
     expect(change).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(change).toHaveBeenCalledWith('#112233', 'custom')

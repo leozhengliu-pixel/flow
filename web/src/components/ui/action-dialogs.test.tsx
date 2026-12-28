@@ -82,7 +82,7 @@ describe('ActionDialogHost', () => {
     const result = promptAction('Rename view', '名前')
     const input = await screen.findByRole('textbox', { name: 'Rename view' })
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
-    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229, isComposing: true })
     expect(currentActionDialog()).toBeTruthy()
     fireEvent.keyDown(input, { key: 'Enter' })
     await expect(result).resolves.toBe('名前')

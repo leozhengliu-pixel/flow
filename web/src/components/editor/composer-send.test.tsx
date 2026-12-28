@@ -34,7 +34,7 @@ describe('sending a comment', () => {
     const input = await box()
     fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
     expect(onCancel).not.toHaveBeenCalled()
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
     expect(onSubmit).not.toHaveBeenCalled()
     expect(input).toHaveTextContent('你好')
     fireEvent.keyDown(input, { key: 'Escape' })

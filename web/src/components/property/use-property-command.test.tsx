@@ -27,7 +27,7 @@ describe('property command keyboard behavior', () => {
     const select = vi.fn()
     render(<I18nProvider><CommandHarness onSelect={select} onOpenChange={vi.fn()}/></I18nProvider>)
     const input = screen.getByRole('textbox')
-    fireEvent.keyDown(input, { key: '2', keyCode: 229 })
+    fireEvent.keyDown(input, { key: '2', keyCode: 229, isComposing: true })
     expect(select).not.toHaveBeenCalled()
     fireEvent.keyDown(input, { key: '2' })
     expect(select).toHaveBeenCalledExactlyOnceWith('two')

@@ -167,7 +167,7 @@ describe('Customers page (the reference app CustomersPage)', () => {
     expect(screen.getAllByRole('menuitem')).toHaveLength(1)
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
     expect(onUpdate).not.toHaveBeenCalled()
-    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229, isComposing: true })
     expect(input).toHaveFocus()
     await user.keyboard('{Enter}')
     expect(onUpdate).toHaveBeenCalledExactlyOnceWith(customers[0], { status: statuses[1].id })

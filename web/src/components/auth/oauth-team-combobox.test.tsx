@@ -13,7 +13,7 @@ it('keeps team chips and the open list during composition', () => {
   fireEvent.focus(input)
   fireEvent.keyDown(input, { key: 'Backspace', isComposing: true })
   fireEvent.change(input, { target: { value: '東' } })
-  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
   expect(onChange).not.toHaveBeenCalled()
   fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
   expect(input).toHaveValue('東')
