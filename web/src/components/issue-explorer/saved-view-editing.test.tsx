@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
 import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
-import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
+import { makeBootstrap, makeIssue, project, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
 import { decodeFiltersParam, encodeFiltersParam } from './advanced-filter'
@@ -68,6 +68,30 @@ describe('editing a saved view', () => {
       expect(screen.getByRole('button', { name: zh ? '优先级 值' : 'Priority values' })).toBeVisible()
       expect(screen.getByRole('button', { name: zh ? '健康度 值' : 'Health values' })).toBeVisible()
     })
+  })
+
+  it.each(['saved', 'display'])('reverses descending project names on the first click after %s ordering', async source => {
+    const zh = source === 'display'
+    if (zh) localStorage.setItem('flow:locale', 'zh-CN')
+    const user = userEvent.setup()
+    const display = { ordering: 'Name', orderingDirection: source === 'saved' ? 'desc' : 'asc', properties: [] }
+    const { data, savedView } = setup({ resource: 'projects', display })
+    const projects = ['A', 'Z'].map(name => ({ ...project, id: name, name }))
+    render(<I18nProvider>
+      <ProjectsPage projects={projects} users={data.users} teams={data.teams} workspaceKey="" savedView={savedView}/>
+    </I18nProvider>)
+    if (source === 'display') {
+      await user.click(screen.getByRole('button', { name: '显示选项' }))
+      await user.click(screen.getByRole('button', { name: '方向' }))
+      await user.keyboard('{Escape}')
+    }
+    const order = () => screen.getAllByRole('row', { name: /^(A|Z)$/ }).map(row => row.getAttribute('aria-label'))
+    const header = screen.getByRole('button', { name: zh ? /名称$/ : /Name$/ })
+    expect(order()).toEqual(['Z', 'A'])
+    expect.soft(header).toHaveAccessibleName(zh ? 'Z–A 名称' : 'Z–A Name')
+    await user.click(header)
+    expect(order()).toEqual(['A', 'Z'])
+    expect(header).toHaveAccessibleName(zh ? 'A–Z 名称' : 'A–Z Name')
   })
 
   it.each([true, false])('names the project view editor in Chinese (editing %s)', editing => {

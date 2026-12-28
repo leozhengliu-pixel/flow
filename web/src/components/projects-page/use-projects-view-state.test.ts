@@ -125,6 +125,18 @@ describe('only show lead team projects', () => {
     expect(result.current.state.display.onlyLeadTeamProjects).toBe(true)
   })
 
+  it('reflects descending project defaults on confirmation and reset', () => {
+    const storageKey = 'descending-project-default'
+    const { result, rerender } = renderHook((workspaceDefault: ProjectsDisplaySettings) =>
+      useProjectsViewState(projects, { storageKey, workspaceDefault }), { initialProps: DEFAULT_PROJECTS_DISPLAY })
+    rerender({ ...DEFAULT_PROJECTS_DISPLAY, ordering: 'Priority', orderingDirection: 'desc' })
+    const expected = { column: 'priority', direction: 'desc' }
+    expect.soft(result.current.dataViewProps.sort).toEqual(expected)
+    act(() => result.current.setDisplay({ ...DEFAULT_PROJECTS_DISPLAY, ordering: 'Name' }))
+    act(() => result.current.resetDisplay())
+    expect(result.current.dataViewProps.sort).toEqual(expected)
+  })
+
   it('follows the shared display default the server confirms until the viewer changes the display', () => {
     const storageKey = `follow-default-${Math.random()}`
     const cached: ProjectsDisplaySettings = { ...DEFAULT_PROJECTS_DISPLAY, layout: 'list' }

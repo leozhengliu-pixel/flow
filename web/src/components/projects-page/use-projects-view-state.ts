@@ -88,7 +88,7 @@ export function useProjectsViewState(projects: ProjectPageItem[], { initial, pro
   // snapshot's copy is never stored as the viewer's own choice.
   const [followsDefault, setFollowsDefault] = useState(() => !readStoredDisplay(personalKey) && !initial?.display)
   useResetOnChange([JSON.stringify(displayDefault)], () => {
-    if (followsDefault) setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault.ordering, current.sort) }))
+    if (followsDefault) setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault, current.sort) }))
   })
 
   useEffect(() => {
@@ -120,9 +120,9 @@ export function useProjectsViewState(projects: ProjectPageItem[], { initial, pro
     displayDefault,
     dataViewProps,
     visibleColumns: new Set(state.display.properties),
-    setDisplay: (display: ProjectsDisplaySettings) => { setFollowsDefault(false); setState(current => ({ ...current, display: cloneDisplay(display), sort: sortForOrdering(display.ordering, current.sort) })) },
+    setDisplay: (display: ProjectsDisplaySettings) => { setFollowsDefault(false); setState(current => ({ ...current, display: cloneDisplay(display), sort: sortForOrdering(display, current.sort) })) },
     setSelectedIds: (selectedIds: string[]) => setState(current => ({ ...current, selectedIds })),
-    resetDisplay: () => setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: { column: 'name', direction: 'asc' } })),
+    resetDisplay: () => setState(current => ({ ...current, display: cloneDisplay(displayDefault), sort: sortForOrdering(displayDefault) })),
     setDisplayDefault: () => {
       writeStoredDisplay(workspaceDefaultKey, state.display)
       setStoredDefault(cloneDisplay(state.display))
@@ -136,7 +136,7 @@ function createInitialState(initial: Partial<ProjectsViewState> | undefined, per
   return {
     display: cloneDisplay(display),
     selectedIds: initial?.selectedIds ?? [],
-    sort: initial?.sort ?? sortForOrdering(display.ordering, { column: 'name', direction: 'asc' }),
+    sort: initial?.sort ?? sortForOrdering(display),
   }
 }
 
@@ -361,14 +361,12 @@ function sortValue(project: ProjectPageItem, ordering: string, projectStatuses: 
   return project.name
 }
 
-function sortForOrdering(ordering: string, previous: ProjectsViewState['sort']): ProjectsViewState['sort'] {
-  if (ordering === 'Priority') return { column: 'priority', direction: 'asc' }
-  if (ordering === 'Health') return { column: 'health', direction: 'asc' }
-  if (ordering === 'Health updated') return { column: 'health', direction: 'asc' }
-  if (ordering === 'Start date') return { column: 'targetDate', direction: 'asc' }
-  if (ordering === 'Target date') return { column: 'targetDate', direction: 'asc' }
-  if (ordering === 'Status') return { column: 'status', direction: 'asc' }
-  if (ordering === 'Name') return { column: 'name', direction: 'asc' }
+function sortForOrdering({ ordering, orderingDirection: direction }: ProjectsDisplaySettings, previous: ProjectsViewState['sort'] = { column: 'name', direction: 'asc' }): ProjectsViewState['sort'] {
+  if (ordering === 'Priority') return { column: 'priority', direction }
+  if (ordering === 'Health' || ordering === 'Health updated') return { column: 'health', direction }
+  if (ordering === 'Start date' || ordering === 'Target date') return { column: 'targetDate', direction }
+  if (ordering === 'Status') return { column: 'status', direction }
+  if (ordering === 'Name') return { column: 'name', direction }
   return previous
 }
 
