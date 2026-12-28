@@ -87,19 +87,21 @@ function syncRoot(settings: ThemeSettings) {
   if (printing) settings = { interfaceTheme: CANONICAL.light, lightTheme: "Light" };
   const theme = resolveTheme(settings);
   const root = document.documentElement;
-  root.dataset.theme = theme;
-  root.dataset.themePreference = normalizePreference(settings.interfaceTheme);
-  root.dataset.themeVariant = resolveVariant(settings, theme);
-  root.style.colorScheme = theme;
+  const preference = normalizePreference(settings.interfaceTheme);
+  const variant = resolveVariant(settings, theme);
+  if (root.dataset.theme !== theme) root.dataset.theme = theme;
+  if (root.dataset.themePreference !== preference) root.dataset.themePreference = preference;
+  if (root.dataset.themeVariant !== variant) root.dataset.themeVariant = variant;
+  if (root.style.colorScheme !== theme) root.style.colorScheme = theme;
   try {
     const generated = themeFromSettings(theme, settings.lightTheme, settings.darkTheme);
-    applyGeneratedTheme(generated, root);
     // The standard light theme keeps the surface and border tokens from
     // tokens.css: Flow uses these names for popovers, controls and fields,
     // where the generated palette's shade and hover values render too dark.
     // Primary text stays the base label colour (lch 19.588): the palette's title colour is
     // reserved for list titles, which read it from --bright.
-    if (root.dataset.themeVariant === "light") {
+    applyGeneratedTheme(generated, root, variant === "light" ? LIGHT_STATIC_TOKENS : undefined);
+    if (variant === "light") {
       for (const cssVar of LIGHT_STATIC_TOKENS) root.style.removeProperty(cssVar);
     }
   } catch {
