@@ -19,8 +19,8 @@ vi.mock('@radix-ui/react-tooltip', async original => {
 beforeEach(() => { vi.clearAllMocks() })
 const options = () => [{ id: '1', label: 'High' }]
 const picker = (open?: boolean) => <PropertyMenu label="Priority" tooltip="Set priority" options={options} open={open}/>
-function setup() {
-  render(<I18nProvider>{picker()}</I18nProvider>)
+function setup(reactStrictMode = false) {
+  render(<I18nProvider>{picker()}</I18nProvider>, { reactStrictMode })
   return screen.getByRole('combobox')
 }
 
@@ -62,10 +62,10 @@ it.each(['click', 'touch', 'pen', 'Enter', 'Space'])('opens on the first %s and 
   expect(button).not.toHaveAttribute('aria-controls')
 })
 
-it('starts the first tooltip delay on entry even without a subsequent move', () => {
+it.each([false, true])('starts the first tooltip delay on entry even without a subsequent move (Strict Mode %s)', strict => {
   vi.useFakeTimers()
   onTestFinished(() => { vi.useRealTimers() })
-  const button = setup()
+  const button = setup(strict)
   fireEvent.pointerEnter(button, { pointerType: 'mouse' })
   act(() => vi.advanceTimersByTime(449))
   expect(screen.queryByRole('tooltip')).toBeNull()

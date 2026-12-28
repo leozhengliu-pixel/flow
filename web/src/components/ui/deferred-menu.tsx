@@ -35,7 +35,13 @@ export function DeferredMenu({ trigger, open, children }: {
     onPointerDownCapture: start, onPointerMoveCapture: start,
     onBlur: () => { pending.current = undefined },
     onFocus: event => { pending.current = props => props.onFocus?.(event); setStarted(true) },
-    onPointerEnter: event => { pending.current = props => props.onPointerMove?.(event); start() },
+    onPointerEnter: event => {
+      // Start the tooltip delay after Strict Mode has replayed mount effects.
+      let move: TriggerProps['onPointerMove']
+      pending.current = props => { move = props.onPointerMove }
+      start()
+      move?.(event)
+    },
   }
   const Trigger = trigger.type
   return <><Trigger {...trigger.props} {...(bound ?? cold)}/>{menu}</>
