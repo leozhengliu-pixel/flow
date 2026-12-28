@@ -116,6 +116,24 @@ describe('server-backed issue groups', () => {
     } finally { projectRow.mockRestore() }
   })
 
+  it('updates a retained card across midnight on the next render', async () => {
+    const issue = makeIssue({ state: backlog, dueDate: '2026-08-03', statusChangedAt: '2026-08-02T23:59:00' })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], total: 1, hasMore: false })
+    const properties = new Set(['timeInStatus', 'dueDate'] as const)
+    const view = () => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} layout="board" displayProperties={properties} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-02T23:59:30'))
+    try {
+      const { rerender } = render(view())
+      expect(await screen.findByText('0m')).toBeVisible()
+      now.mockReturnValue(Date.parse('2026-08-03T00:00:30'))
+      rerender(view())
+      expect(screen.getByText('1m')).toBeVisible()
+      expect(screen.getByText('Aug 3')).toBeVisible()
+    } finally { now.mockRestore() }
+  })
+
   it('uses current selection, drag target and delegate on a retained board', async () => {
     const agent = { ...teammate, id: 'agent', app: true, displayName: 'Agent' }
     const first = makeIssue({ state: backlog, delegate: agent, agentSessionState: 'active' })
