@@ -1956,13 +1956,13 @@ it('retries the newer team label after an older timeout read finishes', async ()
   expect(batches[2]).toEqual({ issueIds: rows.map(row => row.id), update: { addedLabelIds: ['Beta'] } })
 })
 
-async function checkingAlpha(bulk = false) {
+async function checkingAlpha(bulk = false, preview = false) {
   const write = pending<Response>(), read = pending<Response>(), next = pending<Response>()
   const readback = vi.fn<NonNullable<Probe['readback']>>(() => read.promise)
   const edit = vi.fn().mockReturnValueOnce(write.promise).mockReturnValueOnce(next.promise)
   const rows: Issue[] = [], batches: Batch[] = []
   const { send, data, probe } = await openPage(previewList, {
-    edit, readback, batches, batchReply: write.promise, setupLabels(issues, workspace) {
+    preview, edit, readback, batches, batchReply: write.promise, setupLabels(issues, workspace) {
       rows.push(...issues.slice(0, 2))
       workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
       for (const row of rows) row.labels = [workspace.labels[1]]
@@ -2007,6 +2007,25 @@ it('shows the directory name on a retained label after the retries finish', asyn
   expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Fresh'))
   fireEvent.click(chip())
   expect(screen.getByRole('option', { name: /Fresh/ })).toHaveAttribute('aria-checked', 'true')
+})
+
+it.each([200, 403])('keeps a newly confirmed preview through an older negative check (%i)', async status => {
+  const { read, next, rows, choose, readback, edit, send, probe } = await checkingAlpha(false, true)
+  await choose(false)
+  expect(edit.mock.lastCall?.[1]).toEqual({ removedLabelIds: ['Alpha'] })
+  Object.assign(rows[0], { version: 3, title: 'Fresh' })
+  next.resolve(Response.json(rows[0]))
+  await advance(1000)
+  await openPreview(1)
+  expect(titleField()).toHaveTextContent('Fresh')
+  read.resolve(Response.json(status === 403 ? {} : { items: [], hasMore: false }, { status }))
+  await advance(11_000)
+  expect(readback).toHaveBeenCalledOnce()
+  expect(screen.queryByLabelText('Issue title')).toHaveTextContent('Fresh')
+  probe.deletedId = rows[0].id
+  send('issue.deleted', { deleted: true }, rows[0].id)
+  await advance(1000)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
 })
 
 it.each(['single', 'mixed', 'checked'])('sends the visible %s label choice during a recheck', async mode => {

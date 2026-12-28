@@ -42,7 +42,8 @@ const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplo
 
 // An issue reply supersedes only the entries present when the request started.
 const beforeRequest = new WeakMap<object, object | undefined>()
-export function noteIssueReply(issue: Issue, data: BootstrapData) {
+export function noteIssueReply(issue: Issue, data: BootstrapData, pendingChecks?: Set<Map<string, Issue>>) {
+  for (const check of pendingChecks ?? []) if (issue.version > (check.get(issue.id)?.version ?? Infinity)) check.delete(issue.id)
   const { states, users, labels, projectsById, teams } = explorerDataIndex(data)
   beforeRequest.set(issue.team, teams.get(issue.team.id))
   beforeRequest.set(issue.state, states.get(issue.state.id))

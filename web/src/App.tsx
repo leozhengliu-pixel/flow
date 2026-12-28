@@ -824,7 +824,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, check?: { valid: () => boolean; expected: Map<string, Issue>; deadline: Promise<never> }) => watchIssues(async removed => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
-      const chunk = ids.slice(start, start + 500).filter(id => !removed.has(id));
+      let chunk = ids.slice(start, start + 500).filter(id => !removed.has(id) && (!check || check.expected.has(id)));
       if (!chunk.length) continue;
       const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
       const page = check && reconcile ? await Promise.race([singleReadAttempt(reconcile, read), check.deadline]).catch(error => {
@@ -832,6 +832,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         throw error;
       }) : checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
       if (check && !check.valid()) return;
+      if (check) chunk = chunk.filter(id => check.expected.has(id));
+      if (!chunk.length) continue;
       page.items = page.items.filter(row => !removed.has(row.id) && chunk.includes(row.id));
       if (checkChoice) page.items.forEach(checkChoice);
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
@@ -2890,6 +2892,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const valid = () => !session.aborted && generation === accessHead.current && sameWorkspace(dataRef.current) &&
       sessionViewerRef.current === current.viewer.id && dataRef.current.sync?.authzEpoch === epoch;
     const ids = [...expected.keys()];
+    choices.checks.add(expected);
     const done = watchIssues(async removed => {
       const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal]);
       const deadline = abortableDelay(10_000, signal).then(() => { timer.abort(); throw signal.reason; });
@@ -2903,6 +2906,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           if (attempt < 2) await waitToRetry(signal, attempt, failure);
         }
       } finally {
+        choices.checks.delete(expected);
         timer.abort();
         if (fallback && valid()) for (const row of expected.values()) if (!removed.has(row.id)) fallback(row);
       }
@@ -3431,7 +3435,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const { finish: finishChoice, settle, checking } = choices.begin(ids, input, mutationId);
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
-      rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
+      rows.forEach(row => { noteIssueReply(row, data, choices.checks); confirmedIssueChoices.add(row); });
       const visible = rows.filter(row => !removed.has(row.id));
       if (active()) visible.forEach(row => choices.confirmed.delete(row.id));
       const check = active() && applyIssueReplies(visible, false, row => {
@@ -3524,7 +3528,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         };
         const acknowledged = watchIssues(() => durable.acknowledged.then(confirmation => {
           if ('issue' in confirmation) {
-            if (data) noteIssueReply(confirmation.issue, data);
+            if (data) noteIssueReply(confirmation.issue, data, choices.checks);
             apply(confirmation.issue);
             return confirmation.issue;
           }
@@ -3578,7 +3582,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const clearRecovery = data && input.title !== undefined ? titleRecoveryOnSave(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id), input.title) : undefined;
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       clearRecovery?.();
-      if (data) noteIssueReply(updated, data);
+      if (data) noteIssueReply(updated, data, choices.checks);
       burst.settled = updated;
       if (finish()) applyCurrentIssue(updated);
       return updated;
@@ -5313,7 +5317,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
       throw error;
     });
-    if (data) for (const issue of issues) noteIssueReply(issue, data);
+    if (data) for (const issue of issues) noteIssueReply(issue, data, choices.checks);
     const visible = issues.filter(row => !removed.has(row.id));
     applyIssueReplies(visible);
     return visible;
