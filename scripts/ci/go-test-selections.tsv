@@ -969,6 +969,7 @@ dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
 dialect	./cmd/server	TestIssueCreationRepeatedLabels
 dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
+dialect	./cmd/server	TestIssueDeleteCanceledBeforeCommit
 dialect	./cmd/server	TestIssueDeleteCoordinatedFamily
 dialect	./cmd/server	TestIssueDeleteDescendantEndpointBatches
 dialect	./cmd/server	TestIssueDeleteDescendantEndpointEdit
