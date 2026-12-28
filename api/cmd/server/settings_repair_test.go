@@ -604,8 +604,13 @@ func settingsRepairRolloverSQL(t *testing.T, n int, inline, existing bool) int64
 		}
 		if lock {
 			locks.Add(1)
-			if !slices.Contains(args[2:], any("planning-now")) || existing && !slices.Contains(args[2:], any(target)) || len(args) != 3 && !existing || len(args) != 4 && existing {
-				t.Error("unexpected cycle target")
+			want := []string{"planning-now"}
+			if existing {
+				want = append(want, target)
+				slices.Sort(want)
+			}
+			if !slices.EqualFunc(args[2:], want, func(got any, id string) bool { return got == id }) {
+				t.Error("unexpected cycle batch")
 			}
 		}
 	})

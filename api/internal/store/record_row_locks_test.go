@@ -558,6 +558,11 @@ func TestReplacementMetadataLockOrder(t *testing.T) {
 // Hold a full cooldown rollover just before its issue scan. A second store's
 // scoped tick must wait on the first cycle, before it can select any issues.
 func TestSettingsRepairRolloverOrder(t *testing.T) {
+	t.Run("two-stores", func(t *testing.T) { settingsRepairRolloverOrder(t, false) })
+	t.Run("expected-epoch", func(t *testing.T) { settingsRepairRolloverOrder(t, true) })
+}
+
+func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 	f := journalScaleDatabase(t)
 	ws, now := f.data.Workspace.URLKey, utcDay(time.Now().UTC())
 	from, to := "a-source", "b-target"
@@ -569,6 +574,17 @@ func TestSettingsRepairRolloverOrder(t *testing.T) {
 			{ID: to, TeamID: team.ID, Number: 2, Status: "upcoming", StartsAt: now.AddDate(0, 0, 7), EndsAt: now.AddDate(0, 0, 13)},
 		}
 		d.Issues = []domain.Issue{{ID: "open", Identifier: "ROLL-1", Number: 1, Title: "Open", Version: 1, Team: team, State: d.States[0], Creator: d.Viewer, CycleID: &from, CreatedAt: now.AddDate(0, 0, -3), UpdatedAt: now}}
+		if expected {
+			// Deliberately leave two destinations outside the declared scope.
+			for i, id := range []string{"d-extra", "c-extra", "d-extra"} {
+				if i < 2 {
+					d.Cycles = append(d.Cycles, domain.Cycle{ID: id, TeamID: team.ID, Number: 3 + i, Status: "upcoming"})
+				}
+				issue := d.Issues[0]
+				issue.ID, issue.Identifier, issue.Number = "extra-"+strconv.Itoa(i), "ROLL-"+strconv.Itoa(i+2), i+2
+				d.Issues = append(d.Issues, issue)
+			}
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -583,7 +599,16 @@ func TestSettingsRepairRolloverOrder(t *testing.T) {
 	move := func(d *domain.Bootstrap) (string, error) {
 		d.Cycles[0].Status = "completed"
 		d.Cycles[0].UpdatedAt = now
-		d.Issues[0].CycleID, d.Issues[0].UpdatedAt = &to, now
+		for i := range d.Issues {
+			id := to
+			switch d.Issues[i].ID {
+			case "extra-0", "extra-2":
+				id = "d-extra"
+			case "extra-1":
+				id = "c-extra"
+			}
+			d.Issues[i].CycleID, d.Issues[i].UpdatedAt = &id, now
+		}
 		return "", nil
 	}
 	run := func(ctx context.Context) error {
@@ -593,14 +618,44 @@ func TestSettingsRepairRolloverOrder(t *testing.T) {
 		return strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.HasSuffix(q, " FOR UPDATE") && len(args) == 4 && args[1] == "cycles" && args[2] == from && args[3] == to
 	}
 	bad := WithSQLStatementArgsObserverForTesting(WithExpectedAuthzEpoch(ctx, "stale"), func(q string, args []any) {
-		if isBatch(q, args) || strings.Contains(q, "FROM issue_records ") && strings.HasSuffix(q, " FOR UPDATE") {
+		if (strings.Contains(q, "FROM workspace_metadata_records ") || strings.Contains(q, "FROM issue_records ")) && strings.HasSuffix(q, " FOR UPDATE") {
 			t.Error("row locks before epoch check")
 		}
 	})
 	if err := run(bad); !errors.Is(err, ErrResourceAccessChanged) {
 		t.Fatalf("stale epoch: %v", err)
 	}
-	if f.dialect == "sqlite" {
+	if expected {
+		epoch, err := f.AuthzEpoch(ctx, f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields, scans int
+		var extra []string
+		check := WithSQLStatementArgsObserverForTesting(WithExpectedAuthzEpoch(ctx, epoch), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.HasSuffix(q, " FOR UPDATE") && len(args) >= 2 && args[1] == "cycles" {
+				fields++
+				if len(args) != 2 || scans != 0 {
+					t.Error("expected one early whole-field lock")
+				}
+			}
+			if strings.Contains(q, "field='cycles' AND record_key=?") {
+				if scans != 0 || !strings.HasSuffix(q, " FOR UPDATE NOWAIT") {
+					t.Error("unexpected target lock order or mode")
+				}
+				extra = append(extra, args[1].(string))
+			}
+			if strings.HasPrefix(q, "SELECT id FROM issue_records ") && strings.HasSuffix(q, " FOR UPDATE") {
+				scans++
+			}
+		})
+		if err := run(check); err != nil {
+			t.Fatal(err)
+		}
+		if f.dialect != "sqlite" && (fields != 1 || scans != 1 || !slices.Equal(extra, []string{"c-extra", "d-extra"})) {
+			t.Fatalf("fields=%d scans=%d extras=%v", fields, scans, extra)
+		}
+	} else if f.dialect == "sqlite" {
 		if err := run(ctx); err != nil {
 			t.Fatal(err)
 		}
