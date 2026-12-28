@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
-import type { MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
+import { MyIssuesList, type MyIssuesRowData, type MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
 import { ApplicationStoreContext, type ApplicationStoreValue } from '@/store/application-store-contexts'
 import { IssueBoard, IssueBoardGroupHeader } from './issue-board'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
@@ -36,7 +36,7 @@ function setup(selected = false, properties = new Set<'status' | 'id' | 'cycle' 
 describe('issue board cards', () => {
   beforeEach(() => localStorage.clear())
 
-  it('ticks only visible time in status badges with one clock and no card redraw', () => {
+  it.each(['board', 'list'])('ticks only visible time in status badges with one clock and no card redraw in the %s', layout => {
     vi.useFakeTimers()
     const show = editorViewport()
     const interval = vi.spyOn(window, 'setInterval'), hidden = vi.spyOn(document, 'hidden', 'get')
@@ -48,11 +48,13 @@ describe('issue board cards', () => {
         ...issueToExplorerRow(makeIssue({ id: String(id), identifier: `TST-${id}`, statusChangedAt }), 'workspace'),
         get title() { return title() },
       }))
-      const { unmount } = render(<I18nProvider><Profiler id="clock" onRender={redraw}>
-        <IssueBoard groups={[{ id: 'started', label: 'In progress', issues }]} properties={new Set(['timeInStatus'])}
-          selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/>
+      const groups = [{ id: 'started', label: 'In progress', issues }]
+      const { unmount, container } = render(<I18nProvider><Profiler id="clock" onRender={redraw}>
+        {layout === 'list' ? <MyIssuesList groups={groups} displayProperties={new Set(['timeInStatus'])}/> :
+          <IssueBoard groups={groups} properties={new Set(['timeInStatus'])}
+            selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/>}
       </Profiler></I18nProvider>)
-      const cards = screen.getAllByRole('link', { name: /Inspect card behavior/ })
+      const cards = layout === 'list' ? Array.from(container.querySelectorAll('[data-issue-row-id]')) : screen.getAllByRole('link', { name: /Inspect card behavior/ })
       expect(screen.getAllByText('0m')).toHaveLength(3)
       expect.soft(vi.getTimerCount()).toBe(0)
       show(cards.slice(0, 2))

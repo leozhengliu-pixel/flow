@@ -322,13 +322,14 @@ describe('complete issue grouping', () => {
   it.each(['workspace', 'assigned'])('keeps a realtime rename through a delayed add-label reply in the %s list', async scope => {
     const list = vi.spyOn(issueList, 'MyIssuesList')
     const requests = vi.spyOn(globalThis, 'fetch')
-    onTestFinished(() => { list.mockRestore(); requests.mockRestore() })
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    onTestFinished(() => { list.mockRestore(); requests.mockRestore(); panel.mockRestore() })
     const props = () => list.mock.lastCall![0]
     const row = () => props().groups.flatMap(group => group.issues)[0]
     const berry = { ...label, name: 'Berry', groupId: undefined }
     const item = makeIssue({ version: 1, labels: [] })
     const data = makeBootstrap({ issues: [item], labels: [berry], teamSettings: {}, issueSlas: [], slaRules: [] })
-    const saved = { ...item, version: 2, updatedAt: '2026-12-22T16:00:00Z', labels: [{ ...berry }] }
+    const saved = { ...item, state: { ...item.state }, version: 2, updatedAt: '2026-12-22T16:00:00Z', labels: [{ ...berry }] }
     const store = createIssueChoices()
     let finish!: () => void
     const onUpdateIssue = vi.fn(async (id: string, input: Parameters<typeof store.begin>[1]) => {
@@ -353,8 +354,18 @@ describe('complete issue grouping', () => {
       type: 'label.updated', id: 'rename', actorId: 'other', createdAt: saved.updatedAt,
       aggregateId: berry.id, payload: { label: { ...berry, name: 'Blueberry' } },
     }
-    const renamed = applyLabelStateRename(data, rename)
+    const state = { ...started, name: 'Implementing', color: '#123456' }
+    const checkState = () => {
+      expect.soft(row().state).toMatchObject(state)
+      if (scope === 'workspace') expect.soft(panel.mock.lastCall![0].allRows[0].state).toMatchObject(state)
+    }
+    const statusRename: RealtimeEvent & { payload: { state: typeof state } } = {
+      ...rename, type: 'workflow_state.updated', aggregateId: state.id, payload: { state },
+    }
+    const renamed = applyLabelStateRename(applyLabelStateRename(data, rename), statusRename)
     rerender(view(renamed))
+    if (scope === 'workspace') fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+    checkState()
     expect(screen.getByLabelText('Change labels. Blueberry selected')).toBeVisible()
     await act(async () => {
       finish()
@@ -362,7 +373,10 @@ describe('complete issue grouping', () => {
       rerender(view({ ...renamed, issues: [saved] }))
     })
     expect.soft(row()).toMatchObject({ version: 2, labels: [{ id: berry.id, name: 'Blueberry' }] })
+    checkState()
     expect(screen.queryByLabelText('Change labels. Blueberry selected')).toBeVisible()
+    fireEvent.click(screen.getByLabelText('Change status. Current status is Implementing'))
+    expect(await screen.findByRole('option', { name: /Implementing/ })).toBeVisible()
     expect(requests).not.toHaveBeenCalled()
   })
 

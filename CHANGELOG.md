@@ -14,6 +14,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project, initiative, and milestone names, summaries, and descriptions keep your edits through a teammate’s update. Escape restores the latest saved text.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.
 - View names follow teammates’ renames until you start typing and keep your edits until you save or cancel.
+- Person previews open from the keyboard again after a cancelled touch.
+- Project chat groups and settings follow the latest request when you refresh or switch providers.
+- Project details and Overview show renamed statuses and leads, including their accessible names.
+- Inbox notification times update while the page stays open.
+- Time in status updates each minute in Assigned, Cycle and saved lists.
+- Workspace issue lists and Insights keep the latest status name and color while a label change saves.
+- Person previews open after one mouse move in development builds.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.

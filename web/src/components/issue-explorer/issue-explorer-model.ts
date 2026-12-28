@@ -67,13 +67,16 @@ function displayEntry<T extends { id: string; name: string; deleted?: boolean; c
 }
 
 // Overrides can outlive the directory that supplied the optimistic edit or reply.
-export function displayRowOverrides(rows: Map<string, MyIssuesRowData>, labels: BootstrapData['labels']) {
-  if (!rows.size || !labels?.length) return rows
-  const directory = new Map(labels.map(label => [label.id, label]))
+export function displayRowOverrides(rows: Map<string, MyIssuesRowData>, labels: BootstrapData['labels'], states: BootstrapData['states']) {
+  if (!rows.size) return rows
+  const directory = new Map(labels?.map(label => [label.id, label]))
+  const workflow = new Map(states.map(state => [state.id, state]))
   const result = new Map(rows)
   for (const [id, row] of rows) {
-    if (row.labels?.some(label => displayEntry(label, directory) !== label)) {
-      result.set(id, { ...row, labels: row.labels.map(label => displayEntry(label, directory)) })
+    const state = displayEntry(row.state, workflow)
+    const renamed = row.labels?.some(label => displayEntry(label, directory) !== label)
+    if (state !== row.state || renamed) {
+      result.set(id, { ...row, state, labels: renamed ? row.labels?.map(label => displayEntry(label, directory)) : row.labels })
     }
   }
   return result

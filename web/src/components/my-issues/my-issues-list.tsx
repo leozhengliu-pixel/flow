@@ -3,7 +3,8 @@ import { useLabelPreview } from '@/lib/issue-label-choices'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
-import { explorerDataIndex, formatTimeInStatus } from '@/components/issue-explorer/issue-explorer-model'
+import { useStatusTime } from '@/components/issue-explorer/use-status-time'
+import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -547,7 +548,9 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
         {displayProperties.has('created') && <FlowTooltip align="end" label={`Created ${formatFullDate(issue.createdAt)}`}><time className={styles.rowDate} aria-label={`Created ${formatFullDate(issue.createdAt)}`} dateTime={issue.createdAt}>{formatRowDate(issue.createdAt)}</time></FlowTooltip>}
         {displayProperties.has('updated') && <FlowTooltip align="end" label={`Updated ${formatFullDate(issue.updatedAt)}`}><time className={styles.rowDate} aria-label={`Updated ${formatFullDate(issue.updatedAt)}`} dateTime={issue.updatedAt}>{formatRowDate(issue.updatedAt)}</time></FlowTooltip>}
         {displayProperties.has('myActivity') && <time className={styles.rowDate} aria-label={issue.myActivityAt ? `My activity ${formatFullDate(issue.myActivityAt)}` : 'No activity'} dateTime={issue.myActivityAt}>{issue.myActivityAt ? formatRowDate(issue.myActivityAt) : null}</time>}
-        {displayProperties.has('timeInStatus') && <time className={styles.rowDate} aria-label={issue.timeInStatusMinutes == null ? 'Time in status unavailable' : `${formatTimeInStatus(issue.timeInStatusMinutes)} in status`}>{issue.timeInStatusMinutes == null ? null : <><Clock3 size={12}/>{formatTimeInStatus(issue.timeInStatusMinutes)}</>}</time>}
+        {displayProperties.has('timeInStatus') && (issue.timeInStatusMinutes == null
+          ? <time className={styles.rowDate} aria-label="Time in status unavailable"/>
+          : <RowStatusTime issue={issue}/>)}
         {displayProperties.has('links') && <span className={styles.rowDate} aria-label={issue.linkCount ? `${issue.linkCount} links` : 'No links'}>{issue.linkCount ? <><Link2 size={12}/>{issue.linkCount}</> : null}</span>}
         <span aria-hidden="true"/>
       </a>
@@ -562,6 +565,12 @@ const EMPTY_LINE_MAP=new Map<string,readonly boolean[]>()
 function NestedIssueGuide({lines}:{lines:readonly boolean[]}){return <span aria-hidden="true" className={styles.nestingGuide}>{lines.map((last,level)=>{const current=level===lines.length-1;if(!current&&last)return null;return <span className={`${styles.nestingSegment}${current?` ${styles.nestingCurrent}`:''}${current&&last?` ${styles.nestingLast}`:''}`} key={level} style={{'--nest-level':level} as CSSProperties}>{current&&<svg className={styles.nestingBranch} viewBox="0 0 10 9"><path d="M0 0h1v1c0 2.5 2.212 3.546 2.212 3.546L9.737 8.06c.568.306.094 1.186-.474.88l-6.48-3.488S0 4 0 1V0Z"/></svg>}</span>})}</span>}
 
 export function IssueParentTrail({ancestors,board=false}:{ancestors:NonNullable<MyIssuesRowData['ancestors']>;board?:boolean}){if(!ancestors.length)return null;/* `ancestors` runs nearest parent first; the board card reads outermost first: root › … › parent. */const shown=board?[...ancestors].reverse():ancestors.slice(0,1);return <span className={`${styles.parentTrail}${board?` ${styles.boardParentTrail}`:''}`} data-i18n-ignore>{shown.map(parent=><span key={parent.id}><b>›</b>{parent.title}</span>)}</span>}
+
+const statusClock = <Clock3 size={12}/>
+const RowStatusTime = memo(function RowStatusTime({ issue }: { issue: MyIssuesRowData }) {
+  const [ref, text] = useStatusTime<HTMLTimeElement>(issue)
+  return <time ref={ref} className={styles.rowDate} aria-label={`${text} in status`}>{statusClock}{text}</time>
+})
 
 export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{progress:NonNullable<MyIssuesRowData['subIssueProgress']>;subIssues:MyIssuesRowData[];onOpenSubIssue?:(issue:MyIssuesRowData)=>void;className?:string}){
   const [open,setOpen]=useState(false),closeTimer=useRef<number|undefined>(undefined)
