@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { CommandMenu } from '@/components/command/command-menu'
 import * as streams from '@/lib/agent-stream'
 import * as api from '@/lib/api'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
@@ -47,8 +48,7 @@ const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')]
 const created = vi.fn()
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
-vi.mock('@/lib/route-pages', async () => {
-  const { CommandMenu } = await import('@/components/command/command-menu')
+vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
     CreateIssueDialog: Object.assign((props: CreateIssueDialogProps) => {
