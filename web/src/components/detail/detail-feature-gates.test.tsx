@@ -390,14 +390,20 @@ it('keeps copy success and reports one edit error for the detail branch shortcut
   } finally { success.mockRestore(); error.mockRestore() }
 })
 
-it('uses the newest untouched issue title while focused', async () => {
+it('keeps a focused title selection out of teammate updates and Undo', async () => {
   const { props, view } = titlePane()
   const page = render(view())
   const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
-  act(() => field.focus())
-  page.rerender(view({ ...props.issue, title: 'Renamed' }))
-  expect(field).toHaveTextContent('Renamed')
-  act(() => field.blur())
+  act(() => { field.focus(); field.editor.commands.setTextSelection({ from: 1, to: 5 }) })
+  page.rerender(view({ ...props.issue, title: props.issue.title + ' appended' }))
+  expect(field.editor.state.selection).toMatchObject({ from: 1, to: 5 })
+  act(() => { field.editor.commands.undo() })
+  expect(field).toHaveTextContent(props.issue.title)
+  await act(async () => field.blur())
+  expect(props.onUpdate).not.toHaveBeenCalled()
+  expect(field).toHaveTextContent('appended')
+  act(() => { field.focus(); field.editor.commands.undo() })
+  await act(async () => field.blur())
   expect(props.onUpdate).not.toHaveBeenCalled()
 })
 

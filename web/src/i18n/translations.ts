@@ -1047,6 +1047,7 @@ export const zhCN: Record<string, string> = {
   "Lead time": "前置时间",
   "Issue age": "事项时长",
   "Time in status": "状态停留时间",
+  "Time in status unavailable": "状态停留时间不可用",
   "Number of individual issues": "事项总数",
   "Time from started to completed": "从开始到完成的时间",
   "Time from created to completed": "从创建到完成的时间",

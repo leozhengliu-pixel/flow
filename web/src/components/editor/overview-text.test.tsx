@@ -10,7 +10,7 @@ import { mentionFixture } from './mentions/mention-fixtures'
 beforeEach(stubEditorEnvironment)
 afterEach(() => { vi.unstubAllGlobals() })
 
-function overview(label: string) {
+function overview(label: string, initial = 'Original') {
   const data = mentionFixture({ projectTemplates: [] })
   const save = vi.fn().mockResolvedValue(undefined)
   const field = label.split(' ')[1]
@@ -26,7 +26,7 @@ function overview(label: string) {
       ? <InitiativeDetailPage {...props as unknown as ComponentProps<typeof InitiativeDetailPage>}/>
       : <ProjectOverview {...props as unknown as ComponentProps<typeof ProjectOverview>}/>}</MentionShell>
   }
-  const page = render(view('Original'))
+  const page = render(view(initial))
   if (milestone) fireEvent.click(screen.getByLabelText(field === 'name' ? 'Rename Original' : 'Expand'))
   return { ...page, save, refresh: (text: string) => page.rerender(view(text)), patch: () => save.mock.calls[0]?.at(-1) }
 }
@@ -134,8 +134,9 @@ it.each(['Project description', 'Milestone description', 'Initiative description
   refresh('Local Original')
   act(() => box.focus())
   refresh('New')
-  expect(box).toHaveTextContent('New')
+  expect(box).toHaveTextContent('Local Original')
   act(() => box.blur())
+  expect(box).toHaveTextContent('New')
   expect(save).toHaveBeenCalledOnce()
   act(() => box.focus())
   act(() => { box.editor.commands.insertContent('Again ') })
@@ -169,4 +170,101 @@ it('leaves no project name to save after navigating away from the editor', () =>
   expect(save).not.toHaveBeenCalled()
   overview('Project name')
   expect(screen.getByLabelText('Project name')).toHaveValue('Original')
+})
+
+const descriptions = ['Project description', 'Milestone description', 'Initiative description']
+const fields = ['Project name', 'Project summary', 'Initiative name', 'Initiative summary', ...descriptions]
+
+it.each(descriptions)('keeps a selection and Undo local in %s across a refresh', async label => {
+  const { refresh, save } = overview(label)
+  const box = await screen.findByLabelText(label) as HTMLElement & { editor: Editor }
+  act(() => { box.focus(); box.editor.commands.setTextSelection({ from: 1, to: 4 }) })
+  refresh('Original appended')
+  expect(box.editor.state.selection).toMatchObject({ from: 1, to: 4 })
+  act(() => { box.editor.commands.undo(); box.blur() })
+  expect(save).not.toHaveBeenCalled()
+  expect(box).toHaveTextContent('Original appended')
+  act(() => { box.focus(); box.editor.commands.undo(); box.editor.commands.setTextSelection({ from: 1, to: 4 }) })
+  refresh('Another')
+  act(() => { box.editor.commands.insertContent('ABC') })
+  expect(box).toHaveTextContent('ABCginal appended')
+  act(() => { box.editor.commands.undo() })
+  expect(box).toHaveTextContent('Original appended')
+})
+
+async function editField(label: string, initial?: string) {
+  const page = overview(label, initial)
+  const box = await screen.findByLabelText(label) as HTMLInputElement & { editor?: Editor }
+  const type = (value: string) => act(() => {
+    box.focus()
+    if (box.editor) box.editor.commands.setContent(value)
+    else fireEvent.change(box, { target: { value } })
+  })
+  const blur = () => act(async () => { box.focus(); box.blur() })
+  const read = () => box.editor?.getText() ?? box.value
+  const writes = () => page.save.mock.calls.map(args => args.at(-1)[label.split(' ')[1]])
+  return { ...page, type, blur, read, writes }
+}
+
+it.each(fields)('retains %s after refusal and retries once on the next blur', async label => {
+  const { save, type, blur, refresh, read, writes } = await editField(label)
+  let refuse!: () => void
+  save.mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+  type('Mine')
+  await blur()
+  await blur()
+  expect(writes()).toEqual(['Mine'])
+  await act(async () => refuse())
+  refresh('Foreign')
+  expect(read()).toBe('Mine')
+  await blur()
+  expect(writes()).toEqual(['Mine', 'Mine'])
+  refresh('Mine')
+  refresh('Latest')
+  expect(read()).toBe('Latest')
+})
+
+it.each(fields)('saves a return to the previous %s across a late confirmation', async label => {
+  const { type, blur, refresh, read, writes } = await editField(label)
+  type('Pending')
+  await blur()
+  type('Original')
+  refresh('Pending')
+  expect(read()).toBe('Original')
+  await blur()
+  expect(writes()).toEqual(['Pending', 'Original'])
+  refresh('Original')
+  refresh('Latest')
+  expect(read()).toBe('Latest')
+})
+
+it.each([...descriptions, 'Project summary', 'Initiative summary'])('keeps %s cleared while a save is pending', async label => {
+  const { type, blur, refresh, read, writes } = await editField(label, '')
+  type('Temporary')
+  await blur()
+  type('')
+  await blur()
+  expect(writes()).toEqual(['Temporary', ''])
+  refresh('Temporary')
+  expect(read()).toBe('')
+  refresh('')
+  type('Final')
+  await blur()
+  expect(writes()).toEqual(['Temporary', '', 'Final'])
+})
+
+it.each(['Project name', 'Initiative name', 'Project summary', 'Initiative summary'])('checks whether %s can be cleared', async label => {
+  const { type, refresh, read, writes, blur } = await editField(label)
+  const summary = label.endsWith('summary')
+  type('   ')
+  refresh('Renamed')
+  await blur()
+  expect(writes()).toEqual(summary ? [''] : [])
+  expect(read()).toBe(summary ? '' : 'Renamed')
+  if (summary) refresh('')
+  type('')
+  await blur()
+  expect(writes()).toEqual(summary ? [''] : [])
+  refresh('Latest')
+  expect(read()).toBe('Latest')
 })

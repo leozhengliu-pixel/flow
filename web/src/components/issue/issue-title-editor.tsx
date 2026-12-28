@@ -11,7 +11,6 @@ interface IssueTitleEditorProps {
   onChange: (value: string) => void
   onBlur?: () => void
   onEnter?: () => void
-  syncFocused?: boolean
   onSubmit?: () => void
   autoFocus?: boolean
   immediatelyRender?: boolean
@@ -20,7 +19,7 @@ interface IssueTitleEditorProps {
   readOnly?: boolean
 }
 
-export function IssueTitleEditor({ value, onChange, onBlur, onEnter, syncFocused, onSubmit, autoFocus = false, immediatelyRender = autoFocus, className, editorRef, readOnly = false }: IssueTitleEditorProps) {
+export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, autoFocus = false, immediatelyRender = autoFocus, className, editorRef, readOnly = false }: IssueTitleEditorProps) {
   const { t } = useI18n()
   const titleLabel = t('Issue title')
   const enterRef = useLatestRef(onEnter)
@@ -67,9 +66,15 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, syncFocused
 
   // A hidden React tree can resume effects before useEditor publishes its replacement.
   useEffect(() => {
-    if (!editor || editor.isDestroyed || editor.getText() === value || (editor.isFocused && !syncFocused)) return
-    editor.commands.setContent(titleDocument(value), { emitUpdate: false })
-  }, [editor, value, syncFocused])
+    if (!editor || editor.isDestroyed || editor.getText() === value) return
+    const doc = editor.state.doc
+    const sync = () => {
+      if (!editor.isDestroyed && editor.state.doc === doc) editor.chain().setMeta('addToHistory', false).setContent(titleDocument(value), { emitUpdate: false }).run()
+    }
+    if (!editor.isFocused) return sync()
+    editor.on('blur', sync)
+    return () => { editor.off('blur', sync) }
+  }, [editor, value])
 
   useEffect(() => {
     if (!editor || editor.isDestroyed || !autoFocus || readOnly) return

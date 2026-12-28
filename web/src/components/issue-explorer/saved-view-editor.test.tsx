@@ -62,3 +62,39 @@ it('keeps an edited view name through a refresh and saves it with the current de
   await user.keyboard(' more{Enter}')
   expect(save).toHaveBeenCalledExactlyOnceWith('Typing more', 'Remote', undefined, expect.any(Object))
 })
+
+it.each(['Edited', ''])('keeps a saved view description of "%s" through color updates', async description => {
+  const user = userEvent.setup(), save = vi.fn()
+  const page = (color: string) => <I18nProvider><SavedViewEditor mode="edit" initialName="View" initialDescription="Old" initialColor={color} onCancel={vi.fn()} onSave={save}/></I18nProvider>
+  const { rerender } = render(page('#123456'))
+  await user.type(screen.getByLabelText('View name'), ' name')
+  const input = screen.getByLabelText('Description (optional)')
+  await user.clear(input)
+  if (description) await user.keyboard(description)
+  rerender(page('#654321'))
+  expect(input).toHaveValue(description)
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledWith('View name', description, undefined, expect.objectContaining({ color: '#654321' }))
+})
+
+it('keeps Save to across a team rename and resolves the current destination', async () => {
+  const user = userEvent.setup(), save = vi.fn()
+  const page = (label?: string) => <I18nProvider><SavedViewEditor mode="edit" initialName="View" initialTarget={{ ...targets[1] }}
+    saveTargets={[targets[0], targets[1], ...label ? [{ ...targets[2], label }] : []]} onCancel={vi.fn()} onSave={save}/></I18nProvider>
+  const { rerender } = render(page('Old'))
+  await user.click(screen.getByLabelText('Save to Workspace'))
+  await user.click(screen.getByRole('menuitemradio', { name: 'Personal' }))
+  await user.type(screen.getByLabelText('View name'), ' name')
+  rerender(page('New'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledWith('View name', '', targets[0], expect.anything())
+  await user.click(screen.getByLabelText('Save to Personal'))
+  await user.click(screen.getByRole('menuitemradio', { name: 'New' }))
+  rerender(page('Latest'))
+  expect(screen.getByLabelText('Save to Latest')).toBeVisible()
+  rerender(page())
+  expect(screen.getByLabelText('Save to Workspace')).toBeVisible()
+  rerender(page('Restored'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith('View name', '', targets[1], expect.anything())
+})
