@@ -1159,6 +1159,7 @@ dialect	./cmd/server	TestLiveEditConcurrentRegistration
 dialect	./cmd/server	TestLiveEditFrameSQLDeadline
 dialect	./cmd/server	TestLiveEditPeerLifecycleNotices
 dialect	./cmd/server	TestLiveEditWorkspaceRefreshRetry
+dialect	./cmd/server	TestLiveIssueReadsCost
 dialect	./cmd/server	TestLoadedTeamNeverDecidesIssueAccess
 dialect	./cmd/server	TestLocalStoreIssuePageResetsRacedCheckpoint
 dialect	./cmd/server	TestLocalStoreIssueVersionRaces
