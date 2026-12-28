@@ -221,6 +221,11 @@ describe('row context menu', () => {
     await act(async () => answer('Second'))
     expect(screen.getByRole('tooltip')).toHaveTextContent('Second1d')
     expect(screen.queryByText('First')).toBeNull()
+    rerender(view(1))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('First1d')
+    rerender(view(2))
+    expect(screen.getByRole('tooltip')).toHaveTextContent('Second1d')
+    expect(read).toHaveBeenCalledTimes(2)
     rerender(view(3))
     await act(async () => refuse())
     expect(screen.queryByText('Second')).toBeNull()
@@ -233,9 +238,13 @@ describe('row context menu', () => {
     ]) {
       await act(async () => answer('Prior'))
       expect(screen.getByRole('tooltip')).toHaveTextContent('Prior1d')
+      const count = read.mock.calls.length
       change()
       rerender(view(4))
       expect(screen.queryByText('Prior')).toBeNull()
+      expect(read).toHaveBeenCalledTimes(count)
+      act(() => screen.getByLabelText(/Current status is/).focus())
+      expect(read).toHaveBeenCalledTimes(count + 1)
     }
     await act(async () => answer('Prior'))
     expect(screen.getByRole('tooltip')).toHaveTextContent('Prior1d')

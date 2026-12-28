@@ -601,8 +601,8 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
 
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
-  const scope = JSON.stringify([useContext(WorkflowContext)?.authority, issue.teamId, issue.id, issue.state.id])
-  const revision = JSON.stringify([scope, issue.version ?? issue.updatedAt])
+  const scope = JSON.stringify([useContext(WorkflowContext)?.authority, issue.teamId])
+  const revision = JSON.stringify([scope, issue.id, issue.state.id, issue.version ?? issue.updatedAt])
   // Opening the menu hides the preview. Escape can restore it on the same row.
   const pending = useRef<{ controller: AbortController; done: Promise<ActivityEvent[]> } | undefined>(undefined)
   const read = useCallback(() => {
@@ -621,7 +621,7 @@ function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect
   }, [])
   useEffect(() => release, [release, revision])
   return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
-    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={scope} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    key={scope} options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={JSON.stringify([issue.id, issue.state.id])} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
@@ -632,14 +632,15 @@ function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; rev
   const app = useContext(ApplicationStoreContext)
   const cached = useMemo(() => statusHistoryCache.get(revision), [revision])
   const [activities, setActivities] = useState(cached)
+  if (cached && activities !== cached) setActivities(cached)
   useEffect(() => {
-    if (cached) return setActivities(cached)
+    if (cached) return
     let closed = false
     void read().then(rows => { if (!closed) setActivities(rows) }, () => { if (!closed) setActivities([]) })
     return () => { closed = true }
   }, [cached, read])
   const states = app?.data && issue.teamId ? teamWorkflowStates(app.data, issue.teamId) : app?.data?.states
-  return <StatusHoverPreview state={issue.state} activities={cached ?? activities ?? []} loading={!cached && !activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
+  return <StatusHoverPreview state={issue.state} activities={activities ?? []} loading={!activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
 }
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }

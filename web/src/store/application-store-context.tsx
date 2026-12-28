@@ -39,7 +39,7 @@ export function WorkspaceStoreProvider({
 
   const states = data?.states, teamSettings = data?.teamSettings
   const [generation] = useIssueReadGeneration(data?.workspace.urlKey ?? '', false)
-  const authority = JSON.stringify([data?.viewer.id, data?.workspace.id, data?.workspace.urlKey, data?.sync?.authzEpoch, generation])
+  const authority = JSON.stringify([data?.viewer.id, data?.viewerRole, data?.workspace.id, data?.workspace.urlKey, data?.sync?.authzEpoch, generation])
   const workflow = useMemo(() => states ? { states, teamSettings, authority } : undefined, [states, teamSettings, authority])
 
   return (
