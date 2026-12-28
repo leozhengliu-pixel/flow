@@ -627,6 +627,7 @@ it.each([30, 200, 201, 3000])('shows the same nested guide with hidden headers a
 })
 
 it.each(['kept', 'removed', 'disabled', 'renamed'])('transfers the highlighted label across two moves when %s', async state => {
+  localStorage.setItem('flow:locale', 'en-US')
   const alpha = { ...label, id: 'a', name: 'Alpha', groupId: undefined }
   const alpine = { ...alpha, id: 'b', name: 'Alpine' }
   const row = issueToExplorerRow(makeIssue({ labels: [alpha] }), 'flow')
@@ -661,6 +662,7 @@ it.each(['kept', 'removed', 'disabled', 'renamed'])('transfers the highlighted l
 })
 
 it('closes the status picker before its own choice moves the row', async () => {
+  localStorage.setItem('flow:locale', 'en-US')
   const change = vi.fn()
   const options = explorerPropertyOptions(makeBootstrap())
   function List() {
