@@ -416,7 +416,7 @@ import { applyResourceDocument, documentBodyLoaded, fetchResourceSurfaceBootstra
 import { fetchResourceDocument } from '@/lib/resource-window-transport'
 import { queryWindowSyncSurface } from '@/lib/query-window-surfaces'
 import { mixedIssueEdits } from '@/lib/realtime-event-queue'
-import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent } from '@/store/apply-realtime-patch'
+import { applyLabelStateRename, applyRealtimePatch, canApplyRealtimePatch, isLabelStateRenameEvent, linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { inaccessible as inaccessibleResource, removeDocument, removeProject as removeCachedProject, runEntityPlan, upsertDocument } from '@/lib/realtime-entity-sync'
 import { createRealtimeCoalescer } from '@/lib/realtime-bootstrap-coalescer'
@@ -2682,6 +2682,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           update: apply => setData(current => {
             if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
             const pending = pendingViewerDrafts.get(current.drafts), next = apply(current);
+            if (action.plan.op === 'upsert-project' && event.actorId && event.actorId !== viewerId && next.issues !== current.issues) linkRemoteIssues(current.issues, next.issues);
             if (pending && action.plan.op === 'remove-user-draft') pending.deleted.add(action.plan.id);
             if (pending && action.plan.op === 'remove-user-drafts') for (const id of action.plan.ids) pending.deleted.add(id);
             if (pending && action.plan.op !== 'fetch-user-drafts' && next.drafts !== current.drafts) pendingViewerDrafts.set(next.drafts, pending);

@@ -1,7 +1,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { listIssueRecords } from '@/lib/api'
-import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { readInsightPages, useInsightSource } from './use-insight-source'
 
@@ -64,9 +65,18 @@ describe('live insight refreshes', () => {
       latest++
       view.rerender({ ...props, data: { ...data, issues: [makeIssue({ title: String(latest) })] } })
     }
+    const change = (id: number, actorId = teammate.id) => {
+      latest = id
+      const issue = makeIssue({ title: String(id), version: id })
+      const patch = applyRealtimePatch(props.data, { type: 'issue.updated', actorId, id: String(id),
+        aggregateId: issue.id, createdAt: issue.updatedAt, payload: { entity: issue } })
+      if (!patch.handled) throw Error('Issue edit missing')
+      props.data = patch.data
+      view.rerender({ ...props })
+    }
     const invalidate = () => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
     await advance(duration)
-    return { ...view, props, read, starts, edit, invalidate, title: () => view.result.current.rows[0]?.title }
+    return { ...view, props, read, starts, edit, change, invalidate, title: () => view.result.current.rows[0]?.title }
   }
 
   it('coalesces twenty edits over ten seconds and finishes on the last value', async () => {
@@ -76,6 +86,24 @@ describe('live insight refreshes', () => {
     expect(result.current.rows).toHaveLength(1200)
     expect(title()).toBe('20')
     expect(read.mock.calls.length - 3).toBeLessThanOrEqual(12)
+  })
+
+  it('combines remote chart scans after idle and keeps a local edit on its original deadline', async () => {
+    const { change, starts, title } = await setup()
+    await advance(5000)
+    for (let i = 1; i <= 20; i++) { change(i); await advance(500) }
+    await advance(4000)
+    expect(starts).toHaveLength(2)
+    expect(title()).toBe('20')
+    change(21)
+    change(22, viewer.id)
+    await advance(60)
+    change(23)
+    await advance(60)
+    expect(title()).toBe('23')
+    expect(starts).toHaveLength(3)
+    await advance(5000)
+    expect(starts).toHaveLength(3)
   })
 
   it('publishes during sustained edits and spaces slow reads from completion', async () => {

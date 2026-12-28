@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { issueIndex } from './issue-index'
 import { clampPriority, issueToExplorerRow } from './issue-explorer-model'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from './paged-issue-invalidation'
@@ -37,7 +38,8 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
   const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useLatestRef(query)
-  const request = useRef<(immediate: boolean) => void>(undefined)
+  const previous = useRef(data.issues)
+  const request = useRef<(immediate: boolean, remote?: boolean) => void>(undefined)
   useEffect(() => {
     const query = queryRef.current
     if (!query) return
@@ -45,7 +47,7 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     let active: AbortController | undefined
     let earliest = 0
     // Zero means an explicit read. Edits during a read share one trailing deadline.
-    let due: number | undefined
+    let due: number | undefined, remoteDeadline = 0
     const lifetime = new AbortController()
     const run = () => {
       clearTimeout(timer)
@@ -54,6 +56,7 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       const delay = due && Math.max(earliest, due) - start
       if (delay > 0) { timer = setTimeout(run, delay); return }
       due = undefined
+      remoteDeadline = 0
       const controller = readController()
       active = controller
       const abort = () => controller.abort()
@@ -72,8 +75,14 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
         if (active === controller) { active = undefined; run() }
       })
     }
-    request.current = immediate => {
-      if (due !== 0) due = immediate ? 0 : Date.now() + 120
+    request.current = (immediate, remote) => {
+      if (remote && (due === undefined || remoteDeadline)) {
+        remoteDeadline ||= Date.now() + 10_000
+        due = Math.min(remoteDeadline, Date.now() + 1100)
+      } else if (!remote && due !== 0) {
+        remoteDeadline = 0
+        due = immediate ? 0 : Date.now() + 120
+      }
       run()
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
@@ -88,7 +97,10 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       lifetime.abort()
     })
   }, [readController, key, queryRef, data.workspace.urlKey])
-  useEffect(() => request.current?.(false), [data.issues])
+  useEffect(() => {
+    request.current?.(false, onlyRemoteIssues(previous.current, data.issues))
+    previous.current = data.issues
+  }, [data.issues])
   useEffect(() => request.current?.(true), [key, refresh, data.issueCollectionRevision])
   const ready = state?.key === key
   const { rows, detail } = useMemo(() => {
