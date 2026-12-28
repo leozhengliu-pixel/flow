@@ -2013,6 +2013,70 @@ it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a 
   expect(readback).toHaveBeenCalledOnce()
 })
 
+it.each(['preview', 'deleted', 'child', 'recheck', 'timeout', 'conflict'])('reads a restored record after removal during a late %s reply', async kind => {
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const write = pending<Response>(), read = pending<Response>()
+  const edit = vi.fn().mockReturnValueOnce(write.promise)
+  const readback = vi.fn(() => read.promise)
+  let first!: Issue
+  const { send, probe, data, reads, history } = await openPage(previewList, {
+    preview: true, edit, readback, batches: [], batchReply: write.promise,
+    setupLabels(rows, workspace) {
+      first = rows[0]
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      first.labels = [workspace.labels[1]]
+    },
+  })
+  const field = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  if (kind === 'preview') {
+    await openPreview(1)
+    act(() => { field().focus(); field().editor.commands.setContent('Updated') })
+    await advance(700)
+  } else if (kind === 'conflict') {
+    for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    await pickOption('Change priority')
+    await pickOption('Medium')
+  } else {
+    fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+    await pickOption('Alpha')
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  }
+  expect(kind === 'conflict' ? probe.batches : edit.mock.calls).toHaveLength(1)
+  if (kind === 'child') first.parentId = 'issue-2'
+  const saved = { ...first, title: 'Updated', version: 2, labels: data.labels }
+  if (kind === 'recheck') {
+    send('issue.shared', {}, 'issue-3')
+    await advance(2000)
+    write.resolve(Response.json(saved))
+    await advance(500)
+  }
+  if (kind === 'timeout') await advance(31_000)
+  if (kind === 'timeout' || kind === 'recheck') expect(readback).toHaveBeenCalledOnce()
+  probe.deletedId = first.id
+  if (kind === 'preview' || kind === 'conflict') send('issue.batch_updated', { issueIds: [first.id], removedIssueIds: [first.id] })
+  else send('issue.deleted', { issueIds: [first.id], deleted: true }, kind === 'child' ? 'issue-2' : first.id)
+  await advance(1000)
+  expect(issueRow()).toBeNull()
+  write.resolve(kind === 'conflict' ? Response.json({ code: 'VERSION_CONFLICT', current: [saved] }, { status: 409 }) : Response.json(saved))
+  read.resolve(Response.json({ items: [saved], hasMore: false }))
+  await advance(1000)
+  expect(stores.mock.lastCall?.[0]?.issues.find(row => row.id === first.id)?.id).toBeUndefined()
+  const previous = reads(history)
+  probe.deletedId = undefined
+  Object.assign(first, { version: 4, title: 'Restored' })
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(1000)
+  expect(reads('/api/issue-records/TST-1')).toBe(1)
+  expect(reads(history)).toBeGreaterThan(previous)
+  expect(field()).toHaveTextContent('Restored')
+  edit.mockResolvedValueOnce(Response.json({ ...first, version: 5, title: 'Final' }))
+  act(() => { field().focus(); field().editor.commands.setContent('Final') })
+  act(() => field().blur())
+  await advance(1000)
+  expect(edit.mock.lastCall?.[1]).toMatchObject({ expectedVersion: 4, title: 'Final' })
+})
+
 it.each(['chip', 'status', 'title', 'bulk', 'detail'])('keeps revoked rows out of a late %s reply and opens the next issue', async kind => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
   const held = (id: string) => stores.mock.lastCall?.[0]?.issues.find(row => row.id === id)

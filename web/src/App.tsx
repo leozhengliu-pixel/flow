@@ -551,6 +551,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const sessionViewerRef=useRef(session?.user.id);
   sessionViewerRef.current=session?.user.id;
   const settingsAnswer = useRef({ user: 0, workspace: 0, name: 0 });
+  // Each request remembers only removals that overlap its lifetime, including detached acknowledgments.
+  const outstanding = useRef(new Set<(id: string) => void>());
+  const watchIssues = useCallback(async <T,>(work: (removed: Set<string>) => Promise<T>, removed = new Set<string>()) => {
+    const invalidate = (id: string) => removed.add(id);
+    outstanding.current.add(invalidate);
+    try { return await work(removed); } finally { outstanding.current.delete(invalidate); }
+  }, []);
   const accessHead = useRef(0);
   const changeAccess = useCallback(() => { accessHead.current++; dispatchData('accessChanged'); }, []);
   const dataRef=useRef(baseData);
@@ -813,28 +820,28 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, valid?: () => boolean) => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, valid?: () => boolean) => watchIssues(async removed => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
-      const chunk = ids.slice(start, start + 500);
+      const chunk = ids.slice(start, start + 500).filter(id => !removed.has(id));
+      if (!chunk.length) continue;
       const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
       const page = valid && reconcile ? await singleReadAttempt(reconcile, read).catch(error => {
         if (error instanceof ApiError && [403, 404].includes(error.status)) return { items: [], hasMore: false };
         throw error;
       }) : checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
       if (valid && !valid()) return;
-      if (valid) page.items = page.items.filter(row => chunk.includes(row.id));
+      page.items = page.items.filter(row => !removed.has(row.id) && chunk.includes(row.id));
       if (checkChoice) page.items.forEach(checkChoice);
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
-        const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
+        const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !removed.has(id) && !selectionVersions.has(id));
         if (!valid || removedIssueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
-        if (removedIssueIds.length) dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !removedIssueIds.includes(issue.id)) }) : current);
       }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
         ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project })) : page.items) }) : mergeScopedIssues(current, page.items)
         : current);
     }
-  }, []);
+  }), [watchIssues]);
   // Review actions change `data.reviews` and, when a pull request merges or
   // closes, the issues it links: refetch the reviews list and those issues.
   const reloadReviews = useCallback(async (workspaceKey: string) => {
@@ -2111,7 +2118,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       ? issueVisit.current?.takeRecord(detailLookupId, { viewerId, workspaceId, workspaceKey: detailWorkspaceKey }, detailVersion, syncClient)
       : undefined;
     if (!warmRecord) setIssueContextLoading(true);
-    void (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey)).then(issue => {
+    void watchIssues(async removed => {
+      const issue = await (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey));
+      if (removed.has(issue.id)) return;
       if (signal.aborted || !syncScopeMatches(dataRef.current, syncClient) || sessionViewerRef.current!==viewerId) return;
       if (!warmRecord && directory?.workspace.urlKey === detailWorkspaceKey && directory.viewer.id === viewerId) noteIssueReply(issue, directory);
       if (warmRecord && localCheckpointRef.current) performance.mark('flow:local-store:detail-record-ready');
@@ -2140,7 +2149,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     } })
       .finally(() => { if (!signal.aborted) setIssueContextLoading(false); });
     return () => controller.abort();
-  }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient,changeAccess]);
+  }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient,changeAccess,watchIssues]);
   const historyIssueId=selectedIssue?.id;
   const historyIssueSummary=Boolean(selectedIssue?.isSummary);
   const historyRequests = useMemo(() => new IssueHistoryRequests(setData), [setData]);
@@ -2462,13 +2471,30 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         lastForce = detail.eventId;
         changeAccess();
       }
+      if (detail?.removedIssueIds?.length && current?.workspace.urlKey === detail.workspaceKey) {
+        const gone = new Set(detail.removedIssueIds);
+        if (detail.issueId && detail.eventId && !detail.force) {
+          for (const row of current.issues) if (row.parentId === detail.issueId) gone.add(row.id);
+        }
+        for (const id of gone) {
+          for (const invalidate of outstanding.current) invalidate(id);
+          historyRequests.invalidate(id);
+        }
+        if (initialIssueRef.current && gone.has(initialIssueRef.current.issue.id)) { initialIssueRef.current = null; setInitialIssue(null); }
+        dispatchData(value => {
+          if (value?.workspace.id !== current.workspace.id || value.viewer.id !== current.viewer.id) return value;
+          const comments = { ...value.comments }, activities = { ...value.activities }, issueHistoryCursors = { ...value.issueHistoryCursors };
+          for (const id of gone) { delete comments[id]; delete activities[id]; delete issueHistoryCursors[id]; }
+          return deriveResourceCounts({ ...value, comments, activities, issueHistoryCursors, issues: value.issues.filter(row => !gone.has(row.id)) });
+        });
+      }
       if (!detail?.labelIds?.length || !current || current.workspace.urlKey !== detail.workspaceKey) return;
       clearNavigationCache(current.viewer.id, detail.workspaceKey);
       dispatchData({ workspaceId: current.workspace.id, deletedLabelIds: detail.labelIds });
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
-  }, [changeAccess, projectWorkspaceId, projectViewerId]);
+  }, [changeAccess, projectWorkspaceId, projectViewerId, historyRequests]);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2647,7 +2673,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // Retained lists receive issue rows from the journal, but history still needs the event.
       if (localIssueRoute && localBaselineCursor !== undefined &&
           (action.kind === 'resync' || action.kind === 'refetch' || /^(issue|attachment|comment)\./.test(event.type))) return;
-      if (data.issueCollectionPaged) {
+      if (data.issueCollectionPaged || event.payload?.removedIssueIds?.length) {
         const changed = action.kind === 'refetch' ? action.issueIds : action.kind === 'resync' && event.type === 'issue.updated' && event.aggregateId ? [event.aggregateId] : [];
         const issueIds = Array.isArray(event.payload?.removedIssueIds) ? changed.concat(event.payload.removedIssueIds) : changed;
         if (issueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, issueIds, removedIssueIds: event.payload?.removedIssueIds } satisfies IssueQueryInvalidation }));
@@ -2707,7 +2733,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const returned = new Set<string>();
           for (let start = 0; start < wanted.length; start += 500) {
             const chunk = wanted.slice(start, start + 500);
-            const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, undefined, workspace);
+            const page = await watchIssues(async removed => {
+              const result = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, undefined, workspace);
+              for (const id of removed) returned.add(id);
+              return { items: result.items.filter(row => !removed.has(row.id)) };
+            });
             page.items.forEach(issue => returned.add(issue.id));
             setData(current => current?.workspace.urlKey === workspace && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issueCollectionPaged ? mergeIssueRecords(current.issues, page.items) : mergeScopedIssues(current, page.items).issues }) : current);
           }
@@ -2840,7 +2870,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
   const applyIssueReplies = (replies: Issue[], counts = false) => {
     const current = dataRef.current, generation = accessHead.current;
-    if (!data || !sameWorkspace(current) || sessionViewerRef.current !== data.viewer.id) return;
+    if (!replies.length || !data || !sameWorkspace(current) || sessionViewerRef.current !== data.viewer.id) return;
     dispatchData({ workspaceId: data.workspace.id, viewerId: data.viewer.id, access, epoch: data.sync?.authzEpoch, replies, counts });
     const epoch = current.sync?.authzEpoch;
     if (!current.issueCollectionPaged || (generation === access && epoch === data.sync?.authzEpoch)) return;
@@ -3215,11 +3245,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const reactIssue = async (emoji: string) => {
     if (!selectedIssue) return;
-    const issue = await run(
-      () => toggleIssueReaction(selectedIssue.id, emoji),
-      "Could not update reaction",
-    );
-    replaceIssue(issue);
+    await reactToIssue(selectedIssue, emoji);
   };
   const addIssue = async (input: CreateIssueInput): Promise<Issue> => {
     if (!data) throw new Error("Workspace is not loaded");
@@ -3364,7 +3390,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => controller.abort();
   }, [choices]);
   useLayoutEffect(() => choices.restore(visibleEdits), [choices, visibleEdits]);
-  const writeChoices = async (targets: string[], { sortOrder, ...input }: IssueUpdateInput, finish?: (keep: Set<string>) => void) => {
+  const writeChoices = (targets: string[], { sortOrder, ...input }: IssueUpdateInput, finish?: (keep: Set<string>) => void) => watchIssues(async removed => {
     const ids = [...new Set(targets)], session = currentWriteSession(AbortSignal.any([currentReadSession(), choices.session]));
     const active = () => !session.aborted && sameWorkspace(dataRef.current) && sessionViewerRef.current === data?.viewer.id;
     if (!data || !active() || !ids.length) throw new Error("Workspace changed");
@@ -3383,7 +3409,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
       rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
-      const check = active() && applyIssueReplies(rows);
+      const check = active() && applyIssueReplies(rows.filter(row => !removed.has(row.id)));
       const done = rows.map(row => row.id).filter(id => pending.delete(id));
       if (!check) return settle(done);
       const waiting = new Set(check.ids);
@@ -3417,7 +3443,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         : conflict ? "Issue changed in another session" : errorTitle));
       if (refresh.length) refreshAfterConfirmedWrite(async () => {
         try {
-          await refreshIssuesById(workspace, refresh, session, row => {
+          await refreshIssuesById(workspace, refresh.filter(id => !removed.has(id)), session, row => {
             if (!verify.has(row.id) || choices.snapshot(row.id)) return;
             const values = subscriberEdit ? row.subscriberIds : row.labels?.map(label => label.id);
             if (!values) return;
@@ -3437,9 +3463,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!rows.length) throw failure;
     }
     if (sortOrder !== undefined) return [await updateIssueById(rows[0], { sortOrder, expectedVersion: rows[0].version })];
-    return rows;
-  };
-  const updateIssueById = async (issue: Issue, input: IssueUpdateInput, waitForAcknowledgment = true): Promise<Issue> => {
+    return rows.filter(row => !removed.has(row.id));
+  });
+  const updateIssueById = (issue: Issue, input: IssueUpdateInput, waitForAcknowledgment = true): Promise<Issue> => watchIssues(async removed => {
+    const applyCurrentIssue = (row: Issue) => { if (!removed.has(row.id)) applyIssueReplies([row], true); };
     if (isIssueChoice(input)) return (await writeChoices([issue.id], input))[0];
     // Edits of one issue are sent one after another (see
     // issue-mutation-queue). While a burst of them is pending, each builds on
@@ -3455,20 +3482,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const queued = localRealtimeScope && queueDurableIssueEdit(localRealtimeScope, issue.id, { ...input, expectedVersion: input.expectedVersion ?? stored.version });
     if (queued) {
       const reportFailure = (error: unknown) => {
-        if (!stillInWorkspace()) return;
+        if (!stillInWorkspace() || removed.has(issue.id)) return;
         const refusal = error instanceof ApiError && (error.status === 403 || error.status === 404);
         const conflict = error instanceof ApiError && error.status === 409;
         if (refusal) dropInaccessibleIssue(issue.id);
-        if (conflict && error.current) replaceIssue(error.current as Issue);
+        if (conflict && error.current) applyCurrentIssue(error.current as Issue);
         reportIssueUpdateError(error, translateTitle(conflict ? 'Issue changed in another session' : 'Could not update issue'));
       };
       const durable = await queued.catch(error => { reportFailure(error); throw error });
       if (durable) {
         const apply = (updated: Issue) => {
           const latest = latestIssue();
-          if (stillInWorkspace() && updated.version >= (latest?.version ?? 0)) replaceIssue(updated);
+          if (stillInWorkspace() && updated.version >= (latest?.version ?? 0)) applyCurrentIssue(updated);
         };
-        const acknowledged = durable.acknowledged.then(confirmation => {
+        const acknowledged = watchIssues(() => durable.acknowledged.then(confirmation => {
           if ('issue' in confirmation) {
             if (data) noteIssueReply(confirmation.issue, data);
             apply(confirmation.issue);
@@ -3482,16 +3509,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             ...applyOptimisticIssue(base, input, data), pendingEstimate: undefined, version: version === base.version + 1 ? version : base.version,
           };
           apply(updated);
-          refreshAfterConfirmedWrite(async () => {
-            if (!stillInWorkspace()) return;
+          refreshAfterConfirmedWrite(() => watchIssues(async () => {
+            if (!stillInWorkspace() || removed.has(issue.id)) return;
             try {
               apply(await fetchIssueRecord(issue.id, undefined, localRealtimeScope.workspaceKey));
             } catch (error) {
               if (stillInWorkspace() && error instanceof ApiError && (error.status === 403 || error.status === 404)) dropInaccessibleIssue(issue.id);
             }
-          });
+          }, removed));
           return updated;
-        }, error => { reportFailure(error); throw error });
+        }, error => { reportFailure(error); throw error }), removed);
         if (waitForAcknowledgment) return acknowledged;
         // The editor can flush the next change once this one is durable.
         void acknowledged.catch(() => undefined);
@@ -3519,13 +3546,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         issueEditBursts.current.delete(key);
       return true;
     };
-    if (optimistic !== current) replaceIssue(optimistic);
+    if (optimistic !== current) applyCurrentIssue(optimistic);
     try {
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
       if (data) noteIssueReply(updated, data);
       burst.settled = updated;
-      if (finish()) replaceIssue(updated);
+      if (finish()) applyCurrentIssue(updated);
       return updated;
     } catch (error) {
       const conflict =
@@ -3540,8 +3567,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       if (finish() || conflict) {
         const { latest, settled } = burst;
-        if (conflict || settled.version > latest.version) replaceIssue(settled);
-        else setData(data => data && deriveResourceCounts({ ...data, issues: data.issues.map(row => {
+        if (conflict || settled.version > latest.version) applyCurrentIssue(settled);
+        else if (!removed.has(issue.id)) setData(data => data && deriveResourceCounts({ ...data, issues: data.issues.map(row => {
           if (row.id !== issue.id || row.version > latest.version) return row;
           const undo = (Object.keys(latest) as (keyof Issue)[]).filter(key => row[key] === latest[key] && latest[key] !== settled[key]);
           return { ...row, ...Object.fromEntries(undo.map(key => [key, settled[key]])) };
@@ -3557,21 +3584,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       throw error;
     }
-  };
-  const addSelectedIssueLink = async (input: {
+  });
+  const addSelectedIssueLink = (input: {
     url: string;
     title?: string;
-  }) => {
+  }) => watchIssues(async removed => {
     if (!selectedIssue) return;
     const attachment = await run(
       () => createIssueLink(selectedIssue.id, input),
       "Could not add link",
     );
-    replaceIssue({
+    if (!removed.has(selectedIssue.id)) replaceIssue({
       ...selectedIssue,
       attachments: [...selectedIssue.attachments, attachment],
     });
-  };
+  });
   const addSelectedCustomerRequest = async (input: {
     customerId?: string;
     customerName?: string;
@@ -3911,13 +3938,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     refreshAfterConfirmedWrite(() => refreshActivity(issue.id));
   };
-  const reactToInboxIssue = async (issue: Issue, emoji: string) => {
+  const reactToIssue = (issue: Issue, emoji: string) => watchIssues(async removed => {
     const updated = await run(
       () => toggleIssueReaction(issue.id, emoji),
       "Could not update reaction",
     );
-    replaceIssue(updated);
-  };
+    if (!removed.has(updated.id)) replaceIssue(updated);
+  });
   const createInboxComment = async (
     issue: Issue,
     body: string,
@@ -5244,7 +5271,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
     return settings;
   };
-  const updateIssuesFromPage = async (ids: string[], input: IssueUpdateInput, rows: Pick<Issue, "id" | "version">[] = data?.issues ?? [], message = "Could not update issues") => {
+  const updateIssuesFromPage = (ids: string[], input: IssueUpdateInput, rows: Pick<Issue, "id" | "version">[] = data?.issues ?? [], message = "Could not update issues") => watchIssues(async removed => {
     if (isIssueChoice(input)) return writeChoices(ids, input);
     const selection = new Set(ids);
     const pending = visibleEdits?.some(edit => selection.has(edit.issueId)) || (localRealtimeScope && hasPendingIssueEdit(localRealtimeScope, selection));
@@ -5252,16 +5279,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const issues = await batchUpdateIssues(ids, input, data?.workspace.urlKey, versions).catch(error => {
       if (!sameWorkspace(dataRef.current)) throw error;
       const conflict = error instanceof ApiError && error.status === 409 && error.code === "VERSION_CONFLICT";
-      if (conflict && Array.isArray(error.current)) applyIssueReplies(error.current);
+      if (conflict && Array.isArray(error.current)) applyIssueReplies(error.current.filter((row: Issue) => !removed.has(row.id)));
       toast.error(translateTitle(conflict ? "Issue changed in another session" : message), {
         description: conflict ? translateTitle("Review the selected issues and try again.") : error instanceof Error ? translateTitle(error.message) : undefined,
       });
       throw error;
     });
     if (data) for (const issue of issues) noteIssueReply(issue, data);
-    applyIssueReplies(issues);
-    return issues;
-  };
+    const visible = issues.filter(row => !removed.has(row.id));
+    applyIssueReplies(visible);
+    return visible;
+  });
   const deleteIssuesFromPage = async (ids: string[], selectedVersions?: Record<string, number>, message = "Could not delete issues") => {
     const workspaceKey = data!.workspace.urlKey, session = currentReadSession();
     const bulk = selectedVersions !== undefined || ids.length > 1;
@@ -5582,13 +5610,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         onCreateProject={addIssueProject}
         onCreateProjectMilestone={addProjectMilestone}
         onCreateLabel={addIssueLabel}
-        onReactIssue={async (emoji) => {
-          const updated = await run(
-            () => toggleIssueReaction(issue.id, emoji),
-            "Could not update reaction",
-          );
-          replaceIssue(updated);
-        }}
+        onReactIssue={emoji => reactToIssue(issue, emoji)}
         onComment={async (body, bodyData, parentId, creationKey) => {
           await createCommentOptimistically(issue, body, bodyData, parentId, creationKey);
         }}
@@ -6238,7 +6260,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });
             if (owner.aborted) return;
             updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
-            refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
+            refreshAfterConfirmedWrite(() => watchIssues(async removed => {
+              const row = await fetchIssueRecord(issueId, undefined, data.workspace.urlKey);
+              if (!removed.has(row.id)) replaceIssue(row);
+            }));
           }}
         />
       ))}
@@ -8012,7 +8037,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onCreateRelation={createInboxRelation}
             onDeleteRelation={deleteInboxRelation}
             onCreateSubIssue={createInboxSubIssue}
-            onReactIssue={reactToInboxIssue}
+            onReactIssue={reactToIssue}
             onCreateComment={createInboxComment}
             onEditComment={editInboxComment}
             onDeleteComment={deleteInboxComment}
