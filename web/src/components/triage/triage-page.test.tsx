@@ -454,10 +454,11 @@ describe('TriagePage', () => {
     expect(onSelectIssue).toHaveBeenLastCalledWith(edited, { replace: true, sequence: [second.id] })
   })
 
-  it.each(['selected', 'unselected', 'external'])('announces one change when an issue leaves Triage (%s)', async (mode) => {
+  it.each(['selected', 'unselected', 'external', 'clone', 'snooze', 'exit first', 'return before reply'])('announces one change when an issue leaves Triage (%s)', async (mode) => {
     const first = triageIssue(1), second = triageIssue(2)
     const data = setup([first, second])
-    const updated = { ...(mode === 'unselected' ? second : first), state: started }
+    const updated = mode === 'snooze' ? { ...first, snoozedUntil: new Date(Date.now() + day).toISOString() }
+      : { ...(mode === 'unselected' ? second : first), state: started }
     const reload = vi.fn(), select = vi.fn(), changed = vi.fn()
     const page = (snapshot: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
       <TriagePage data={snapshot} team={data.teams[0]} onReload={reload} onSelectIssue={select} selectedIdentifier={first.identifier} detail={<div/>}/>
@@ -466,18 +467,44 @@ describe('TriagePage', () => {
     window.addEventListener(TRIAGE_CHANGED_EVENT, changed)
     try {
       if (mode !== 'external') {
-        api.updateIssue.mockResolvedValueOnce(updated)
+        let finish!: (result: Issue) => void
+        api.updateIssue.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
         fireEvent.contextMenu(screen.getByText(updated.title).closest('a')!)
-        fireEvent.click(await screen.findByRole('menuitem', { name: /Accept/ }))
-        fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+        if (mode === 'snooze') {
+          await userEvent.setup().click(await screen.findByRole('menuitem', { name: /Snooze/ }))
+          fireEvent.click(await screen.findByRole('menuitem', { name: /An hour from now/ }))
+        } else {
+          fireEvent.click(await screen.findByRole('menuitem', { name: /Accept/ }))
+          fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+        }
+        await waitFor(() => expect(api.updateIssue).toHaveBeenCalledOnce())
+        if (mode === 'exit first' || mode === 'return before reply') {
+          rerender(page({ ...data, issues: [updated, second] }))
+          expect(changed).toHaveBeenCalledOnce()
+          if (mode === 'return before reply') rerender(page(data))
+        }
+        await act(async () => finish(updated))
         await waitFor(() => expect(reload).toHaveBeenCalledWith(updated))
         expect(api.updateIssue).toHaveBeenCalledOnce()
         expect(reload).toHaveBeenCalledOnce()
       }
+      if (mode === 'return before reply') {
+        expect(changed).toHaveBeenCalledOnce()
+        rerender(page({ ...data, issues: [second] }))
+        expect(changed).toHaveBeenCalledTimes(2)
+        expect(select).toHaveBeenCalledTimes(2)
+        return
+      }
+      if (mode === 'clone') rerender(page({ ...data, issues: [{ ...first }, second] }))
       rerender(page({ ...data, issues: data.issues.map(issue => issue.id === updated.id ? updated : issue) }))
       if (mode === 'unselected') expect(select).not.toHaveBeenCalled()
       else expect(select.mock.calls).toEqual([[second, { replace: true, sequence: [second.id] }]])
       expect(changed).toHaveBeenCalledOnce()
+      if (mode !== 'unselected') {
+        rerender(page(data))
+        rerender(page({ ...data, issues: [second] }))
+        expect(changed).toHaveBeenCalledTimes(2)
+      }
     } finally { window.removeEventListener(TRIAGE_CHANGED_EVENT, changed) }
   })
 
