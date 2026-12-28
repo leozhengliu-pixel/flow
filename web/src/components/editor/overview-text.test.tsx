@@ -221,6 +221,30 @@ it('leaves no project name to save after navigating away from the editor', () =>
 const descriptions = ['Project description', 'Milestone description', 'Initiative description']
 const fields = ['Project name', 'Project summary', 'Initiative name', 'Initiative summary', ...descriptions]
 
+describe.each(descriptions)('%s history', label => {
+  it.each([true, false])('keeps Undo for a confirmed save until a replacement, replaced %s', async replaced => {
+    const { refresh, save } = overview(label)
+    const box = await screen.findByLabelText(label) as HTMLElement & { editor: Editor }
+    const { editor } = box
+    act(() => { box.focus(); editor.chain().selectAll().insertContent('Mine').run() })
+    await act(async () => box.blur())
+    expect(save.mock.calls.map(args => args.at(-1))).toEqual([{ description: 'Mine' }])
+    refresh('Mine')
+    act(() => box.focus())
+    if (replaced) {
+      refresh('Foreign')
+      expect(editor.getText()).toBe('Mine')
+      act(() => box.blur())
+      expect(editor.getText()).toBe('Foreign')
+      act(() => box.focus())
+    }
+    act(() => { editor.commands.undo() })
+    expect(editor.getText()).toBe(replaced ? 'Foreign' : 'Original')
+    await act(async () => box.blur())
+    expect(save.mock.calls.map(args => args.at(-1).description)).toEqual(replaced ? ['Mine'] : ['Mine', 'Original'])
+  })
+})
+
 it.each(descriptions)('keeps a selection and Undo local in %s across a refresh', async label => {
   const { refresh, save } = overview(label)
   const box = await screen.findByLabelText(label) as HTMLElement & { editor: Editor }
