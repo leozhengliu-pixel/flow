@@ -1657,6 +1657,7 @@ dialect	./cmd/server	TestReviewApprovalEventPageBudget
 dialect	./cmd/server	TestReviewCodingSessionPrefersID
 dialect	./cmd/server	TestReviewCommentRetriesInstallationRead
 dialect	./cmd/server	TestReviewCommentWithManyConnections
+dialect	./cmd/server	TestReviewDeliveryRecoversExpiredClaimOnPeer
 dialect	./cmd/server	TestReviewDetailInlineFavorites
 dialect	./cmd/server	TestReviewDiscussionDecodeAllowance
 dialect	./cmd/server	TestReviewEditCountsLinksOnce

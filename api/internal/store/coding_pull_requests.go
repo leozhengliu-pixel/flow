@@ -301,32 +301,51 @@ func (s *SQLiteStore) IntegrationConnections(_ context.Context, workspaceKey, pr
 // GitLab redeliver within days, not weeks.
 const codeHostWebhookRetention = 14 * 24 * time.Hour
 
-// ClaimCodeHostWebhookDelivery records that a delivery was dispatched to a
-// workspace. It returns false when the delivery was already claimed, so a
-// redelivered or duplicated webhook is applied once.
-func (s *SQLiteStore) ClaimCodeHostWebhookDelivery(ctx context.Context, codeHost, deliveryID, workspaceKey string) (bool, error) {
-	if deliveryID == "" {
-		return true, nil
-	}
-	now := time.Now().UTC()
-	result, err := s.db.ExecContext(ctx, `INSERT INTO code_host_webhook_deliveries(code_host,delivery_id,workspace_key,created_at) VALUES(?,?,?,?) ON CONFLICT(code_host,delivery_id,workspace_key) DO NOTHING`, codeHost, deliveryID, workspaceKey, now.UnixMilli())
-	if err != nil {
-		return false, err
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	if count > 0 && now.UnixNano()%64 == 0 {
-		// Occasional sweep instead of a background loop.
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM code_host_webhook_deliveries WHERE created_at<?`, now.Add(-codeHostWebhookRetention).UnixMilli())
-	}
-	return count > 0, nil
-}
+const CodeHostDeliveryTimeout = 4 * time.Minute
 
-// ReleaseCodeHostWebhookDelivery forgets a claim whose processing failed,
-// so GitHub's redelivery is applied.
-func (s *SQLiteStore) ReleaseCodeHostWebhookDelivery(ctx context.Context, codeHost, deliveryID, workspaceKey string) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM code_host_webhook_deliveries WHERE code_host=? AND delivery_id=? AND workspace_key=?`, codeHost, deliveryID, workspaceKey)
-	return err
+// ClaimCodeHostWebhookDelivery returns a completion function only for the owner.
+// Negative database timestamps mark pending attempts. Positive rows, including
+// existing deliveries, remain complete through the retention period.
+func (s *SQLiteStore) ClaimCodeHostWebhookDelivery(ctx context.Context, codeHost, deliveryID, workspaceKey string) (finish func(success bool) error, err error) {
+	if deliveryID == "" {
+		return func(bool) error { return nil }, nil
+	}
+	clock := "SELECT unixepoch()*1000"
+	switch s.dialect {
+	case "mysql":
+		clock = "SELECT UNIX_TIMESTAMP()*1000"
+	case "postgres":
+		clock = "SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp())*1000 AS BIGINT)"
+	}
+	var now int64
+	if err := s.db.QueryRowContext(ctx, clock).Scan(&now); err != nil {
+		return nil, err
+	}
+	const key = " WHERE code_host=? AND delivery_id=? AND workspace_key=?"
+	result, err := s.db.ExecContext(ctx, `INSERT INTO code_host_webhook_deliveries(code_host,delivery_id,workspace_key,created_at) VALUES(?,?,?,?) ON CONFLICT(code_host,delivery_id,workspace_key) DO NOTHING`, codeHost, deliveryID, workspaceKey, -now)
+	if err == nil && rowsAffected(result) == 0 {
+		expired := now - (CodeHostDeliveryTimeout + time.Minute).Milliseconds()
+		result, err = s.db.ExecContext(ctx, "UPDATE code_host_webhook_deliveries SET created_at=?"+key+" AND created_at BETWEEN ? AND -1", -now, codeHost, deliveryID, workspaceKey, -expired)
+	}
+	if err != nil || rowsAffected(result) == 0 {
+		return nil, err
+	}
+	if time.Now().UnixNano()%64 == 0 {
+		// Occasional sweep instead of a background loop.
+		cutoff := now - codeHostWebhookRetention.Milliseconds()
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM code_host_webhook_deliveries WHERE created_at BETWEEN ? AND ?`, -cutoff, cutoff)
+	}
+	return func(success bool) error {
+		query := "DELETE FROM code_host_webhook_deliveries"
+		if success {
+			query = "UPDATE code_host_webhook_deliveries SET created_at=-created_at"
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		result, err := s.db.ExecContext(cleanup, query+key+" AND created_at=?", codeHost, deliveryID, workspaceKey, -now)
+		if err == nil && rowsAffected(result) != 1 {
+			return ErrConcurrentWrite
+		}
+		return err
+	}, nil
 }

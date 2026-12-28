@@ -134,20 +134,20 @@ func TestClaimCodeHostWebhookDelivery(t *testing.T) {
 	repo := openCodingTestStore(t)
 	ctx := t.Context()
 	first, err := repo.ClaimCodeHostWebhookDelivery(ctx, "github", "d1", "ws")
-	if err != nil || !first {
-		t.Fatalf("first claim: %v %v", first, err)
+	if err != nil || first == nil {
+		t.Fatalf("first claim: %v %v", first != nil, err)
 	}
 	again, err := repo.ClaimCodeHostWebhookDelivery(ctx, "github", "d1", "ws")
-	if err != nil || again {
-		t.Fatalf("duplicate claim must be refused: %v %v", again, err)
+	if err != nil || again != nil {
+		t.Fatalf("duplicate claim must be refused: %v %v", again != nil, err)
 	}
-	if other, _ := repo.ClaimCodeHostWebhookDelivery(ctx, "github", "d1", "ws2"); !other {
+	if other, _ := repo.ClaimCodeHostWebhookDelivery(ctx, "github", "d1", "ws2"); other == nil {
 		t.Fatal("another workspace gets its own claim")
 	}
-	if err := repo.ReleaseCodeHostWebhookDelivery(ctx, "github", "d1", "ws"); err != nil {
+	if err := first(false); err != nil {
 		t.Fatal(err)
 	}
-	if retry, _ := repo.ClaimCodeHostWebhookDelivery(ctx, "github", "d1", "ws"); !retry {
+	if retry, _ := repo.ClaimCodeHostWebhookDelivery(ctx, "github", "d1", "ws"); retry == nil {
 		t.Fatal("released claim must be claimable again")
 	}
 }
