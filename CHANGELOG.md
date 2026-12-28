@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- The cycle editor keeps your capacity, weekday and date edits during a refresh and updates untouched fields.
 - The Start cycle confirmation closes if the cycle can no longer start today.
 - Open cycle date filters refresh their issue counts when the page updates, including across midnight.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.

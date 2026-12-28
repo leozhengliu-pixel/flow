@@ -49,7 +49,17 @@ function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,o
     const reset=synced.open!==open||synced.cycle.id!==cycle.id
     if(reset||name===synced.cycle.name)setName(cycle.name)
     if(reset||description===synced.cycle.description)setDescription(cycle.description)
-    setSynced({cycle,open});setCapacity(overrideText(cycle));setMatrix(cycle.capacityByMember ?? {});setStartsAt(cycle.startsAt.slice(0,10));setEndsAt(cycle.endsAt.slice(0,10))
+    if (reset || capacity === overrideText(synced.cycle)) setCapacity(overrideText(cycle))
+    if (reset || startsAt === synced.cycle.startsAt.slice(0, 10)) setStartsAt(cycle.startsAt.slice(0, 10))
+    if (reset || endsAt === synced.cycle.endsAt.slice(0, 10)) setEndsAt(cycle.endsAt.slice(0, 10))
+    const next = { ...cycle.capacityByMember }
+    for (const [id, days] of reset ? [] : Object.entries(matrix)) {
+      for (const [day, value] of Object.entries(days)) {
+        if (value !== (synced.cycle.capacityByMember?.[id]?.[day] ?? 0)) next[id] = { ...next[id], [day]: value }
+      }
+    }
+    setMatrix(next)
+    setSynced({cycle,open})
   }
   const automatic=t(capacityUnit==='issues'?'Automatic ({count} issues)':'Automatic ({count} points)').replace('{count}',() => formatEstimatePoints(cycle.capacityAutomatic??cycle.capacity))
   const save=async()=>{

@@ -76,6 +76,36 @@ describe('cycle edit dialog mentions', () => {
 })
 
 describe('cycle edit dialog capacity', () => {
+  it('keeps edited capacity and weekdays, follows untouched values and resets on reopen', async () => {
+    const data = mentionFixture(), user = userEvent.setup()
+    const member = data.users[0]
+    const cycle = { ...data.cycles[0], capacityOverride: undefined, capacityByMember: undefined }
+    const menu = (item: Cycle) => <MentionShell data={data}><CycleActions cycle={item} members={[member]} onUpdate={vi.fn()} onReload={vi.fn()}/></MentionShell>
+    const view = render(menu(cycle))
+    const open = async () => {
+      await user.click(screen.getByRole('button', { name: 'Open menu' }))
+      await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+      await screen.findByRole('dialog')
+    }
+    const field = (name: RegExp) => screen.getByRole('spinbutton', { name })
+    await open()
+    await user.type(field(/Cycle capacity/), '47')
+    await user.clear(field(/mon capacity/))
+    await user.type(field(/mon capacity/), '5')
+    const remote = { ...cycle, capacityOverride: 20, capacityByMember: { [member.id]: { mon: 3, tue: 7 } } }
+    view.rerender(menu(remote))
+    expect.soft(field(/Cycle capacity/)).toHaveValue(47)
+    expect.soft(field(/mon capacity/)).toHaveValue(5)
+    expect(field(/tue capacity/)).toHaveValue(7)
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await open()
+    expect(field(/Cycle capacity/)).toHaveValue(20)
+    expect(field(/mon capacity/)).toHaveValue(3)
+    view.rerender(menu(cycle))
+    expect(field(/Cycle capacity/)).toHaveValue(null)
+    expect(field(/mon capacity/)).toHaveValue(0)
+  })
+
   it('shows the automatic capacity, saves a typed override and leaves capacity out when untouched', async () => {
     const user = userEvent.setup()
     const cycle = { ...mentionFixture().cycles[0], capacity: 8, capacityAutomatic: 8, capacitySource: 'velocity', capacityOverride: undefined } as Cycle
@@ -139,6 +169,28 @@ describe('cycle date actions', () => {
     await user.keyboard('{Enter}')
   }
   const dayButton = (year: number, month: number, date: number) => screen.getByRole('button', { name: new Date(year, month - 1, date).toLocaleDateString() })
+
+  it.each(['start', 'end'] as const)('keeps a selected %s date on refresh until the editor is closed', async mode => {
+    const data = mentionFixture(), user = userEvent.setup()
+    const menu = (cycle: Cycle) => <MentionShell data={data}><CycleActions cycle={cycle} cycles={[c1, cycle, c3]} onUpdate={vi.fn()} onReload={vi.fn()}/></MentionShell>
+    const view = render(menu(c2))
+    const start = mode === 'start'
+    const open = async () => {
+      await openDates(user)
+      await choose(user, `Move ${mode} date…`)
+      return screen.findByRole('button', { name: start ? 'Start date' : 'End date' })
+    }
+    const date = await open()
+    const remote = { ...c2, startsAt: '2026-11-29T00:00:00Z', endsAt: '2026-12-12T00:00:00Z' }
+    view.rerender(menu(remote))
+    expect(date).toHaveTextContent(start ? '2026/11/29' : '2026/12/12')
+    await user.click(date)
+    await user.click(start ? dayButton(2026, 11, 28) : dayButton(2026, 12, 11))
+    view.rerender(menu(c2))
+    expect(date).toHaveTextContent(start ? '2026/11/28' : '2026/12/11')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(await open()).toHaveTextContent(start ? '2026/11/30' : '2026/12/13')
+  })
 
   it('refreshes the earliest end date on the first render of the next day', async () => {
     const user = userEvent.setup()
