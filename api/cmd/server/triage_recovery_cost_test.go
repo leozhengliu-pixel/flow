@@ -25,7 +25,7 @@ type recoveryFixture struct {
 	teams []domain.Team
 }
 
-func seedRecovery(t *testing.T, issues, projects, people int) recoveryFixture {
+func seedRecovery(t *testing.T, issues, projects, people int, extraPages bool) recoveryFixture {
 	t.Helper()
 	useProductionAggregateLookups(t)
 	enableLocalStoreShadowTest(t)
@@ -77,14 +77,20 @@ func seedRecovery(t *testing.T, issues, projects, people int) recoveryFixture {
 		part := make([]domain.Issue, min(1000, issues-start))
 		for i := range part {
 			n := start + i
-			team := teams[n%len(teams)]
+			owner := n % len(teams)
+			backlog := n < 20
+			if extraPages && n >= 20 && n < 36 {
+				// Give two teams a ninth item with the same sort timestamp.
+				owner, backlog = n%2, true
+			}
+			team := teams[owner]
 			id := fmt.Sprintf("recovery-%05d", n)
 			state := domain.WorkflowState{ID: "started", Type: "started"}
-			if n < 20 {
+			if backlog {
 				state = domain.WorkflowState{ID: "backlog", Type: "backlog"}
 			}
 			part[i] = domain.Issue{ID: id, Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1), Title: id, Version: 1, Team: team, State: state, Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
-			if n < 20 && n%2 == 1 {
+			if backlog && n%2 == 1 {
 				part[i].SuggestionsGeneratedAt, part[i].SuggestionsSource = &at, triageSourceHeuristic
 			}
 		}
@@ -271,7 +277,7 @@ func TestTriageRecoveryCost(t *testing.T) {
 	if flag.Lookup("test.run").Value.String() == "^"+t.Name()+"$" {
 		issues, projects, people, runs = 20_000, 2500, 800, 7
 	}
-	f := seedRecovery(t, issues, projects, people)
+	f := seedRecovery(t, issues, projects, people, false)
 	rec := recoveryRecorder(t)
 	t.Logf("%s issues=%d projects=%d members=%d", f.db.driver, issues, projects, people)
 	for _, n := range []int{5, 500} {
