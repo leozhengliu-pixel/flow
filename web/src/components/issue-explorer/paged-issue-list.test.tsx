@@ -96,29 +96,33 @@ describe('server-backed issue groups', () => {
 
   it('refreshes just the card with renamed labels, project and assignee without rereading the page', async () => {
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
-    const items = [makeIssue({ project, state: backlog }), makeIssue({ id: 'second', title: 'Other', state: backlog, labels: [], assignee: undefined })]
+    const items = [makeIssue({ project: { ...project, name: 'Fresh' }, cycleId: 'c', state: backlog }), makeIssue({ id: 'second', title: 'Other', creator: viewer, state: started, labels: [], assignee: undefined })]
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: items.length }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items, hasMore: false, total: items.length })
     const view = (snapshot: BootstrapData) => <I18nProvider>
       <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}
-        propertyOptions={explorer.explorerPropertyOptions(snapshot)} displayProperties={new Set(['labels', 'project', 'assignee'])}/>
+        propertyOptions={explorer.explorerPropertyOptions(snapshot)} displayProperties={new Set(['labels', 'project', 'assignee', 'cycle', 'status'])}/>
     </I18nProvider>
     const card = vi.spyOn(board, 'IssueBoardCard')
     try {
       const { rerender } = render(view(data))
+      rerender(view({ ...data, labels: [{ ...label, name: 'In flight' }] }))
       await screen.findByText('Other')
+      expect(screen.getByText('In flight')).toBeVisible()
+      expect.soft(screen.queryByText('Fresh')).toBeInTheDocument()
       card.mockClear()
       rerender(view({ ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Winter' }],
-        users: [teammate, { ...viewer, displayName: 'Ari' }] }))
+        users: [teammate, { ...viewer, displayName: 'Ari', avatarUrl: '/ari' }], cycles: [{ id: 'c', name: 'Autumn' }] as never,
+        states: [{ ...backlog, name: 'Later' }, started, completed] }))
       expect(card.mock.calls.map(([props]) => props.issue.id)).toEqual([items[0].id])
-      expect(card.mock.calls[0][0].issue).toMatchObject({ labels: [{ name: 'Blueberry' }], project: { name: 'Winter' }, assignee: { name: 'Ari' } })
+      expect(card.mock.calls[0][0].issue).toMatchObject({ labels: [{ name: 'Blueberry' }], project: { name: 'Winter' }, assignee: { name: 'Ari', avatarUrl: '/ari' }, cycleName: 'Autumn', state: { name: 'Later' } })
       expect(listIssueRecordGroups).toHaveBeenCalledOnce()
       expect(listIssueRecords).toHaveBeenCalledOnce()
     } finally { card.mockRestore() }
   })
 
   it('refreshes the mounted list from directory changes and keeps the embedded fallback', async () => {
-    const record = makeIssue({ project, cycleId: 'c', assignee: teammate, delegate: teammate })
+    const record = makeIssue({ project, projectMilestoneId: 'm', cycleId: 'c', assignee: teammate, delegate: teammate })
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items: [record], hasMore: false, total: 1 })
@@ -127,15 +131,16 @@ describe('server-backed issue groups', () => {
     try {
       const { rerender } = render(view(data))
       await screen.findByText(record.title)
-      const renamed = { ...data, users: [{ ...teammate, displayName: 'Ari' }] }
+      const renamed = { ...data, users: [{ ...teammate, displayName: 'Ari', avatarUrl: '/ari' }] }
       rerender(view(renamed))
-      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ assignee: { name: 'Ari' }, delegate: { name: 'Ari' }, creatorName: 'Ari' })
-      rerender(view({ ...renamed, projects: [{ ...project, name: 'Winter', icon: 'Moon' }], states: [{ ...started, name: 'Active' }],
+      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ assignee: { name: 'Ari' }, delegate: { name: 'Ari' }, creatorName: 'Ari', creatorAvatarUrl: '/ari' })
+      rerender(view({ ...renamed, teams: [{ ...record.team, name: 'Cloud' }],
+        projects: [{ ...project, name: 'Winter', icon: 'Moon', milestones: [{ id: 'm', name: 'Launch' }] as never }], states: [{ ...started, name: 'Active' }],
         labels: [{ ...label, name: 'Blueberry', color: '#334455' }], cycles: [{ id: 'c', name: 'Autumn' }] as never }))
-      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ project: { name: 'Winter', icon: 'Moon' }, state: { name: 'Active' },
+      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ teamName: 'Cloud', milestoneName: 'Launch', project: { name: 'Winter', icon: 'Moon' }, state: { name: 'Active' },
         labels: [{ name: 'Blueberry', color: '#334455' }], cycleName: 'Autumn' })
-      rerender(view({ ...data, projects: [], labels: [], users: [], states: [] }))
-      expect(projectRow.mock.results.at(-1)?.value).toMatchObject({ project, labels: [label], assignee: { name: teammate.displayName }, state: started })
+      rerender(view({ ...data, teams: [], projects: [], labels: [], users: [], states: [] }))
+      expect(projectRow.mock.results.at(-1)?.value).toMatchObject({ teamName: record.team.name, project, labels: [label], assignee: { name: teammate.displayName }, state: started })
       expect(listIssueRecordGroups).toHaveBeenCalledOnce()
       expect(listIssueRecords).toHaveBeenCalledOnce()
     } finally { projectRow.mockRestore() }
