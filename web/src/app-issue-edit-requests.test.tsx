@@ -2498,6 +2498,25 @@ const firstTitleKey = titleRecoveryKey(viewer.id, 'workspace-1', 'issue-1')
 const titleField = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
 const typeTitle = (title: string) => act(() => { titleField().focus(); titleField().editor.commands.setContent(title) })
 
+it('shows a teammate rename on blur of an untouched preview title without saving', async () => {
+  stubEditorEnvironment()
+  const titleSave = vi.fn(async () => Response.json({}, { status: 409 }))
+  let first!: Issue
+  const { send } = await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  await openPreview(1)
+  const field = titleField()
+  act(() => field.focus())
+  Object.assign(first, { title: 'Renamed', version: 2 })
+  send('issue.updated', { entity: first }, first.id)
+  await advance(1000)
+  expect(field).toHaveFocus()
+  expect(field).toHaveTextContent('Task 1')
+  act(() => field.blur())
+  await advance(1000)
+  expect(field).toHaveTextContent('Renamed')
+  expect(titleSave).not.toHaveBeenCalled()
+})
+
 it.each([false, true])('refreshes the group once after trash restore (saving=%s)', async saving => {
   const reply = pending<Response>()
   const titleSave = vi.fn(() => reply.promise)
