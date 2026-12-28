@@ -1,4 +1,5 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { useServerDraft } from '@/hooks/use-server-draft'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -31,10 +32,10 @@ export function WelcomeMessageSettingsPage({
   const navigate = useNavigate()
   const onOpenInbox = () => navigate(inboxPath(data.workspace.urlKey))
   const settings = data.workspaceSettings
-  const [title, setTitle] = useState(settings.welcomeMessageTitle ?? '')
-  const [content, setContent] = useState(settings.welcomeMessage ?? '')
+  const [title, setTitle] = useServerDraft(settings.welcomeMessageTitle ?? '')
+  const [content, setContent] = useServerDraft(settings.welcomeMessage ?? '')
   const [sending, setSending] = useState(false)
-  useResetOnChange([settings.welcomeMessage, settings.welcomeMessageTitle], () => {
+  useResetOnChange([data.workspace.id, data.viewer.id], () => {
     setTitle(settings.welcomeMessageTitle ?? '')
     setContent(settings.welcomeMessage ?? '')
   })

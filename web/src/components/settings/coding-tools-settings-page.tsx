@@ -1,6 +1,6 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
+import { useServerDraft } from '@/hooks/use-server-draft'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
-import { useState } from 'react'
 import { toast } from '@/lib/toast'
 
 import { useI18n } from '@/i18n/i18n'
@@ -25,9 +25,9 @@ export function CodingToolsSettingsPage({
   const { t } = useI18n()
   const settings = data.userSettings?.[data.viewer.id]
   const enabled = new Set(settings?.enabledCodingTools ?? [])
-  const [customLink, setCustomLink] = useState(settings?.customDeepLinkUrlTemplate ?? '')
-  const [prompt, setPrompt] = useState(settings?.codingPromptTemplate ?? '')
-  useResetOnChange([settings?.customDeepLinkUrlTemplate, settings?.codingPromptTemplate], () => {
+  const [customLink, setCustomLink] = useServerDraft(settings?.customDeepLinkUrlTemplate ?? '')
+  const [prompt, setPrompt] = useServerDraft(settings?.codingPromptTemplate ?? '')
+  useResetOnChange([data.workspace.id, data.viewer.id], () => {
     setCustomLink(settings?.customDeepLinkUrlTemplate ?? '')
     setPrompt(settings?.codingPromptTemplate ?? '')
   })
@@ -69,7 +69,7 @@ export function CodingToolsSettingsPage({
               onChange={event => setCustomLink(event.target.value)}
               onBlur={() => {
                 if (customLinkInvalid) toast.error(t('The link must start with http:// or https://'))
-                else if (customLink !== (settings?.customDeepLinkUrlTemplate ?? '')) void save({ customDeepLinkUrlTemplate: customLink.trim() })
+                else if (customLink.trim() !== (settings?.customDeepLinkUrlTemplate ?? '')) void save({ customDeepLinkUrlTemplate: customLink.trim() })
               }}
             />
             <p className="welcome-message-editor__meta">
