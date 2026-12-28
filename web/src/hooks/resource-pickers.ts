@@ -30,10 +30,11 @@ export function useResourcePeoplePicker(users: User[], active = true) {
   const viewer = data?.viewer.id
   const epoch = data?.sync?.authzEpoch
   const members = data?.members
-  // Workspace bootstraps carry the viewer's directory. Sync can also hold just referenced users.
+  // Workspace bootstraps carry the viewer's directory. Sync can also hold just referenced users,
+  // and the project-list projection leaves out who is suspended.
   const complete = data?.sync
     ? data.sync.collections.user?.complete || client?.windows.get({ kind: 'user' })?.completeness === 'complete'
-    : Array.isArray(members)
+    : Boolean(members?.length)
   const scope = useMemo(() => active && workspacePool && !complete && workspace && viewer
     ? { workspace, viewer, epoch, client, users, members } : undefined,
   [active, client, complete, epoch, members, users, viewer, workspace, workspacePool])

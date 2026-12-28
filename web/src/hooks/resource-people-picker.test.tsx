@@ -58,6 +58,15 @@ describe('people picker scope and completeness', () => {
     expect(view.result.current).toEqual([])
   })
 
+  it('asks the server when the project-list projection left out the memberships', async () => {
+    const data = makeBootstrap({ users: [viewer, teammate], members: [], issueCollectionPaged: true })
+    const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+    api.request.mockResolvedValue(peoplePage([viewer]))
+    const view = renderHook(() => useResourcePeople(data.users), { wrapper })
+    await waitFor(() => expect(view.result.current.find(user => user.id === teammate.id)?.active).toBe(false))
+    expect(api.request).toHaveBeenCalled()
+  })
+
   it('reuses workspace memberships for document access', async () => {
     const members = [{ user: viewer, role: 'member' as const, status: 'active' as const, joinedAt: '' }]
     const data = makeBootstrap({ users: [viewer], members, issueCollectionPaged: true })
