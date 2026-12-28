@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -109,6 +111,113 @@ func TestJoinedReadDenialOrder(t *testing.T) {
 		f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
 		if w.Code != tc.status || decodeErrorBody(t, w)["error"] != tc.message {
 			t.Fatalf("%s: status %d, expected %d with %q", tc.path, w.Code, tc.status, tc.message)
+		}
+	}
+}
+
+// Use the same cookie on both sides of each committed role change. The
+// reference reads the session age, membership and sign-in evidence separately.
+func TestJoinedAccessRoleChangesHTTP(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	ctx, ws, team := t.Context(), f.data.Workspace, f.data.Teams[0].ID
+	doc := liveEditDocument(t, f, "Workspace policy")
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
+		map[string]any{"teamId": team, "title": "Workspace policy"}, ws.URLKey, http.StatusCreated)
+	client, member := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", team)
+	_, token := (documentSaves{host: f.host}).session(client)
+	app, err := repo.InstallApplication(store.ContextWithActor(ctx, f.data.Viewer), ws.URLKey, domain.ApplicationInstallation{
+		ClientID: idgen.New("reader-"), Name: "Reader", Active: true, InstalledBy: f.data.Viewer.ID, TeamIDs: []string{team}, Scopes: []string{"read"},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{ws.URLKey, app.UserID})
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), ws.URLKey, "workspace.settings_updated", "", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.SessionDurationDays = 7
+		data.WorkspaceSettings.DisableAdminBypass = false
+		data.WorkspaceSettings.RequireTwoFactor = true
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "provider", Enabled: true, Enforced: true, Issuer: "https://sso.example.test"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ReloadWorkspace(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	data, ok := repo.WorkspaceSettingsMetadata(ws.URLKey)
+	if !ok || data.WorkspaceSettings.SessionDurationDays != 7 {
+		t.Fatal("missing session policy")
+	}
+	db := (&scaleDatabase{config: config}).sqlDB(t)
+	defer db.Close()
+	session := func(user string, age time.Duration) string {
+		t.Helper()
+		value, now := idgen.New("session-"), time.Now().UTC()
+		query := pinnedRequestRebind(config.Driver, "INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)")
+		if _, err := db.ExecContext(ctx, query, store.SessionHash(value), user, now.Add(time.Hour).Format(time.RFC3339Nano), now.Add(-age).Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	for _, actor := range []struct {
+		id, cookie string
+		roles      []string
+	}{
+		{member.ID, token, []string{"member", "owner", "guest", "admin", "member"}},
+		{app.UserID, session(app.UserID, 0), []string{"app", "admin", "guest"}},
+	} {
+		if err := repo.SetSessionAuthentication(ctx, actor.cookie, "password", "", actor.id == member.ID); err != nil {
+			t.Fatal(err)
+		}
+		for i, role := range actor.roles {
+			if i > 0 {
+				if err := repo.UpdateMemberRole(ctx, ws.ID, actor.id, role); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, path := range []string{"/api/issue-records/" + issue.ID, "/api/issue-records?projection=list&limit=25", "/api/documents/" + doc, "/api/realtime/events"} {
+				for _, expired := range []bool{false, true} {
+					cookie := actor.cookie
+					if expired {
+						cookie = session(actor.id, 8*24*time.Hour)
+					}
+					r := (outageRequest{http.MethodGet, path, "", outageCookie(ws.URLKey, cookie)}).request(ctx)
+					want, got := httptest.NewRecorder(), httptest.NewRecorder()
+					age := repo.CheckSessionDuration(ctx, cookie, data.WorkspaceSettings.SessionDurationDays)
+					if expired {
+						if !errors.Is(age, store.ErrAuthExpired) {
+							t.Fatalf("expected age refusal, got %v", age)
+						}
+						writeError(want, http.StatusUnauthorized, "Your workspace session has expired")
+					} else {
+						current, status, err := repo.WorkspaceRole(ctx, ws.ID, actor.id)
+						if age != nil || err != nil || current != role || status != "active" {
+							t.Fatalf("age=%v membership=%s/%s: %v", age, current, status, err)
+						}
+						allowed := f.service.authorizeAuthenticationPolicy(want, r, data, current)
+						if allowed != (actor.id == member.ID && (role == "admin" || role == "owner")) {
+							t.Fatalf("unexpected reference policy for %s: %d", role, want.Code)
+						}
+					}
+					read, cancel := context.WithCancel(ctx)
+					f.host.Config.Handler.ServeHTTP(endAtFirstFlush{got, &sync.Once{}, cancel}, r.WithContext(read))
+					cancel()
+					if got.Code != want.Code ||
+						(got.Header().Get("Set-Cookie") != "") != expired || got.Header().Get("Retry-After") != "" {
+						t.Fatalf("%s role=%s app=%t expired=%t: HTTP %d, want %d %s", path, role, actor.id == app.UserID, expired, got.Code, want.Code, want.Body)
+					}
+					if got.Code != http.StatusOK {
+						actual, reference := decodeErrorBody(t, got), decodeErrorBody(t, want)
+						if actual["error"] != reference["error"] || !expired && actual["code"] != reference["code"] {
+							t.Fatalf("%s role=%s: got %v, want %v", path, role, actual, reference)
+						}
+					} else if path == "/api/realtime/events" && !got.Flushed {
+						t.Fatal("live connection did not open")
+					}
+				}
+			}
 		}
 	}
 }

@@ -1135,6 +1135,7 @@ dialect	./cmd/server	TestIssueWriteRoutesGolden
 dialect	./cmd/server	TestIssueWritesKeepPolicyEpoch
 dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
+dialect	./cmd/server	TestJoinedAccessRoleChangesHTTP
 dialect	./cmd/server	TestJoinedAccessStatementCounts
 dialect	./cmd/server	TestJoinedReadDenialOrder
 dialect	./cmd/server	TestJoinedSignInDifferential
