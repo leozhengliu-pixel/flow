@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- On MySQL and PostgreSQL, two-term document searches fetch the first candidate pages together and check visibility in batches of 64.
 - Issue status changes save existing Inbox notifications and their deliveries in batches.
 - Project and initiative updates import newest first. Deleting the latest update restores health from the most recent remaining update, and deleting an older one keeps the current health.
 - On MySQL, generating heuristic triage suggestions searches for matching issues once per candidate page.

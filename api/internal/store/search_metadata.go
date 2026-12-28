@@ -299,29 +299,67 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 	lastValue, lastID := "", ""
 	accepted := 0
 	var acceptedKeys []string
+	fetchSize := pageSize
+	if (s.dialect == "mysql" || s.dialect == "postgres") && useCatalog && kind.kind == "document" &&
+		q.Scope.Sort == "" && direction == "DESC" && len(q.Terms) == 2 && limit > pageSize && limit <= 200 {
+		// Even with every document visible, ranking needs all these pages.
+		// Evaluate the terms once and keep the same 64-row visibility batches.
+		shortPhrase := func(term string) bool {
+			n := utf8.RuneCountInString(term)
+			return n >= 2 && n <= mysqlPhraseMaxRunes
+		}
+		if shortPhrase(q.Terms[0]) && shortPhrase(q.Terms[1]) {
+			fetchSize = (limit + pageSize - 1) / pageSize * pageSize
+		}
+	}
+	var stream *sql.Rows
+	defer func() {
+		if stream != nil {
+			stream.Close()
+		}
+	}()
 	for accepted < limit {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		pageWhere, pageArgs := where, slices.Clone(args)
-		if lastID != "" {
-			op := "<"
-			if direction == "ASC" {
-				op = ">"
-			}
-			pageWhere += " AND (" + orderExpr + op + "? OR (" + orderExpr + "=? AND record_key>?))"
-			pageArgs = append(pageArgs, lastValue, lastValue, lastID)
-		}
-		// Pick the page by key and sort value first, then compute the output
-		// columns for that page only; the planner would otherwise evaluate
-		// every jsonText column for every matching row before sorting.
-		page := "SELECT record_key," + orderExpr + " AS sort_value FROM " + source + " WHERE " + pageWhere + " ORDER BY " + orderExpr + " " + direction + ",record_key ASC LIMIT " + strconv.Itoa(pageSize)
 		pageDone := startSearchMetadataPhase(ctx, "page_"+kind.kind)
-		rows, err := s.readSearchMetadataPage(ctx, s.searchMetadataPageSQL(page, direction, records, column, fields, pageSize), append(pageArgs, q.Scope.Workspace, kind.field), len(fields))
+		if stream == nil {
+			pageWhere, pageArgs := where, slices.Clone(args)
+			if lastID != "" {
+				op := "<"
+				if direction == "ASC" {
+					op = ">"
+				}
+				pageWhere += " AND (" + orderExpr + op + "? OR (" + orderExpr + "=? AND record_key>?))"
+				pageArgs = append(pageArgs, lastValue, lastValue, lastID)
+			}
+			// Pick the page by key and sort value first, then compute the output
+			// columns for that page only; the planner would otherwise evaluate
+			// every jsonText column for every matching row before sorting.
+			page := "SELECT record_key," + orderExpr + " AS sort_value FROM " + source + " WHERE " + pageWhere + " ORDER BY " + orderExpr + " " + direction + ",record_key ASC LIMIT " + strconv.Itoa(fetchSize)
+			statement := s.searchMetadataPageSQL(page, direction, records, column, fields, fetchSize)
+			stream, err = s.db.QueryContext(ctx, statement, append(pageArgs, q.Scope.Workspace, kind.field)...)
+			if err != nil {
+				pageDone()
+				return result, err
+			}
+		}
+		// Only documents span chunks in one statement. Their visibility
+		// check uses the loaded policy and needs no SQL on this reader.
+		rows, err := scanSearchMetadataPage(stream, len(fields), pageSize, fetchSize > pageSize)
 		pageDone()
 		if err != nil {
 			return result, err
 		}
+		if fetchSize == pageSize || len(rows) < pageSize {
+			if err := stream.Close(); err != nil {
+				return result, err
+			}
+			stream = nil
+		}
+		// Count down to the last chunk, which drains the reader to EOF.
+		// Any continuation after that uses the normal single-page limit.
+		fetchSize = max(pageSize, fetchSize-pageSize)
 		decodeDone := startSearchMetadataPhase(ctx, "shell_decode")
 		batch, err := decodeSearchMetadataPage(rows, fields, kind.kind, policy.ViewerRole)
 		decodeDone()
@@ -894,14 +932,9 @@ type searchMetadataPageRow struct {
 	Values    []sql.NullString
 }
 
-func (s *SQLiteStore) readSearchMetadataPage(ctx context.Context, statement string, args []any, width int) ([]searchMetadataPageRow, error) {
-	rows, err := s.db.QueryContext(ctx, statement, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+func scanSearchMetadataPage(rows *sql.Rows, width, pageSize int, more bool) ([]searchMetadataPageRow, error) {
 	var result []searchMetadataPageRow
-	for rows.Next() {
+	for (!more || len(result) < pageSize) && rows.Next() {
 		row := searchMetadataPageRow{Values: make([]sql.NullString, width)}
 		dest := append(make([]any, 0, width+2), &row.Key, &row.Sort)
 		for i := range row.Values {
