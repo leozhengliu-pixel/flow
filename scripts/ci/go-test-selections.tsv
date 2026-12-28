@@ -675,6 +675,7 @@ dialect	./cmd/server	TestDirectoryMembersDifferential
 dialect	./cmd/server	TestDirectoryMembersStatements
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
+dialect	./cmd/server	TestDiscussionCreateStatements
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
 dialect	./cmd/server	TestDiscussionFrontierCost
 dialect	./cmd/server	TestDiscussionFrontierStatements

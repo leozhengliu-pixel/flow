@@ -158,6 +158,7 @@ type discussionSample struct {
 	wall, held                                    time.Duration
 	tx, sql, notices, deliveries, children, order int
 	history, references, comments, subscriptions  int
+	points, ranges, tails                         int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
@@ -234,6 +235,16 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		finish()
 		result.sql++
+		if strings.HasPrefix(q, "DELETE ") && strings.Contains(q, "FROM record_journal_dirty ") {
+			switch {
+			case strings.Contains(q, "record_key>=? AND record_key<=?"):
+				result.ranges++
+			case strings.Contains(q, "record_key=?"):
+				result.points++
+			case len(args) == 1:
+				result.tails++
+			}
+		}
 		if writer {
 			switch {
 			case strings.HasPrefix(q, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions'"):
@@ -393,6 +404,24 @@ func TestDiscussionNoticeStatements(t *testing.T) {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND resource_id=? AND kind='notification' AND status='unread'", f.data.Workspace.URLKey, size.issue()).Scan(&count); err != nil || count != n {
 			t.Fatalf("active notices=%d want %d: %v", count, n, err)
+		}
+	}
+}
+
+func TestDiscussionCreateStatements(t *testing.T) {
+	sizes := []discussionSize{{recipients: 5}, {recipients: 50}, {recipients: 799}}
+	f, db := discussionFixture(t, sizes, false)
+	for _, size := range sizes {
+		n := size.recipients
+		s := discussionRequest(t, f, nil, db.driver, size, "create", 0)
+		t.Logf("%s n=%d statements=%d points=%d ranges=%d tails=%d", db.driver, n, s.sql, s.points, s.ranges, s.tails)
+		// Activity and comment are singletons. One full page crosses
+		// the delivery/notification boundary in the largest case.
+		if s.points != map[int]int{50: 2, 799: 2}[n] || s.ranges != map[int]int{50: 1, 799: 19}[n] || s.tails != 1 {
+			t.Errorf("n=%d journal deletes by point/range/token = %d/%d/%d", n, s.points, s.ranges, s.tails)
+		}
+		if s.notices != (n+199)/200 || s.deliveries != (2*n+199)/200 {
+			t.Errorf("n=%d lock pages = %d/%d", n, s.notices, s.deliveries)
 		}
 	}
 }

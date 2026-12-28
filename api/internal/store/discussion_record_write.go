@@ -350,6 +350,7 @@ func (r *discussionWriteInputs) persist(ctx context.Context, before domain.Boots
 	if err := r.lockNotifications(ctx); err != nil {
 		return err
 	}
+	tx.commentCreateJournal = r.creation != nil
 	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries)
 }
 
