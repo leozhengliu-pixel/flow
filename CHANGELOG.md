@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative details follow owner changes without redrawing for unrelated issue edits.
 - Cycle menus follow favorite changes without redrawing for unrelated issue edits.
 - My issues keeps the create and details buttons in place during teammate edits.
 - Project Overview reuses the add resource menu as issues change.
