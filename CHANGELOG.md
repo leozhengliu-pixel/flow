@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Agent chat remembers Stop during worker startup and checks it before starting another write.
 - Thread progress and replies stay with the current worker attempt after a run is reassigned.
-- A stopped chat stays canceled when the last response arrives before an earlier update.
+- Stop keeps an open chat canceled even when the worker finishes with a delayed response or error.
 - Agent chat reports a missing answer while keeping completed tool results and answered connector questions successful.
 - Agent runs retry temporary token storage errors and report a startup error if the worker cannot open the session.
 - Triage keeps suggestions for issues and active projects restored before deletion cleanup runs.

@@ -138,6 +138,43 @@ func TestWorkerChatMissingFinalResponse(t *testing.T) {
 	}
 }
 
+func TestWorkerChatStopDuringCompletion(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, kind := range []string{"response", "error", "no post"} {
+			s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			if kind != "no post" {
+				raw, err := json.Marshal(workerChatStoredActivity{workerChatActivity: workerChatActivity{Seq: 2, Type: kind, Body: "Late."}, Answer: "Late."})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fresh, err := repo.SaveAgentRunActivity(ctx, run, run.Attempts, 2, raw); err != nil || !fresh {
+					t.Fatal("save activity", fresh, err)
+				}
+			}
+			// Completion has already read the claim, but the reply is still open.
+			if stopped, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !stopped.CancelRequested {
+				t.Fatal("stop", err)
+			}
+			postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+			current, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || current.Status != store.AgentRunCanceled || current.Error != "" {
+				t.Errorf("%s: run status=%s error=%q err=%v", kind, current.Status, current.Error, err)
+			}
+			read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := lastAgentMessage(read.Session)
+			read.Close()
+			if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || msg.Content != "Hello" {
+				t.Errorf("%s: status=%s outcome=%+v text=%q", kind, msg.Status, msg.Outcome, msg.Content)
+			}
+		}
+	}
+}
+
 func TestWorkerChatStopBeforeResponseRetry(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

@@ -166,6 +166,8 @@ type AgentRunResult struct {
 	Status string
 	Error  string
 	Usage  json.RawMessage
+	// Stop still applies while the worker's chat reply is open.
+	ChatReplyOpen bool
 	// ConsumeState identifies the suspension to clear with a terminal result.
 	ConsumeState *AgentSessionState
 	// ConfirmLoopFinish checks an unconfirmed result while the run row is locked.
@@ -648,12 +650,12 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		return AgentRun{}, err
 	}
 	defer tx.Rollback()
+	stopChat := outcome.ChatReplyOpen || outcome.Status == AgentRunAwaiting
 	result, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status=CASE
-		WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled'
-		WHEN kind='loop' AND cancel_requested=1 THEN 'canceled' ELSE ? END,
-		lease_owner='',lease_until=0,finished_at=?,error_text=CASE WHEN kind='loop' AND cancel_requested=1 THEN '' ELSE ? END,usage_json=?,updated_at=?
+		WHEN (kind='loop' OR (kind='chat' AND ?)) AND cancel_requested=1 THEN 'canceled' ELSE ? END,
+		lease_owner='',lease_until=0,finished_at=?,error_text=CASE WHEN (kind='loop' OR (kind='chat' AND ?)) AND cancel_requested=1 THEN '' ELSE ? END,usage_json=?,updated_at=?
 		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)
-		AND (? OR (lease_until<? AND cancel_requested=0))`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt, outcome.expired == nil, at)
+		AND (? OR (lease_until<? AND cancel_requested=0))`, stopChat, outcome.Status, at, stopChat, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt, outcome.expired == nil, at)
 	if err != nil {
 		return AgentRun{}, err
 	}

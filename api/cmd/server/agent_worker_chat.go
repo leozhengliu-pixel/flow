@@ -1455,6 +1455,7 @@ func (c *workerChatReply) toolTitle(ctx context.Context, name string, parameter 
 // apply changes the draft by one stored activity.
 func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 	messageID := d.c.info.MessageID
+	stopped := input.End == "stop" || d.c.run.CancelRequested || d.c.run.Status == store.AgentRunCanceled
 	switch input.Type {
 	case "thought":
 		// The ack and reasoning: the person sees "Thinking…" and the running step instead (not saved, as in-process).
@@ -1564,7 +1565,7 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		}
 		d.changed = true
 	case "elicitation":
-		if input.End == "stop" || d.c.run.CancelRequested || d.c.run.Status == store.AgentRunCanceled {
+		if stopped {
 			d.fail("", agentReasonUserStop, true, input.DurationMS)
 			break
 		}
@@ -1577,7 +1578,7 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		}
 		d.hold(*input.Elicitation, input.Approvals)
 	case "response":
-		if input.End == "stop" {
+		if stopped {
 			d.fail("", agentReasonUserStop, true, input.DurationMS)
 			break
 		}
@@ -1592,7 +1593,7 @@ func (d *workerChatDraft) apply(input workerChatStoredActivity) {
 		}
 		d.complete(answer, input.DurationMS, extra...)
 	case "error":
-		d.fail(input.Body, agentReasonProviderError, input.End == "stop", input.DurationMS)
+		d.fail(input.Body, agentReasonProviderError, stopped, input.DurationMS)
 	}
 }
 
