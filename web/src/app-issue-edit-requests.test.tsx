@@ -643,6 +643,25 @@ it('keeps the first graph deadline, reads the last change and drops pending read
   expect(reads).toEqual(['/api/cycles/two/graph'])
 })
 
+it.each(['list', 'board'] as const)('groups remote summaries and opens the updated %s menu before the trailing read', async page => {
+  const { send, groups, reads } = await openPage({ page, local: false, inbox: 'none' })
+  for (let i = 0; i < 3; i++) {
+    const issue = makeIssue({ id: 'remote-' + i, isSummary: true, version: 2 })
+    send('issue.updated', { issue }, issue.id)
+    await advance(80)
+    await advance(120)
+  }
+  expect.soft(reads(groups)).toBe(1)
+  const issue = makeIssue({ id: 'issue-1', identifier: 'TST-1', title: 'New title', priority: 4, sortOrder: 99, isSummary: true, version: 2 })
+  send('issue.updated', { issue })
+  await advance(80)
+  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][data-place-id="issue-1"]')!
+  expect(row).toHaveTextContent('New title')
+  fireEvent.contextMenu(row)
+  expect(screen.getByText('Delete')).toBeVisible()
+  expect(reads(groups)).toBe(1)
+})
+
 it('bounds foreign list reads, refreshes after the last edit and cancels on access loss or leave', async () => {
   const { edit, reads, groups, revoke } = await openPage({ page: 'list', local: false, inbox: 'none' })
   const wave = () => reads(groups)

@@ -1,4 +1,4 @@
-import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
+import { foreignIssueUpdates, onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
@@ -397,17 +397,18 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
   }, [cache, invalidateSelection, requestRefresh, updateGroups])
-  const details = issueIndex(data.issues)
-  const observedIssues = useRef(details)
+  const observedIssues = useRef(data.issues)
   useEffect(() => {
-    if (observedIssues.current === details) return
-    const oldRecords = observedIssues.current
-    observedIssues.current = details
+    if (observedIssues.current === data.issues) return
+    // Merging a summary creates a new object. The whole series still identifies remote edits.
+    const remoteSeries = onlyRemoteIssues(observedIssues.current, data.issues)
+    const oldRecords = issueIndex(observedIssues.current)
+    observedIssues.current = data.issues
     let foreign = true, refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
       const oldRecord = oldRecords.get(issue.id)
       if (oldRecord === issue) continue
-      if (!foreignIssueUpdates.has(issue) || !issueMayMatchQuery(issue, queryRef.current, dataRef.current)) foreign = false
+      if (!remoteSeries && !foreignIssueUpdates.has(issue)) foreign = false
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
@@ -430,10 +431,16 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       pointsPending.current ||= estimatesChanged
       const due = Date.now() + 80
       edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now()), false))
-    } else if (refresh || (!foreign && updated && edits.current.pending())) { edits.current.cancel(); requestRefresh(80, estimatesChanged); if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records()) }
+    } else if (refresh || (!foreign && updated && edits.current.pending())) {
+      edits.current.cancel()
+      requestRefresh(80, estimatesChanged)
+      if (updated && rowProps.selectedIds?.size) recordsRef.current?.(cache.records())
+      return
+    }
+    // Publish loaded rows and their actions while the server checks order and membership.
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
-    else if (updated || estimatesChanged) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, data.issues, details, invalidateSelection, requestRefresh, rowProps.selectedIds])
+    if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
+  }, [cache, data.issues, invalidateSelection, requestRefresh, rowProps.selectedIds])
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.key(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return
