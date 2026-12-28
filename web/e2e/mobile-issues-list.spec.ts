@@ -156,7 +156,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 375, height: 667 }
       await expect(status).toBeVisible()
       expect((await status.boundingBox())?.y).toBeLessThan((panel?.y ?? 0) + 100)
       await expect(team).toHaveCount(0)
-      await status.click()
+      // A mouse click hovers first and can open the values over this row.
+      await status.tap()
       await expect(page.getByRole('listbox', { name: 'Status', exact: true })).toBeVisible()
       await page.keyboard.press('Escape')
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

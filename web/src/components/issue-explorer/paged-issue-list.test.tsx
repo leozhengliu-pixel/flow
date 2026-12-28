@@ -1986,6 +1986,7 @@ describe('manual order across page boundaries', () => {
   }
 
   describe.each(['list', 'board'] as const)('%s group totals', layout => {
+    // Each case simulates 600 changes, which takes most of the default limit on a slow runner with coverage.
     it.each([1, 10, 40].flatMap(page => ['edit', 'removal', 'revision', 'removal with revision'].map(mode => ({ page, mode }))))(
       'bounds reads on page $page for 600 foreign changes ($mode)', async ({ page, mode }) => {
         const total = vi.fn()
@@ -2016,7 +2017,7 @@ describe('manual order across page boundaries', () => {
         expect(total.mock.calls.filter(([count]) => count === 4100)).toHaveLength(1)
         expect(total).toHaveBeenLastCalledWith(4100)
         expect(screen.getByText(first)).toBeVisible()
-      })
+      }, 60_000)
 
     it.each([1, 10, 40].flatMap(page => [false, true].map(batch => ({ page, batch }))))(
       'shares reads on page $page for 600 confirmed changes (batch $batch)', async ({ page, batch }) => {
@@ -2050,7 +2051,7 @@ describe('manual order across page boundaries', () => {
         expect(groups).toHaveBeenCalledTimes(during + 1)
         expect(pages).toHaveBeenCalledTimes(groups.mock.calls.length)
         expect(screen.getByText('Row ' + index)).toBeVisible()
-      })
+      }, 60_000)
 
     it('shares one read for an edit and its revision, then recovers after two failures', async () => {
       const total = vi.fn()
