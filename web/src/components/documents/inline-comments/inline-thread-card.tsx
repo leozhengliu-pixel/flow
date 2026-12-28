@@ -6,6 +6,7 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ArrowUp, Bell, BellOff, Check, CircleDot, Copy, FilePlus2, Link2, MoreHorizontal, Pencil, RotateCcw, SmilePlus, Trash2 } from 'lucide-react'
 import { forwardRef, memo, useState, type ReactNode } from 'react'
+import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { toast } from '@/lib/toast'
 
 import { ActivityComment } from '@/components/activity/rich-comment'
@@ -117,6 +118,8 @@ function ThreadComment({ comment, viewer, users, canComment, canModerate, action
   headerExtra?: ReactNode
 }) {
   const { t, formatRelative, formatDate } = useI18n()
+  // The card is memoized, so its ages need their own minute tick.
+  useCurrentTimeMs(60_000)
   const [editing, setEditing] = useState(false)
   const own = comment.user.id === viewer.id
   const canManage = own || canModerate
