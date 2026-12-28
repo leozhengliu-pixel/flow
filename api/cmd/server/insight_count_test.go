@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -356,6 +357,11 @@ func TestInsightCountCost(t *testing.T) {
 		f := resourceAccessScaleFixture(t, repo)
 		key, team := f.data.Workspace.URLKey, f.data.Teams[0]
 		member, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("cost-")+"@example.test", "member", team.ID)
+		clients := []*http.Client{f.admin, member}
+		for len(clients) < 10 {
+			viewer, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("cost-")+"@example.test", "member", team.ID)
+			clients = append(clients, viewer)
+		}
 		now := time.Now().UTC()
 		for batch := 0; batch < 20; batch++ {
 			items := make([]domain.Issue, 1000)
@@ -373,7 +379,7 @@ func TestInsightCountCost(t *testing.T) {
 			statements              int64
 			requests, rows, bytes   int
 		}
-		measure := func(client *http.Client, aggregate bool, scope string, profile bool) sample {
+		measure := func(t *testing.T, f scalePlatformFixture, client *http.Client, aggregate bool, scope string, want int, profile bool) sample {
 			result := sample{byGroup: map[string]time.Duration{}}
 			var statements atomic.Int64
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -426,7 +432,7 @@ func TestInsightCountCost(t *testing.T) {
 				result.bytes += w.Body.Len()
 				if aggregate {
 					got := decodeRecorder[insightReply](t, w, 200)
-					if !got.Complete || scope == "" && got.IssueCount != 20000 {
+					if !got.Complete || got.IssueCount != want {
 						t.Fatalf("unexpected count %+v", got)
 					}
 					result.rows = len(got.Cells)
@@ -440,45 +446,87 @@ func TestInsightCountCost(t *testing.T) {
 				path = insightList + "&limit=500&archived=false" + scope + "&cursor=" + url.QueryEscape(page.NextCursor)
 			}
 			result.statements = statements.Load()
-			if !aggregate && scope == "" && (result.requests != 40 || result.rows != 20000) {
+			if !aggregate && (result.requests != (want+499)/500 || result.rows != want) {
 				t.Fatalf("unexpected list %+v", result)
 			}
 			return result
 		}
-		clients := []*http.Client{f.admin, member}
-		baseline := map[*http.Client]time.Duration{}
-		for _, aggregate := range []bool{false, true} {
-			for i, client := range clients {
-				samples := make([]sample, 15)
-				for j := range samples {
-					samples[j] = measure(client, aggregate, "", false)
-				}
+		small := resourceAccessScaleFixture(t, repo)
+		smallMember, _ := resourceAccessScaleJoin(t, small, "Reader", idgen.New("cost-")+"@example.test", "member", small.data.Teams[0].ID)
+		one := domain.Issue{ID: "tiny", Identifier: small.data.Teams[0].Key + "-1", Number: 1, Title: "Chart", Team: small.data.Teams[0], Creator: small.data.Viewer, State: small.data.States[0], Priority: 2, CreatedAt: now, UpdatedAt: now, Version: 1}
+		if err := repo.ImportIssues(t.Context(), small.data.Workspace.URLKey, []domain.Issue{one}); err != nil {
+			t.Fatal(err)
+		}
+		before := repo.MetadataWorkUsedForTesting()
+		compare := func(f scalePlatformFixture, name, scope string, want int, viewers []*http.Client) {
+			baseline := make([]sample, len(viewers))
+			report := func(i int, aggregate bool, results []sample) {
+				samples, observed := results[:15], results[15]
 				slices.SortFunc(samples, func(a, b sample) int { return cmp.Compare(a.elapsed, b.elapsed) })
 				mid := samples[7]
-				// Keep observer work outside all fifteen timing samples.
-				observed := measure(client, aggregate, "", true)
 				if observed.statements == 0 || observed.rows != mid.rows {
 					t.Fatal("missing SQL observations or changed row count")
 				}
-				t.Logf("%s %s aggregate=%t runs=15 p50=%s p95=%s requests=%d statements=%d responseRows=%d bytes=%d", driver, []string{"admin", "member"}[i], aggregate, mid.elapsed, samples[14].elapsed, mid.requests, observed.statements, mid.rows, mid.bytes)
+				t.Logf("%s %s viewer=%d (0=admin, others=members) aggregate=%t runs=15 p50=%s p95=%s requests=%d statements=%d responseRows=%d bytes=%d", driver, name, i, aggregate, mid.elapsed, samples[14].elapsed, mid.requests, observed.statements, mid.rows, mid.bytes)
 				var sqlTime time.Duration
 				for _, duration := range observed.byGroup {
 					sqlTime += duration
 				}
 				t.Logf("profiled read total=%s driverSQL=%v begin=%s slotAndLockWait=%s remainingIncludingRowIteration=%s", observed.elapsed, observed.byGroup, observed.begin, observed.waiting, observed.elapsed-observed.begin-observed.waiting-sqlTime)
 				if !aggregate {
-					baseline[client] = mid.elapsed
-					continue
-				}
-				if driver != "sqlite" && 4*mid.elapsed > baseline[client] {
-					t.Errorf("count p50 %s exceeds quarter of %s", mid.elapsed, baseline[client])
-				}
-				scope := "&filter=" + url.QueryEscape(`{"field":"id","values":["measure-00000"]}`)
-				page, small := measure(client, false, scope, true), measure(client, true, scope, true)
-				if small.statements > page.statements+2 {
-					t.Errorf("one issue: count %d, list %d statements", small.statements, page.statements)
+					baseline[i] = observed
+					baseline[i].elapsed = mid.elapsed
+				} else if want == 1 && observed.statements > baseline[i].statements+2 {
+					t.Errorf("one issue: count %d, list %d statements", observed.statements, baseline[i].statements)
+				} else if name == "full" && driver != "sqlite" && 4*mid.elapsed > baseline[i].elapsed {
+					t.Errorf("count p50 %s exceeds quarter of %s", mid.elapsed, baseline[i].elapsed)
 				}
 			}
+			for _, aggregate := range []bool{false, true} {
+				results := make([][16]sample, len(viewers))
+				// Start all ten viewers together for each run. Profile only the last wave.
+				for round := range 16 {
+					var group sync.WaitGroup
+					start := make(chan struct{})
+					for i, client := range viewers {
+						check := func() {
+							if len(viewers) == 10 {
+								<-start
+							}
+							t.Run(fmt.Sprintf("%s/count-%t/run-%d/viewer-%d", name, aggregate, round, i), func(t *testing.T) {
+								results[i][round] = measure(t, f, client, aggregate, scope, want, round == 15)
+							})
+						}
+						if len(viewers) == 10 {
+							group.Go(check)
+						} else {
+							check()
+						}
+					}
+					close(start)
+					group.Wait()
+				}
+				for i := range results {
+					report(i, aggregate, results[i][:])
+				}
+				if repo.MetadataWorkUsedForTesting() != before {
+					t.Fatalf("%s work after read: %d", name, repo.MetadataWorkUsedForTesting())
+				}
+			}
+		}
+		compare(f, "full", "", 20000, clients[:2])
+		compare(small, "small", "", 1, []*http.Client{small.admin, smallMember})
+		compare(f, "selective", "&filter="+url.QueryEscape(`{"field":"id","values":["measure-00000"]}`), 1, clients[:2])
+		compare(f, "concurrent", "", 20000, clients)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = store.WithSQLStatementObserver(ctx, func(stmt string) {
+			if strings.Contains(stmt, "COUNT(*) FROM (SELECT") {
+				cancel()
+			}
+		})
+		if _, err := repo.QueryInsightCounts(ctx, store.IssueRecordQuery{Workspace: key}, "status", "priority", false, false); err == nil || ctx.Err() == nil || repo.MetadataWorkUsedForTesting() != before {
+			t.Fatalf("canceled read: %v, work=%d", err, repo.MetadataWorkUsedForTesting())
 		}
 	}
 }
