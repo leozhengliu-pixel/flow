@@ -342,7 +342,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			}
 		case (op == "status" || size.fresh) && strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && (args[1] == "notification" || args[1] == "delivery"):
 			group = "inboxWrite"
-			if releasePressure != nil && result.inboxWrites == 3*size.recipients {
+			if releasePressure != nil && result.inboxRows == 3*size.recipients {
 				releasePressure()
 				releasePressure = nil
 			}
@@ -423,7 +423,15 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		if json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.ID != id || issue.State.ID != target || issue.Version != int64(sample+2) {
 			t.Fatalf("unexpected issue response for sample %d", sample)
 		}
-		if result.notices != (n+199)/200 || result.deliveries != (2*n+199)/200 || result.inboxWrites != 3*n || result.inboxRows != 3*n {
+		limit := 200
+		if driver == "sqlite" {
+			limit = 90
+		}
+		writes := (n+limit-1)/limit + (2*n+limit-1)/limit
+		if size.statusPressure {
+			writes = 3 * n
+		}
+		if result.notices != (n+199)/200 || result.deliveries != (2*n+199)/200 || result.inboxWrites != writes || result.inboxRows != 3*n {
 			t.Fatalf("status n=%d lock pages=%d/%d writes=%d rows=%d", n, result.notices, result.deliveries, result.inboxWrites, result.inboxRows)
 		}
 		return result
@@ -893,6 +901,9 @@ func TestIssueStatusInboxStatements(t *testing.T) {
 	for _, size := range sizes {
 		s := discussionRequest(t, f, nil, db.driver, size, "status", 0)
 		t.Logf("%s n=%d sql=%d locks=%d/%d probes=%d", db.driver, size.recipients, s.sql, s.notices, s.deliveries, s.probes)
+		if size.recipients == 5 && s.sql > 88 || size.recipients == 799 && s.sql > 160 {
+			t.Errorf("%s status n=%d observed %d statements", db.driver, size.recipients, s.sql)
+		}
 		if s.probes != 0 || s.versionLocks != s.notices+s.deliveries {
 			t.Errorf("status n=%d repeated reads=%d version lock pages=%d", size.recipients, s.probes, s.versionLocks)
 		}
