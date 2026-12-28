@@ -235,3 +235,45 @@ it("leaves a new workspace empty when a migration preview answers for the last w
   expect(screen.queryByText("Start migration")).toBeNull();
   expect(reload).not.toHaveBeenCalled();
 });
+
+it("executes the chosen migration even when its creation time precedes the displaced head", async () => {
+  const { choose, page, rerender, reload } = openMigration(second);
+  const skewed = { ...third, targetTeamId: undefined, createdAt: "2026-12-01T00:00:59Z" };
+  const preview = holdRequest();
+  choose(skewed);
+  await preview(skewed);
+  rerender(page([skewed, second]));
+  rerender(page([second]));
+  const execute = holdRequest();
+  fireEvent.click(screen.getByText("Start migration"));
+  expect(request.mock.calls[1][0]).toBe("/api/migrations/third/execute");
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({ target: "flow", targetTeamId: "team-1" });
+  expect(screen.queryByText(third.filename)).toBeVisible();
+  expect(reload).toHaveBeenCalledOnce();
+  await execute({ ...skewed, status: "completed" });
+});
+
+it("accepts an unseen migration head regardless of its creation time", () => {
+  const { page, rerender } = openMigration(second);
+  rerender(page([first, second]));
+  expect(screen.queryByText(first.filename)).toBeVisible();
+  rerender(page([second]));
+  expect(screen.queryByText(first.filename)).toBeVisible();
+});
+
+it.each(["before", "after"])("ignores a superseded migration on refresh %s its response", async order => {
+  const { choose, page, rerender } = openMigration();
+  const earlier = holdRequest();
+  choose(third);
+  const later = holdRequest();
+  choose(second);
+  await later(second);
+  rerender(page([second, first]));
+  if (order === "after") await earlier(third);
+  rerender(page([third, second, first]));
+  expect(screen.queryByText(second.filename)).toBeVisible();
+  if (order === "before") await earlier(third);
+  rerender(page([{ ...third }, second, first]));
+  expect(screen.queryByText(second.filename)).toBeVisible();
+  expect(screen.getByLabelText("Target team")).toHaveTextContent("Second team");
+});

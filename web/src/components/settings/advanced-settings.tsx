@@ -1,5 +1,4 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
-import { isOlderTimestamp } from "@/lib/updated-at";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import {
   Check,
@@ -476,19 +475,23 @@ function MigrationAssistant({
     setApiToken("");
   };
   const latestJob = data.migrationJobs?.[0];
-  const [seenId, setSeenId] = useState(latestJob?.id);
-  if (latestJob && latestJob.id !== seenId) {
-    setSeenId(latestJob.id);
-    if (latestJob.id !== job?.id && !isOlderTimestamp(latestJob.createdAt, job?.createdAt)) select(latestJob);
+  // A refresh can name a superseded upload before its preview response tells us the ID.
+  const [pending, setPending] = useState(0);
+  const [seen, setSeen] = useState(() => new Set(data.migrationJobs?.map(item => item.id)));
+  if (!pending && latestJob && !seen.has(latestJob.id)) {
+    setSeen(new Set([...seen, ...data.migrationJobs.map(item => item.id)]));
+    select(latestJob);
   }
   const upload = async (file?: File) => {
     if (!file) return;
     const choice = ++preview.current;
+    setPending(count => count + 1);
     setBusy(true);
     try {
       const value = await previewMigration(file);
-      if (choice !== preview.current || isOlderTimestamp(value.createdAt, jobRef.current?.createdAt)) return;
-      if (value.id !== jobRef.current?.id) select(value);
+      setSeen(ids => new Set(ids).add(value.id));
+      if (choice !== preview.current) return;
+      select(value);
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       if (choice !== preview.current) return;
@@ -498,6 +501,7 @@ function MigrationAssistant({
           : "Could not read migration bundle",
       );
     } finally {
+      setPending(count => count - 1);
       if (choice === preview.current) setBusy(false);
     }
   };
