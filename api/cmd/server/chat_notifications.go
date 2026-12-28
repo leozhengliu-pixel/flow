@@ -245,6 +245,13 @@ func (s *server) queueChatDomainEvent(ctx context.Context, workspace string, eve
 			if !binding.Enabled || !binding.CreatedAt.IsZero() && event.CreatedAt.Before(binding.CreatedAt) {
 				continue
 			}
+			if issue != nil && (issue.Team.ID != binding.TeamID || !binding.CoversProject(chatIssueProjectID(*issue))) {
+				continue
+			}
+			concerns := chatEventConcernsBinding(projectMetadata, binding, event, kinds, issue)
+			if issue == nil && !concerns {
+				continue
+			}
 			// A sharing rule that stops a binding is decided now, at event
 			// time: the event is not queued for the group later. When the
 			// event was for the binding's team, the skip is logged and kept
@@ -262,7 +269,6 @@ func (s *server) queueChatDomainEvent(ctx context.Context, workspace string, eve
 					reason = domain.ChatBindingBlockedAuthorizer
 				}
 			}
-			concerns := chatEventConcernsBinding(projectMetadata, binding, event, kinds, issue)
 			if reason == "" && concerns {
 				reason = chatEventResourceBlock(projectMetadata, binding, event, kinds, issue)
 			}

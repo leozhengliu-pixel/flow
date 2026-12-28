@@ -16,6 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project and initiative pages use fewer database queries to load linked projects.
 - When you edit several issues at once, Flow groups permission checks to save database queries and can finish them individually when memory is tight.
 - Preparing notification emails and digests takes fewer database reads when many messages are due together.
+- Moving an issue between teams takes fewer database requests when it has many linked documents.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.
 - Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.
@@ -36,6 +37,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The API returns HTTP 408 when a client cancels an issue deletion or team membership change before it’s saved.
 - Offline sync checks issue versions in bounded groups, keeping the same page and batch order even for long issue IDs.
 - Creating or editing a project checks everyone on its member list in one directory read.
+- Opening, editing or running a loop reports a read failure when its details or team access are unavailable. Canceled lookups return HTTP 408.
+- Passkey listing and verification use one workspace at a time, keeping only matching keys for the request.
+- Issue, project and initiative notifications keep moving when an unrelated team’s authorization cannot be read.
+- Coding follow-ups reach the session without an approval check. Invited members can answer coding approvals. Membership is checked again after saving the reply.
+- Agent chat retries temporary reply read failures, including when a run pauses for approval.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.

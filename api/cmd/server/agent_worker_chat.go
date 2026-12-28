@@ -577,12 +577,15 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 	if err != nil {
 		return nil, err
 	}
-	if streaming && result != nil && result.Status == store.AgentRunDone {
+	if streaming && result != nil && (result.Status == store.AgentRunDone || result.Status == store.AgentRunAwaiting) {
 		// A final post normally closes the reply. Check any pending posts before
 		// accepting an older worker's completion of a still-open reply.
-		draft, err := reply.draft(owned, message)
+		draft, err := reply.draft(owned, message, true)
 		if err != nil {
 			return nil, err
+		}
+		if result.Status == store.AgentRunAwaiting {
+			return reply, nil
 		}
 		if _, err := draft.applyStored(ctx, true); err != nil {
 			return nil, err
@@ -680,7 +683,7 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 	if !streaming {
 		return true, errAgentLiveSkip
 	}
-	draft, err := c.draft(ctx, stored)
+	draft, err := c.draft(ctx, stored, false)
 	if err != nil {
 		return false, err
 	}
@@ -705,10 +708,12 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 }
 
 // draft is the saved reply with its offloaded text and results loaded, to change and save whole.
-func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage) (*workerChatDraft, error) {
+func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage, checkingCompletion bool) (*workerChatDraft, error) {
 	one := domain.AgentSession{ID: c.run.SessionID, UserID: c.owner.ID, Messages: []domain.AgentMessage{stored}}
 	one, err := c.s.store.LoadAgentSessionBodies(ctx, c.run.WorkspaceKey, one)
-	if retryAgentRead(err, c.run.Attempts) {
+	// Completion must see the read error even on the last attempt. Recovery
+	// can still close a reply whose saved parts are permanently unavailable.
+	if err != nil && (checkingCompletion || retryAgentRead(err, c.run.Attempts)) {
 		return nil, err
 	}
 	message, err := cloneAgentMessage(one.Messages[0])
@@ -1837,10 +1842,10 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
 func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) bool {
-	return s.checkAwaitingChat(ctx, &run, info)
+	return s.checkAwaitingChat(ctx, &run, info, false)
 }
 
-func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, info workerChatRunInfo) (queued bool) {
+func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, info workerChatRunInfo, retrySettlement bool) (queued bool) {
 	current, err := s.store.AgentRun(ctx, run.ID)
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
@@ -1878,6 +1883,10 @@ func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, inf
 		}
 	}
 	if len(decisions) == 0 {
+		// A sweep can recover a settlement that stopped after the lease was released.
+		if retrySettlement && s.settleWorkerChatRun(ctx, current, info, current.Status, "") {
+			return s.checkAwaitingChat(ctx, run, info, false) || run.Status == store.AgentRunFailed
+		}
 		return
 	}
 	next := info
@@ -2258,7 +2267,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 				resume := run.Status == store.AgentRunAwaiting && !slices.ContainsFunc(message.Parts, func(part domain.AgentMessagePart) bool {
 					return info.ownsApproval(run.ID, part.ToolCall) && part.ToolCall.Status == "pending"
 				})
-				if resume && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				if resume && s.checkAwaitingChat(ctx, &run, info, true) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue

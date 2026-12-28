@@ -57,24 +57,36 @@ type accountPasskey struct {
 // error the list holds those that could be read: a caller must not take it for
 // an account without passkeys.
 func (s *server) accountPasskeys(ctx context.Context, userID string) ([]accountPasskey, error) {
+	ctx, closeOutput := beginMetadataOutputReads(ctx)
+	defer closeOutput()
 	result := []accountPasskey{}
 	var failed error
 	seen := map[string]bool{}
 	for _, workspace := range s.store.WorkspaceKeys() {
-		passkeys, _, ok, err := s.readAccountCollections(ctx, workspace, userID, true)
+		scan, release := beginIndependentMetadataOutputReads(ctx)
+		passkeys, _, ok, err := s.readAccountCollections(scan, workspace, userID, true)
 		if err != nil {
 			slog.WarnContext(ctx, "read account passkeys", "workspace", workspace, "error", err)
 			failed = errors.Join(failed, err)
 		}
 		if !ok {
+			release()
 			continue
 		}
 		for _, key := range passkeys {
 			if !seen[key.ID] {
+				// The decoded key outlives this workspace's source.
+				if s.store.BoundedMetadataEnabled() {
+					if err := s.store.AdmitMetadataOutputValue(ctx, key); err != nil {
+						failed = errors.Join(failed, err)
+						continue
+					}
+				}
 				seen[key.ID] = true
 				result = append(result, accountPasskey{workspace: workspace, key: key})
 			}
 		}
+		release()
 	}
 	return result, failed
 }

@@ -212,6 +212,9 @@ func TestWorkerChatMissingBodyEndsApproval(t *testing.T) {
 				s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
 			})
 			got := runtimeJSON[store.AgentRun](t, handler, runtimeCall{method: http.MethodPost, path: "/complete", body: map[string]string{"status": "awaiting"}}, 200)
+			if objects.failedReads.Load() == 0 {
+				t.Fatalf("%s did not read the missing reply body", stage)
+			}
 			current, err := repo.AgentRun(t.Context(), run.ID)
 			if err != nil || current.Status != store.AgentRunFailed || got.Status != current.Status {
 				t.Fatalf("returned=%s stored=%s err=%v", got.Status, current.Status, err)

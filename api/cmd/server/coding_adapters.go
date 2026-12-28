@@ -9,7 +9,6 @@ import (
 
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
 )
 
 // Track B: adapters between the coding session core and the server
@@ -57,7 +56,7 @@ func (d codingDirectory) CodingUser(ctx context.Context, workspaceKey, userID st
 
 // codingAnchorActivity routes a person's activity on a coding anchor to the
 // session: a stop signal (or cancel) stops it, a reply is a follow-up turn.
-func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity) {
+func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity, role string) {
 	if s.coding == nil || s.coding.service == nil {
 		return
 	}
@@ -75,14 +74,6 @@ func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask
 	case activity.Type == "prompt" && strings.TrimSpace(activity.Body) != "":
 		// Approve/Reject answers to an approval elicitation (track L) go to
 		// the triggers; every other reply is a follow-up turn.
-		role, roleErr := s.codingMemberRoleOf(ctx, task.WorkspaceKey, activity.ActorID)
-		for retry := 1; roleErr != nil && retry <= 3 && store.WaitForAccessRetry(ctx, retry) == nil; retry++ {
-			role, roleErr = s.codingMemberRoleOf(ctx, task.WorkspaceKey, activity.ActorID)
-		}
-		if roleErr != nil {
-			err = roleErr // An unknown role decides nothing.
-			break
-		}
 		if handled, answerErr := s.handleCodingElicitationAnswer(ctx, task.WorkspaceKey, activity.ActorID, role, activity.Body); handled {
 			err = answerErr
 			break

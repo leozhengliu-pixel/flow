@@ -371,6 +371,7 @@ dialect	./cmd/server	TestChatBootstrapHeadersGolden
 dialect	./cmd/server	TestChatClaimedJobScopeLifecycle
 dialect	./cmd/server	TestChatCommentAfterGroupRebind
 dialect	./cmd/server	TestChatCommentChecksBeforeSend
+dialect	./cmd/server	TestChatCursorRetriesOnlyMatchingBinding
 dialect	./cmd/server	TestChatDMApprovalRetriesDestinationLookup
 dialect	./cmd/server	TestChatDMCardMatchesWorkerMessage
 dialect	./cmd/server	TestChatDMDeletedConversationStopsReply
@@ -477,6 +478,7 @@ dialect	./cmd/server	TestCodingArtifactSigningRecovery
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingCleanupReadRetry
+dialect	./cmd/server	TestCodingDecisionChecksMembershipAfterAppend
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingEnvironmentDuringPeerLag
@@ -486,6 +488,7 @@ dialect	./cmd/server	TestCodingLoopReadFailures
 dialect	./cmd/server	TestCodingLoopTaskHistoryAfterRename
 dialect	./cmd/server	TestCodingPanelsDuringPeerLag
 dialect	./cmd/server	TestCodingPolicySettingKeys
+dialect	./cmd/server	TestCodingPromptReadsRoleOnlyForDecisions
 dialect	./cmd/server	TestCodingPromptReceipt
 dialect	./cmd/server	TestCodingSessionArtifactsDuringPeerLag
 dialect	./cmd/server	TestCodingSettingsDifferential
@@ -1192,6 +1195,7 @@ dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopExternalSyncReadRecovery
 dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
 dialect	./cmd/server	TestLoopInstructionTokens
+dialect	./cmd/server	TestLoopLookupPropagatesReadErrors
 dialect	./cmd/server	TestLoopNextRunOutcomes
 dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
 dialect	./cmd/server	TestLoopReadsDifferential
@@ -1273,6 +1277,9 @@ dialect	./cmd/server	TestMilestoneConcurrentEditors
 dialect	./cmd/server	TestMilestoneSuspendedLead
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
+dialect	./cmd/server	TestMovedDocumentsCost
+dialect	./cmd/server	TestMovedDocumentsEditorSave
+dialect	./cmd/server	TestMovedDocumentsStatements
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMySQLMixedCollationWrites
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
@@ -1339,6 +1346,7 @@ dialect	./cmd/server	TestParentByIssueToolNeedsEditorOfSubIssue
 dialect	./cmd/server	TestParentRelationKeepsInheritedEditors
 dialect	./cmd/server	TestParentRelationKeepsRoles
 dialect	./cmd/server	TestParentRelationNeedsEditorOfSubIssue
+dialect	./cmd/server	TestPasskeyScanReleasesEmptyWorkspaces
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
 dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPeerInitialHintBoundary
@@ -2348,6 +2356,12 @@ dialect	./cmd/server	TestUnpublishedRefreshSharedProgress
 dialect	./cmd/server	TestUnpublishedRefreshUnderWrites
 dialect	./cmd/server	TestUnpublishedWriteIsNotServedAsCurrent
 dialect	./cmd/server	TestUnpublishedWriteRecoversFromJournalGap
+dialect	./cmd/server	TestUnreadAuthorizerKeepsChatEvent
+dialect	./cmd/server	TestUnreadIssueLeavesPresenceOpen
+dialect	./cmd/server	TestUnreadLoopRefusesRequest
+dialect	./cmd/server	TestUnreadPasskeyKeepsSecondFactor
+dialect	./cmd/server	TestUnreadRoleApprovesNothing
+dialect	./cmd/server	TestUnreadWorkspaceKeepsTriageJob
 dialect	./cmd/server	TestUnreadableWriteBodyOrder
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationReusesRequestView
 dialect	./cmd/server	TestUnregisteredColdPagedAuthorizationViewRace
@@ -2383,6 +2397,7 @@ dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWelcomeNotificationsSkipUnrelatedIssues
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
+dialect	./cmd/server	TestWorkerAwaitingRetriesShortReply
 dialect	./cmd/server	TestWorkerChatAnsweredElicitationWithoutText
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
@@ -2432,6 +2447,9 @@ dialect	./cmd/server	TestWorkerChatSweepRetriesRunAndLedger
 dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit
 dialect	./cmd/server	TestWorkerClaimEndsUnreadableChat
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
+dialect	./cmd/server	TestWorkerCompletionMissingOwnerExpires
+dialect	./cmd/server	TestWorkerCompletionRetriesShortReply
+dialect	./cmd/server	TestWorkerCompletionUnreadableLastAttempt
 dialect	./cmd/server	TestWorkerContextPreconditions
 dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
@@ -3778,6 +3796,8 @@ dialect	./internal/store	TestMetadataWorkWaitingWriteGoesAheadOfReads
 dialect	./internal/store	TestMetadataWorkWriteWaitEndsAtAdmissionDeadline
 dialect	./internal/store	TestMigrationStageQuotaAndCleanup
 dialect	./internal/store	TestMissedIssueInstallSurvivesRecordWrite
+dialect	./internal/store	TestMovedDocumentsDeletionAndRollback
+dialect	./internal/store	TestMovedDocumentsDifferential
 dialect	./internal/store	TestMutateWorkspaceForwarding
 dialect	./internal/store	TestMySQLAccountLockOrderUpgrade
 dialect	./internal/store	TestMySQLAccountTriggerLockOrder
