@@ -1803,7 +1803,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			}
 			fields := []string{"labels", "projects", "importJobs", "migrationJobs"}
 			for _, field := range persistedMetadataFields() {
-				if stored.fields[field.index] != counted.fields[field.index] && !slices.Contains(fields, field.name) {
+				if (stored.fields[field.index] != counted.fields[field.index] || field.name == "cycles" && tx.rolloverAdded != nil) && !slices.Contains(fields, field.name) {
 					fields = append(fields, field.name)
 				}
 			}
@@ -1813,6 +1813,29 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			}
 			if err := lockRows(ctx, tx, "SELECT label_id FROM issue_label_tombstones WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "label_id")+" FOR SHARE", workspace); err != nil {
 				return err
+			}
+		}
+		if profile.kind() == scopedImageCycleSchedule && tx.dialect != "sqlite" {
+			scope, _ := mutationScopeFromContext(ctx)
+			keys := scope.merge(scope.Resolve(attempt.before)).Retires
+			if err := lockScopeRows(ctx, tx, workspace, keys, true); err != nil {
+				return err
+			}
+			for _, key := range keys {
+				if key.Kind == "cycles" {
+					base.checkedCycles[key.ID] = true
+				}
+			}
+			extra := map[string]bool{}
+			for i, issue := range attempt.data.Issues {
+				if id := optionalString(issue.CycleID); id != "" && !base.checkedCycles[id] && id != optionalString(attempt.before.Issues[i].CycleID) {
+					extra[id] = true
+				}
+			}
+			for _, id := range sortedKeys(extra) {
+				if err := lockReplacedIssueCycle(ctx, tx, workspace, nil, &id, base.checkedCycles, base.owner); err != nil {
+					return err
+				}
 			}
 		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {
