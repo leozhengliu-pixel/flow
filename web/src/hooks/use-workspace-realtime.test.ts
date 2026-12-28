@@ -10,7 +10,6 @@ import { useDocumentAccess } from '@/components/documents/use-document-access'
 import { documentViewerRole } from '@/components/documents/document-role'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { updatePresence } from '@/lib/api'
-import { ApiError } from '@/lib/api-client'
 
 vi.mock('@/lib/api', async importOriginal => ({
   fetchProjectProgressHistory: (await importOriginal<typeof import('@/lib/api')>()).fetchProjectProgressHistory,
@@ -243,23 +242,6 @@ describe('useWorkspaceRealtime', () => {
       reader.readAsText(body as Blob)
     })
     expect(JSON.parse(text)).toEqual({ clientId: 'tab-self', issueId: 'i1', route: '/acme/issue/last', active: false })
-  })
-
-  it('handles only a current issue refusal and stops sending its heartbeat', async () => {
-    const refused = vi.fn()
-    let reject!: (error: Error) => void
-    vi.mocked(updatePresence).mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
-      .mockRejectedValueOnce(new ApiError('Unavailable', 503))
-      .mockRejectedValueOnce(new ApiError('Forbidden', 403))
-    const { rerender } = renderHook((issueId: string) => useWorkspaceRealtime({
-      workspaceKey: 'acme', viewerId: 'u1', route: '/acme/issue/' + issueId, issueId, onIssueRefused: refused, onRemoteSync: vi.fn(),
-    }), { initialProps: 'first' })
-    rerender('second')
-    await act(async () => { reject(new ApiError('Forbidden', 403)) })
-    expect(refused).not.toHaveBeenCalled()
-    await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
-    expect(refused).toHaveBeenCalledExactlyOnceWith('second')
-    expect(updatePresence).toHaveBeenCalledTimes(3)
   })
 
   it('refreshes issue presence and sends the inactive presence to the paged endpoint on leave', async () => {

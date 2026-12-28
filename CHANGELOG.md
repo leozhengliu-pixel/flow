@@ -7,7 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Opening a cached issue with Forward now closes its details when the server denies access.
 - Cycle charts combine other people’s edits and refresh when the tab becomes visible.
 - Viewers stay present on an issue when its title changes.
 - An open Inbox combines first-page checks during busy periods and keeps your own changes immediate.
