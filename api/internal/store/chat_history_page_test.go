@@ -58,6 +58,67 @@ func TestChatHistoryPageDifferential(t *testing.T) {
 		t.Fatal("unexpected sessions after cursor")
 	}
 	compareChatPage(t, view, ws, owner, last[1], 0, false)
+
+	t.Run("timestamps", func(t *testing.T) {
+		const user = "time-owner"
+		put := func(id, who string, stamp, deleted any) {
+			catalogScalePut(t, f.SQLiteStore, ws, agentSessionField, id, 0, map[string]any{
+				"id": id, "userId": who, "updatedAt": stamp, "deletedAt": deleted,
+			})
+		}
+		put("time-a", user, "2026-01-01T00:00:00.371Z", nil)
+		put("time-b", user, "2025-12-31T19:00:00.371000000-05:00", nil)
+		put("time-c", user, "2026-01-01T05:30:00.371000001+05:30", nil)
+		put("time-d", user, nil, nil)
+		put("time-e", user, "0001-01-01T00:00:00Z", nil)
+		put("foreign", strings.ToUpper(user), at, nil)
+		put("deleted", user, at, at)
+		all := compareChatPage(t, view, ws, user, domain.AgentSession{}, 5, false)
+		// The default placement of nulls in descending order varies by dialect.
+		if view.dialect == "postgres" {
+			all = all[1:]
+		}
+		if all[0].ID != "time-c" || all[1].ID != "time-b" || all[2].ID != "time-a" {
+			t.Fatal("fractional seconds or tie order changed")
+		}
+		tail := compareChatPage(t, view, ws, user, all[1], 2, false)
+		if tail[0].ID != "time-a" || tail[1].ID != "time-e" {
+			t.Fatal("offset cursor changed the tie boundary")
+		}
+
+		// A non-time can occur in legacy data. Keep it in a caller-owned
+		// transaction so it never enters the catalog.
+		tx, err := f.db.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		journalScalePut(t, tx, ws, agentSessionField, "odd", map[string]string{"id": "odd", "userId": user, "updatedAt": "odd"})
+		ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: f.db, workspace: ws, reader: tx})
+		ctx = context.WithValue(ctx, issueRecordSQLSnapshotKey{}, issueReadBinding{reader: tx, workspace: ws})
+		_, oldErr := oldChatHistoryTx(ctx, view, tx, ws, user, &domain.AgentSession{})
+		err = view.ReadAgentHistory(ctx, ws, user, &domain.AgentSession{}, func([]domain.AgentSession, bool, func()) {
+			t.Fatal("unexpected page with invalid time")
+		})
+		var parse *time.ParseError
+		if !errors.As(oldErr, &parse) || err == nil || err.Error() != oldErr.Error() || view.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("odd time: old %v, new %v", oldErr, err)
+		}
+	})
+	t.Run("many-owners", func(t *testing.T) {
+		f := journalScaleDatabase(t)
+		view := scaleIssueAuthorizationView(t, f, false)
+		ws, owner := f.data.Workspace.URLKey, f.data.Viewer.ID
+		session := chatHistoryFixture(owner, 9000, 12)
+		insertChatHistory(t, f, 9000, session)
+		items := compareChatPage(t, view, ws, owner, domain.AgentSession{}, 12, false)
+		for i, item := range items {
+			if item.ID != session(i*750).ID || item.UserID != owner {
+				t.Fatalf("unexpected chat at rank %d", i)
+			}
+		}
+		compareChatPage(t, view, ws, owner, items[5], 6, false)
+	})
 }
 
 func compareChatPage(t *testing.T, view *SQLiteStore, ws, owner string, after domain.AgentSession, count int, more bool) []domain.AgentSession {
@@ -75,6 +136,13 @@ func compareChatPage(t *testing.T, view *SQLiteStore, ws, owner string, after do
 	var calls, reserved int
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		calls++
+		if calls == 1 && view.dialect != "sqlite" {
+			for _, field := range []string{"userId", "deletedAt", "updatedAt"} {
+				if n := strings.Count(q, field+"'"); n != 1 {
+					t.Errorf("key search reads %s %d times, want once", field, n)
+				}
+			}
+		}
 		if calls == 2 {
 			reserved = used()
 			key := "record_key"
