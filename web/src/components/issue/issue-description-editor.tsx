@@ -77,7 +77,7 @@ interface DescriptionEditorProps {
   state?: string
   onChange?: (snapshot: DescriptionSnapshot) => void
   /** Standalone fields keep edits until confirmed. */
-  blurDraft?: React.RefObject<string | undefined>
+  blurDraft?: () => string | undefined
   onBlur?: () => void
   onSubmit?: () => void
   editorRef?: (editor: Editor | null) => void
@@ -614,7 +614,7 @@ function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, o
     if (!editor) return
     if (collaborationSession) return
     const sync = () => {
-      if (editor.isDestroyed || editor.isFocused || blurDraft?.current !== undefined) return
+      if (editor.isDestroyed || editor.isFocused || blurDraft?.() !== undefined) return
       if (sameDocument(editor, state) || (!state && editor.getMarkdown() === value)) return
       const next = parseDescriptionContent(value, state)
       editor.chain().setMeta('addToHistory', false).setContent(next.content, { emitUpdate: false, contentType: next.contentType }).run()

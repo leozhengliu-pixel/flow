@@ -91,3 +91,17 @@ it('waits for composition to finish before saving an initiative view', async ({ 
   await user.type(name, 'Final{Control>}{Enter}{/Control}')
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ name: 'Final' }))
 })
+
+it('keeps touched initiative view fields through matching and later peer edits', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { page, open, rerender, save, user } = viewEditor()
+  fireEvent.change(await open('Original'), { target: { value: 'Same' } })
+  fireEvent.change(screen.getByLabelText('View description'), { target: { value: 'Same' } })
+  rerender(page('Same', 'Same'))
+  rerender(page('Third', 'Third'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ name: 'Same', description: 'Same' }))
+  expect(await open('Third')).toHaveValue('Third')
+  expect(screen.getByLabelText('View description')).toHaveValue('Third')
+})

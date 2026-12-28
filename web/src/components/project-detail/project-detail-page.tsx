@@ -825,6 +825,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             (props.editingSavedView && activeSavedView ? (
               <ProjectNewView
                 {...props}
+                key={activeSavedView.id}
                 editingView
                 savedView={activeSavedView}
                 labels={issueLabels}

@@ -242,7 +242,7 @@ export function ProjectNewView({
   savedView?: SavedView;
   editingView?: boolean;
 }) {
-  const [name, setName] = useServerDraft(savedView?.name ?? "");
+  const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
   const [visual, setVisual] = useState({
