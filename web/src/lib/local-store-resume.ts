@@ -421,13 +421,13 @@ export function localStoreCursor(checkpoint?: LocalMeta) {
 }
 
 export async function loadLocalWorkspace(account: AccountBootstrap | null, workspaceKey: string, signal?: AbortSignal) {
-  const workspace = account?.workspaces.find(item => item.workspace.urlKey === workspaceKey)?.workspace
-  if (!account || !workspace) return undefined
+  const membership = account?.workspaces.find(item => item.workspace.urlKey === workspaceKey)
+  if (!account || !membership) return undefined
   if (typeof indexedDB === 'undefined') {
     markLocalStoreErase('idb-error')
     return undefined
   }
-  const scope = { viewerId: account.viewer.id, workspaceId: workspace.id, workspaceKey }
+  const scope = { viewerId: account.viewer.id, workspaceId: membership.workspace.id, workspaceKey }
   const early = startupResume
   startupResume = undefined
   let restored: BootstrapData | undefined
@@ -444,6 +444,11 @@ export async function loadLocalWorkspace(account: AccountBootstrap | null, works
   if (restored) {
     performance.mark('flow:local-store:resume')
     return restored
+  }
+  // The account count can rule out a new seed. The manifest still checks every seed we start.
+  if (membership.issueCount > LOCAL_STARTUP_ISSUE_LIMIT) {
+    markLocalStoreErase('network-fallback')
+    return undefined
   }
   for (let attempt = 0; attempt < 3; attempt++) {
     try {

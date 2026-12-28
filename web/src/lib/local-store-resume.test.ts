@@ -21,6 +21,18 @@ describe('local issue startup budget', () => {
     vi.restoreAllMocks()
   })
 
+  it.each([512, 513, 20_000])('checks the seed manifest only within the account budget at %i issues', async issueCount => {
+    vi.stubGlobal('indexedDB', {})
+    const retained = vi.spyOn(LocalStoreDB, 'openRetained').mockResolvedValue(undefined)
+    const fetch = vi.fn(async () => oversized())
+    vi.stubGlobal('fetch', fetch)
+    const membership = { ...account.workspaces[0], issueCount }
+
+    await expect(loadLocalWorkspace({ ...account, workspaces: [membership] }, 'acme')).resolves.toBeUndefined()
+    expect(retained).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalledTimes(issueCount > 512 ? 0 : 1)
+  })
+
   it('checks the manifest count before fetching any rows for an oversized workspace', async () => {
     vi.stubGlobal('indexedDB', {})
     vi.spyOn(LocalStoreDB, 'openRetained').mockResolvedValue(undefined)
