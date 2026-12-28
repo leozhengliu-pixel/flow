@@ -265,7 +265,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     })
     return () => request.abort()
   }, [missingId, drillRow?.version, workspaceSlug])
-  const previewIssue = loadedPreview ?? (drillPreview?.id === missingId ? drillPreview : undefined)
+  const previewIssue = drillRows && !drillRow ? undefined : loadedPreview ?? (drillPreview?.id === missingId ? drillPreview : undefined)
   const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : drillRow
   const openRow = (row: MyIssuesRowData) => {
     // The issue's list position spans every visible group.

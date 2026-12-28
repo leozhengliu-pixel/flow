@@ -266,3 +266,14 @@ it('rebuilds a rolling workspace filter after waking on the same day', async () 
     expect(api.listInsightCounts).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
 })
+
+it('clears the first-page split preview when a drill refresh is refused', async () => {
+  await splitDrill()
+  expect(screen.getByText('Preview TST-1')).toBeVisible()
+  vi.mocked(api.listIssueRecords).mockRejectedValue(new api.ApiError('Denied', 403))
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } }))
+  })
+  expect(await screen.findByText('Could not load insights')).toBeVisible()
+  expect(screen.queryByText('Preview TST-1')).toBeNull()
+})
