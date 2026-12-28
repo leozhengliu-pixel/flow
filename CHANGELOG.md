@@ -78,6 +78,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - A delayed issue update keeps newer comments and activity visible in the preview.
 - Issue previews close and clear cached comments and activity when access is refused.
 - Issue previews show comments and activity on the first visit, with a loading message and a retry button if the read fails.
+- Insights shows Loading and pauses issue selection while a relative date filter updates.
+- Insights clears removed issues immediately and lets a queued refresh finish during a burst of removals.
+- Long rolling Insights reads enable export between completed updates.
+- Clearing an Insights selection keeps the table sort and reuses the issues already loaded.
+- Insights checks the workspace identity before counting issues after a workspace address change.
+- Insights applies the same filter limit as the issue list when a label narrows the search.
+- Insights keeps table sorting while loading the issues behind a bar.
+- Insights combines edits, revisions and rolling filter updates into one refresh at a time.
+- A selected Insights bar keeps the issue list and CSV scoped while rows load or a read fails.
+- Insights regroups counts when workflow names or team order change.
+- Insights reads chart counts and workflow names together on current servers.
+- Insights can count issues by status, status type or priority in one request and load matching issues when you select a bar.
+- Insights clears results when access is lost and refreshes after changes to related records.
+- Rolling Insights filters update on wake and let long reads finish across minute boundaries.
 - Trash renders long lists a screenful at a time and keeps focused controls and open menus in place while you scroll.
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.

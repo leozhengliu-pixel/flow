@@ -1,3 +1,4 @@
+import type { InsightCounts } from '@/lib/api'
 import type { BootstrapData } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { emptyDimensionLabel, type SavedViewInsightsConfig, type SavedViewInsightDimension, type SavedViewInsightMeasure } from './insight-config'
@@ -8,7 +9,7 @@ import { statusGroupIndex, type StatusGroupIndex } from '@/lib/status-groups'
 export type InsightValue = { id: string; label: string; color?: string; stateIds?: string[] }
 export type InsightRow = InsightValue & { total: number; segments: Record<string, number>; values: number[]; aggregations: Partial<Record<InsightAggregation, number>> }
 
-export type InsightData = { rows: InsightRow[]; segments: Array<InsightValue & { count: number }>; samples: InsightSample<MyIssuesRowData>[] }
+export type InsightData = { issueCount: number; rows: InsightRow[]; segments: Array<InsightValue & { count: number }>; samples: InsightSample<MyIssuesRowData>[] }
 
 export function buildInsightData(rows: MyIssuesRowData[], config: SavedViewInsightsConfig, data: BootstrapData): InsightData {
   const rowMap = new Map<string, InsightRow>()
@@ -56,10 +57,72 @@ export function buildInsightData(rows: MyIssuesRowData[], config: SavedViewInsig
       row.total = row.aggregations.average ?? 0
     }
   }
+  return finishInsight(config, groups, statuses, rowMap, segmentMap, samples, samples.length)
+}
+
+function priorityValue(priority: number): InsightValue {
+  return { id: String(priority), label: ['No priority', 'Urgent', 'High', 'Medium', 'Low'][priority], color: ['var(--status-neutral)', 'var(--priority-urgent)', 'var(--priority-high)', 'var(--priority-medium)', 'var(--priority-low)'][priority] }
+}
+
+function statusValue(state: MyIssuesRowData['state'], dimension: string, groups: StatusGroupIndex): InsightValue {
+  return { id: dimension === 'status' ? groups.groupOf(state) ?? state.id : state.type, label: dimension === 'status' ? state.name : titleCase(state.type), color: state.color, stateIds: [state.id] }
+}
+
+// Each admitted pair partitions the selection. Verify both margins before merging workflow copies.
+export function buildInsightCounts(answer: InsightCounts, config: SavedViewInsightsConfig, data: BootstrapData): InsightData | undefined {
+  const { rows, segments, cells, states, issueCount, slice, segment } = answer
+  const encoder = new TextEncoder()
+  if (answer.kind !== 'insightCountsV1' || answer.complete !== true || slice !== config.slice || segment !== config.segment ||
+    ![rows, segments, cells, states].every(Array.isArray) || rows.length > 512 || segments.length > 5 || states.length > 512 || cells.length > 4096 ||
+    !Number.isSafeInteger(issueCount) || issueCount < 0 || encoder.encode(JSON.stringify(answer)).length > 1048576) return
+  const groups = statusGroupIndex(data)
+  const statuses = new Map<string, MyIssuesRowData['state']>()
+  for (const state of states) {
+    if (!state || typeof state.id !== 'string' || !state.id || encoder.encode(state.id).length > 191 || statuses.has(state.id) || !state.name || typeof state.name !== 'string' ||
+      typeof state.color !== 'string' || !['backlog', 'unstarted', 'started', 'completed', 'canceled'].includes(state.type)) return
+    statuses.set(state.id, state)
+  }
+  if (statuses.size !== (slice === 'priority' ? 0 : rows.length)) return
+  const rowMap = new Map<string, InsightRow>(), segmentMap = new Map<string, InsightData['segments'][number]>()
+  const rowTotals = new Map<string, number>(), columnTotals = new Map<string, number>(), seen = new Set<string>()
+  const priority = (key: string, hide?: boolean) => typeof key === 'string' && /^[0-4]$/.test(key) && !(hide && key === '0')
+  let total = 0
+  for (const cell of cells) {
+    if (!cell || !Number.isSafeInteger(cell.count) || cell.count <= 0) return
+    const { row, segment: col, count } = cell
+    if (slice === 'priority' ? !priority(row, config.hideEmptySlice) : !statuses.has(row)) return
+    if (segment === 'none' ? col !== 'all' : !priority(col, config.hideEmptySegment) || slice === 'priority' && row !== col) return
+    if (seen.has(col + row)) return
+    seen.add(col + row)
+    total += count
+    rowTotals.set(row, (rowTotals.get(row) ?? 0) + count)
+    columnTotals.set(col, (columnTotals.get(col) ?? 0) + count)
+    const value = slice === 'priority' ? priorityValue(Number(row)) : statusValue(statuses.get(row)!, slice, groups)
+    const entry = rowMap.get(value.id) ?? { ...value, total: 0, segments: {}, values: [], aggregations: {} }
+    entry.stateIds = mergeStateIds(entry.stateIds, value.stateIds)
+    entry.total += count
+    entry.segments[col] = (entry.segments[col] ?? 0) + count
+    rowMap.set(value.id, entry)
+  }
+  const matches = (items: typeof rows, totals: Map<string, number>) => items.length === totals.size &&
+    items.every(item => item && totals.has(item.key) && totals.get(item.key) === item.count && totals.delete(item.key))
+  if (total !== issueCount || !matches(rows, rowTotals) || !matches(segments, columnTotals)) return
+  for (const { key, count } of segments) {
+    const value = key === 'all' ? { id: key, label: 'No value' } : priorityValue(Number(key))
+    segmentMap.set(key, { ...value, count })
+  }
+  const result = finishInsight(config, groups, statuses, rowMap, segmentMap, [], issueCount)
+  return result.ambiguous ? undefined : result
+}
+
+function finishInsight(config: SavedViewInsightsConfig, groups: StatusGroupIndex, statuses: Map<string, MyIssuesRowData['state']>,
+  rowMap: Map<string, InsightRow>, segmentMap: Map<string, InsightData['segments'][number]>, samples: InsightData['samples'], issueCount: number) {
+  let ambiguous = false
   // A merged status reads as its representative: the shallowest team's status, whatever order the issues came in.
   const represent = (value: InsightValue, dimension: SavedViewInsightDimension | 'none') => {
     if (!value.stateIds || (dimension !== 'status' && dimension !== 'statusType')) return
     value.stateIds.sort(groups.compare)
+    if (!samples.length && value.stateIds.some((id, i, ids) => i && !groups.compare(ids[i - 1], id))) ambiguous = true
     const state = statuses.get(value.stateIds[0])
     if (!state) return
     if (dimension === 'status') value.label = state.name
@@ -69,8 +132,11 @@ export function buildInsightData(rows: MyIssuesRowData[], config: SavedViewInsig
   for (const segment of segmentMap.values()) represent(segment, config.segment)
   const statusOrder = (value: InsightValue) => { const state = value.stateIds && statuses.get(value.stateIds[0]); return state ? groups.order(state) : [999, 0] }
   const byStatus = (left: InsightValue, right: InsightValue) => { const a = statusOrder(left), b = statusOrder(right); return a[0] - b[0] || a[1] - b[1] || left.label.localeCompare(right.label) }
+  const compare = (left: InsightRow, right: InsightRow) => config.slice === 'status' ? byStatus(left, right) : config.slice === 'priority' ? Number(left.id) - Number(right.id) : config.slice.endsWith('Date') || config.slice === 'burnUp' ? left.id.localeCompare(right.id) : config.slice === 'customer' ? Number(left.id === 'none') - Number(right.id === 'none') || left.label.localeCompare(right.label) : right.total - left.total || left.label.localeCompare(right.label)
+  const rows = [...rowMap.values()].sort(compare)
+  if (!samples.length && rows.some((row, i) => i && !compare(rows[i - 1], row))) ambiguous = true
   return {
-    rows: [...rowMap.values()].sort((left, right) => config.slice === 'status' ? byStatus(left, right) : config.slice === 'priority' ? Number(left.id) - Number(right.id) : config.slice.endsWith('Date') || config.slice === 'burnUp' ? left.id.localeCompare(right.id) : config.slice === 'customer' ? Number(left.id === 'none') - Number(right.id === 'none') || left.label.localeCompare(right.label) : right.total - left.total || left.label.localeCompare(right.label)),
+    rows, issueCount, ambiguous,
     // Priority and status segments keep their natural order (the reference app: No priority, Urgent … Low); others rank by size.
     segments: [...segmentMap.values()].sort((left, right) => config.segment === 'priority' ? Number(left.id) - Number(right.id) : config.segment === 'status' ? byStatus(left, right) : right.count - left.count || left.label.localeCompare(right.label)),
     samples,
@@ -97,9 +163,8 @@ function dimensionValues(row: MyIssuesRowData, dimension: SavedViewInsightDimens
     if (row.hasUnknownCustomer) values.push({ id: UNKNOWN_CUSTOMER_ID, label: 'Unknown customer' })
     return values.length ? values : [noValue('customer')]
   }
-  if (dimension === 'status') return [{ id: groups.groupOf(row.state) ?? row.state.id, label: row.state.name, color: row.state.color, stateIds: [row.state.id] }]
-  if (dimension === 'statusType') return [{ id: row.state.type, label: titleCase(row.state.type), color: row.state.color, stateIds: [row.state.id] }]
-  if (dimension === 'priority') return [{ id: String(row.priority), label: ['No priority', 'Urgent', 'High', 'Medium', 'Low'][row.priority], color: ['var(--status-neutral)', 'var(--priority-urgent)', 'var(--priority-high)', 'var(--priority-medium)', 'var(--priority-low)'][row.priority] }]
+  if (dimension === 'status' || dimension === 'statusType') return [statusValue(row.state, dimension, groups)]
+  if (dimension === 'priority') return [priorityValue(row.priority)]
   if (dimension === 'project') return [{ id: row.project?.id ?? 'none', label: row.project?.name ?? 'No project', color: row.project?.color }]
   if (dimension === 'assignee') return [{ id: row.assignee?.id ?? 'none', label: row.assignee?.name ?? 'No assignee', color: row.assignee?.color }]
   if (dimension === 'agent') return [{ id: row.delegate?.id ?? 'none', label: row.delegate?.name ?? 'No agent', color: row.delegate?.color }]

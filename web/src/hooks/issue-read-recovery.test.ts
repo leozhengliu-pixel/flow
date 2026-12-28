@@ -222,8 +222,12 @@ it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with
   expect(result.current).toBe('4')
   status = 503
   invalidate(false)
-  // The successful Insights read included both retry waits.
-  await advance(name === 'useInsights' ? 5 * (750 + 1500) : 300)
+  // Retry waits count toward Insights spacing, capped at the first edit's deadline.
+  if (name === 'useInsights') {
+    await advance(9999)
+    expect(read).toHaveBeenCalledTimes(4)
+    await advance(1)
+  } else await advance(300)
   expect(read).toHaveBeenCalledTimes(5)
   unmount()
   await advance(60_000)

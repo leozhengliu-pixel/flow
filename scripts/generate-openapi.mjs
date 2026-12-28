@@ -86,6 +86,29 @@ for (const routePath of createRoutes) {
 
 const jsonBody = schema => ({ 'application/json': { schema } })
 const objectBody = properties => ({ content: jsonBody({ type: 'object', properties }) })
+// The groups route stays internal. Share the versioned response model with SDK consumers.
+{
+  const groups = paths['/api/issue-records/groups'].get
+  const text = { type: 'string' }, flag = { type: 'boolean' }, count = { type: 'integer', minimum: 1 }
+  const object = properties => ({ type: 'object', required: Object.keys(properties), properties })
+  const array = items => ({ type: 'array', items })
+  const margin = array(object({ key: text, count }))
+  const kind = { enum: ['insightCountsV1'] }, slice = { enum: ['status', 'statusType', 'priority'] }, segment = { enum: ['priority', 'none'] }
+  contract.schemas.InsightCountsV1 = { oneOf: [
+    object({ kind, complete: { enum: [false] }, fallback: { enum: ['pages'] } }),
+    object({ kind, complete: { enum: [true] }, slice, segment, issueCount: { type: 'integer', minimum: 0 },
+      rows: margin, segments: margin, cells: array(object({ row: text, segment: text, count })),
+      states: array(object({ id: text, name: text, type: text, color: text })) }),
+  ] }
+  groups.description += '\n\nFor aggregate=insightCountsV1, groupBy=none, slice and segment are required. ' +
+    'Supply each query parameter at most once. Use archived=false (default) or archived=all. ' +
+    'Example request\n\nGET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority'
+  groups.parameters = Object.entries({ aggregate: { enum: ['estimatePoints', 'insightCountsV1'] }, groupBy: text, slice, segment,
+    hideEmptySlice: flag, hideEmptySegment: flag, archived: text, teamId: text, includeSubTeams: flag, stateId: text, projectId: text, filter: text, q: text, releaseId: text })
+    .map(([name, schema]) => ({ name, in: 'query', schema }))
+  groups.responses['2XX'] = { description: 'Issue groups or a complete count chart or page fallback for insightCountsV1.',
+    content: jsonBody({ oneOf: [object({ groups: array({ type: 'object' }) }), { $ref: '#/components/schemas/InsightCountsV1' }] }) }
+}
 const retryHeaders = { 'Retry-After': { $ref: '#/components/headers/Retry-After' } }
 const unavailable = { $ref: '#/components/responses/Unavailable' }
 const restError = description => ({ description, content: jsonBody({ $ref: '#/components/schemas/Error' }) })
