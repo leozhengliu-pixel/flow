@@ -2474,6 +2474,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- The document picker could show “Could not load documents” when the shared index was full.
 - Restoring an issue from trash refreshes the open issue list.
 - Reopening a removed issue checks the current record and history, including after an edit finishes.
 - Switching issue previews keeps the most recently typed title when earlier saves finish.
