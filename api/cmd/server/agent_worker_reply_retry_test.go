@@ -177,6 +177,53 @@ func TestWorkerChatMissingFinalResponse(t *testing.T) {
 	}
 }
 
+func TestWorkerChatStopDuringResponseResolution(t *testing.T) {
+	db, h, data := workerReadDatabase(t)
+	ctx, owner := t.Context(), data.Viewer.ID
+	for _, repeated := range []bool{false, true} {
+		s, run, info := boundedWorkerReply(t, h, db.key, owner)
+		if repeated {
+			// Replay the answer already stored for this sequence.
+			raw := []byte(`{"type":"response","end":"complete","answer":"Ready."}`)
+			if fresh, err := db.repo.SaveAgentRunActivity(ctx, run, run.Attempts, 1, raw); err != nil || !fresh {
+				t.Fatal("save response", fresh, err)
+			}
+		}
+		// Admission read the active attempt. Stop commits before resolve reads it again.
+		if stopped, err := db.repo.CancelAgentRun(ctx, run.ID); err != nil || !stopped.CancelRequested || run.CancelRequested {
+			t.Fatal("stop", err)
+		}
+		events, unsubscribe := workerChatSubscribe(info.MessageID)
+		defer unsubscribe()
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.postWorkerChatActivity(w, r, run, info)
+		})
+		post := runtimeCall{method: http.MethodPost, path: "/activities", body: workerChatActivity{Seq: 1, Type: "response", Body: "Ready."}}
+		for range 2 {
+			if result := runtimeJSON[map[string]any](t, handler, post, http.StatusOK); result["settled"] != true {
+				t.Fatalf("repeated=%t: expected the final post to settle the reply", repeated)
+			}
+		}
+		read, err := db.repo.ReadAgentConversation(ctx, db.key, owner, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := lastAgentMessage(read.Session)
+		read.Close()
+		if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || msg.Content != "Hello" {
+			t.Fatalf("repeated=%t: status=%q outcome=%+v text=%q", repeated, msg.Status, msg.Outcome, msg.Content)
+		}
+		if len(events) != 1 || (<-events).Type != workerChatSettledEvent {
+			t.Fatal("expected one settlement notification")
+		}
+		var completed int
+		query := pinnedRequestRebind(db.config.Driver, "SELECT COUNT(*) FROM domain_events WHERE aggregate_id=? AND event_type='agent.message_completed'")
+		if err := db.reader.QueryRowContext(ctx, query, run.SessionID).Scan(&completed); err != nil || completed != 1 {
+			t.Fatalf("completion events=%d err=%v", completed, err)
+		}
+	}
+}
+
 func TestWorkerChatStopDuringCompletion(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {
