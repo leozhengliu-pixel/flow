@@ -78,10 +78,10 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, a
   }, [editor, value])
 
   useEffect(() => {
-    if (!editor || editor.isDestroyed || !autoFocus || readOnly) return
-    const frame = requestAnimationFrame(() => { if (!editor.isDestroyed) editor.commands.focus('end') })
+    if (!editor || editor.isDestroyed || !autoFocus) return
+    const frame = requestAnimationFrame(() => { if (!editor.isDestroyed && editor.isEditable) editor.commands.focus('end') })
     return () => cancelAnimationFrame(frame)
-  }, [autoFocus, editor, readOnly])
+  }, [autoFocus, editor])
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
     editor.setEditable(!readOnly, false)

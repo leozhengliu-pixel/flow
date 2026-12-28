@@ -617,7 +617,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While a server catches up, issue edits check current push subscriptions and SLA status before sending notifications.
 - When you edit a comment, issue or document, mentions of people whose data was erased still say “Deleted user”.
 - Changing issue properties while attachments upload no longer puts the created issue back in Drafts.
-- Create Issue preserves edits made during upload. Sub-issue text and attachments lock while saving. After creating an issue or sub-issue, Flow reports any failure to link the issue, upload attachments or discard the draft.
+- Create Issue preserves edits made during upload. Sub-issue text and attachments lock while saving. If creation fails, an open picker keeps focus and its search text. After creating an issue or sub-issue, Flow reports any failure to link the issue, upload attachments or discard the draft.
 - Project update reminders follow each recipient and due date. Changing to a different overdue date gives you a new reminder even if you deleted the previous one. Switching back restores reminders Flow archived for the schedule change without resending them. Reminders you archived or deleted stay out of your inbox for that date. Deleted reminders also stay out of email. Some older reminders may stay until dismissed.
 - Recents now checks your access to an archived document before recording a visit.
 - Live document edits can continue while Flow clears updates for a different document on MySQL.

@@ -12,6 +12,8 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { User } from '@/types/flow'
 import { makeBootstrap } from '@/test/fixtures'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { DraftAutosave } from '@/lib/draft-autosave'
 import { Composer } from '@/components/editor/composer'
 import * as header from '@/components/issue/issue-header'
@@ -335,6 +337,31 @@ it('keeps a refused sub-issue editable', async () => {
   await submit()
   expect(props.onCreateSubIssue).toHaveBeenCalledTimes(2)
   expect(title).not.toBeInTheDocument()
+})
+
+it('keeps the assignee filter focused when sub-issue creation fails', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { props, view } = titlePane()
+  let fail!: (error: Error) => void
+  vi.mocked(props.onCreateSubIssue).mockReturnValueOnce(new Promise<void>((_, reject) => { fail = reject }))
+  render(view())
+  fireEvent.click(screen.getByRole('button', { name: 'Create new sub-issue' }))
+  const editor = within(screen.getByLabelText('Discard sub-issue').closest('form')!)
+  const title = await editor.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  await waitFor(() => expect(title).toHaveFocus())
+  act(() => { title.editor.commands.setContent('Child') })
+  fireEvent.click(editor.getByRole('button', { name: 'Create' }))
+  fireEvent.click(editor.getByLabelText(/^Change Assignee/))
+  const search = await screen.findByPlaceholderText('Assign to…')
+  await waitFor(() => expect(search).toHaveFocus())
+  fireEvent.change(search, { target: { value: 'vi' } })
+  const frame = controlAnimationFrames()
+  await act(async () => { fail(new Error('Creation failed')) })
+  frame()
+  frame()
+  expect(search).toHaveFocus()
+  expect(search).toHaveValue('vi')
 })
 
 it('protects the pending sub-issue', async () => {
