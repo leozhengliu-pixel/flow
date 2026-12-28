@@ -8,6 +8,7 @@ import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import {
   fetchAgentStatus,
   getAgentSession,
+  stopAgentSession,
   updateAgentSession,
 } from "@/lib/api";
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from "@/lib/agent-stream";
@@ -108,7 +109,7 @@ export function AgentPage({
     // The skill chips in the composer: the message runs with these skills.
     [skills, setSkills] = useState<AgentSkillMention[]>([]),
     [renameOpen, setRenameOpen] = useState(false),
-    [editingId, setEditingId] = useState<string>(),
+    [editedMessageId, setEditingId] = useState<string>(),
     [activeStreamId, setActiveStreamId] = useState<string>(),
     // The message just sent, shown with a working indicator until the server's stream catches up.
     [pending, setPending] = useState<AgentSession>(),
@@ -124,6 +125,7 @@ export function AgentPage({
   const [filesUploading, setFilesUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streamAbortRef = useRef<AbortController | undefined>(undefined);
+  const streamReplyRef = useRef<{ id: string; messageId: string } | undefined>(undefined);
   // Chats already re-read from the server since this page opened.
   const [hydratedIds, setHydratedIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useRef(true);
@@ -215,6 +217,8 @@ export function AgentPage({
   const detailGone = detail.failure?.kind === "gone";
   const goneSummary = useMemo(() => (detailGone && currentSummary ? { ...currentSummary, messages: [] } : undefined), [currentSummary, detailGone]);
   const current = live ?? goneSummary ?? currentSummary;
+  // An edit belongs to the chat that holds the message. In another chat the composer sends a new message.
+  const editingId = current?.messages.some((item) => item.id === editedMessageId) ? editedMessageId : undefined;
   // The reply is still running on the server while this page does not stream it (the page that asked was reloaded or
   // closed, or it was asked from another tab or chat surface): show its saved progress, approvals and questions
   // included, and follow it until it finishes.
@@ -351,6 +355,7 @@ export function AgentPage({
           setSessions((list) => [next, ...list.filter((item) => item.id !== next.id)]);
           if (event.type === "session.started") {
             started = true;
+            if (event.messageId) streamReplyRef.current = { id: next.id, messageId: event.messageId };
             // The stream carries the whole chat: no read is needed when it ends.
             setHydratedIds((ids) => (ids.has(next.id) ? ids : new Set(ids).add(next.id)));
             setActiveStreamId(next.id);
@@ -394,7 +399,7 @@ export function AgentPage({
       coalescer.flush();
       if (!retrying) {
         if (!current) clearAgentDraft(agentDraftKey);
-        setEditingId(undefined);
+        setEditingId((id) => (id === editingId ? undefined : id));
       }
     } catch (reason) {
       setPending(undefined);
@@ -427,6 +432,7 @@ export function AgentPage({
       if (streamFeedback.current === recordFeedback) streamFeedback.current = null;
       clearLiveAgentSession(streamed?.id);
 	  streamAbortRef.current = undefined;
+      streamReplyRef.current = undefined;
       setBusy(false);
       requestAnimationFrame(() => {
         const active = document.activeElement;
@@ -872,7 +878,13 @@ export function AgentPage({
               aria-label={t("Stop responding")}
               className={styles.sendButton}
               data-state="working"
-              onClick={() => stopAgentStream(streamAbortRef.current, follow.stop)}
+              onClick={() => {
+                const reply = streamReplyRef.current;
+                // The reply can still stream after another chat was opened.
+                stopAgentStream(streamAbortRef.current, reply && reply.id !== current?.id
+                  ? () => stopAgentSession(reply.id, reply.messageId).catch(() => undefined)
+                  : follow.stop);
+              }}
               type="button"
             ><AgentStopIcon /></button></FlowTooltip> : <FlowTooltip label={t("Send message")} shortcut="Enter" sideOffset={8}><button
               aria-label={t("Send message")}
