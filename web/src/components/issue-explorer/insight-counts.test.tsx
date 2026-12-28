@@ -371,3 +371,30 @@ it('keeps a sorted table mounted while drilling from counts into matching issues
   expect(header).toHaveAttribute('aria-sort', 'descending')
   expect(cells()[0]).toBe('Done')
 })
+
+it('refreshes a quiet view promptly after a slow load and three seconds of idle time', async () => {
+  counts.mockImplementationOnce(async () => { await new Promise(resolve => setTimeout(resolve, 3000)); return reply() })
+  const view = render(panel())
+  await advance(6000)
+  view.rerender(panel({ ...data, issueCollectionRevision: 1 }))
+  await advance(1100)
+  expect(counts).toHaveBeenCalledTimes(2)
+})
+
+it('discards the retained table and the pending page immediately on an access reset', async () => {
+  let finish!: () => void
+  pages.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: [item] }) }))
+  pages.mockRejectedValueOnce(new ApiError('Denied', 403))
+  render(panel())
+  await advance()
+  selectPriority()
+  await advance()
+  expect(screen.getByRole('table')).toBeVisible()
+  act(() => invalidate({ force: true }))
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(pages.mock.calls[0][1].aborted).toBe(true)
+  finish()
+  await advance()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+})

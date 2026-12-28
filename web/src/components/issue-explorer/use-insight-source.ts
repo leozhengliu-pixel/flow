@@ -141,7 +141,12 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       setPending(true)
       const now = performance.now()
       if (now < finished) { finished = -Infinity; earliest = 0 }
-      if (due === undefined) { deadline = now + 10_000; remoteOnly = true }
+      if (due === undefined) {
+        // A new burst after an idle gap only needs the normal edit debounce.
+        if (!active && now >= finished + 3000) earliest = 0
+        deadline = now + 10_000
+        remoteOnly = true
+      }
       // Local edits shorten the quiet period but keep the first edit's deadline.
       if (!remote) remoteOnly = false
       if (reason === 'explicit') {
@@ -191,7 +196,8 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
   }, [data.issues, data.projects, data.states, data.teams, data.teamSettings, data.cycles, data.releases, data.customerRequests, data.labels, data.users, data.issueCollectionRevision])
   useEffect(() => request.current?.('explicit'), [key, refresh])
   // Reapply workflow membership and order when the directory catches up with the counts.
-  const insight = useMemo(() => state?.answer && config && buildInsightCounts(state.answer, config, data), [state?.answer, config, data])
+  const answer = state?.answer
+  const insight = useMemo(() => answer && config && buildInsightCounts(answer, config, data), [answer, config, data])
   const ready = state?.key === key && Boolean(state.page || insight || state.error)
   const { rows, detail } = useMemo(() => {
     const page = ready && state.page
