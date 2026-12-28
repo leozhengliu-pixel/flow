@@ -27,8 +27,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function openImports(importJobs = [running]) {
-  const data = makeBootstrap({ importJobs, exportJobs: [] });
+function openImports(importJobs = [running], teams = makeBootstrap().teams) {
+  const data = makeBootstrap({ importJobs, exportJobs: [], teams });
   const reload = vi.fn(async () => {});
   const page = (jobs: ImportJob[], workspace = data.workspace) => (
     <I18nProvider>
@@ -183,6 +183,47 @@ function chooseColumn(field: string, column: string) {
   fireEvent.keyDown(screen.getByLabelText(field + " mapping"), { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: column }));
 }
+
+const [defaultTeam] = makeBootstrap().teams;
+const secondTeam = { ...defaultTeam, id: "team-2", name: "Second team" };
+
+it("shows and queues the saved CSV team even when another team comes first", async () => {
+  openImports([{ ...saved, teamId: secondTeam.id }], [defaultTeam, secondTeam]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect.soft(screen.queryByText(secondTeam.name)).toBeInTheDocument();
+  expect(screen.queryByLabelText("Target team")).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).teamId).toBe(secondTeam.id);
+});
+
+it("requires a visible replacement for an unavailable CSV team", async () => {
+  const job = { ...saved, teamId: "removed" };
+  const teams = [defaultTeam, secondTeam];
+  const view = openImports([job], teams);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  fireEvent.click(screen.getByText("Import 1 issue"));
+  expect(request).not.toHaveBeenCalled();
+  const picker = screen.getByLabelText("Target team");
+  expect(picker).toHaveTextContent("Select a team");
+  fireEvent.keyDown(picker, { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name: secondTeam.name }));
+  expect(picker).toHaveTextContent(secondTeam.name);
+  view.unmount();
+  openImports([job], teams);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Target team")).toHaveTextContent(secondTeam.name);
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).teamId).toBe(secondTeam.id);
+});
+
+it("blocks CSV queueing when no teams are available", () => {
+  openImports([saved], []);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  expect(screen.getByText("No teams")).toBeVisible();
+  expect(request).not.toHaveBeenCalled();
+});
 
 it("reopens a refused CSV mapping after remount and queues the same job without uploading", async () => {
   const error = vi.spyOn(toast, "error").mockReturnValue("error");

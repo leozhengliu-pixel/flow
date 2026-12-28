@@ -79,7 +79,8 @@ export {
   TemplateSettings,
 } from "./issues-projects-settings";
 
-const mappingDrafts = new Map<string, Record<string, string>>();
+type MappingDraft = { mapping: Record<string, string>; replacementTeamId?: string };
+const mappingDrafts = new Map<string, MappingDraft>();
 registerSessionCacheClearer((_, workspace) => {
   if (endsSession(workspace)) mappingDrafts.clear();
 });
@@ -97,7 +98,9 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
   const { t } = useI18n();
   const draftKey = (id: string) => JSON.stringify([data.workspace.id, data.viewer.id, id]);
   const [selected, setJob] = useState<ImportJob>();
-  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [draft, setDraft] = useState<MappingDraft>({ mapping: {} });
+  const { mapping, replacementTeamId } = draft;
+  const setMapping = (mapping: Record<string, string>) => setDraft({ mapping });
   const [uploading, setUploading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [includePrivate, setIncludePrivate] = useState(false);
@@ -111,6 +114,12 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
     [data.importJobs, selected, answers],
   );
   const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
+  const teamId = replacementTeamId || job?.teamId;
+  const team = teamId ? data.teams.find(item => item.id === teamId) : data.teams[0];
+  const updateDraft = (next: MappingDraft) => {
+    if (job) mappingDrafts.set(draftKey(job.id), next);
+    setDraft(next);
+  };
   const warnings = useMemo(
     () => (job ? importMappingWarnings(job, mapping, data, t) : []),
     [data, job, mapping, t],
@@ -151,9 +160,10 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
   }, [activeImports, data.workspace.id, data.viewer.id]);
   const editMapping = (value: ImportJob) => {
     setJob(value);
-    const saved = mappingDrafts.get(draftKey(value.id)) ?? value.mapping;
-    if (saved && Object.keys(saved).length) {
-      setMapping(saved);
+    const saved = mappingDrafts.get(draftKey(value.id));
+    if (saved) return setDraft(saved);
+    if (value.mapping && Object.keys(value.mapping).length) {
+      setMapping(value.mapping);
     } else {
       const find = (...names: string[]) =>
         value.headers.find((header) => names.includes(header.toLowerCase())) ??
@@ -290,11 +300,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   <SettingsSelect
                     label={t("{field} mapping").replace("{field}", () => label)}
                     value={mapping[field] ?? ""}
-                    onChange={(value) => {
-                      const next = { ...mapping, [field]: value };
-                      mappingDrafts.set(draftKey(job.id), next);
-                      setMapping(next);
-                    }}
+                    onChange={(value) => updateDraft({ ...draft, mapping: { ...mapping, [field]: value } })}
                     options={[
                       { value: "", label: t("Do not import") },
                       ...job.headers.map((header) => ({
@@ -317,11 +323,22 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   )}
                 </div>
               )}
+              {!data.teams.length ? <small>{t("No teams")}</small> : team && !replacementTeamId ? (
+                <small>{t("Target team")} · <span data-i18n-ignore>{team.name}</span></small>
+              ) : (
+                <label>
+                  <span>{t("Target team")}</span>
+                  <SettingsSelect label={t("Target team")} value={teamId} placeholder={t("Select a team")}
+                    onChange={(id) => updateDraft({ ...draft, replacementTeamId: id })}
+                    options={data.teams.map(item => ({ value: item.id, label: item.name, entityName: true }))}
+                  />
+                </label>
+              )}
               <button
                 className="settings-action primary"
-                disabled={!mapping.title}
+                disabled={!mapping.title || !team}
                 onClick={() =>
-                  void commitImport(job.id, mapping, data.teams[0].id)
+                  team && void commitImport(job.id, mapping, team.id)
                     .then(finishMapping).catch(error => toast.error(t(error.message)))
                 }
               >{t(`Import ${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "issue" : "issues"}`)}</button>
