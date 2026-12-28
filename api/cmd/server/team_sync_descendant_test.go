@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -17,6 +18,21 @@ import (
 )
 
 func TestTeamSyncDescendantDifferential(t *testing.T) {
+	t.Run("traversal", func(t *testing.T) {
+		at := time.Now()
+		data := domain.Bootstrap{Teams: []domain.Team{
+			{ID: "root"}, {ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "retired", RetiredAt: &at}, {ID: "hidden"},
+		}}
+		domain.RebuildTeamDirectory(&data)
+		data.TeamChildren = map[string][]string{
+			"root": {"a", "retired", "a", "b"}, "a": {"c", "root"},
+			"b": {"c"}, "c": {"a"}, "retired": {"hidden"},
+		}
+		want := oldSyncDescendants(&data, "root")
+		if got := domain.TeamDescendantIDs(&data, "root"); !slices.Equal(got, want) || !slices.Equal(want, []string{"a", "b", "c"}) {
+			t.Fatalf("descendants %v, old subtree %v", got, want)
+		}
+	})
 	f := newTeamSyncFixture(t, 11)
 	ctx, repo, ws := t.Context(), f.repository, f.data.Workspace
 	u := slices.DeleteFunc(slices.Clone(f.users), func(id string) bool { return id == f.data.Viewer.ID })
@@ -26,30 +42,34 @@ func TestTeamSyncDescendantDifferential(t *testing.T) {
 	const n = 501
 	root := teamSyncRoot(n)
 	archived, private := root+"-000", root+"-001"
+	joining, branch := root+"-002", root+"-003"
 	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(ctx), ws.URLKey, "test.teams", "", nil, func(d *domain.Bootstrap) error {
 		seedSyncTree(d, n)
 		for i := range d.Teams {
-			switch d.Teams[i].ID {
+			id := d.Teams[i].ID
+			if d.TeamSettings[id].ParentTeamID == root && id != joining && id != branch {
+				settings := d.TeamSettings[id]
+				settings.ParentTeamID = branch
+				d.TeamSettings[id] = settings
+			}
+			switch id {
 			case archived:
 				d.Teams[i].ArchivedAt = &at
 			case private:
 				d.Teams[i].Private = true
-				d.TeamSettings[private] = domain.TeamSettings{TeamID: private, ParentTeamID: root, Access: "private"}
+				d.TeamSettings[private] = domain.TeamSettings{TeamID: private, ParentTeamID: branch, Access: "private"}
 			}
 		}
 		return nil
 	}))
 	f.prepare(t)
 	data, ok := repo.IssueAccessMetadata(ctx, ws.URLKey)
-	children := domain.TeamDescendantIDs(&data, root)
+	children := oldSyncDescendants(&data, root)
 	if !ok || len(children) != n {
 		t.Fatalf("got %d descendants", len(children))
 	}
-	// The last member check crosses the page boundary. Keep the peer's
-	// team active and public regardless of the directory's storage order.
 	last := children[n-1]
-	joining := children[slices.IndexFunc(children, func(id string) bool { return id != archived && id != private && id != last })]
 	exec := func(t *testing.T, q string, args ...any) {
 		t.Helper()
 		_, err := f.db.Exec(q, args...)
@@ -60,16 +80,46 @@ func TestTeamSyncDescendantDifferential(t *testing.T) {
 	t.Cleanup(func() { exec(t, "DELETE FROM scim_team_memberships WHERE workspace_id=? AND group_id=?", ws.ID, ws.ID) })
 	// In order, the cases cover a miss, guest, owner, manual origin, archived
 	// team, private team, two matches, last match, peer join and managed row.
-	for _, link := range [][2]string{{private, u[1]}, {archived, u[4]}, {private, u[5]}, {archived, u[6]}, {private, u[6]}, {last, u[7]}} {
+	for _, link := range [][2]string{{private, u[1]}, {archived, u[4]}, {private, u[5]}, {branch, u[6]}, {last, u[6]}, {last, u[7]}} {
 		exec(t, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member',?,'api')", ws.ID, link[0], link[1], at.Format(time.RFC3339Nano))
 	}
 	f.prepare(t)
+	// Preserve the old ordered point lookup independently of the server.
+	// The control projects each hit onto the one public child left under
+	// the root, so the HTTP request uses the original single-row SQL.
+	first := map[string]string{}
+	for _, person := range []string{u[0], u[4], u[5], u[6], u[7], u[8]} {
+		for _, child := range children {
+			var role string
+			err := f.db.QueryRow("SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, child, person).Scan(&role)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			personalCheck(t, err)
+			first[person] = child
+			break
+		}
+	}
 	peer := openScaleServerTestStore(t, f.config)
 	other := newTestHandler(t, &server{store: peer, uploadPath: t.TempDir()})
 	for _, mode := range []string{"preview", "sync", "partial"} {
 		t.Run(mode, func(t *testing.T) {
 			run := func(original bool) any {
-				exec(t, "DELETE FROM team_memberships WHERE workspace_id=? AND (team_id=? OR (team_id=? AND user_id=?))", ws.ID, root, joining, u[8])
+				personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(ctx), ws.URLKey, "test.teams", "", nil, func(d *domain.Bootstrap) error {
+					settings := d.TeamSettings[branch]
+					settings.ParentTeamID = root
+					if original {
+						settings.ParentTeamID = ""
+					}
+					d.TeamSettings[branch] = settings
+					return nil
+				}))
+				exec(t, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id IN (?,?)", ws.ID, root, joining)
+				if original {
+					for person := range first {
+						exec(t, "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,'member',?,'api')", ws.ID, joining, person, at.Format(time.RFC3339Nano))
+					}
+				}
 				f.seedRoster(t, root, u)
 				exec(t, "UPDATE team_memberships SET role='owner' WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, root, u[2])
 				exec(t, "UPDATE team_memberships SET origin='manual' WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, root, u[3])
@@ -78,22 +128,11 @@ func TestTeamSyncDescendantDifferential(t *testing.T) {
 				}
 				f.prepare(t)
 				personalCheck(t, peer.ReloadWorkspaceFromSQLForTesting(ctx, ws.URLKey))
-				requestCtx := ctx
-				if original {
-					requestCtx = store.WithTeamDescendantPointReadsForTesting(requestCtx)
-				}
 				var peerStatus int
-				var points, batches int
-				checked := map[string]bool{}
-				requestCtx = store.WithSQLStatementArgsObserverForTesting(requestCtx, func(q string, args []any) {
-					switch {
-					case q == "SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?" && strings.HasPrefix(args[1].(string), root+"-"):
-						points++
-						checked[args[2].(string)] = true
-					case strings.HasPrefix(q, "SELECT 1 FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id IN ("):
-						batches++
-						checked[args[1].(string)] = true
-					case mode == "sync" && peerStatus == 0 && strings.HasPrefix(q, "SELECT id,assignee_id FROM issue_records WHERE workspace_key=? AND team_id=? AND ") && args[1] == root && args[2] == u[0]:
+				reads := syncDescendantReads{}
+				requestCtx := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+					reads.observe(t, root, q, args)
+					if mode == "sync" && peerStatus == 0 && strings.HasPrefix(q, "SELECT id,assignee_id FROM issue_records WHERE workspace_key=? AND team_id=? AND ") && args[1] == root && args[2] == u[0] {
 						// The first removal committed. Join a later person on the
 						// other server after sync has already listed the roster.
 						r := draftRequest(ctx, f.scalePlatformFixture, f.admin, "PUT", "/api/teams/"+joining+"/members/"+u[8], `{"origin":"api"}`)
@@ -103,15 +142,31 @@ func TestTeamSyncDescendantDifferential(t *testing.T) {
 					}
 				})
 				effects := f.syncEffects(t, requestCtx, mode, root, joining, u)
-				wantChecked := map[string]bool{u[0]: true}
+				if mode == "sync" && peerStatus != 200 {
+					t.Fatalf("peer HTTP=%d", peerStatus)
+				}
+				eligible := []string{u[0]}
 				if mode != "partial" {
-					for _, id := range u[4:9] {
-						wantChecked[id] = true
+					eligible = append(eligible, u[4:9]...)
+				}
+				want := syncDescendantReads{}
+				for _, person := range eligible {
+					if original {
+						want[person] = [][]string{{joining}}
+						continue
+					}
+					hit := first[person]
+					if mode == "sync" && person == u[8] {
+						hit = joining
+					}
+					for page := range slices.Chunk(children, 100) {
+						want[person] = append(want[person], page)
+						if slices.Contains(page, hit) {
+							break
+						}
 					}
 				}
-				if !reflect.DeepEqual(checked, wantChecked) || mode == "sync" && peerStatus != 200 || original && (points < n || batches != 0) || !original && batches != len(wantChecked) {
-					t.Fatalf("original=%t points=%d batches=%d eligible=%d peer HTTP=%d", original, points, batches, len(checked), peerStatus)
-				}
+				reads.check(t, want)
 				return effects
 			}
 			want, got := run(true), run(false)
@@ -205,6 +260,9 @@ func (f teamSyncFixture) syncEffects(t *testing.T, requestCtx context.Context, m
 	if !reflect.DeepEqual(after, expected) {
 		t.Fatal("unexpected membership, role or origin change")
 	}
+	// Both requests must preserve every preexisting child row. Exclude the
+	// control's projected rows only after verifying the entire roster.
+	after = slices.DeleteFunc(after, func(m domain.TeamMember) bool { return m.TeamID == joining })
 	audit, err := repo.AuditEntriesAfter(ctx, ws.ID, auditHead, time.Time{}, "", 100)
 	personalCheck(t, err)
 	for i := range audit {

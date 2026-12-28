@@ -146,7 +146,7 @@ type teamSyncSample struct {
 	transactions                                                     int64
 }
 
-func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, ids []string, preview bool) teamSyncSample {
+func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, ids []string, preview bool, width int) teamSyncSample {
 	t.Helper()
 	root := teamSyncRoot(n)
 	var txs atomic.Int64
@@ -178,6 +178,7 @@ func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, i
 		})
 		defer restore()
 	}
+	reads := syncDescendantReads{}
 	group := "other"
 	finish := func() {
 		total := stage(telemetry.SQL)
@@ -191,8 +192,7 @@ func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, i
 		m.total++
 		group = "other"
 		switch {
-		case q == "SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?" && strings.HasPrefix(args[1].(string), root+"-"),
-			strings.HasPrefix(q, "SELECT 1 FROM team_memberships WHERE workspace_id=? AND user_id=? AND team_id IN ("):
+		case reads.observe(t, root, q, args):
 			group = "descendants"
 			m.descendantKeys += len(args) - 2
 			m.largestPage = max(m.largestPage, len(args)-2)
@@ -252,6 +252,19 @@ func (f teamSyncFixture) measure(t *testing.T, rec *telemetry.Recorder, n int, i
 	if len(roles) != len(ids)-wantDeletes || m.deleted != wantDeletes || m.targetRows != len(ids) || m.transactions < int64(len(ids)) || m.descendantKeys != n*len(ids) || measureLocks && m.windows != wantDeletes {
 		t.Fatalf("rows remaining=%d sample=%+v", len(roles), m)
 	}
+	data, ok := f.repository.IssueAccessMetadata(t.Context(), f.data.Workspace.URLKey)
+	children := oldSyncDescendants(&data, root)
+	if !ok || len(children) != n {
+		t.Fatalf("got %d descendants, want %d", len(children), n)
+	}
+	want := syncDescendantReads{}
+	if n > 0 {
+		pages := slices.Collect(slices.Chunk(children, width))
+		for _, id := range ids {
+			want[id] = pages
+		}
+	}
+	reads.check(t, want)
 	return m
 }
 
@@ -277,7 +290,7 @@ func TestTeamSyncDescendantCost(t *testing.T) {
 					if !preview && i > 0 {
 						f.seedRoster(t, teamSyncRoot(n), ids)
 					}
-					m := f.measure(t, rec, n, ids, preview)
+					m := f.measure(t, rec, n, ids, preview, 100)
 					samples = append(samples, m)
 					holds = append(holds, m.hold)
 				}
