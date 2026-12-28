@@ -261,7 +261,11 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !decodeJSON(w, r, &input) {
 		return
 	}
-	data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r), loopEntityFields...)
+	data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), loopEntityFields...)
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
@@ -271,14 +275,16 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "loop not found")
 		return
 	}
+	var entityAccess store.IssueRecordAccess
 	if !s.authDisabled {
 		// A manual run acts as the loop's owner and shows its output to the
 		// caller: the caller needs the team's loop access.
-		access, err := s.loopAccessData(r)
+		access, visible, err := s.loopRequestAccess(r)
 		if err != nil {
-			writeError(w, http.StatusForbidden, "workspace access denied")
+			issueRequestAccessError(w, r, err)
 			return
 		}
+		entityAccess = visible
 		if !s.loopReadable(&access, *loop) {
 			writeError(w, http.StatusNotFound, "loop not found")
 			return
@@ -300,20 +306,24 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entityID, issue, err := s.resolveLoopEntity(r.Context(), data.Workspace.URLKey, data, entityType, strings.TrimSpace(input.EntityID))
+		if errors.Is(err, errNotFound) {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("%s %q not found", entityType, strings.TrimSpace(input.EntityID)))
+			return
+		}
 		if err != nil {
-			writeErrorFor(w, r, http.StatusBadRequest, err)
+			issueRequestAccessError(w, r, err)
 			return
 		}
 		var pipelines []domain.ReleasePipeline
 		if entityType == "release" {
 			stored, _, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "releasePipelines")
 			if err != nil {
-				issueRecordsErrorFor(w, r, err)
+				issueRequestAccessError(w, r, err)
 				return
 			}
 			pipelines = stored.ReleasePipelines
 		}
-		if !s.loopEntityReadable(r, data, pipelines, entityType, entityID, issue) {
+		if !s.loopEntityReadable(entityAccess, data, pipelines, entityType, entityID, issue) {
 			writeError(w, http.StatusNotFound, fmt.Sprintf("%s %q not found", entityType, input.EntityID))
 			return
 		}
@@ -340,11 +350,11 @@ func (s *server) resolveLoopEntity(ctx context.Context, workspace string, data d
 	switch entityType {
 	case "issue":
 		issue, err := s.store.IssueRecord(ctx, workspace, id)
-		if err != nil {
+		if isNoRows(err) {
 			issue, err = s.issueByIdentifier(ctx, workspace, id)
 		}
 		if err != nil {
-			return "", nil, fmt.Errorf("issue %q not found", id)
+			return "", nil, err
 		}
 		return issue.ID, &issue, nil
 	case "project":
@@ -384,7 +394,7 @@ func (s *server) resolveLoopEntity(ctx context.Context, workspace string, data d
 			}
 		}
 	}
-	return "", nil, fmt.Errorf("%s %q not found", entityType, id)
+	return "", nil, errNotFound
 }
 
 // loopEntityFields is the metadata a run start reads: the loop, the

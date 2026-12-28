@@ -121,14 +121,19 @@ func (s *server) checkLoopOwnerChange(data *domain.Bootstrap, previous, next str
 // team's loop permission. It is the issue routes' request access (one policy
 // evaluation per request), not a workspace read.
 func (s *server) loopAccessData(r *http.Request) (domain.Bootstrap, error) {
-	data, _, err := s.requestIssueQueryAccess(r)
+	data, _, err := s.loopRequestAccess(r)
+	return data, err
+}
+
+func (s *server) loopRequestAccess(r *http.Request) (domain.Bootstrap, store.IssueRecordAccess, error) {
+	data, access, err := s.requestIssueQueryAccess(r)
 	if err != nil {
-		if storeReadRetryAfter(err) > 0 {
-			return data, err
+		if !accessReadFailed(err) {
+			err = store.ErrAuthForbidden
 		}
-		return data, store.ErrAuthForbidden
+		return data, access, err
 	}
-	return loopAccessForKey(r, data), nil
+	return loopAccessForKey(r, data), access, nil
 }
 
 func loopAccessForKey(r *http.Request, data domain.Bootstrap) domain.Bootstrap {
@@ -153,26 +158,12 @@ func requestKeyTeams(r *http.Request) ([]string, bool) {
 	return key.TeamIDs, true
 }
 
-// loopVisibleToRequest reports whether the request's viewer may see the loop;
-// a loop of a team they cannot see is answered as not found.
-func (s *server) loopVisibleToRequest(r *http.Request, loop domain.Loop) bool {
-	if s.authDisabled || loop.TeamID == "" {
-		return true
-	}
-	data, err := s.loopAccessData(r)
-	return err == nil && s.loopReadable(&data, loop)
-}
-
 // loopEntityReadable reports whether the caller may read the entity a manual
 // run is started on: a run reads and reports it, so it must be visible to the
 // person who starts it.
-func (s *server) loopEntityReadable(r *http.Request, data domain.Bootstrap, pipelines []domain.ReleasePipeline, entityType, id string, issue *domain.Issue) bool {
+func (s *server) loopEntityReadable(access store.IssueRecordAccess, data domain.Bootstrap, pipelines []domain.ReleasePipeline, entityType, id string, issue *domain.Issue) bool {
 	if s.authDisabled {
 		return true
-	}
-	_, access, err := s.requestIssueQueryAccess(r)
-	if err != nil {
-		return false
 	}
 	readable := func(teamID string) bool {
 		return teamID == "" || access.Admin || slices.Contains(access.VisibleTeamIDs, teamID)
@@ -347,9 +338,7 @@ func (s *server) loopWriteAccess(w http.ResponseWriter, r *http.Request) (domain
 	access, err := s.loopAccessData(r)
 	if err != nil {
 		markCreateReceiptRefused(w)
-		if !writeStoreReadUnavailable(w, err) {
-			writeError(w, http.StatusForbidden, "workspace access denied")
-		}
+		issueRequestAccessError(w, r, err)
 		return access, false
 	}
 	return access, true

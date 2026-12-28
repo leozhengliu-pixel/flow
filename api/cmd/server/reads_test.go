@@ -114,22 +114,19 @@ func TestLoopRunReadsDifferential(t *testing.T) {
 			}
 			for _, list := range []bool{false, true} {
 				r, w := f.request(f.data.Viewer, nil, nil), httptest.NewRecorder()
+				r.Method, r.URL.Path = http.MethodGet, "/api/loops/"+loopID+"/runs"
 				r.SetPathValue("id", loopID)
-				r.SetPathValue("runId", run.ID)
+				service := &server{store: source}
+				handler := service.listLoopRuns
+				if !list {
+					r.URL.Path += "/" + run.ID
+					r.SetPathValue("runId", run.ID)
+					handler = service.getLoopRun
+				}
 				ctx, cancel := context.WithCancel(r.Context())
 				cancel()
-				r = r.WithContext(ctx)
-				if list {
-					(&server{store: source}).listLoopRuns(w, r)
-					if w.Code != http.StatusInternalServerError {
-						t.Fatalf("cancelled list status=%d", w.Code)
-					}
-				} else {
-					(&server{store: source}).getLoopRun(w, r)
-					if w.Code != http.StatusNotFound {
-						t.Fatalf("cancelled get status=%d", w.Code)
-					}
-				}
+				service.withLoopRef(handler)(w, r.WithContext(ctx))
+				checkCanceledLoopRead(t, w)
 			}
 		}
 		member := f.principals[2].user

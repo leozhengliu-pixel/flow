@@ -27,6 +27,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The API returns HTTP 408 when a client cancels an issue deletion or team membership change before it’s saved.
 - Offline sync checks issue versions together when loading a page or refreshing a batch.
 - Creating or editing a project checks everyone on its member list in one directory read.
+- Opening, editing or running a loop reports a read failure when its details or team access are unavailable. Canceled lookups return HTTP 408.
+- Passkey listing and verification use one workspace at a time, keeping only matching keys for the request.
+- Issue, project and initiative notifications keep moving when an unrelated team’s authorization cannot be read.
+- Coding follow-ups reach the session without an approval check. Invited members can answer coding approvals. Membership is checked again after saving the reply.
+- Agent chat retries temporary reply read failures, including when a run pauses for approval.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
