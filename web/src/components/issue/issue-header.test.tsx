@@ -1,4 +1,3 @@
-import * as tips from '@/components/ui/tooltip'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
@@ -20,9 +19,8 @@ function setup(overrides: Partial<ComponentProps<typeof IssueHeader>> = {}) {
     onClose: vi.fn(), onNavigate: vi.fn(), onUpdate: vi.fn(async () => undefined), onDelete: vi.fn(async () => undefined), onRelation: vi.fn(),
     ...overrides,
   }
-  const page = (current: typeof issue) => <MemoryRouter><I18nProvider><TooltipProvider><IssueHeader {...props} issue={current}/></TooltipProvider></I18nProvider></MemoryRouter>
-  const view = render(page(props.issue))
-  return { ...props, show: (current: typeof issue) => view.rerender(page(current)) }
+  render(<MemoryRouter><I18nProvider><TooltipProvider><IssueHeader {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
+  return props
 }
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -149,31 +147,4 @@ describe('IssueHeader', () => {
     setup({ presence: [{ clientId: 'a', user: viewer, issueId: 'issue-1', lastSeenAt: '2026-10-12T00:00:00.000Z' }, { clientId: 'b', user: viewer, issueId: 'issue-1', lastSeenAt: '2026-10-12T00:00:00.000Z' }] })
     expect(screen.queryByRole('group', { name: 'People viewing this issue' })).toBeNull()
   })
-})
-
-it('waits for first hover or Tab on the four copy commands and copies the current issue', async ({ onTestFinished }) => {
-  const hints = vi.spyOn(tips, 'FlowTooltip')
-  const url = location.href
-  onTestFinished(() => { hints.mockRestore(); history.replaceState(null, '', url) })
-  const { issue, show } = setup()
-  const labels = ['Copy issue URL', 'Copy issue ID', 'Copy branch name', 'Copy as prompt']
-  const copies = () => hints.mock.calls.filter(([props]) => labels.includes(String(props.label)))
-  expect.soft(copies().length).toBe(0)
-  const link = screen.getByLabelText(labels[0])
-  fireEvent.pointerOver(link, { pointerType: 'mouse' })
-  expect(await screen.findByRole('tooltip')).toHaveTextContent(labels[0])
-  await userEvent.keyboard('{Escape}')
-  link.focus()
-  await userEvent.tab()
-  const id = screen.getByLabelText(labels[1])
-  expect(id).toHaveFocus()
-  expect(await screen.findByRole('tooltip')).toHaveTextContent(labels[1])
-  history.replaceState(null, '', '/workspace/issue/NEW-2/renamed')
-  show({ ...issue, title: 'Renamed', identifier: 'NEW-2' })
-  expect(screen.getByText('Renamed')).toBeVisible()
-  expect(id).toHaveFocus()
-  await userEvent.keyboard('{Enter}')
-  expect(writeText).toHaveBeenLastCalledWith('NEW-2')
-  await userEvent.pointer({ keys: '[TouchA]', target: link })
-  expect(writeText).toHaveBeenLastCalledWith(location.href)
 })

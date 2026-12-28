@@ -1,5 +1,4 @@
 import * as Popover from '@radix-ui/react-popover'
-import { DeferredTooltip } from '@/components/ui/deferred-tooltip'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { Command } from 'cmdk'
 import { ExternalLink, X } from 'lucide-react'
@@ -183,7 +182,7 @@ function HeaderTooltip({label,shortcut,disabled,children}:{label:React.ReactNode
   return <FlowTooltip label={label} shortcut={shortcut} disabled={disabled}>{children}</FlowTooltip>
 }
 
-function CommandButton({label,shortcut,onClick,className,children}:{label:string;shortcut?:string;onClick?:()=>void;className?:string;children:React.ReactNode}){return <DeferredTooltip label={label} shortcut={shortcut}><button className={className?`issue-command-button ${className}`:'issue-command-button'} type="button" aria-label={label} onClick={onClick}>{children}</button></DeferredTooltip>}
+function CommandButton({label,shortcut,onClick,className,children}:{label:string;shortcut?:string;onClick?:()=>void;className?:string;children:React.ReactNode}){return <HeaderTooltip label={label} shortcut={shortcut}><button className={className?`issue-command-button ${className}`:'issue-command-button'} type="button" aria-label={label} onClick={onClick}>{children}</button></HeaderTooltip>}
 async function copyText(text:string,message:string){try{await navigator.clipboard.writeText(text);toast.success(message)}catch{toast.error('Could not write to clipboard')}}
 function isEditable(target:EventTarget|null){return target instanceof HTMLInputElement||target instanceof HTMLTextAreaElement||target instanceof HTMLSelectElement||(target instanceof HTMLElement&&target.isContentEditable)}
 function overlayOpen(){return Boolean(document.querySelector('[data-radix-popper-content-wrapper],[role=dialog],[role=alertdialog],[role=menu],[role=listbox]'))}
