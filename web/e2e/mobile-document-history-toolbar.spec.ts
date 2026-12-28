@@ -70,7 +70,7 @@ for (const theme of ['light', 'dark'] as const) {
         const dialog = page.locator('.document-history-dialog')
         await expect(dialog).toBeVisible()
         await dialog.evaluate(element => Promise.all(element.getAnimations({ subtree: true }).map(animation => animation.finished)))
-        await page.evaluate(() => document.fonts.ready)
+        await page.evaluate(() => window.document.fonts.ready)
         const toolbar = dialog.getByRole('toolbar')
         const restore = dialog.locator('.document-history-restore')
         const prefix = `${viewport.width}-${theme}-${locale}`
@@ -105,7 +105,7 @@ for (const theme of ['light', 'dark'] as const) {
           // The light phone pill wraps inside the panel instead of being clipped, and the page never scrolls horizontally.
           expect(await toolbar.evaluate(element => {
             const panel = element.closest('.document-history-panel')!
-            const page = document.scrollingElement!
+            const page = window.document.scrollingElement!
             return {
               clipped: element.getBoundingClientRect().right > panel.getBoundingClientRect().right + .5,
               pageScrolls: page.scrollWidth > page.clientWidth,
