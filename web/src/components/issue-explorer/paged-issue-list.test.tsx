@@ -1902,8 +1902,9 @@ describe('manual order across page boundaries', () => {
       data = patch.data
       rerender(view())
     }
-    const move = () => {
-      const moved = { ...rows[100], version: 2, sortOrder: -1 }
+    const move = (order = -1) => {
+      const rows = server.rows
+      const moved = { ...rows[100], version: 2, sortOrder: order }
       server.rows = [moved, ...rows.slice(0, 100), ...rows.slice(101)]
       edit(moved)
     }
@@ -1926,6 +1927,14 @@ describe('manual order across page boundaries', () => {
     expect(screen.queryByText('Row 99')).toBeInTheDocument()
     expect(scroller).toBeInTheDocument()
     expect(scroller.scrollTop).toBe(4400)
+    for (const order of [-2, -3]) {
+      const before = cursors().length
+      move(order)
+      await advance(7000)
+      expect.soft(screen.queryByText('Row ' + (100 + order))).toBeInTheDocument()
+      expect.soft(cursors().slice(before)).toEqual([String(100 + order), undefined, String(99 + order)])
+      expect(scroller.scrollTop).toBe(4400)
+    }
   })
 
   it.each(['list', 'board'] as const)('bounds %s reads for opening, ten scrolls and twenty remote title edits', async layout => {

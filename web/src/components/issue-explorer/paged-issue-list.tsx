@@ -485,6 +485,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     } else {
       page = cache.put(group, index, page, cursor, removed, dataRef.current.issues)
       const end = start + page.items.length
+      if (count && end >= count) rebuilt.current.delete(group)
       recordsRef.current?.(cache.records(), refreshed)
       updateGroups(current => current.map(item => item.value !== group ? item : {
         ...item, loaded: page.hasMore ? Math.max(item.loaded, end) : end, hasMore: page.hasMore && (end >= item.loaded || item.hasMore),
