@@ -348,6 +348,14 @@ func (s *SQLiteStore) issueCandidateDescriptionColumn(include bool) string {
 	return fmt.Sprintf("COALESCE(SUBSTR(%s,1,%d),'')", s.jsonText("output.data", "description"), IssueCandidateDescriptionRunes)
 }
 
+type IssueCandidateCaller uint8
+
+const (
+	SemanticCandidates IssueCandidateCaller = iota + 1
+	TriageCandidates
+	SimilarCandidates
+)
+
 // Retrieve a bounded union once: semantic synonyms must not independently
 // decode the same issue, nor discard the caller's indexed facet predicates.
 func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueRecordQuery, terms []string, labelIDs []string, limit int, visit func(domain.Issue) error) error {

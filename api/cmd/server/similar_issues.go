@@ -10,6 +10,7 @@ import (
 	"unicode"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 // Similar issues ("Possible duplicates"): a TF-IDF vector-space ranking over
@@ -214,6 +215,7 @@ func (s *server) getIssueRecordSimilar(w http.ResponseWriter, r *http.Request) {
 	query.Archived = "false"
 	candidates := []domain.Issue{}
 	if len(terms) > 0 {
+		query.CandidateCaller = store.SimilarCandidates
 		if err := s.store.SearchIssueCandidateTerms(r.Context(), query, terms, nil, 300, func(issue domain.Issue) error {
 			candidates = append(candidates, issue)
 			return nil

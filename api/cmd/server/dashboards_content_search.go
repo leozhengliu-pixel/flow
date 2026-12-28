@@ -1724,6 +1724,7 @@ func (s *server) semanticSearch(w http.ResponseWriter, r *http.Request) {
 	results := []semanticResult{}
 	if types["issue"] {
 		seen := map[string]bool{}
+		scope.CandidateCaller = store.SemanticCandidates
 		err := s.store.SearchIssueCandidateTerms(ctx, scope, terms, nil, candidateLimit, func(issue domain.Issue) error {
 			if seen[issue.ID] {
 				return nil

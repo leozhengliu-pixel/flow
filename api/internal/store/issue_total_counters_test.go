@@ -309,6 +309,7 @@ func TestIssueRecordTotalMatchesCountSQL(t *testing.T) {
 		// Says where AllowedTeamIDs came from for document reads of an event
 		// page; no issue record predicate reads it.
 		"AllowedTeamsAppKey": true,
+		"CandidateCaller":    true, // Only selects the candidate SQL form.
 	}
 	typ := reflect.TypeOf(IssueRecordQuery{})
 	for i := 0; i < typ.NumField(); i++ {
