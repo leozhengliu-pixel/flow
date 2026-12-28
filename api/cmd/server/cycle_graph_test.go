@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -293,6 +294,27 @@ func TestCycleGraphStatusEntryType(t *testing.T) {
 	if graph.Summary.Completed != 1 || graph.Summary.CompletedPoints != 3 {
 		t.Errorf("last interval = %+v", graph.Summary)
 	}
+
+	// Exercise the creation writer too. Retyping the same status preserves
+	// its entry type, while a replacement without an activity uses timestamps.
+	created := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issue-records", map[string]string{
+		"title": "Initial status", "teamId": f.teamA.ID, "stateId": state.ID,
+	}, http.StatusCreated)
+	stored, err := f.store.IssueHistoryEvents(t.Context(), ws, []string{created.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := created.CreatedAt.Add(time.Hour)
+	created.State.Type = "unstarted"
+	if got := newCycleGraphTracker(created, stored[created.ID], nil, 1).stateTypeAt(at); got != "started" {
+		t.Errorf("initial status after retyping = %q", got)
+	}
+	created.State = domain.WorkflowState{ID: "replacement", Type: "completed"}
+	created.CompletedAt = pointerTime(at.Add(time.Hour))
+	created.StartedAt = nil
+	if got := newCycleGraphTracker(created, stored[created.ID], nil, 1).stateTypeAt(at); got != "unstarted" {
+		t.Errorf("before replacement = %q", got)
+	}
 }
 
 func TestCycleGraphFormerIssueLimit(t *testing.T) {
@@ -318,6 +340,9 @@ func TestCycleGraphFormerIssueLimit(t *testing.T) {
 			data.Issues = append(data.Issues, item)
 			data.Activities[item.ID] = []domain.ActivityEvent{{ID: "left-" + item.ID, Type: "issue.updated", Actor: data.Viewer, CreatedAt: now, Metadata: domain.ActivityMetadata{"cycleBefore": cycle.ID, "cycle": ""}}}
 		}
+		unrelated := issue(20000)
+		data.Issues = append(data.Issues, unrelated)
+		data.Releases = append(data.Releases, domain.Release{ID: "graph-release", Name: "Release", IssueIDs: []string{issue(0).ID, unrelated.ID}})
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -333,6 +358,20 @@ func TestCycleGraphFormerIssueLimit(t *testing.T) {
 		}
 	}
 	check(2, false)
+	// Only the former member in this release should consume a history slot.
+	historyIDs := 0
+	observed := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := store.WithSQLStatementArgsObserverForTesting(r.Context(), func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT resource_id,data FROM workspace_content_records") && strings.Contains(q, "ORDER BY resource_id,created_at,id") {
+				historyIDs += len(args) - 1
+			}
+		})
+		f.handler.ServeHTTP(w, r.WithContext(ctx))
+	})
+	released := requestJSON[cycleGraph](t, observed, "GET", "/api/cycles/"+cycle.ID+"/graph?releaseId=graph-release", nil, 200)
+	if historyIDs != 1 || released.Truncated || len(released.Days) == 0 || released.Days[0].Scope != 1 {
+		t.Fatalf("release history IDs=%d, graph=%+v", historyIDs, released)
+	}
 	addCurrent := func(start, end int) {
 		t.Helper()
 		var batch []domain.Issue

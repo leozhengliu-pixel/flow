@@ -1174,6 +1174,7 @@ dialect	./cmd/server	TestMCPLongCall
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestMCPRunProjectRetryWarning
+dialect	./cmd/server	TestMCPSaveDocumentHistory
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestMailRoundFollowsAccessChanges
@@ -3976,6 +3977,13 @@ dialect	./internal/store	TestProjectProgressBodyWorkBound
 dialect	./internal/store	TestProjectProgressCompactDifferential
 dialect	./internal/store	TestProjectProgressCompactWriter
 dialect	./internal/store	TestProjectProgressCompactionMaintenance
+dialect	./internal/store	TestProjectProgressEstimateMove
+dialect	./internal/store	TestProjectProgressEstimateRebuilds
+dialect	./internal/store	TestProjectProgressEstimateRecords
+dialect	./internal/store	TestProjectProgressEstimateScopedTeams
+dialect	./internal/store	TestProjectProgressEstimateStatements
+dialect	./internal/store	TestProjectProgressEstimateTeamChanges
+dialect	./internal/store	TestProjectProgressEstimateWarmCheck
 dialect	./internal/store	TestProjectProgressHiddenFromOlderWorkers
 dialect	./internal/store	TestProjectProgressInlineHistoryRebase
 dialect	./internal/store	TestProjectProgressLegacyDifferential

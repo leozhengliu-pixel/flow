@@ -9,18 +9,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
+- Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
-- Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
+- Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
-- Cycle charts and project history use the status type recorded when an issue entered that status.
+- Cycle charts filtered by release count only cycle members toward the issue limit.
+- Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
+- Project progress history distinguishes an unset estimate from zero and follows each team's inherited setting for counting unestimated issues.
 - Bulk actions, agent chat, the release editor and the PDF viewer appear as soon as their code loads.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Insights finishes each live refresh, combines issue edits and project renames, and keeps refreshing during sustained edits.
+- Insights combines issue edits and project renames during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
 - Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.

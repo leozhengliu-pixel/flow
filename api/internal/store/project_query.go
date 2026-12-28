@@ -398,27 +398,23 @@ func (s *SQLiteStore) projectSnapshot(workspace string) ([]domain.Project, bool)
 	return data.Projects, true
 }
 
-func filterProjectDirectory(projects []domain.Project, query ProjectRecordQuery) ProjectRecordPage {
-	page := ProjectRecordPage{Items: []domain.Project{}, Total: -1}
-	limit := query.Limit
-	if limit <= 0 || limit > 100 {
-		limit = 100
-	}
-	offset := decodeProjectCursor(query.Cursor)
+func newProjectDirectoryPredicate(query ProjectRecordQuery) func(domain.Project) bool {
 	teamFilter := make(map[string]bool, len(query.TeamIDs))
 	for _, id := range query.TeamIDs {
 		teamFilter[id] = true
 	}
-	allowed := make(map[string]bool, len(query.AllowedTeamIDs))
-	for _, id := range query.AllowedTeamIDs {
-		allowed[id] = true
+	// A non-nil empty set still restricts the viewer to teamless projects.
+	var allowed map[string]bool
+	if !query.Admin && query.AllowedTeamIDs != nil {
+		allowed = make(map[string]bool, len(query.AllowedTeamIDs))
+		for _, id := range query.AllowedTeamIDs {
+			allowed[id] = true
+		}
 	}
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	matched := 0
-	returned := 0
-	for _, project := range projects {
+	return func(project domain.Project) bool {
 		if query.Archived != "all" && (project.ArchivedAt != nil) != (query.Archived == "true") {
-			continue
+			return false
 		}
 		if len(teamFilter) > 0 {
 			found := false
@@ -429,10 +425,10 @@ func filterProjectDirectory(projects []domain.Project, query ProjectRecordQuery)
 				}
 			}
 			if !found {
-				continue
+				return false
 			}
 		}
-		if !query.Admin && query.AllowedTeamIDs != nil {
+		if allowed != nil {
 			found := len(project.TeamIDs) == 0
 			for _, id := range project.TeamIDs {
 				if allowed[id] {
@@ -441,13 +437,28 @@ func filterProjectDirectory(projects []domain.Project, query ProjectRecordQuery)
 				}
 			}
 			if !found {
-				continue
+				return false
 			}
 		}
 		if search != "" && !strings.Contains(strings.ToLower(project.Name), search) && !strings.Contains(strings.ToLower(project.SlugID), search) && !strings.Contains(strings.ToLower(project.Summary), search) {
-			continue
+			return false
 		}
-		if !projectDirectoryFiltersMatch(project, query.Filters, query.CustomerSummaries) {
+		return projectDirectoryFiltersMatch(project, query.Filters, query.CustomerSummaries)
+	}
+}
+
+func filterProjectDirectory(projects []domain.Project, query ProjectRecordQuery) ProjectRecordPage {
+	page := ProjectRecordPage{Items: []domain.Project{}, Total: -1}
+	limit := query.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 100
+	}
+	offset := decodeProjectCursor(query.Cursor)
+	matches := newProjectDirectoryPredicate(query)
+	matched := 0
+	returned := 0
+	for _, project := range projects {
+		if !matches(project) {
 			continue
 		}
 		if matched < offset {
