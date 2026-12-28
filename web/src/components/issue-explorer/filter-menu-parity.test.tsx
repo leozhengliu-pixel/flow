@@ -184,7 +184,7 @@ it('keeps view options idle and uses the new permissions and latest action on fi
   } finally { root.mockRestore() }
 })
 
-it.each(['click', 'Enter', ' ', 'ArrowDown', 'touch', 'pen'])('opens saved view options on first %s and uses the current copy action', async input => {
+it.each(['click', 'Enter', ' ', 'ArrowDown', 'mouse', 'touch', 'pen'])('opens saved view options on first %s and uses the current copy action', async input => {
   const old = vi.fn(), current = vi.fn()
   const menu = (copy: () => void) => <I18nProvider><SavedViewMenu view={view}
     onCopy={copy} onEdit={vi.fn()} onDelete={vi.fn()}/></I18nProvider>
@@ -193,10 +193,12 @@ it.each(['click', 'Enter', ' ', 'ArrowDown', 'touch', 'pen'])('opens saved view 
   expect(trigger).toHaveAttribute('aria-expanded', 'false')
   page.rerender(menu(current))
   if (input === 'click') fireEvent.click(trigger, { detail: 0 })
-  else if (input === 'touch' || input === 'pen') {
+  else if (input === 'mouse' || input === 'touch' || input === 'pen') {
     fireEvent.pointerDown(trigger, { pointerType: input, button: 0 })
+    const opened = screen.getByRole('menu')
     fireEvent.pointerUp(trigger, { pointerType: input, button: 0 })
-    fireEvent.click(trigger)
+    fireEvent.click(trigger, { detail: input === 'mouse' ? 1 : 0 })
+    expect(screen.getByRole('menu')).toBe(opened)
   } else {
     trigger.focus()
     fireEvent.keyDown(trigger, { key: input })

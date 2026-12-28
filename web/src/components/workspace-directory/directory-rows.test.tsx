@@ -246,3 +246,14 @@ it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the
   await vi.waitFor(() => expect(link).toHaveFocus())
   expect(props.onOpen).not.toHaveBeenCalled()
 })
+
+it.each(pickers)('keeps %s open through the click following a pointer press', (_, setup, name) => {
+  const { props } = setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 })
+  const menu = screen.getByRole('menu')
+  fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 })
+  fireEvent.click(button, { detail: 1 })
+  expect(props.onOpen).not.toHaveBeenCalled()
+  expect(screen.getByRole('menu')).toBe(menu)
+})

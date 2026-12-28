@@ -106,3 +106,13 @@ it.each([false, true])('opens notification actions from a first click without po
   expect(button).toHaveAttribute('aria-expanded', 'true')
   expect(screen.getByRole(phone ? 'dialog' : 'menu')).toBeVisible()
 })
+
+it('keeps notification actions open through the click following a pointer press', () => {
+  renderHeader()
+  const button = screen.getByRole('button', { name: 'Notification actions' })
+  fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 })
+  const menu = screen.getByRole('menu')
+  fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 })
+  fireEvent.click(button, { detail: 1 })
+  expect(screen.getByRole('menu')).toBe(menu)
+})
