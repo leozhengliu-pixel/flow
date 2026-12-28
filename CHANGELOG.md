@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Customers and Views load row menus on first use, and choosing an owner keeps the directory open.
 - Scrolling Views keeps unchanged rows in place and avoids loading extra rows below the screen.
 - Scrolling Customers redraws only rows that enter the list or change.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.

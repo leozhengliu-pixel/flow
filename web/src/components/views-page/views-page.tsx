@@ -1,4 +1,5 @@
 import { memo, useMemo, useState, type ReactNode } from "react";
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
 import { VirtualColumnList } from '@/components/ui/virtual-column-list';
@@ -451,17 +452,18 @@ const ViewRow = memo(function ViewRow({
       data-testid="views-row"
       href={href}
       onClick={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
         event.preventDefault();
         onOpen(view);
       }}
       onKeyDown={(event) => {
-        if (event.key === " " || event.key === "Enter") {
+        if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) {
           event.preventDefault();
           onOpen(view);
         }
       }}
       style={
-        { "--views-columns": columnTemplate(properties) } as React.CSSProperties
+        { "--views-columns": columnTemplate(properties), WebkitTouchCallout: "none" } as React.CSSProperties
       }
       tabIndex={0}
     >
@@ -515,8 +517,8 @@ const ViewRow = memo(function ViewRow({
     </a>
   );
   return (
-    <ContextMenu.Root>
-      <ContextMenu.Trigger asChild>{row}</ContextMenu.Trigger>
+    <DeferredMenu trigger={row}>{slot => <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content data-flow-motion="floating"
           className={styles.contextMenu}
@@ -645,7 +647,7 @@ const ViewRow = memo(function ViewRow({
           />
         </ContextMenu.Content>
       </ContextMenu.Portal>
-    </ContextMenu.Root>
+    </ContextMenu.Root>}</DeferredMenu>
   );
 });
 
@@ -779,22 +781,24 @@ function OwnerMenu({
   onChange: (ownerId: string) => void;
 }) {
   const { t } = useI18n();
+  const trigger = (
+    <button
+      aria-haspopup="menu"
+      aria-label={`${t("Owner")}: ${owner.displayName}`}
+      className={styles.owner}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      type="button"
+    >
+      <ViewOwnerAvatar user={owner} />
+      <span data-i18n-ignore>{owner.displayName}</span>
+    </button>
+  );
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <button
-          aria-label={`${t("Owner")}: ${owner.displayName}`}
-          className={styles.owner}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          type="button"
-        >
-          <ViewOwnerAvatar user={owner} />
-          <span data-i18n-ignore>{owner.displayName}</span>
-        </button>
-      </DropdownMenu.Trigger>
+    <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content data-flow-motion="floating"
           align="end"
@@ -804,7 +808,7 @@ function OwnerMenu({
           <PeopleMenuItems users={users} selectedId={owner.id} onSelect={onChange} itemClassName={styles.menuItem}/>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+    </DropdownMenu.Root>}</DeferredMenu>
   );
 }
 

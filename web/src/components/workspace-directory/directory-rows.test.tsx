@@ -1,11 +1,14 @@
+import userEvent from '@testing-library/user-event'
+import * as ContextMenu from '@radix-ui/react-context-menu'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Fragment, useState, type Key, type ReactNode } from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as logos from '@/components/customer/customer-logo'
+import * as tooltips from '@/components/ui/tooltip'
 import * as glyphs from '@/components/views/view-icon-picker'
 import { ViewsPage } from '@/components/views-page/views-page'
 import type { SavedView } from '@/types/flow'
-import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import { CustomersDirectory } from './customers-directory'
@@ -35,7 +38,7 @@ const customers = Array.from({ length: 100 }, (_, i) => ({
 function customerPage() {
   const data = makeBootstrap({ customers, users: [viewer, teammate], subscriptions: [], favorites: [] })
   const props = { data, onCreate: vi.fn(), onDelete: vi.fn(), onOpen: vi.fn(), onUpdate: vi.fn() }
-  const page = (next = props) => <I18nProvider><TooltipProvider><CustomersDirectory {...next}/></TooltipProvider></I18nProvider>
+  const page = (next: Partial<typeof props> = {}) => <I18nProvider><tooltips.TooltipProvider><CustomersDirectory {...props} {...next}/></tooltips.TooltipProvider></I18nProvider>
   return { ...render(page()), page, props }
 }
 
@@ -76,7 +79,7 @@ function viewsPage() {
     data, views, onCreate: vi.fn(), onDelete: vi.fn(), onDuplicate: vi.fn(), onEdit: vi.fn(), onOpen: vi.fn(),
     onOpenDashboards: vi.fn(), onResourceChange: vi.fn(), onSetSubscriptionEvents: vi.fn(), onToggleFavorite: vi.fn(), onUpdate: vi.fn(),
   }
-  const page = (next = props) => <I18nProvider><ViewsPage {...next} resource="issues" scope={{ kind: 'workspace' }}
+  const page = (next: Partial<typeof props> = {}) => <I18nProvider><ViewsPage {...props} {...next} resource="issues" scope={{ kind: 'workspace' }}
     dashboardsHref="/dashboards" resourceHref={resource => '/' + resource} viewHref={view => '/' + view.id}/></I18nProvider>
   return { ...render(page()), page, props }
 }
@@ -105,4 +108,96 @@ it('uses a renamed view and owner and the latest favorite action in the first me
   fireEvent.click(row.getByRole('button', { name: 'View actions' }))
   fireEvent.click(await screen.findByRole('menuitem', { name: /Unfavorite/ }))
   expect(onToggleFavorite).toHaveBeenCalledWith(edited)
+})
+
+vi.mock('@radix-ui/react-context-menu', async importOriginal => {
+  const menu = await importOriginal<typeof ContextMenu>()
+  return { ...menu, Root: vi.fn(menu.Root) }
+})
+vi.mock('@radix-ui/react-dropdown-menu', async importOriginal => {
+  const menu = await importOriginal<typeof DropdownMenu>()
+  return { ...menu, Root: vi.fn(menu.Root) }
+})
+
+it.each([['customers', customerPage], ['views', viewsPage]] as const)('mounts no closed menus for incoming %s', (_, setup) => {
+  setup()
+  const hints = vi.spyOn(tooltips, 'FlowTooltip')
+  vi.mocked(ContextMenu.Root).mockClear()
+  vi.mocked(DropdownMenu.Root).mockClear()
+  fireEvent.scroll(screen.getByTestId('viewport'))
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+  expect(DropdownMenu.Root).not.toHaveBeenCalled()
+  expect(hints).not.toHaveBeenCalled()
+})
+
+it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the current %s owner choices on the first Enter', async (kind, setup) => {
+  const { rerender, props, page } = setup()
+  const owner = { ...teammate, displayName: 'Renamed teammate' }
+  const onUpdate = vi.fn()
+  const data = { ...props.data, users: [viewer, owner] }
+  rerender(page({ data, onUpdate }))
+  const customer = kind === 'customers'
+  const button = screen.getAllByRole('button', { name: customer ? 'Owner: Viewer' : 'Owner: Renamed teammate' })[0]
+  fireEvent.keyDown(button, { key: 'Enter' })
+  const menu = await screen.findByRole('menu')
+  expect(menu).toHaveTextContent('Viewer')
+  expect(menu).toHaveTextContent(owner.displayName)
+  fireEvent.click(within(menu).getByText(customer ? owner.displayName : viewer.displayName))
+  expect(onUpdate).toHaveBeenCalledWith(customer ? customers[0] : views[0].id, { ownerId: customer ? owner.id : viewer.id })
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it('opens view actions with the keyboard without following the row link', async () => {
+  const { props } = viewsPage()
+  const button = screen.getAllByRole('button', { name: 'View actions' })[0]
+  button.focus()
+  await userEvent.keyboard('{Enter}')
+  expect(props.onOpen).not.toHaveBeenCalled()
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit…' }))
+  expect(props.onEdit).toHaveBeenCalledWith(views[0])
+})
+
+it('opens customer actions with Shift+F10 and edits the focused customer', async () => {
+  const { props } = customerPage()
+  fireEvent.keyDown(screen.getByText(customers[0].name).closest('a')!, { key: 'F10', shiftKey: true })
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit…' }))
+  expect(await screen.findByPlaceholderText('Customer name')).toHaveValue(customers[0].name)
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it('picks the updated status on the first keyboard opening', async () => {
+  const { rerender, page, props } = customerPage()
+  const status = { id: 'new', name: 'Renamed status', color: '#123456', position: 0, createdAt: '', updatedAt: '' }
+  rerender(page({ data: { ...props.data, customerStatuses: [status] } }))
+  fireEvent.keyDown(screen.getAllByRole('button', { name: 'Change customer status' })[0], { key: 'Enter' })
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Renamed status/ }))
+  expect(props.onUpdate).toHaveBeenCalledWith(customers[0], { status: status.id })
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it('reflects changed subscriptions in a previously opened view menu', async () => {
+  const { rerender, page, props } = viewsPage()
+  const user = userEvent.setup()
+  const row = screen.getByText(views[0].name).closest('a')!
+  fireEvent.contextMenu(row)
+  await user.click(await screen.findByRole('menuitem', { name: 'Subscribe' }))
+  const added = await screen.findByRole('menuitemcheckbox', { name: /is added/ })
+  expect(added).toHaveAttribute('aria-checked', 'false')
+  const subscription = { id: '1', userId: viewer.id, resourceId: views[0].id, resourceType: 'view', events: ['issue-added'], createdAt: '' }
+  const onSetSubscriptionEvents = vi.fn()
+  rerender(page({ data: { ...props.data, subscriptions: [subscription] }, onSetSubscriptionEvents }))
+  expect(added).toHaveAttribute('aria-checked', 'true')
+  // A simulated pointer crossing the submenu gap closes it without layout in jsdom.
+  expect(added).toBeVisible()
+  fireEvent.click(added)
+  expect(onSetSubscriptionEvents).toHaveBeenCalledWith(views[0], [])
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it('shows the current customer name on the first hover', async () => {
+  const { page, props, rerender } = customerPage()
+  const edited = { ...customers[0], name: 'Client 100 renamed' }
+  rerender(page({ data: { ...props.data, customers: [edited, ...customers.slice(1)] } }))
+  await userEvent.hover(screen.getByText(edited.name))
+  expect(await screen.findByRole('tooltip')).toHaveTextContent(edited.name)
 })

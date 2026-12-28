@@ -1,8 +1,9 @@
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useExitPresence } from '@/components/ui/motion'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { matchesSearch } from '@/lib/search-match'
 import { Plus, X } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react'
 import { ensureViewIconSprite } from '@/components/views/view-icon-sprite'
 import { toast } from '@/lib/toast'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -255,21 +256,38 @@ const CustomerRow = memo(function CustomerRow({ customer, data, grid, shown, sta
     onEdit: (customer: Customer) => void
     onMerge: (merge: { source: Customer; target: Customer }) => void
   }) {
-  return <CustomerRowMenu customer={customer} data={data} onDelete={onDelete} onEdit={() => onEdit(customer)} onMerge={target => onMerge({ source: customer, target })}>
+  const row = (
     <a
       className="customers-row"
-      style={{ gridTemplateColumns: grid }}
+      style={{ gridTemplateColumns: grid, WebkitTouchCallout: 'none' }}
+      onKeyDown={event => {
+        if (event.target !== event.currentTarget || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return
+        event.preventDefault()
+        const { left, bottom } = event.currentTarget.getBoundingClientRect()
+        event.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: left, clientY: bottom }))
+      }}
       href={customerPath(data.workspace.urlKey, customer)}
-      onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return; event.preventDefault(); onOpen(customer) }}
+      onClick={event => {
+        if (!event.currentTarget.contains(event.target as Node) || event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return
+        event.preventDefault()
+        onOpen(customer)
+      }}
     >
       <span className="customers-cell customers-cell--name">
         <CustomerLogo customer={customer} size={16}/>
-        <FlowTooltip label={customer.name}><span className="customers-name" data-i18n-ignore>{customer.name}</span></FlowTooltip>
+        <CustomerTooltip label={customer.name}><span className="customers-name" data-i18n-ignore>{customer.name}</span></CustomerTooltip>
       </span>
       {shown.map(column => <CustomerCell key={column} column={column} customer={customer} count={count} data={data} statuses={statuses} owner={owner} onUpdate={onUpdate}/>)}
     </a>
-  </CustomerRowMenu>
+  )
+  return <DeferredMenu trigger={row}>{slot =>
+    <CustomerRowMenu customer={customer} data={data} onDelete={onDelete} onEdit={() => onEdit(customer)} onMerge={target => onMerge({ source: customer, target })}>{slot}</CustomerRowMenu>
+  }</DeferredMenu>
 })
+
+function CustomerTooltip({ label, children }: { label: string; children: ReactElement<HTMLAttributes<HTMLElement>> }) {
+  return <DeferredMenu trigger={children}>{slot => <FlowTooltip label={label}>{slot}</FlowTooltip>}</DeferredMenu>
+}
 
 function CustomerCell({ column, customer, count, data, statuses, owner, onUpdate }: { column: CustomerColumn; customer: Customer; count: number; data: BootstrapData; statuses: CustomerStatus[]; owner?: User; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
   const settings = data.workspaceSettings.featureSettings
@@ -277,7 +295,7 @@ function CustomerCell({ column, customer, count, data, statuses, owner, onUpdate
   if (column === 'revenue') {
     if (!customer.annualRevenue) return <span className="customers-cell is-end"/>
     const exact = formatCurrency(settings?.customerRevenueFormat === 'monthly' ? Math.round(customer.annualRevenue / 12) : customer.annualRevenue, settings?.customerRevenueCurrency)
-    return <span className="customers-cell is-end"><FlowTooltip label={exact}><span className="customers-value is-numeric" data-i18n-ignore>{formatCustomerRevenue(customer.annualRevenue, settings, 'en-US')}</span></FlowTooltip></span>
+    return <span className="customers-cell is-end"><CustomerTooltip label={exact}><span className="customers-value is-numeric" data-i18n-ignore>{formatCustomerRevenue(customer.annualRevenue, settings, 'en-US')}</span></CustomerTooltip></span>
   }
   if (column === 'size') return <span className="customers-cell is-end">{customer.size ? <span className="customers-value is-numeric" data-i18n-ignore>{customer.size.toLocaleString('en-US')}</span> : null}</span>
   if (column === 'status') return <span className="customers-cell customers-cell--picker"><CustomerStatusPicker customer={customer} statuses={statuses} onUpdate={onUpdate}/></span>
@@ -288,7 +306,7 @@ function CustomerCell({ column, customer, count, data, statuses, owner, onUpdate
   if (column === 'owner') return <span className="customers-cell customers-cell--picker"><CustomerOwnerPicker customer={customer} owner={owner} users={data.users} onUpdate={onUpdate}/></span>
   if (column === 'domains') {
     const domains = customer.domains.join(', ')
-    return <span className="customers-cell">{domains ? <FlowTooltip label={domains}><span className="customers-value" data-i18n-ignore>{domains}</span></FlowTooltip> : null}</span>
+    return <span className="customers-cell">{domains ? <CustomerTooltip label={domains}><span className="customers-value" data-i18n-ignore>{domains}</span></CustomerTooltip> : null}</span>
   }
   return <span className="customers-cell"/>
 }
@@ -299,19 +317,18 @@ const stop = (event: MouseEvent | KeyboardEvent) => { event.stopPropagation(); i
 function CustomerStatusPicker({ customer, statuses, onUpdate }: { customer: Customer; statuses: CustomerStatus[]; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
   const { t } = useI18n()
   const status = findCustomerStatus(statuses, customer.status)
-  const options: FlowMenuOption[] = statuses.map((item, index) => ({ id: item.id, label: item.name, translate: false, icon: <CustomerStatusIcon color={item.color}/>, shortcut: index < 9 ? String(index + 1) : undefined }))
-  return <DropdownMenu.Root>
-    <DropdownMenu.Trigger asChild>
-      <button aria-label={t('Change customer status')} className="customers-picker" type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-        {status ? <><CustomerStatusIcon color={status.color}/><span data-i18n-ignore>{status.name}</span></> : <span data-i18n-ignore>{customer.status}</span>}
-      </button>
-    </DropdownMenu.Trigger>
+  const options = (): FlowMenuOption[] => statuses.map((item, index) => ({ id: item.id, label: item.name, translate: false, icon: <CustomerStatusIcon color={item.color}/>, shortcut: index < 9 ? String(index + 1) : undefined }))
+  const trigger = <button aria-haspopup="menu" aria-label={t('Change customer status')} className="customers-picker" type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+    {status ? <><CustomerStatusIcon color={status.color}/><span data-i18n-ignore>{status.name}</span></> : <span data-i18n-ignore>{customer.status}</span>}
+  </button>
+  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root>
+    <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <FlowDropdownMenuContent className="customers-picker-menu" label={t('Change customer status…')}>
-        <FlowMenuOptions options={options} placeholder="Change customer status…" selected={new Set(status ? [status.id] : [])} onChoose={id => void onUpdate(customer, { status: id })}/>
+        <FlowMenuOptions options={options()} placeholder="Change customer status…" selected={new Set(status ? [status.id] : [])} onChoose={id => void onUpdate(customer, { status: id })}/>
       </FlowDropdownMenuContent>
     </DropdownMenu.Portal>
-  </DropdownMenu.Root>
+  </DropdownMenu.Root>}</DeferredMenu>
 }
 
 function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: Customer; owner?: User; users: User[]; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
@@ -322,12 +339,11 @@ function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: C
     { id: '', label: 'No owner', icon: <NoAssigneeIcon size={16}/>, shortcut: '0' },
     ...people.map((user, index) => ({ id: user.id, label: user.displayName || user.name, translate: false, keywords: `${user.name} ${user.email ?? ''}`, icon: <UserAvatar avatarUrl={user.avatarUrl} className="flow-menu__avatar" userId={user.id} name={user.displayName}/>, shortcut: index < 9 ? String(index + 1) : undefined })),
   ]
-  return <DropdownMenu.Root onOpenChange={setOpen}>
-    <DropdownMenu.Trigger asChild>
-      <button aria-label={owner ? `${t('Owner')}: ${owner.displayName}` : t('Change customer owner')} className="customers-picker is-icon" title={owner?.displayName} type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-        {owner ? <UserAvatar avatarUrl={owner.avatarUrl} className="avatar customers-avatar" userId={owner.id} name={owner.displayName}/> : <NoAssigneeIcon size={16}/>}
-      </button>
-    </DropdownMenu.Trigger>
+  const trigger = <button aria-haspopup="menu" aria-label={owner ? `${t('Owner')}: ${owner.displayName}` : t('Change customer owner')} className="customers-picker is-icon" title={owner?.displayName} type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
+    {owner ? <UserAvatar avatarUrl={owner.avatarUrl} className="avatar customers-avatar" userId={owner.id} name={owner.displayName}/> : <NoAssigneeIcon size={16}/>}
+  </button>
+  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root onOpenChange={setOpen}>
+    <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <FlowDropdownMenuContent className="customers-picker-menu" label={t('Change customer owner…')}>
         <FlowMenuOptions
@@ -339,11 +355,11 @@ function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: C
         />
       </FlowDropdownMenuContent>
     </DropdownMenu.Portal>
-  </DropdownMenu.Root>
+  </DropdownMenu.Root>}</DeferredMenu>
 }
 
 /** Right-click menu on a customer row (the reference app's customer actions: Edit…, Favorite, Copy…, Subscribe, Delete). */
-function CustomerRowMenu({ children, customer, data, onEdit, onDelete, onMerge }: { children: ReactNode; customer: Customer; data: BootstrapData; onEdit: () => void; onDelete: (customer: Customer) => Promise<void>; onMerge: (target: Customer) => void }) {
+function CustomerRowMenu({ children, customer, data, onEdit, onDelete, onMerge }: { children: ReactElement; customer: Customer; data: BootstrapData; onEdit: () => void; onDelete: (customer: Customer) => Promise<void>; onMerge: (target: Customer) => void }) {
   const { t } = useI18n()
   const favorite = data.favorites.some(item => item.userId === data.viewer.id && item.resourceType === 'customer' && item.resourceId === customer.id)
   const subscribed = data.subscriptions.some(item => item.userId === data.viewer.id && item.resourceType === 'customer' && item.resourceId === customer.id && isActiveSubscription(item))
@@ -367,12 +383,12 @@ function CustomerRowMenu({ children, customer, data, onEdit, onDelete, onMerge }
         <FlowMenuItem icon={<FlowGlyph name="subscribe"/>} label={subscribed ? 'Unsubscribe' : 'Subscribe'} onSelect={toggleSubscription}/>
         <FlowMenuSeparator/>
         <FlowSubmenu icon={<MergeGlyph/>} label="Merge with…" search>
-          <FlowMenuOptions
+          {() => <FlowMenuOptions
             options={(data.customers ?? []).filter(item => item.id !== customer.id).map(item => ({ id: item.id, label: item.name, translate: false, keywords: item.domains.join(' '), icon: <CustomerLogo customer={item} size={16}/> }))}
             placeholder="Search for customer to merge with…"
             selected={new Set()}
             onChoose={id => { const target = data.customers?.find(item => item.id === id); if (target) onMerge(target) }}
-          />
+          />}
         </FlowSubmenu>
         <FlowMenuSeparator/>
         <FlowMenuItem icon={<FlowGlyph name="delete"/>} label="Delete" onSelect={() => void onDelete(customer)}/>
