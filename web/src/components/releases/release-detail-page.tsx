@@ -126,6 +126,16 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
   const affectsRelease = useEffectEvent((removed: Set<string>) => loaded.some(row => removed.has(row.id)) || release.issueIds.some(id => removed.has(id)))
   const key = [...release.issueIds].sort().join(',')
   const scope = JSON.stringify([generation, release.id, data.workspace.id, data.workspace.urlKey, data.viewer.id, data.viewerRole, data.sync?.authzEpoch])
+  const reconcile = useMemo(() => {
+    const current = new Map(data.issues.map(issue => [issue.id, issue]))
+    return (rows: Issue[]) => rows.map(row => {
+      const saved = current.get(row.id)
+      return saved && saved.version > (row.version ?? 0) ? saved : row
+    }).filter((row, index) => !row.archivedAt && row.team.id === rows[index].team.id)
+  }, [data.issues])
+  const atStart = useEffectEvent(() => reconcile)
+  const issues = useMemo(() => reconcile(loaded), [reconcile, loaded])
+  if (issues.length !== loaded.length) { setLoaded(issues); retry() }
   useResetOnChange([scope], () => setLoaded([]))
   useResetOnChange([key, data.issueCollectionRevision, scope, t, attempt], () => {
     setError(undefined)
@@ -135,6 +145,8 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
   })
   useEffect(() => {
     if (!key) return
+    // This walk already checks moves known at its start. Only newer moves need a recheck.
+    const checked = atStart()
     const controller = new AbortController()
     let cancelled = false
     window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
@@ -154,7 +166,7 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
           collected.push(...page.items)
           cursor = page.hasMore ? page.nextCursor : undefined
         } while (cursor && !cancelled)
-        if (!cancelled) setLoaded(collected)
+        if (!cancelled) setLoaded(checked(collected))
       } catch (error) {
         if (cancelled) return
         setLoaded([])
@@ -163,17 +175,6 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
     })()
     return () => { cancelled = true; controller.abort() }
   }, [key, data.issueCollectionRevision, release.id, scope, t, attempt, data.workspace.urlKey])
-  const issues = useMemo(() => {
-    if (!loaded.length) return loaded
-    const current = new Map(data.issues.map(issue => [issue.id, issue]))
-    return loaded.map(row => {
-      const saved = current.get(row.id)
-      return saved && saved.version > (row.version ?? 0) ? saved : row
-    }).filter((row, index) => !row.archivedAt && row.team.id === loaded[index].team.id)
-  }, [loaded, data.issues])
-  useResetOnChange([data.issues], () => {
-    if (issues.length !== loaded.length) { setLoaded(issues); retry() }
-  })
   return { issues, loading, error, retry }
 }
 

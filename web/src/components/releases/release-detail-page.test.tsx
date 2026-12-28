@@ -71,6 +71,40 @@ it('keeps the open issue picker on release additions and reordering and drops re
   expect(read).toHaveBeenCalledTimes(6)
 })
 
+it.each(['before', 'after', 'stale recheck', 'access reset'])('reconciles a release team move with the page (%s)', async order => {
+  const first = makeIssue({ id: 'a', title: 'Earlier team', version: 1 })
+  const second = makeIssue({ id: 'b', identifier: 'TST-2', title: 'Earlier scope', version: 1 })
+  const moved = { ...first, team: { ...first.team, id: 'other', key: 'NEW' }, title: 'New team', version: 2 }
+  const data = makeBootstrap({ favorites: [], issues: [], releasePipelines: [pipeline], releases: [release] })
+  const view = (issues: typeof data.issues, authzEpoch = '1') => <MemoryRouter><I18nProvider>
+    <ReleaseDetailPage data={{ ...data, issues, sync: { ...data.sync, authzEpoch } } as BootstrapData} pipeline={pipeline}
+      release={{ ...release, issueIds: ['a', 'b'] }} tab="issues" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/>
+  </I18nProvider></MemoryRouter>
+  const reply = (items: typeof data.issues) => ({ items, hasMore: false, total: items.length })
+  let initial!: (page: ReturnType<typeof reply>) => void, check!: typeof initial
+  const read = vi.mocked(listIssueRecords).mockReset().mockReturnValueOnce(new Promise(resolve => { initial = resolve }))
+    .mockReturnValueOnce(new Promise(resolve => { check = resolve }))
+    .mockImplementation(() => new Promise(() => {}))
+  const { rerender } = render(view([]))
+  const reset = order === 'access reset'
+  if (order === 'after' || reset) {
+    await act(async () => initial(reply([first, second])))
+    expect(screen.getByText(first.title)).toBeVisible()
+    rerender(view([moved], reset ? '2' : '1'))
+  } else {
+    rerender(view([moved]))
+    await act(async () => initial(reply([first, second])))
+  }
+  expect(screen.queryByText(first.title)).toBeNull()
+  if (reset) expect(screen.queryByText(second.title)).toBeNull()
+  expect(read).toHaveBeenCalledTimes(2)
+  await act(async () => check(reply([order === 'stale recheck' ? first : moved])))
+  rerender(view([], reset ? '2' : '1'))
+  expect(screen.queryByText(first.title)).toBeNull()
+  if (order !== 'stale recheck') expect(screen.getByText(moved.title)).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
 it.each(['removed', 'reset', 'force', 'moved', 'archived', 'failed'])('rechecks release rows on %s and ignores an older walk', async reason => {
   const first = makeIssue({ id: 'a', title: 'First issue', version: 1 })
   const second = makeIssue({ id: 'b', title: 'Second issue', identifier: 'TST-2', version: 1 })
