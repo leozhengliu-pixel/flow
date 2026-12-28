@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -206,10 +207,25 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 		if err := syncRows(observe, nil); err != nil {
 			t.Fatal(err)
 		}
-		if calls < 2 || keys != len(seed) {
+		if calls < 2 || calls >= len(seed) || keys != len(seed) {
 			t.Fatalf("calls=%d keys=%d", calls, keys)
 		}
-		cost := tx.writtenBytes - before
+		cost := 0
+		for _, key := range seed {
+			cost += len("DELETE FROM issue_subscriber_records WHERE workspace_key=? AND issue_id=? AND user_id=?") + len(ws) + len(key[0]) + len(key[1])
+		}
+		if tx.writtenBytes-before != cost {
+			t.Fatalf("charged %d, want %d", tx.writtenBytes-before, cost)
+		}
+		if err := syncRows(ctx, seed); err != nil {
+			t.Fatal(err)
+		}
+		original := tx.maxTransactionBytes
+		tx.maxTransactionBytes = tx.writtenBytes + cost
+		if err := syncRows(ctx, nil); err != nil || tx.writtenBytes != tx.maxTransactionBytes {
+			t.Fatalf("exact point allowance: %d/%d %v", tx.writtenBytes, tx.maxTransactionBytes, err)
+		}
+		tx.maxTransactionBytes = original
 		if err := syncRows(ctx, seed); err != nil {
 			t.Fatal(err)
 		}
@@ -218,7 +234,9 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 			t.Fatalf("budget: %v", err)
 		}
 	})
-	if f.dialect != "sqlite" {
+	if f.dialect == "sqlite" {
+		t.Run("attachment promotion", checkIndexDeletePromotion)
+	} else {
 		t.Run("plans", func(t *testing.T) { checkIndexDeletePlan(t, f) })
 	}
 }
@@ -377,5 +395,79 @@ func indexOwnerOutcome(t *testing.T, f scaleFixture, owner [2]string, base bool)
 		read("SELECT issue_id FROM issue_permission_records WHERE workspace_key IN (?,?)", ws, owner[0]),
 		read("SELECT p.subject_id FROM issue_records i JOIN issue_permission_records p ON p.issue_id=i.id AND p.workspace_key=i.workspace_key WHERE i.workspace_key=? AND i.id=?", ws, "case"),
 		read("SELECT record_key FROM record_journal_dirty WHERE tx_id=? AND field='@authz' ORDER BY record_key", tx.journalToken),
+	}
+}
+
+func checkIndexDeletePromotion(t *testing.T) {
+	f := typedAttachmentSeed(t, 1)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	var seq int
+	var name, path, mode string
+	if err := f.db.QueryRowContext(ctx, "PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil || mode != "wal" {
+		t.Fatalf("journal mode=%q err=%v", mode, err)
+	}
+	peer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	var point typedAttachmentOutcome
+	for _, single := range []bool{true, false} {
+		f.reset(t)
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO issue_attachment_records(workspace_key,issue_id,url_hash) VALUES(?,?,?)", ws, f.ids[0], attachmentKey("second")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.ExecContext(ctx, "INSERT INTO issue_attachment_migrations(workspace_key,last_id,complete) VALUES(?,'',0)", ws); err != nil {
+			t.Fatal(err)
+		}
+		before := f.outcome(t)
+		before.Rows["sw16-owned-orphan"] = []string{attachmentKey("peer")}
+		attempts, deletes := 0, 0
+		work := WithSQLStatementObserver(ctx, func(q string) {
+			if !strings.HasPrefix(q, "DELETE FROM issue_attachment_records ") {
+				return
+			}
+			deletes++
+			if deletes == 1 {
+				// Both stale hashes have been read, and no migration write has run.
+				if _, err := peer.ExecContext(ctx, "UPDATE issue_attachment_records SET url_hash=? WHERE workspace_key=? AND issue_id=?", attachmentKey("peer"), ws, "sw16-owned-orphan"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		if single {
+			work = WithSingleIssueIndexDeletesForTesting(work)
+		}
+		err := mutationAttempts(work, 2, func(ctx context.Context) error {
+			attempts++
+			err := f.run(ctx, true)
+			if attempts == 1 {
+				if !errors.Is(err, ErrConcurrentWrite) || DatabaseErrorCode(err) != "sqlite_517" {
+					t.Fatalf("point=%t first write: %v", single, err)
+				}
+				if !reflect.DeepEqual(f.outcome(t), before) {
+					t.Fatal("failed migration advanced checkpoint or changed hashes")
+				}
+			}
+			return err
+		}, nil)
+		want := 2
+		if single {
+			want = 3
+		}
+		if err != nil || attempts != 2 || deletes != want {
+			t.Fatalf("point=%t attempts=%d deletes=%d err=%v", single, attempts, deletes, err)
+		}
+		got := f.outcome(t)
+		if single {
+			point = got
+		}
+		if !reflect.DeepEqual(got, point) || got.Complete != 1 || got.Last != f.ids[0] || !slices.Equal(got.Rows[f.ids[0]], []string{attachmentKey("https://example.test/0")}) {
+			t.Fatalf("retry outcome: %+v", got)
+		}
+		f.clean(t)
 	}
 }

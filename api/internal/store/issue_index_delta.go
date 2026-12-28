@@ -226,12 +226,13 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 				tuple := "(?" + strings.Repeat(",?", keyColumns) + ")"
 				query = "DELETE FROM " + table + " WHERE (workspace_key," + strings.Join(columns[:keyColumns], ",") +
 					") IN (" + strings.Repeat(tuple+",", n-1) + tuple + ")"
-				// Exec charges all key bytes. Keep the original statement text allowance too.
-				if err := tx.admitStatementWriteBytes(n*len(single) - len(query)); err != nil {
-					return err
-				}
 			}
 			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
+			// Exec must see the original first-write state before we charge
+			// the remaining point statement text.
+			if err := tx.admitStatementWriteBytes(n*len(single) - len(query)); err != nil {
 				return err
 			}
 			keys = keys[n:]
