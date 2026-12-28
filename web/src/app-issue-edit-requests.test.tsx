@@ -1830,6 +1830,31 @@ it.each(['timeout', 'truncated'])('checks the saved subscribers after an uncerta
   expect(option()).toHaveAttribute('aria-checked', 'true')
 })
 
+it.each(['detail', 'peek', 'triage'])('sends rapid label choices in order from %s while the first save waits', async view => {
+  const gate = pending<void>()
+  const labelWrites: unknown[] = []
+  const peek = view === 'peek'
+  await openPage({ ...previewList, page: peek ? 'list' : 'issue' }, {
+    preview: peek, triage: view === 'triage', labelGate: gate.promise, labelWrites,
+  })
+  if (peek) await openPreview(1)
+  if (view === 'triage') expect(document.querySelector('.flow-triage-issue-panel')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: view === 'triage' ? 'Change labels' : 'Add labels' }))
+  const alpha = () => screen.getByRole('option', { name: /Alpha/ })
+  for (const checked of ['true', 'false', 'true']) {
+    fireEvent.click(alpha())
+    expect(alpha()).toHaveAttribute('aria-checked', checked)
+  }
+  await advance(100)
+  expect(labelWrites).toEqual([{ addedLabelIds: ['Alpha'] }])
+  gate.resolve()
+  await advance(500)
+  expect(labelWrites).toEqual([{ addedLabelIds: ['Alpha'] }, { removedLabelIds: ['Alpha'] }, { addedLabelIds: ['Alpha'] }])
+  expect(alpha()).toHaveAttribute('aria-checked', 'true')
+  if (view === 'triage') expect(screen.getByLabelText('Change labels')).toHaveTextContent('1')
+  else expect(screen.getByLabelText('Selected labels')).toHaveTextContent('Alpha')
+})
+
 it('shows pending detail chips across menu close and reopen, then settles each choice', async () => {
   let release!: () => void
   const labelGate = new Promise<void>(resolve => { release = resolve })
