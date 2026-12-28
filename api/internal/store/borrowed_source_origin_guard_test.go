@@ -248,7 +248,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "11fa2c325fc413e0923e7a9bb8d0af3ce0ca01ca2ab7f2f1a3899f98030e414a",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "994a835f9ebdbe69d3b3bf57ee05f7b6a8337b1e5f7154cf9f7a5fa25513f0c7",
+		"auth.go":                               "a602497febc64ddc55a522c1cfbe8413bcd0c72dd0e33587274f4f56a8544b38",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -284,7 +284,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// The comment handler returns through the request read cleanup before authenticating again.
 		// Registered writes retry their admission after read release and never carry an installed source.
 		// Coding starts keep output ownership while acquiring a fresh installed policy.
-		"../../cmd/server/issue_record_authorization_read.go": "8ec47218f74bb327ecb3cb8a30b1d2e2a48fc6dfd69d7d90c30b0ca311b3144f",
+		"../../cmd/server/issue_record_authorization_read.go": "64fcb7ac8219a14acfe6890cbcbf3aae4627177ef92d3fc45641638068433a94",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",

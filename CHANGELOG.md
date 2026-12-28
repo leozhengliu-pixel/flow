@@ -76,7 +76,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue history fills in missing status types from the team or shared workflow when available.
 - Comment edits and deletions load replies in groups. Posting or editing a comment checks unread notifications in batches.
 - Deleting a label or label group reads references in batches and can update many projects together.
-- Removing labels or subscribers in bulk can take fewer database calls. Flow also clears temporary sync records in batches after large updates.
+- Flow clears temporary sync records in batches after large updates.
 - Deleting a project archives and unlinks its issues in batches. Flow saves their milestone links so it can restore them with the project.
 - Deleting a workflow status moves issues to its replacement in batches, including on teams that inherit the workflow.
 - Flow can refuse a project or status deletion earlier if it exceeds the transaction limit. The HTTP 413 response confirms nothing changed and suggests moving linked issues before retrying.
