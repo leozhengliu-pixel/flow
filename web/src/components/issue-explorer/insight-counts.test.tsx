@@ -266,3 +266,102 @@ it('recounts a removed relation after another edit and an independent collection
   expect(counts.mock.calls.map(([scope]) => scope.filter)).toEqual([query.filter, query.filter, query.filter])
   expect(pages).not.toHaveBeenCalled()
 })
+
+const selectPriority = () => fireEvent.click(within(screen.getAllByRole('row')[1]).getAllByRole('button')[2])
+
+it('merges a renamed workflow before the trailing read and drills both states', async () => {
+  const old = { ...state, id: 'other', name: 'Other', position: (state.position ?? 0) + 1 }
+  const fresh = { ...old, name: state.name }
+  counts.mockResolvedValue({ ...reply(2), states: [state, fresh], rows: [state, fresh].map(s => ({ key: s.id, count: 1 })),
+    cells: [...reply().cells, { row: old.id, segment: '2', count: 1 }] })
+  pages.mockResolvedValue({ items: [item, { ...item, id: 'second', state: fresh }] })
+  const view = render(panel({ ...data, states: [state, old] }))
+  await advance()
+  view.rerender(panel({ ...data, states: [state, fresh] }))
+  expect(cells()).toEqual([state.name, '2', '2'])
+  expect(counts).toHaveBeenCalledTimes(1)
+  selectPriority()
+  await advance()
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: item.id }, { id: 'second' }])
+})
+
+it('keeps a fallback drill scoped while a removal is rechecked', async () => {
+  counts.mockResolvedValue({ kind: 'insightCountsV1', complete: false, fallback: 'pages' })
+  render(panel())
+  await advance()
+  selectPriority()
+  expect(drill.mock.lastCall?.[0]).toHaveLength(1)
+  act(() => invalidate({ removedIssueIds: ['unrelated'] }))
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+  await advance(3000)
+  expect(drill.mock.lastCall?.[0]).toHaveLength(1)
+})
+
+it('keeps the parent list empty on drill refusal', async () => {
+  pages.mockRejectedValue(new ApiError('Denied', 403))
+  render(panel())
+  await advance()
+  selectPriority()
+  await advance()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+})
+
+it('queues one trailing refresh for collection revisions during an active count', async () => {
+  let finish!: () => void
+  counts.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(reply()) }))
+  const view = render(panel())
+  await advance()
+  for (const revision of [1, 2, 3]) {
+    view.rerender(panel({ ...data, issueCollectionRevision: revision }))
+    await advance(100)
+  }
+  expect(counts).toHaveBeenCalledTimes(1)
+  finish()
+  await advance(2999)
+  expect(counts).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(counts).toHaveBeenCalledTimes(2)
+})
+
+it('caps the first edit deadline after a slow load', async () => {
+  counts.mockImplementationOnce(async () => { await new Promise(resolve => setTimeout(resolve, 3000)); return reply() })
+  render(panel())
+  await advance(3001)
+  act(() => invalidate({ issueId: 'a' }))
+  await advance(2999)
+  expect(counts).toHaveBeenCalledTimes(1)
+  await advance(7001)
+  expect(counts).toHaveBeenCalledTimes(2)
+})
+
+it('spaces rolling renewals from the last completed walk', async () => {
+  vi.setSystemTime(new Date(2026, 0, 1, 12, 0, 59, 500))
+  render(panel(data, now => ({ filter: { field: 'createdAt', operator: 'after', values: [new Date(now - 86400000).toISOString()] } })))
+  await advance(2999)
+  expect(pages).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(pages).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a sorted table mounted while drilling from counts into matching issues', async () => {
+  const done = { ...state, id: 'done', type: 'completed' as const, name: 'Done' }
+  counts.mockResolvedValue({ ...reply(3), states: [state, done], rows: [{ key: state.id, count: 1 }, { key: done.id, count: 2 }],
+    cells: [...reply().cells, { row: done.id, segment: '2', count: 2 }] })
+  pages.mockResolvedValue({ items: [item, { ...item, id: 'd1', state: done }, { ...item, id: 'd2', state: done }] })
+  render(panel({ ...data, states: [state, done] }))
+  await advance()
+  const table = screen.getByRole('table')
+  const header = screen.getAllByRole('columnheader')[1]
+  fireEvent.click(within(header).getByRole('button'))
+  expect(cells()[0]).toBe('Done')
+  selectPriority()
+  expect(screen.queryByRole('table')).toBe(table)
+  expect(screen.getByRole('status')).toHaveTextContent('Loading')
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+  await advance()
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: 'd1' }, { id: 'd2' }])
+  expect(screen.getByRole('table')).toBe(table)
+  expect(header).toHaveAttribute('aria-sort', 'descending')
+  expect(cells()[0]).toBe('Done')
+})
