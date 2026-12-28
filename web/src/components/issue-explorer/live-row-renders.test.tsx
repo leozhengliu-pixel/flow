@@ -12,6 +12,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { completed, label, makeIssue } from '@/test/fixtures'
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import type { BootstrapData } from '@/types/flow'
 import { IssueExplorerPage } from './issue-explorer-page'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
@@ -100,6 +101,16 @@ function cyclePage(snapshot: BootstrapData, navigate = vi.fn()) {
       onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={navigate}/>
   </TooltipProvider></I18nProvider></MemoryRouter>
 }
+
+it('matches the phone visibility rule for Chinese cycle insights', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  render(cyclePage(mentionFixture({ teamMembers: [], favorites: [], issues: [], issueSlas: [], teamSettings: {} })))
+  const hidden = visibilitySelectors('cycles/cycles', '.flow-cycle-toolbar>')
+  expect(screen.getByRole('button', { name: /周期洞察/ }).matches(hidden)).toBe(true)
+  expect(screen.getByRole('button', { name: /周期详情/ }).matches(hidden)).toBe(false)
+})
 
 it.each([
   ['Due date', 'Overdue', '2026-11-02T23:59:55', '2026-11-03T00:00:05', false],
