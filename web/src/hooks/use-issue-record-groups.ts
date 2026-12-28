@@ -8,13 +8,14 @@ import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInp
 import type { BootstrapData } from '@/types/flow'
 
 /** Refresh open counts and scoped lists even when the changed issue was outside the cache. */
-export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, onRemoval?: React.RefObject<(() => void) | undefined>) {
+export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, summary?: SummaryRefresh) {
   const [refresh, setRefresh] = useState(0)
   const queueCounts = useRef<() => void>(undefined)
   // A full issue patch changes the list without a separate invalidation event.
   useEffect(() => { queueCounts.current?.() }, [counts?.issues, counts?.revision])
   const countScope = counts?.scope
   const reading = counts?.reading
+  const { scope, onRemoval, pending } = summary ?? {}
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -26,6 +27,9 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         if (reading?.current) return queueCounts.current?.()
         setRefresh(value => value + 1)
       }, 1000)
+    }
+    const schedule = () => {
+      timer = setTimeout(() => { cleared = false; setRefresh(value => value + 1) }, 300)
     }
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
@@ -40,12 +44,14 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       if (detail.force && cleared) return
       const removal = Boolean(onRemoval && detail.removedIssueIds?.length)
       if (removal) onRemoval?.current?.()
-      // Cleared counts return at the first deadline, however many edits follow.
-      if (cleared) return
+      // Edits after a removal keep its deadline; only another removal restarts it.
+      if (cleared && !removal) return
       clearTimeout(timer)
       if (detail.force) return
       cleared = removal
-      timer = setTimeout(() => { cleared = false; setRefresh(value => value + 1) }, 300)
+      // Let the current summary finish, then debounce a single refresh for edits it missed.
+      if (!removal && pending?.current) pending.current.schedule = schedule
+      else schedule()
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => {
@@ -53,10 +59,11 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval])
+  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval, pending, scope])
   return refresh
 }
 
+type SummaryRefresh = { scope: string; onRemoval: React.RefObject<(() => void) | undefined>; pending: React.RefObject<{ schedule?: () => void } | undefined> }
 type FilterCounts = { reading: React.RefObject<boolean>; scope: string; issues: BootstrapData['issues']; revision?: number }
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>

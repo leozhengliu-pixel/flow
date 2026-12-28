@@ -56,19 +56,26 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   const workspaceKey = workspace.urlKey
   const [retry, setRetry] = useState(0)
   const invalidate = useRef<() => void>(undefined)
-  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, invalidate) + retry
+  const pending = useRef<{ schedule?: () => void }>(undefined)
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([viewerId, viewerRole, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, { scope, onRemoval: invalidate, pending }) + retry
   useEffect(() => {
     if (!queryKey) return
     const abort = readController()
-    invalidate.current = () => { abort.abort(); setRemote({}); invalidate.current = undefined }
+    invalidate.current = () => { abort.abort(); setRemote({}); pending.current = undefined; invalidate.current = undefined }
+    pending.current = {}
     void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
       setRemote(current => current.key === scope ? current : { key: scope, error: true })
     }).then(result => {
       if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
+      .finally(() => {
+        if (abort.signal.aborted) return
+        pending.current?.schedule?.()
+        pending.current = undefined
+      })
     return () => { invalidate.current = undefined; abort.abort() }
   }, [readController, queryKey, scope, summaryRevision, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
