@@ -25,6 +25,7 @@ type IssueMutationScope struct {
 	archive           *scheduledIssueArchive
 	RelatedIDs        []string
 	IncludeFamily     bool
+	ScheduledClose    bool
 	ReuseLockedTarget bool // Scheduled edits may reuse a small single-row preimage.
 	NewParentID       string
 	KnownParentID     string // The parent the caller read the target with. A stale one costs an attempt.
@@ -154,6 +155,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				s.writeMu.Unlock()
 			}
 		}
+		sweep := scope.ScheduledClose || scope.archive != nil && !archive
 		var source *metadataLogicalSource
 		var stored domain.Bootstrap
 		if priority || stateID != "" || archive {
@@ -171,6 +173,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			held = true
 			defer unlock()
+			if sweep && !s.BoundedMetadataEnabled() {
+				if err := s.refreshWorkspaceCopy(ctx, workspace); err != nil {
+					return err
+				}
+			}
 		}
 		if metadata, err = loadMetadata(stored); err != nil {
 			return err
@@ -187,6 +194,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		defer tx.Rollback()
 		if err := tx.reserveInboxRetry(ctx); err != nil {
 			return err
+		}
+		if sweep && tx.dialect != "sqlite" {
+			if err := lockDocumentJournalMode(ctx, tx); err != nil {
+				return err
+			}
 		}
 		// The policy is checked under the last row lock. An outcome found
 		// before that is only for a request whose policy still holds: a
@@ -494,6 +506,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if target == nil {
 			return sql.ErrNoRows
 		}
+		sweepStamp := copyStamp{copyWrite.base.workspaceID, copyWrite.base.revision}
 		var nextState domain.WorkflowState
 		var projectInputs *issueHotInputs
 		var editor *issueEditorLookups
@@ -503,6 +516,10 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 			defer states.close()
+			if sweep {
+				source = states.source
+				sweepStamp = source.Stamp()
+			}
 			metadata.States = states.states
 			storedMetadata.States = slices.Clone(states.states)
 			// An untyped payload (the stale-close and archive automation) runs
@@ -695,6 +712,13 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				return err
 			}
 		}
+		if sweep {
+			if live, err := readMetadataStampWithCoverage(ctx, tx, workspace); err != nil {
+				return err
+			} else if live != sweepStamp || source != nil && source.behind.Load() {
+				return errMutationCopyStale
+			}
+		}
 		if err := tx.issueInbox.fingerprintLoaded(metadata); err != nil {
 			return err
 		}
@@ -752,6 +776,11 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		if err := lockCallbackCycles(ctx, tx, workspace, input.CycleID, previous, metadata.Issues); err != nil {
 			return err
+		}
+		if scope.ScheduledClose && tx.dialect != "sqlite" {
+			if err := lockWorkflowTarget(ctx, tx, workspace, "states", target.State.ID); err != nil {
+				return err
+			}
 		}
 		target.Version = original.Version + 1
 		target.UpdatedAt = time.Now().UTC()
@@ -831,6 +860,25 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		if err != nil {
 			return err
+		}
+		if sweep && tx.dialect != "sqlite" {
+			// Lock after issue, inbox and project writes, before our revision advances.
+			a := smallRecordAttempt{tx: tx, workspace: workspace}
+			if _, err := a.lockRootVersion(ctx, fenceLock(tx, false)); err != nil {
+				return err
+			}
+			fields := coldPublishState{stamp: sweepStamp}
+			if err := fields.readFieldVersions(ctx, tx, workspace); err != nil {
+				return err
+			}
+			if err := fenceFieldVersions(tx, workspace, []string{"states", "teamSettings", "teams"}, fields.fieldVersions); err != nil {
+				return err
+			}
+			if live, err := readMetadataStamp(ctx, tx, workspace); err != nil {
+				return err
+			} else if live != sweepStamp {
+				return errMutationCopyStale
+			}
 		}
 		metadataWritten = tx.metadataWritten
 		var output *ResourceRead

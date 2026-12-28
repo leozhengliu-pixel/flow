@@ -133,7 +133,7 @@ func seedStaleSweep(t *testing.T, n, teams, rounds int, archive bool, firstBody 
 
 func staleSweepSQL(q string) string {
 	switch {
-	case strings.Contains(q, "SELECT i.data,i.updated_at,") && strings.Contains(q, "ORDER BY i.updated_at ASC"):
+	case strings.Contains(q, "SELECT COALESCE(i.list_data,i.data),i.updated_at,") && strings.Contains(q, "ORDER BY i.updated_at ASC"):
 		return "candidates"
 	case strings.HasPrefix(q, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?"):
 		return "issueBody"

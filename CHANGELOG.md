@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Invitations check shared parent memberships once, and application installations check selected teams together.
 - Moving a document to trash checks people’s roles and team access in groups and checks each subscribed application individually.
 - Directory group lists read team keys and small team records in pages.
+- Automatic issue closing and archiving check current settings, keep older issues first across teams and process up to 100 candidates per team for each action. Conflicting updates wait for a later pass while other work continues.
 - Deleting a project or initiative removes related drafts, favorites, subscriptions and relations in groups.
 - Clearing many drafts avoids repeated writes to an existing catalog revision.
 - Automatic cleanup now reads less data when closing or archiving small issues.

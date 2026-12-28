@@ -141,7 +141,7 @@ func TestScaleHotTeamMaintenanceIdleAndAutomation(t *testing.T) {
 			pageQueries, totalSQL := 0, 0
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				totalSQL++
-				if strings.Contains(query, "SELECT i.data,i.updated_at,") && strings.Contains(query, "ORDER BY i.updated_at ASC") {
+				if staleSweepSQL(query) == "candidates" {
 					pageQueries++
 				}
 			})
