@@ -10,10 +10,12 @@ function BindTrigger({ bind, ...props }: TriggerProps & { bind: (props: TriggerP
   return null
 }
 
-export function DeferredMenu({ trigger, open, contextMenu, children }: {
+export function DeferredMenu({ trigger, open, contextMenu, onFirstClick, children }: {
   trigger: ReactElement<TriggerProps>
   open?: boolean
   contextMenu?: boolean
+  /** A plain button can open its controlled popover directly, including via Enter or Space. */
+  onFirstClick?: () => void
   children: (slot: ReactElement) => ReactElement
 }) {
   const [started, setStarted] = useState(false)
@@ -32,7 +34,10 @@ export function DeferredMenu({ trigger, open, contextMenu, children }: {
   const start = () => flushSync(() => setStarted(true))
   // Row menus only need the context event or the beginning of a long press.
   // Deliver the first context event while binding so both updates commit together.
-  const cold: TriggerProps = contextMenu ? {
+  const cold: TriggerProps = onFirstClick ? {
+    'data-state': 'closed',
+    onClick: event => { if (!event.defaultPrevented) onFirstClick() },
+  } : contextMenu ? {
     'data-state': 'closed',
     onPointerDownCapture: event => { if (event.pointerType !== 'mouse') start() },
     onContextMenu: event => {
