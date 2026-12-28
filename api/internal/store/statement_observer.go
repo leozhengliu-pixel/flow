@@ -6,6 +6,7 @@ import (
 )
 
 type sqlTransactionCountKey struct{}
+type SQLWriteTransactionKeyForTesting struct{} // Context key for a func(*sql.Tx) on each write attempt.
 
 // WithSQLTransactionCountForTesting counts successful transaction starts
 // for this request, including the independent event numbering transaction.

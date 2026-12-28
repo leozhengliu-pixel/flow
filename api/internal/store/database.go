@@ -1246,6 +1246,9 @@ func (d *sqlDatabase) beginTxOn(ctx context.Context, options *sql.TxOptions, poo
 		if count, _ := ctx.Value(sqlTransactionCountKey{}).(*atomic.Int64); count != nil {
 			count.Add(1)
 		}
+		if observe, ok := ctx.Value(SQLWriteTransactionKeyForTesting{}).(func(*sql.Tx)); ok && (options == nil || !options.ReadOnly) {
+			observe(tx)
+		}
 	}
 	read := &sqlTx{Tx: tx, dialect: d.dialect, maxTransactionBytes: d.maxTransactionBytes, database: d, ctx: ctx}
 	read.releaseConn = release
