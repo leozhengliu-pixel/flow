@@ -1,6 +1,6 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { Slot } from '@radix-ui/react-slot'
-import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactElement, type Ref, type RefObject } from 'react'
+import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactElement, type Ref } from 'react'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { useI18n } from '@/i18n/i18n'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
@@ -39,20 +39,13 @@ type TriggerHandlers = HTMLAttributes<HTMLElement>
 
 // Keep the row mounted. Give the tooltip its existing DOM node and forward the
 // first event as soon as the trigger is ready, even if the pointer stops moving.
-function PersonAnchor({ anchor, handlers, first, ref, ...props }: {
+function PersonAnchor({ anchor, connect, ref, ...props }: {
   anchor: HTMLElement
-  handlers: RefObject<TriggerHandlers>
-  first: RefObject<((handlers: TriggerHandlers) => void) | undefined>
+  connect: (handlers: TriggerHandlers) => () => void
   ref?: Ref<HTMLElement>
 } & TriggerHandlers) {
   useImperativeHandle(ref, () => anchor, [anchor])
-  useLayoutEffect(() => {
-    handlers.current = props
-    const start = first.current
-    first.current = undefined
-    start?.(props)
-    return () => { handlers.current = {} }
-  })
+  useLayoutEffect(() => connect(props))
   return null
 }
 
@@ -68,6 +61,13 @@ export function PersonHover({ children, person, side = 'right', userId }: { chil
   const [open, setOpen] = useState(false)
   if (!user) return children
 
+  const connect = (props: TriggerHandlers) => {
+    handlers.current = props
+    const start = first.current
+    first.current = undefined
+    start?.(props)
+    return () => { handlers.current = {} }
+  }
   const activate = (target: HTMLElement, send: (handlers: TriggerHandlers) => void) => {
     if (anchor === target) send(handlers.current)
     else {
@@ -103,7 +103,7 @@ export function PersonHover({ children, person, side = 'right', userId }: { chil
     >{children}</Slot>
     {anchor && <Tooltip.Provider delayDuration={350} skipDelayDuration={150}>
       <Tooltip.Root onOpenChange={setOpen}>
-        <Tooltip.Trigger asChild><PersonAnchor anchor={anchor} handlers={handlers} first={first}/></Tooltip.Trigger>
+        <Tooltip.Trigger asChild><PersonAnchor anchor={anchor} connect={connect}/></Tooltip.Trigger>
         <Tooltip.Portal>
           <Tooltip.Content id={id} data-flow-motion="tooltip" className="person-info-surface" side={side} align="start" sideOffset={6} collisionPadding={8}>
             <PersonInfo person={user}/>
