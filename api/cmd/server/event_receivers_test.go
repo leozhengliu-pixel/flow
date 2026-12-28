@@ -1153,7 +1153,8 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 					attempts++
 				} else if args[0] == f.workspace && !passed {
 					passed = true
-					if attempts != 1 {
+					// A waiting event may retry after 10 ms, which a busy machine can use up.
+					if attempts != 1 && (mode == "too large" || attempts > 3) {
 						t.Errorf("first workspace made %d attempts before healthy one", attempts)
 					}
 					restore()

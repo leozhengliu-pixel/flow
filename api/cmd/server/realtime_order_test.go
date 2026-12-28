@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -57,6 +58,10 @@ func TestRealtimeReplayCoversTheWholeWindow(t *testing.T) {
 // hub delivers changes in Seq order; one that can no longer be put in order
 // becomes a resync rather than older state applied over newer.
 func TestRealtimeHubDeliversChangesInSeqOrder(t *testing.T) {
+	synctest.Test(t, checkRealtimeHubDeliversChangesInSeqOrder)
+}
+
+func checkRealtimeHubDeliversChangesInSeqOrder(t *testing.T) {
 	hub := newTestRealtimeHub(t)
 	hub.ordered = true
 	channel, stop := hub.subscribe("w")
@@ -78,10 +83,8 @@ func TestRealtimeHubDeliversChangesInSeqOrder(t *testing.T) {
 	if events := drainRealtime(channel); len(events) != 0 {
 		t.Fatalf("evt_5 went out before the gap's wait: %v", events)
 	}
-	deadline := time.Now().Add(3 * realtimeReorderWait)
-	for len(channel) == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	time.Sleep(realtimeReorderWait)
+	synctest.Wait()
 	if events := drainRealtime(channel); len(events) != 1 || events[0].ID != "evt_5" {
 		t.Fatalf("after the wait = %v, want evt_5", events)
 	}
@@ -105,6 +108,10 @@ func TestRealtimeHubDeliversChangesInSeqOrder(t *testing.T) {
 // A gap filled while a later one is still open gives the later gap its own
 // full wait instead of the remainder of the first one's.
 func TestRealtimeHubWaitsForEachGap(t *testing.T) {
+	synctest.Test(t, checkRealtimeHubWaitsForEachGap)
+}
+
+func checkRealtimeHubWaitsForEachGap(t *testing.T) {
 	hub := newTestRealtimeHub(t)
 	hub.ordered = true
 	channel, stop := hub.subscribe("w")
@@ -115,6 +122,7 @@ func TestRealtimeHubWaitsForEachGap(t *testing.T) {
 	hub.publish("w", domain.RealtimeEvent{ID: "evt_5", Seq: 5, Type: "issue.updated"})
 	hub.publish("w", domain.RealtimeEvent{ID: "evt_2", Seq: 2, Type: "issue.updated"})
 	time.Sleep(realtimeReorderWait / 2) // past the first gap's deadline
+	synctest.Wait()
 	hub.publish("w", domain.RealtimeEvent{ID: "evt_4", Seq: 4, Type: "issue.updated"})
 	got := []string{}
 	for _, event := range drainRealtime(channel) {

@@ -357,8 +357,12 @@ func TestLoopAuthorizationOutputContractCancelAndMCP(t *testing.T) {
 		"status":       "published",
 	}, workspace, http.StatusCreated)
 
-	// Wait briefly in case async contract extraction fired on creation, then reset counter.
-	time.Sleep(50 * time.Millisecond)
+	// Publishing can start both description and contract work.
+	waitForLoopWork := func() {
+		t.Helper()
+		streamWait(t, "loop background work", func() bool { return dispatchIdle(srv) })
+	}
+	waitForLoopWork()
 	modelRequests.Store(0)
 
 	// 1. Outsider cannot call POST /api/loops/{id}/output-contract on a private team loop.
@@ -372,6 +376,7 @@ func TestLoopAuthorizationOutputContractCancelAndMCP(t *testing.T) {
 	if runs, err := repository.ListLoopRuns(t.Context(), workspace, privateLoop.ID, 10); err != nil || len(runs) != 0 {
 		t.Fatalf("outsider created runs: len=%d err=%v", len(runs), err)
 	}
+	waitForLoopWork()
 	if got := modelRequests.Load(); got != 0 {
 		t.Fatalf("outsider triggered %d model requests, want 0", got)
 	}
@@ -401,6 +406,7 @@ func TestLoopAuthorizationOutputContractCancelAndMCP(t *testing.T) {
 	if code, raw := keyDo(http.MethodPost, "/api/loops/"+privateLoop.ID+"/output-contract", map[string]any{"force": true}); code != http.StatusNotFound && code != http.StatusForbidden {
 		t.Fatalf("scoped key analyzeLoopOutputs = %d %s", code, raw)
 	}
+	waitForLoopWork()
 	if got := modelRequests.Load(); got != 0 {
 		t.Fatalf("scoped key triggered %d model requests, want 0", got)
 	}
