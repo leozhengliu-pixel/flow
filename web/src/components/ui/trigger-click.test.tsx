@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom'
 import { useState } from 'react'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import * as Select from '@radix-ui/react-select'
@@ -188,4 +189,75 @@ it.each(['touch', 'pen', 'mouse'])('preserves the select activation order for %s
   fireEvent.click(button, { detail: 1 })
   expect(change).toHaveBeenCalledExactlyOnceWith(true)
   expect(click).toHaveBeenCalledOnce()
+})
+
+it('keeps the click-generated Enter at the trigger and lets a real Enter reach the row', async () => {
+  const user = userEvent.setup()
+  const row = vi.fn(), trigger = vi.fn()
+  render(<div onKeyDown={event => row(event.key)}><DropdownMenu>
+    <DropdownMenuTrigger onKeyDown={event => trigger(event.key)}>Actions</DropdownMenuTrigger>
+    <DropdownMenuContent><DropdownMenuItem>Edit</DropdownMenuItem></DropdownMenuContent>
+  </DropdownMenu></div>)
+  const button = screen.getByRole('button')
+  fireEvent.click(button)
+  expect(screen.getByText('Edit')).toHaveFocus()
+  expect(row).not.toHaveBeenCalled()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+  row.mockClear()
+  trigger.mockClear()
+  await user.keyboard('{Enter}')
+  expect(row).toHaveBeenCalledExactlyOnceWith('Enter')
+  expect(trigger).toHaveBeenCalledExactlyOnceWith('Enter')
+  expect(screen.getByText('Edit')).toHaveFocus()
+})
+
+it('keeps a select closed when its click handler cancels activation', () => {
+  const change = vi.fn()
+  render(<Select.Root onOpenChange={change}><Select.Trigger onClick={event => event.preventDefault()}>Order</Select.Trigger></Select.Root>)
+  fireEvent.click(screen.getByRole('combobox'))
+  expect(change).not.toHaveBeenCalled()
+})
+
+it.each([Menu, Select])('ignores a portal click but opens from a nested icon (case %$)', ({ Root, Trigger }) => {
+  const change = vi.fn(), click = vi.fn()
+  render(<Root onOpenChange={change}><Trigger onClick={click}>
+    <span>Icon</span>{createPortal(<button>Other</button>, document.body)}
+  </Trigger></Root>)
+  fireEvent.click(screen.getByText('Other'))
+  expect(click).toHaveBeenCalledOnce()
+  expect(change).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByText('Icon'))
+  expect(change).toHaveBeenCalledExactlyOnceWith(true)
+})
+
+it.each([Menu, Select])('reopens from a forwarded label click after mouse and Escape (case %$)', async ({ Root, Trigger, Portal, Content }) => {
+  const user = userEvent.setup()
+  const change = vi.fn()
+  render(<label><span>Grouping</span><Root onOpenChange={change}>
+    <Trigger>Choose</Trigger><Portal><Content/></Portal>
+  </Root></label>)
+  const button = screen.getByText('Choose')
+  await user.click(button)
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+  await user.click(screen.getByText('Grouping'))
+  expect(change.mock.calls).toEqual([[true], [false], [true]])
+})
+
+it('accepts a stationary mouse selection after dismissal during the opening press', async () => {
+  const user = userEvent.setup()
+  const choose = vi.fn()
+  render(<SelectControl label="Order" value="a" options={[{ value: 'a', label: 'First' }, { value: 'b', label: 'Second' }]} onChange={choose}/>)
+  const button = screen.getByRole('combobox')
+  await user.pointer({ target: button, keys: '[MouseLeft>]' })
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+  await user.pointer({ target: document.body, keys: '[/MouseLeft]' })
+  fireEvent.click(button)
+  const option = screen.getByRole('option', { name: 'Second' })
+  fireEvent.pointerDown(option, { pointerType: 'mouse', button: 0 })
+  fireEvent.pointerUp(option, { pointerType: 'mouse', button: 0 })
+  fireEvent.click(option, { detail: 1 })
+  expect(choose).toHaveBeenCalledExactlyOnceWith('b')
 })

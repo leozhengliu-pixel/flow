@@ -3,7 +3,7 @@ import { addDays, format, startOfDay } from 'date-fns'
 import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -278,7 +278,7 @@ describe('project sidebar activity', () => {
 })
 
 describe('project sidebar parity', () => {
-  function renderSidebar(overrides: Partial<typeof project> = {}, options: { data?: ReturnType<typeof makeBootstrap>; tab?: 'overview' | 'activity'; projectIssues?: Issue[]; initiatives?: Initiative[]; otherProjects?: (typeof project)[]; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void } = {}) {
+  function renderSidebar(overrides: Partial<typeof project> = {}, options: { onOpenMilestoneIssues?: () => void; data?: ReturnType<typeof makeBootstrap>; tab?: 'overview' | 'activity'; projectIssues?: Issue[]; initiatives?: Initiative[]; otherProjects?: (typeof project)[]; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void } = {}) {
     const data = makeBootstrap()
     const current = { ...project, id: 'project-parity', lead: undefined, memberIds: [], startDate: undefined, targetDate: undefined, slackChannelName: undefined, initiatives: [], milestones: [{ id: 'milestone-alpha', name: 'Alpha', sortOrder: 0 }], createdAt: '2026-09-27T00:00:00.000Z', updatedAt: '2026-09-27T00:00:00.000Z', ...overrides } as typeof project
     return render(<I18nProvider><ProjectDetailsSidebar
@@ -292,7 +292,7 @@ describe('project sidebar parity', () => {
       onDeleteMilestone={vi.fn()}
       onMoveMilestone={vi.fn()}
       onOpenIssueFilter={vi.fn()}
-      onOpenMilestoneIssues={vi.fn()}
+      onOpenMilestoneIssues={options.onOpenMilestoneIssues ?? vi.fn()}
       onPickerRequestHandled={options.onPickerRequestHandled}
       pickerRequest={options.pickerRequest}
       onReorderMilestones={vi.fn()}
@@ -312,6 +312,15 @@ describe('project sidebar parity', () => {
       viewer={data.viewer}
     /></I18nProvider>)
   }
+
+  it('opens milestone actions on a standalone click without navigating to issues', () => {
+    const onOpenMilestoneIssues = vi.fn()
+    renderSidebar({}, { onOpenMilestoneIssues })
+    fireEvent.click(screen.getByRole('button', { name: 'Alpha actions' }))
+    expect(screen.getByRole('menu')).toBeVisible()
+    expect.soft(onOpenMilestoneIssues).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('menuitem')[0]).toHaveFocus()
+  })
 
   it('dims empty property placeholders and uses the reference app copy', () => {
     const { container } = renderSidebar()
