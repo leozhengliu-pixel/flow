@@ -20,10 +20,13 @@ import (
 	"flow/api/internal/telemetry"
 )
 
-type discussionSize struct{ recipients, replies int }
+type discussionSize struct {
+	recipients, replies int
+	suffix              string
+}
 
 func (s discussionSize) issue() string {
-	return fmt.Sprintf("issue_discussion_%d_%d", s.recipients, s.replies)
+	return fmt.Sprintf("issue_discussion_%d_%d", s.recipients, s.replies) + s.suffix
 }
 
 func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scalePlatformFixture, scaleDB) {
@@ -149,6 +152,8 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 type discussionSample struct {
 	wall, held                                    time.Duration
 	tx, sql, notices, deliveries, children, order int
+	history, references, comments                 int
+	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
 }
@@ -165,6 +170,10 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			method, body, status = "DELETE", "", http.StatusNoContent
 		case "reaction":
 			method, path, body = "POST", path+"/reactions", `{"emoji":"like"}`
+		case "structured":
+			// An explicit empty document keeps the full inputs but serializes
+			// exactly like a plain replacement in the row, response and event.
+			body = fmt.Sprintf(`{"body":"Message %d","bodyData":{}}`, sample)
 		case "resolve":
 			body = `{"resolved":true}`
 		}
@@ -220,6 +229,21 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		finish()
 		result.sql++
+		if writer {
+			switch {
+			case strings.HasPrefix(q, "SELECT field,record_key,data FROM workspace_metadata_records "):
+				result.references++
+			case strings.HasPrefix(q, "SELECT 0 AS ordinal,") && len(args) >= 5:
+				switch args[2] {
+				case "comment":
+					result.comments += len(args) / 5
+				case "delivery", "notification":
+					result.history++
+				}
+			case strings.Contains(q, " FROM workspace_content_records ") && (strings.Contains(q, "kind='notification'") || strings.Contains(q, "kind='delivery'")):
+				result.history++
+			}
+		}
 		group = "other"
 		switch {
 		case strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?"):
@@ -296,7 +320,11 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	if op != "create" && (result.children == 0 || parents != 1+size.replies) {
 		t.Fatalf("%s %s frontier counts=%d parents=%d want %d", driver, op, result.children, parents, 1+size.replies)
 	}
-	if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
+	if op == "edit" {
+		if result.notices+result.deliveries+result.order+result.history != 0 || result.references != 1 {
+			t.Fatalf("%s %v plain edit history=%d locks=%d order=%d references=%d", driver, size, result.history, result.notices+result.deliveries, result.order, result.references)
+		}
+	} else if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
 		t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
 	}
 	// These fixtures fit one key list per kind. Only split lock pages
@@ -313,14 +341,15 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	if !slices.Equal(orderKinds, wantOrder) {
 		t.Fatalf("%s %s recipients=%d ordering reads=%v want %v", driver, op, size.recipients, orderKinds, wantOrder)
 	}
-	if op == "create" || op == "edit" {
+	if op == "create" || op == "edit" || op == "structured" {
+		result.response = slices.Clone(w.Body.Bytes())
 		var c domain.Comment
-		if json.Unmarshal(w.Body.Bytes(), &c) != nil || c.ID == "" || c.Body != fmt.Sprintf("Message %d", sample) || op == "edit" && (c.ID != id+"_root" || c.Version != int64(sample+2)) {
+		if json.Unmarshal(w.Body.Bytes(), &c) != nil || c.ID == "" || c.Body != fmt.Sprintf("Message %d", sample) || op != "create" && (c.ID != id+"_root" || c.Version != int64(sample+2)) {
 			t.Fatalf("%s sample %d returned an unexpected comment", op, sample)
 		}
 	}
 	var want []string
-	if op != "reaction" && op != "delete" {
+	if op == "create" || op == "resolve" || op == "structured" {
 		for i := range size.recipients {
 			n := fmt.Sprintf("notice_%s_%04d", id, i)
 			want = append(want, "notification/"+n, "delivery/delivery_"+n+"_desktop", "delivery/delivery_"+n+"_chat")
@@ -342,6 +371,9 @@ func TestDiscussionNoticeStatements(t *testing.T) {
 		for _, op := range []string{"create", "edit", "resolve"} {
 			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
 			t.Logf("%s n=%d sql=%d tx=%d notice=%d delivery=%d order=%d", op, n, s.sql, s.tx, s.notices, s.deliveries, s.order)
+			if op == "edit" {
+				continue // discussionRequest requires zero reads and locks.
+			}
 			if s.notices != (n+199)/200 || s.deliveries != (2*n+199)/200 {
 				t.Errorf("%s n=%d notice locks=%d delivery locks=%d", op, n, s.notices, s.deliveries)
 			}
@@ -349,6 +381,35 @@ func TestDiscussionNoticeStatements(t *testing.T) {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND resource_id=? AND kind='notification' AND status='unread'", f.data.Workspace.URLKey, size.issue()).Scan(&count); err != nil || count != n {
 			t.Fatalf("active notices=%d want %d: %v", count, n, err)
+		}
+	}
+}
+
+func TestDiscussionPlainEditStatements(t *testing.T) {
+	cases := []struct {
+		size                             discussionSize
+		history, references, mysqlBefore int
+	}{
+		{discussionSize{recipients: 5}, 6, 2, 68},
+		{discussionSize{recipients: 50}, 10, 2, 72},
+		{discussionSize{recipients: 799}, 85, 5, 162},
+	}
+	var sizes []discussionSize
+	for _, c := range cases {
+		sizes = append(sizes, c.size)
+	}
+	f, db := discussionFixture(t, sizes, false)
+	for _, c := range cases {
+		old := discussionRequest(t, f, nil, db.driver, c.size, "structured", 0)
+		edit := discussionRequest(t, f, nil, db.driver, c.size, "edit", 1)
+		n := c.size.recipients
+		if old.history != c.history || old.references != c.references || old.notices != (n+199)/200 || old.deliveries != (2*n+199)/200 {
+			t.Fatalf("%v full inputs history=%d references=%d locks=%d/%d", c.size, old.history, old.references, old.notices, old.deliveries)
+		}
+		saved := c.history + c.references - 1 + old.notices + old.deliveries + old.order
+		t.Logf("%s %v statements %d -> %d", db.driver, c.size, old.sql, edit.sql)
+		if old.sql-edit.sql != saved || db.driver == "mysql" && (old.sql > c.mysqlBefore || edit.sql > 59) {
+			t.Errorf("%s %v statements %d -> %d, want %d fewer", db.driver, c.size, old.sql, edit.sql, saved)
 		}
 	}
 }

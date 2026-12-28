@@ -683,6 +683,9 @@ dialect	./cmd/server	TestDiscussionHTTPPolicyRace
 dialect	./cmd/server	TestDiscussionNoticeCost
 dialect	./cmd/server	TestDiscussionNoticeStatements
 dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
+dialect	./cmd/server	TestDiscussionPlainEditBoundaries
+dialect	./cmd/server	TestDiscussionPlainEditDifferential
+dialect	./cmd/server	TestDiscussionPlainEditStatements
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAdmissionAnswers
 dialect	./cmd/server	TestDocumentAdmissionExpiredSession
@@ -3042,6 +3045,9 @@ dialect	./internal/store	TestDiscussionNoticeDifferential
 dialect	./internal/store	TestDiscussionNoticeLocks
 dialect	./internal/store	TestDiscussionNoticeMySQLPrimaryOrder
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
+dialect	./internal/store	TestDiscussionPlainEditFallback
+dialect	./internal/store	TestDiscussionPlainEditReferences
+dialect	./internal/store	TestDiscussionPlainEditRevoked
 dialect	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
 dialect	./internal/store	TestDiscussionPushRecipients
 dialect	./internal/store	TestDiscussionRows

@@ -22,6 +22,8 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
+	plainEdit           bool
+	hasAudience         bool
 	split               map[string]bool // Collections stored as rows.
 	subscriptionThreads []string
 	issueRaw            []byte
@@ -39,7 +41,7 @@ var discussionRecordFields = []string{
 func (r *discussionWriteInputs) notifies() bool {
 	switch r.event {
 	case "comment.created", "comment.updated", "comment.resolved", "comment.unresolved":
-		return true
+		return !r.plainEdit
 	}
 	return false
 }
@@ -369,6 +371,11 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 	for _, issue := range data.Issues {
 		for _, id := range commentCreationIssueUsers(issue) {
 			want("users", id)
+		}
+		if r.plainEdit {
+			for _, attachment := range issue.Attachments {
+				want("users", attachment.Creator.ID)
+			}
 		}
 		want("teams", issue.Team.ID)
 		want("teamSettings", issue.Team.ID)
