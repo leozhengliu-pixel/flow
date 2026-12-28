@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Open cycle date editors update the earliest available date at midnight UTC and when you return to the tab.
 - Due date shortcuts such as Tomorrow update at local midnight while the picker stays open.
 - The cycle editor keeps your capacity, weekday and date edits during a refresh and updates untouched fields.
 - The Start cycle confirmation closes if the cycle can no longer start today.

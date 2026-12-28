@@ -4,7 +4,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { CalendarDays, ChevronRight, Copy, Download, Edit3, ExternalLink, Link2, MoreHorizontal, Play, Star } from 'lucide-react'
-import { useState, type ReactNode } from 'react'
+import { useState, useSyncExternalStore, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
 import type { Cycle, CycleMutationInput, User } from '@/types/flow'
@@ -41,7 +41,9 @@ type PendingMove={mode:'start'|'end';input:CycleMutationInput;neighbor?:Cycle}
 
 function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,onSubmit}:{cycle:Cycle;cycles:Cycle[];members:User[];capacityUnit:'points'|'issues';mode?:'details'|'start'|'end';open:boolean;onOpenChange:(open:boolean)=>void;onSubmit:(input:CycleMutationInput)=>Promise<void>}){
   const [pending,setPending]=useState<PendingMove>()
-  const scheduled=cycle.status!=='completed',bounds:{min?:string;max?:string}=scheduled&&mode&&mode!=='details'?cycleDateBounds(cycles,cycle,mode):{}
+  const scheduled = cycle.status !== 'completed', editingDate = scheduled && (mode === 'start' || mode === 'end')
+  const today = useSyncExternalStore(editingDate ? subscribeCycleDay : inactive, editingDate ? cycleToday : () => '')
+  const bounds: { min?: string; max?: string } = editingDate ? cycleDateBounds(cycles, cycle, mode, today) : {}
   const{t}=useI18n(),[name,setName]=useState(cycle.name),[description,setDescription]=useState(cycle.description),[capacity,setCapacity]=useState(overrideText(cycle)),[startsAt,setStartsAt]=useState(cycle.startsAt.slice(0,10)),[endsAt,setEndsAt]=useState(cycle.endsAt.slice(0,10)),[saving,setSaving]=useState(false)
   const [matrix,setMatrix]=useState<Record<string,Record<string,number>>>(cycle.capacityByMember ?? {})
   const [synced,setSynced]=useState({cycle,open})
@@ -100,3 +102,11 @@ function capacityChange(cycle:Pick<Cycle,'capacityOverride'>,text:string):Pick<C
   return next===(cycle.capacityOverride??null)?{}:{capacity:next}
 }
 function dateForGoogle(value:string){return new Date(value).toISOString().slice(0,10).replaceAll('-','')}
+const inactive = () => () => {}
+function subscribeCycleDay(refresh: () => void) {
+  const schedule = () => window.setTimeout(wake, new Date().setUTCHours(24, 0, 0, 0) - Date.now())
+  let timer = schedule()
+  function wake() { window.clearTimeout(timer); timer = schedule(); refresh() }
+  document.addEventListener('visibilitychange', wake)
+  return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', wake) }
+}

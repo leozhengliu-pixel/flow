@@ -1,7 +1,7 @@
 import * as dropdown from '@radix-ui/react-dropdown-menu'
 vi.mock('@radix-ui/react-dropdown-menu', async load => ({ ...await load<typeof dropdown>() }))
 import type { Editor } from '@tiptap/react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -190,6 +190,27 @@ describe('cycle date actions', () => {
     expect(date).toHaveTextContent(start ? '2026/11/28' : '2026/12/11')
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(await open()).toHaveTextContent(start ? '2026/11/30' : '2026/12/13')
+  })
+
+  it.each(['UTC midnight', 'visibility restoration'])('refreshes an idle date editor on %s', async wake => {
+    renderActions(c1, [c1, c2, c3])
+    await openDates(userEvent.setup())
+    vi.useRealTimers()
+    vi.useFakeTimers({ now: new Date('2026-11-02T23:59:59Z'), toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Move end date…' }), { key: 'Enter' })
+    act(() => vi.advanceTimersByTime(1))
+    const dialog = screen.getByRole('dialog', { name: 'Change cycle end date' })
+    if (wake === 'UTC midnight') act(() => vi.advanceTimersByTime(2000))
+    else {
+      vi.setSystemTime(new Date('2026-11-03T12:00:00Z'))
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    }
+    fireEvent.click(within(dialog).getByRole('button', { name: 'End date' }))
+    expect(dayButton(2026, 11, 2)).toBeDisabled()
+    expect(dayButton(2026, 11, 3)).toBeEnabled()
+    act(() => vi.advanceTimersByTime(new Date('2026-11-04T00:00:01Z').getTime() - Date.now()))
+    expect(dayButton(2026, 11, 3)).toBeDisabled()
+    expect(dayButton(2026, 11, 4)).toBeEnabled()
   })
 
   it('refreshes the earliest end date on the first render of the next day', async () => {
