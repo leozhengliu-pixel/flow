@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- My issues keeps the create and details buttons in place during teammate edits.
 - Project Overview reuses the add resource menu as issues change.
 - Saved view menus follow permission changes while skipping unrelated issue edits.
 - Project dependency menus stay ready while progress updates.
