@@ -365,6 +365,104 @@ describe('workflow refresh', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
       expect([vi.mocked(fetchWorkflowStates).mock.calls.length, vi.mocked(listIssueRecordGroups).mock.calls.length]).toEqual([2, 2])
       expect(screen.getByText('7 issues')).toBeVisible()
+      for (const version of [51, 52]) view.rerender(page({ ...data, issues: [{ ...outside, version }] }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(4)
+      vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: staged.id, count: 8 }] })
+      view.rerender(page({ ...data, issues: [{ ...outside, version: 53 }] }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(screen.getByText('8 issues')).toBeVisible()
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(5)
     } finally { vi.useRealTimers() }
+  })
+})
+
+describe('status read order', () => {
+  const data = makeBootstrap({ states: [], issueCollectionPaged: true })
+  const page = (current = data) => <I18nProvider><TeamWorkflowSettings data={current} team={current.teams[0]}
+    section="statuses" onNavigate={vi.fn()} onReload={vi.fn()}/></I18nProvider>
+  const reviewed = stateList.map(state => state === staged ? { ...state, name: 'Reviewed' } : state)
+  function hold() {
+    let finish!: () => void, refuse!: () => void
+    vi.mocked(listIssueRecordGroups).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => resolve({ groups: [{ value: staged.id, count: 1 }] })
+      refuse = () => reject(new ApiError('Refused', 403))
+    }))
+    return { finish: () => finish(), refuse: () => refuse() }
+  }
+  async function edit() {
+    const row = screen.getByText('Staged').closest('.issue-state-row') as HTMLElement
+    fireEvent.click(within(row).getByRole('button', { name: 'Open menu' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Edit' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Reviewed' } })
+  }
+  const submit = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Submit' })) })
+
+  it('clears an earlier failure when the trailing read succeeds', async () => {
+    const view = render(page())
+    await screen.findByText(/75675/)
+    vi.useFakeTimers()
+    try {
+      const first = hold()
+      view.rerender(page({ ...data }))
+      view.rerender(page({ ...data }))
+      await act(async () => first.refuse())
+      expect(screen.getByRole('alert')).toHaveTextContent('Refused')
+      vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(reviewed)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      const row = screen.getByText('Reviewed').closest('.issue-state-row')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(row).toHaveTextContent('75675 issues')
+      expect(row).toHaveAttribute('draggable', 'true')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps the explicit reload when an earlier automatic read finishes', async () => {
+    const view = render(page())
+    await screen.findByText(/75675/)
+    const first = hold()
+    view.rerender(page({ ...data }))
+    await edit()
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(reviewed)
+    await submit()
+    expect(screen.getByText('Reviewed')).toBeVisible()
+    await act(async () => first.finish())
+    expect(screen.queryByText('Staged')).toBeNull()
+    expect(screen.getByText(/75675/)).toBeVisible()
+  })
+
+  it.each([true, false])('checks an explicit refusal against later reads, superseded %s', async superseded => {
+    const view = render(page())
+    await screen.findByText(/75675/)
+    await edit()
+    const immediate = hold()
+    await submit()
+    if (superseded) {
+      vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(reviewed)
+      view.rerender(page({ ...data }))
+      await screen.findByText('Reviewed')
+    }
+    await act(async () => immediate.refuse())
+    if (superseded) {
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByText('Reviewed')).toBeVisible()
+    } else {
+      expect(screen.queryByText('Staged')).toBeNull()
+      expect(screen.getByRole('alert')).toHaveTextContent('Refused')
+    }
+  })
+
+  it.each(['epoch', 'role'])('drops the open editor and prior counts on a new %s', async kind => {
+    const view = render(page())
+    await screen.findByText(/75675/)
+    await edit()
+    const next = hold()
+    view.rerender(page(kind === 'role' ? { ...data, viewerRole: 'admin' } : {
+      ...data, sync: { schema: 2, authzEpoch: 'next', head: '1', capabilities: [], collections: {}, revision: 0 },
+    }))
+    expect(screen.queryByLabelText('Name')).toBeNull()
+    expect(screen.queryByText(/75675/)).toBeNull()
+    await act(async () => next.finish())
+    expect(screen.getByText('1 issue')).toBeVisible()
   })
 })

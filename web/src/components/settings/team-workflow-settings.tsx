@@ -10,6 +10,7 @@ import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups';
 import { ISSUE_STATUS_COLORS } from '@/lib/status-default-colors'
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -2769,34 +2770,42 @@ function StatusesSettings({
       setLoading(true);
     }
   });
-  const discardRefused = (error: unknown) => {
-    if (readRefused(error)) { setStates([]); setCounts({}); setDeleting(null); setEditing(null); setCreateType(null) }
-  }
+  const request = useRef(0)
+  const reading = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => { request.current++; reading.current?.abort() }, [])
+  const readStatuses = useCallback(async () => {
+    const number = ++request.current, generation = lastReorder.current
+    const current = () => number === request.current && generation === lastReorder.current && !pending.current.length
+    reading.current?.abort()
+    const controller = reading.current = new AbortController()
+    try {
+      const deadline = abortableDelay(30_000, controller.signal).then(() => { throw new Error('Issue read timed out') })
+      const load = Promise.all([fetchWorkflowStates(team.id), listIssueRecordGroups({
+        teamId: team.id, includeSubTeams: false, groupBy: 'status', archived: 'all',
+      }, controller.signal)])
+      const [next, usage] = await Promise.race([load, deadline])
+      if (!current()) return
+      setStates(next)
+      setCounts(Object.fromEntries(usage.groups.map(group => [group.value, group.count])))
+      setLoadError(undefined)
+      return true
+    } catch (error) {
+      if (!current()) return
+      if (readRefused(error)) { setStates([]); setCounts({}); setDeleting(null); setEditing(null); setCreateType(null) }
+      setLoadError(message(error))
+    } finally {
+      controller.abort()
+      if (current()) setLoading(false)
+    }
+  }, [team.id])
   useEffect(() => {
-    if (inherited) return;
-    const generation = lastReorder.current;
-    let active=true;
-    const controller=new AbortController();
-    const deadline = abortableDelay(30_000, controller.signal).then(() => { throw new Error('Issue read timed out') })
-    const load = Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
-    void Promise.race([load, deadline])
-      .then(([next,usage])=>{if(active && generation === lastReorder.current && !pending.current.length){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
-      .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length){discardRefused(error);setLoadError(message(error))}})
-      .finally(()=>{controller.abort();if(active)setLoading(false)});
-    return ()=>{active=false;controller.abort()};
-  }, [readData, inherited, team.id, loadRetry]);
+    if (!inherited) void readStatuses()
+  }, [readData, inherited, readStatuses, loadRetry])
   const reload = async () => {
     if (inherited) {
       setStates(teamWorkflowStates(data, team.id));
       setCounts({});
-      await onReload();
-      return;
-    }
-    const generation = lastReorder.current;
-    const [next,usage]=await Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'})]).catch(error => { discardRefused(error); throw error });
-    if (generation !== lastReorder.current || pending.current.length) return;
-    setStates(next);
-    setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])));
+    } else if (!await readStatuses()) return;
     await onReload();
   };
   const run = async (action: () => Promise<unknown>) => {
