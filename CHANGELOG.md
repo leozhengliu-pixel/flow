@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document sharing and inline mentions respect workspace suspensions when opening a document directly.
 - Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
 - Selected issues stay selected when a teammate moves another issue across a page boundary.
 - Grouped lists and boards keep the last page visible when teammates repeatedly move issues to the front.

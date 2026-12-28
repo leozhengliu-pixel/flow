@@ -1,5 +1,6 @@
 import { fetchSyncBatch, fetchSyncChanges, fetchSyncManifest, fetchSyncRecords, getDocument } from '@/lib/api'
 import { ApiError, withReadCancellation } from '@/lib/api-client'
+import { markSuspendedMembersInactive } from '@/lib/people'
 import { QueryWindowStore } from '@/lib/query-window-store'
 import { RecordLoader, recordKey } from '@/lib/record-loader'
 import { cacheStringBytes } from '@/lib/realtime-cache-limits'
@@ -436,6 +437,7 @@ export class SyncClient {
       // Complete core arrays retain their server projection until a record/window for that collection arrives.
       if (values.length || this.changed.has(kind) || !Array.isArray(this.manifest.core[field])) Object.assign(data, { [field]: values })
     }
+    if (!same || data.users !== current.users || data.members !== current.members) data.users = markSuspendedMembersInactive(data.users, data.members)
     const sync: WorkspaceSyncState = { schema: 2, surface: this.surface, authzEpoch: this.manifest.authzEpoch, head: this.cursor, capabilities: this.manifest.capabilities, collections: { ...this.collections }, revision: this.revision }
     clients.set(sync, this)
     data.sync = sync

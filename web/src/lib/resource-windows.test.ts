@@ -125,9 +125,9 @@ describe('resource windows', () => {
     await refreshed
   })
 
-  it('publishes the complete authorized people directory at the manifest cursor', async () => {
+  it.each(['people-directory', 'document-detail'] as const)('publishes the complete authorized people directory for %s at the manifest cursor', async surface => {
     const data = makeBootstrap({ users: [] })
-    const members = [viewer, teammate].map(user => ({ user, role: 'member', status: 'active' }))
+    const members = [viewer, teammate].map(user => ({ user, role: 'member', status: surface === 'document-detail' && user === teammate ? 'suspended' : 'active' }))
     const reads: string[] = []
     api.request.mockImplementation(async (path: string) => {
       reads.push(path)
@@ -138,10 +138,10 @@ describe('resource windows', () => {
       return { items: values.map(value => ({ key: { kind: 'users', id: 'user' in value ? value.user.id : value.id }, version: '1', data: value })), next: '', hasMore: false, revision: '1', authzEpoch: 'epoch' }
     })
     const compatibility = vi.fn()
-    const result = await fetchResourceSurfaceBootstrap('workspace', 'people-directory', compatibility)
+    const result = await fetchResourceSurfaceBootstrap('workspace', surface, compatibility)
     expect(result.members).toEqual(members)
-    expect(result.users).toEqual([viewer, teammate])
-    expect(result.sync).toMatchObject({ surface: 'people-directory', authzEpoch: 'epoch', head: '1' })
+    expect(result.users).toEqual([viewer, surface === 'document-detail' ? { ...teammate, active: false } : teammate])
+    expect(result.sync).toMatchObject({ surface, authzEpoch: 'epoch', head: '1' })
     expect(reads.at(-1)).toBe('/api/sync/changes?surface=resource-window&after=1&settings=1')
     expect(compatibility).not.toHaveBeenCalled()
   })
