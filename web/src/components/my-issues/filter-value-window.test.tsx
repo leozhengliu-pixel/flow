@@ -152,3 +152,16 @@ it('reveals issue filter choices only on keyboard input, never hover or a live r
   fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Home' })
   expect(list.scrollTop).toBe(0)
 })
+
+it('scrolls and identifies the keyboard target after the assignee list shrinks below 80', async () => {
+  const { list, update } = await open('assignee', 'Assignee', choices.slice(0, 80))
+  const input = screen.getByRole('searchbox')
+  act(() => input.focus())
+  Object.defineProperty(list, 'clientHeight', { value: 393 })
+  update(choices.slice(0, 79))
+  for (const [key, index] of [['End', 78], ['ArrowUp', 77], ['Home', 0], ['ArrowDown', 1]] as const) {
+    fireEvent.keyDown(input, { key })
+    expect(list.scrollTop > 0).toBe(index > 10)
+    expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toHaveTextContent('Choice ' + index)
+  }
+})

@@ -372,7 +372,7 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { naviga
   const { windowed, focus } = useWindowedRows(command.filteredOptions.length >= 80)
   const options = useRowInput(total >= 80 || windowed ? command.filteredOptions : undefined)
   const height = usePhoneLayout() ? 46 : 32
-  const index = options?.findIndex(option => option.id === command.activeId) ?? -1
+  const index = command.filteredOptions.findIndex(option => option.id === command.activeId)
   useLayoutEffect(() => {
     if (ref.current) ref.current.scrollTop = 0
   }, [command.query])
@@ -382,7 +382,7 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { naviga
     // The target can still be outside the mounted range when a key moves the cursor.
     const top = 6 + index * height
     if (top < list.scrollTop) list.scrollTop = index === 0 ? 0 : top
-    else if (top + height > list.scrollTop + list.clientHeight) list.scrollTop = top + height - list.clientHeight
+    else if (list.clientHeight && top + height > list.scrollTop + list.clientHeight) list.scrollTop = top + height - list.clientHeight
   })
   useLayoutEffect(reveal, [reveal, command.navigation, command.query])
   // Size once from all matches. A newly mounted row must never move the submenu under the pointer.
@@ -393,8 +393,8 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { naviga
   }, [desktop, field, options, t])
   return {
     windowed,
-    list: { ...focus, ref, id: options ? id : undefined },
-    search: options ? { 'aria-controls': id, 'aria-activedescendant': index >= 0 ? id + '-' + index : undefined } : {},
+    list: { ...focus, ref, id },
+    search: { 'aria-controls': id, 'aria-activedescendant': index >= 0 ? id + '-' + index : undefined },
   }
 }
 

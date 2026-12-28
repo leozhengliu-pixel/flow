@@ -1776,7 +1776,7 @@ function FilterGroup<T extends Team | WorkflowState | User | IssueLabel>({
         type="checkbox"
         ref={target === item.id ? focus : undefined}
         onBlur={target === item.id ? () => setTarget(undefined) : undefined}
-        onKeyDown={long ? event => move(event, index) : undefined}
+        onKeyDown={long || windowed ? event => move(event, index) : undefined}
         checked={selected.includes(item.id)}
         onChange={(event) => onChange(event.target.checked
           ? [...selected, item.id]

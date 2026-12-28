@@ -122,3 +122,15 @@ it.each([79, 81])('holds the focused dashboard checkbox from %i across the windo
   await userEvent.keyboard(' ')
   expect(box).toBeChecked()
 })
+
+it('navigates the retained dashboard window below 80 people', async () => {
+  const { group, resize } = await openFilters(81)
+  const member = (index: number) => within(group('Assignees')).getByLabelText('Member ' + index)
+  act(() => member(0).focus())
+  resize(79)
+  expect(member(0)).toHaveFocus()
+  for (const [key, index] of [['End', 78], ['ArrowUp', 77], ['Home', 0], ['ArrowDown', 1]] as const) {
+    fireEvent.keyDown(document.activeElement!, { key })
+    expect(member(index)).toHaveFocus()
+  }
+})
