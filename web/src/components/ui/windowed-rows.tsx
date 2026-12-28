@@ -5,15 +5,15 @@ import { Virtuoso, type ListProps } from "react-virtuoso";
 type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode; fillViewport?: boolean; target?: string };
 
 export type WindowedRowsProps<T> = {
-  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode; fillViewport?: boolean; target?: string;
+  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T, index: number) => ReactNode; fillViewport?: boolean; target?: string;
 };
 
-export function WindowedRows<T>({ items, itemKey, height, children, fillViewport, target, scrollParent, className, windowClassName }: WindowedRowsProps<T> & {
-  scrollParent: string; className?: string; windowClassName?: string;
+export function WindowedRows<T>({ items, itemKey, height, children, fillViewport, target, minimum = 81, scrollParent, className, windowClassName }: WindowedRowsProps<T> & {
+  minimum?: number; scrollParent: string; className?: string; windowClassName?: string;
 }) {
-  const { windowed, focus } = useWindowedRows(items.length > 80);
+  const { windowed, focus } = useWindowedRows(items.length >= minimum);
   return <div className={className} style={{ display: "contents" }} {...focus}>{windowed
-    ? <RowWindow scrollParent={scrollParent} windowClassName={windowClassName} items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />
+    ? <RowWindow scrollParent={scrollParent} windowClassName={windowClassName} items={items.map(itemKey)} height={height} renderRow={i => children(items[i], i)} fillViewport={fillViewport} target={target} />
     : items.map(children)}</div>;
 }
 
