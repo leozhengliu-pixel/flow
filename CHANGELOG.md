@@ -32,7 +32,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Agent runs retry temporary startup failures and show an error if the session can’t start.
 - During a temporary read failure, affected requests return HTTP 503 and queued work can try again.
 - The API returns HTTP 408 when a client cancels an issue deletion or team membership change before it’s saved.
-- Offline sync checks issue versions together when loading a page or refreshing a batch.
+- Offline sync checks issue versions in bounded groups, keeping the same page and batch order even for long issue IDs.
 - Creating or editing a project checks everyone on its member list in one directory read.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
