@@ -74,6 +74,25 @@ async function expectLabelsFit(menu: Locator) {
   }))).toEqual([])
 }
 
+test('Escape returns to the customer filter trigger after Enter or Space', async ({ page, workspaceKey }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto(`/${workspaceKey}/issues/all`)
+  await page.getByRole('button', { name: 'Add filter', exact: true }).click()
+  await page.locator('[data-variant=root] [cmdk-item][data-value=Customers]').hover()
+  for (const name of ['Customer count', 'Customer status']) {
+    const trigger = page.locator('[data-level="1"]').getByRole('option', { name, exact: true })
+    await trigger.focus()
+    for (const key of ['Enter', 'Space']) {
+      await page.keyboard.press(key)
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+      await expect(page.locator('[data-level="2"]')).toBeVisible()
+      await page.keyboard.press('Escape')
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      await expect(trigger).toBeFocused()
+    }
+  }
+})
+
 test.describe('Customer filter triggers', () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
 

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Escape closes the innermost issue filter menu and keeps the focused category available.
 - A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.
