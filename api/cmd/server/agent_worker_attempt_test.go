@@ -768,6 +768,41 @@ func TestWorkerRunChecksClaimAttempt(t *testing.T) {
 	}
 }
 
+func TestWorkerThreadChecksAttemptAtWrite(t *testing.T) {
+	s, handler, first, task := workerRunReadFixture(t)
+	ctx := t.Context()
+	// Keep the accepted attempt while the same worker claims the retry.
+	current := reclaimWorkerLoop(t, s.store, first)
+	path := "/internal/agent-runtime/runs/" + first.ID
+	caller := agentRuntimeCaller{worker: first.LeaseOwner}
+	late := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path+"/complete" {
+			s.completeAgentRun(w, r, caller, first)
+			return
+		}
+		s.postAgentRunActivity(w, r, caller, first)
+	})
+	for _, kind := range []string{"output", "response"} {
+		call := runtimeCall{method: "POST", path: path + "/activities", body: map[string]string{"type": kind, "activityId": "1:1:" + kind, "body": "Earlier attempt"}}
+		if status, _, _ := runtimeDo(t, late, call); status != http.StatusConflict {
+			t.Errorf("late %s status=%d", kind, status)
+		}
+	}
+	if status, _, _ := runtimeDo(t, late, runtimeCall{method: "POST", path: path + "/complete", body: map[string]string{"status": "done"}}); status != http.StatusConflict {
+		t.Errorf("late completion status=%d", status)
+	}
+	saved, err := s.store.AgentTask(ctx, task.WorkspaceKey, task.ID)
+	if err != nil || saved.Version != task.Version || saved.Status != task.Status {
+		t.Fatalf("session version=%d status=%s err=%v", saved.Version, saved.Status, err)
+	}
+	runtimeJSON[map[string]any](t, handler, runtimeCall{method: "POST", path: path + "/activities", worker: current.LeaseOwner,
+		headers: map[string]string{"Flow-Run-Attempt": strconv.Itoa(current.Attempts)}, body: map[string]string{"type": "output", "body": "Current attempt"}}, http.StatusOK)
+	saved, err = s.store.AgentTask(ctx, task.WorkspaceKey, task.ID)
+	if err != nil || saved.Version != task.Version+1 {
+		t.Fatalf("current session version=%d err=%v", saved.Version, err)
+	}
+}
+
 // Reconcile after the runtime route accepts the request, before the handler finishes it.
 func TestWorkerCompletionChecksAttemptAtWrite(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {

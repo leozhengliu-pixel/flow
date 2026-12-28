@@ -2367,6 +2367,7 @@ dialect	./cmd/server	TestWorkerReplyGolden
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON
+dialect	./cmd/server	TestWorkerThreadChecksAttemptAtWrite
 dialect	./cmd/server	TestWorkerThreadRetriesRunLookup
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard

@@ -244,6 +244,15 @@ func (s *SQLiteStore) AgentActivities(ctx context.Context, workspace, id, after 
 }
 
 func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity) (domain.AgentTask, error) {
+	return s.appendTaskActivity(ctx, workspace, id, expected, activity, nil)
+}
+
+// AppendWorkerThreadActivity checks the accepted attempt in the session write.
+func (s *SQLiteStore) AppendWorkerThreadActivity(ctx context.Context, run AgentRun, expected int64, activity domain.AgentActivity) (domain.AgentTask, error) {
+	return s.appendTaskActivity(ctx, run.WorkspaceKey, run.SessionID, expected, activity, &run)
+}
+
+func (s *SQLiteStore) appendTaskActivity(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, run *AgentRun) (domain.AgentTask, error) {
 	for range 5 {
 		stored, err := s.storedAgentTask(ctx, workspace, id)
 		if err != nil {
@@ -252,7 +261,7 @@ func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id str
 		if stored.Version != expected && stored.ArchivedAt == nil {
 			return stored.AgentTask, ErrIssueVersion
 		}
-		task, err := s.appendAgentActivity(ctx, stored, activity, "")
+		task, err := s.appendAgentActivity(ctx, stored, activity, "", run)
 		if err != errAgentTaskChanged {
 			return task, err
 		}
@@ -262,7 +271,7 @@ func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id str
 
 var errAgentTaskChanged = errors.New("agent task changed while saving activity")
 
-func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgentTask, activity domain.AgentActivity, deliveryLease string) (domain.AgentTask, error) {
+func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgentTask, activity domain.AgentActivity, deliveryLease string, run *AgentRun) (domain.AgentTask, error) {
 	task := stored.AgentTask
 	workspace, id, expected := task.WorkspaceKey, task.ID, task.Version
 	if task.ArchivedAt != nil {
@@ -436,6 +445,18 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		query += " AND status='pending' AND lease_until=? AND lease_until>?"
 		args = append(args, deliveryLease, formatStoredTime(time.Now()))
 	}
+	if run != nil {
+		if s.dialect == "mysql" {
+			// Lock the run before its session, as workspace rename does.
+			query = `UPDATE agent_runs r STRAIGHT_JOIN application_agent_tasks t ON t.id=r.session_id
+				SET t.status=?,t.version=?,t.data=?,t.next_attempt='',t.lease_until=?,t.stale_at=?
+				WHERE t.workspace_key=? AND t.id=? AND t.version=? AND t.archived_at='' AND t.data=?
+				AND r.id=? AND r.attempts=? AND r.lease_owner=? AND r.status IN ('leased','running')`
+		} else {
+			query += " AND EXISTS (" + heldAgentRunSQL + fenceLock(tx, false) + ")"
+		}
+		args = append(args, run.ID, run.Attempts, run.LeaseOwner)
+	}
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return task, err
@@ -578,7 +599,7 @@ func (s *SQLiteStore) recordFailedApplicationSend(ctx context.Context, task doma
 	if int(current.FailedSends) >= len(domain.WebhookRetrySchedule) {
 		_, err := s.appendAgentActivity(ctx, current, domain.AgentActivity{
 			ActorID: task.AppUserID, Type: "error", Body: "The application did not accept this task after four attempts. Check its endpoint and select Retry.",
-		}, task.DeliveryLease)
+		}, task.DeliveryLease, nil)
 		return err
 	}
 	when := time.Now().Add(domain.WebhookRetrySchedule[current.FailedSends])

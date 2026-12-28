@@ -744,7 +744,7 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 	}
 	// The session's version moves with every activity (a person may reply meanwhile): retry on a fresh read.
 	for attempt := 0; ; attempt++ {
-		updated, err := s.store.AppendAgentActivity(r.Context(), task.WorkspaceKey, task.ID, task.Version, activity)
+		updated, err := s.store.AppendWorkerThreadActivity(r.Context(), run, task.Version, activity)
 		if errors.Is(err, store.ErrIssueVersion) && attempt < 3 {
 			current, readErr := s.store.AgentTask(r.Context(), task.WorkspaceKey, task.ID)
 			if accessReadFailed(readErr) {
