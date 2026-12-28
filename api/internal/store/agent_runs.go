@@ -1132,7 +1132,7 @@ func (s *SQLiteStore) AgentRunKey(ctx context.Context, runID, key string) ([]byt
 // SaveAgentRunKey stores the result of an idempotent request; the first
 // result stored under a key wins.
 func (s *SQLiteStore) SaveAgentRunKey(ctx context.Context, run AgentRun, key string, result []byte) error {
-	_, err := s.insertAgentRunKey(ctx, run, key, result)
+	_, err := insertAgentRunKey(ctx, s.db, run, key, result)
 	return err
 }
 
@@ -1146,17 +1146,17 @@ func (s *SQLiteStore) DiscardUnqueuedAgentRunKey(ctx context.Context, run AgentR
 // ClaimAgentRunKey reserves a call before it can write. An empty result marks
 // a call whose outcome is not yet recorded, including after a worker crash.
 func (s *SQLiteStore) ClaimAgentRunKey(ctx context.Context, run AgentRun, key string) (bool, error) {
-	return s.insertAgentRunKey(ctx, run, key, nil)
+	return insertAgentRunKey(ctx, s.db, run, key, nil)
 }
 
-func (s *SQLiteStore) insertAgentRunKey(ctx context.Context, run AgentRun, key string, result []byte) (bool, error) {
+func insertAgentRunKey(ctx context.Context, db sqlExecer, run AgentRun, key string, result []byte) (bool, error) {
 	if key == "" || len(key) > 191 {
 		return false, ErrAgentRunInput
 	}
 	if result == nil {
 		result = []byte{}
 	}
-	row, err := s.db.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,idem_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
+	row, err := db.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?) ON CONFLICT(run_id,idem_key) DO NOTHING`, run.ID, key, run.WorkspaceKey, result, millis(time.Now()))
 	if err != nil {
 		return false, err
 	}

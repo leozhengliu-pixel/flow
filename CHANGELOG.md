@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
 - Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
