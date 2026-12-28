@@ -71,6 +71,9 @@ func draftWriteEffects(t *testing.T, f scalePlatformFixture, handler http.Handle
 	defer publisher.SetWebhookSink(nil)
 	before := journalHead(t, repo, ws.ID)
 	at := time.Now().UTC()
+	// The previous request can share this millisecond. Compare new entries only.
+	earlier, err := repo.ListAuditEntries(ctx, ws.ID, store.AuditQuery{Since: at.Add(-time.Minute)})
+	personalCheck(t, err)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	if w.Code != want {
@@ -136,8 +139,11 @@ func draftWriteEffects(t *testing.T, f scalePlatformFixture, handler http.Handle
 	} else if len(live)+len(hooks)+len(page.Transactions) != 0 {
 		t.Fatal("refused draft wrote changes")
 	}
-	audit, err := repo.ListAuditEntries(ctx, ws.ID, store.AuditQuery{Since: at})
+	audit, err := repo.ListAuditEntries(ctx, ws.ID, store.AuditQuery{Since: at.Add(-time.Minute)})
 	personalCheck(t, err)
+	audit = slices.DeleteFunc(audit, func(entry domain.AuditLogEntry) bool {
+		return slices.ContainsFunc(earlier, func(old domain.AuditLogEntry) bool { return old.ID == entry.ID })
+	})
 	var response json.RawMessage
 	if w.Body.Len() > 0 {
 		response = w.Body.Bytes()
@@ -190,7 +196,8 @@ func TestDraftDiscardDifferential(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			base, seed := draftWriteSeed(t, f)
-			original := draftWriteStack(t, f.service, true, nil)
+			// Both sides run without the outer error envelope.
+			original, current := draftWriteStack(t, f.service, true, nil), draftWriteStack(t, f.service, false, nil)
 			for _, tc := range []struct {
 				suffix string
 				status int
@@ -208,8 +215,8 @@ func TestDraftDiscardDifferential(t *testing.T) {
 					r := draftRequest(t.Context(), f, f.admin, http.MethodDelete, "/api/drafts/"+base+tc.suffix, "")
 					return draftWriteEffects(t, f, h, r, tc.status)
 				}
-				if !reflect.DeepEqual(run(original), run(f.host.Config.Handler)) {
-					t.Errorf("discard effects changed for %s", tc.suffix)
+				if before, after := run(original), run(current); !reflect.DeepEqual(before, after) {
+					t.Errorf("discard effects changed for %s\nbefore %v\nafter  %v", tc.suffix, before, after)
 				}
 			}
 		})
