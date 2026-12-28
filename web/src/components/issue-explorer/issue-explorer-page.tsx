@@ -1,6 +1,7 @@
 import { useBulkChoices } from '@/lib/issue-label-choices'
 import { isIssueChoice } from '@/lib/labels'
 import { withReadCancellation } from '@/lib/api-client'
+import { ClientStorage } from '@/lib/client-storage'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
@@ -176,8 +177,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     setPagedGroups(current => groups.length || current.length ? groups : current)
   }, [])
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
-  const editVisit = useRef(0)
-  useLayoutEffect(() => () => { editVisit.current++ }, [viewEditor, savedView?.id])
+  const editVisit = useRef<{ lastDisplayWrite?: string }>({})
+  useLayoutEffect(() => () => { editVisit.current = {} }, [viewEditor, personalViewKey])
   const [viewSaving, setViewSaving] = useState(false)
   const [pendingView, setPendingView] = useState<Pick<SavedView, 'name' | 'color' | 'icon'>>()
   // The reference app's new-view page has no details panel.
@@ -431,10 +432,14 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     setDisplay(next)
     // Never write through to a shared saved view; "Save as default for view" does that explicitly.
     // A new view draft starts from the defaults every time; only a saved view or team page remembers its display.
-    if (!creatingView) writeValue(personalViewKey ?? `${preferencesKey}:display`, JSON.stringify({ ...next, properties: [...next.properties] }))
+    if (creatingView) return
+    const value = JSON.stringify(displaySnapshot(next))
+    const written = ClientStorage.setString(personalViewKey ?? `${preferencesKey}:display`, value)
+    if (viewEditor === 'edit' && personalViewKey) editVisit.current.lastDisplayWrite = written ? value : undefined
   })
   const resetDisplay = useStableCallback(() => {
     setDisplay(viewDefault)
+    editVisit.current.lastDisplayWrite = undefined
     if (!creatingView) removeValue(personalViewKey ?? `${preferencesKey}:display`)
   })
   const saveDisplayAsViewDefault = savedView && onUpdateSavedView ? () => {
@@ -609,9 +614,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const draft = { ...savedViewSnapshot(), name, description, ...visual }
         const patch = savedViewEdits(savedView, opened, draft, target === initialSaveTarget ? undefined : target)
         const visit = editVisit.current
+        const { lastDisplayWrite } = visit
         await onUpdateSavedView(savedView.id, patch)
         if (visit !== editVisit.current) return
-        if (patch.display && personalViewKey) {
+        if (patch.display && personalViewKey && lastDisplayWrite && ClientStorage.getString(personalViewKey) === lastDisplayWrite) {
           const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
