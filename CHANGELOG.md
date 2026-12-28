@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cycle names keep your edits until you close the dialog, even when a teammate types the same name.
+
 - Custom colors keep the HEX digits you are typing when a teammate changes the color.
 - Cycle descriptions keep focus and selection during teammate edits, and show the latest text on blur after Undo or no edits.
 - Renaming a project view keeps the latest icon and color unless you changed them.

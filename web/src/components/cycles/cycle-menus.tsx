@@ -44,7 +44,9 @@ function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,o
   const scheduled = cycle.status !== 'completed', editingDate = scheduled && (mode === 'start' || mode === 'end')
   const today = useSyncExternalStore(editingDate ? subscribeCycleDay : inactive, editingDate ? cycleToday : () => '')
   const bounds: { min?: string; max?: string } = editingDate ? cycleDateBounds(cycles, cycle, mode, today) : {}
-  const{t}=useI18n(),[name,setName]=useState(cycle.name),[capacity,setCapacity]=useState(overrideText(cycle)),[startsAt,setStartsAt]=useState(cycle.startsAt.slice(0,10)),[endsAt,setEndsAt]=useState(cycle.endsAt.slice(0,10)),[saving,setSaving]=useState(false)
+  const{t}=useI18n(),[capacity,setCapacity]=useState(overrideText(cycle)),[startsAt,setStartsAt]=useState(cycle.startsAt.slice(0,10)),[endsAt,setEndsAt]=useState(cycle.endsAt.slice(0,10)),[saving,setSaving]=useState(false)
+  const [nameDraft, setName] = useState<string>()
+  const name = nameDraft ?? cycle.name
   // Pin the editor and its selection on focus. Only typed text belongs to the save.
   const [draft, setDraft] = useState<{ source: string; text?: string }>()
   const source = draft?.source ?? cycle.description
@@ -53,7 +55,7 @@ function CycleEditor({cycle,cycles,members,capacityUnit,mode,open,onOpenChange,o
   const [synced,setSynced]=useState({cycle,open})
   if(synced.cycle!==cycle||synced.open!==open){
     const reset=synced.open!==open||synced.cycle.id!==cycle.id
-    if(reset||name===synced.cycle.name)setName(cycle.name)
+    if (reset) setName(undefined)
     if (reset) setDraft(undefined)
     if (reset || capacity === overrideText(synced.cycle)) setCapacity(overrideText(cycle))
     if (reset || startsAt === synced.cycle.startsAt.slice(0, 10)) setStartsAt(cycle.startsAt.slice(0, 10))
