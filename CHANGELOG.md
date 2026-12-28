@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The Edit view dialog on an initiative shows the latest view name until you start typing.
 - The team name in settings keeps your changes until you finish editing or press Escape.
 - Project, initiative, and milestone names, summaries, and descriptions keep your edits through a teammate’s update. Escape restores the latest saved text.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.

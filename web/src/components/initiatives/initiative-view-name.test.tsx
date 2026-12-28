@@ -1,0 +1,42 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, it, vi } from 'vitest'
+import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
+import { InitiativeDetailPage } from './initiative-detail-page'
+
+it('refreshes the untouched initiative view name and saves continued typing', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
+  const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
+  const save = vi.fn().mockResolvedValue(undefined)
+  const page = (name: string) => {
+    const savedViews = [{ ...data.savedViews[0], name, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
+    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+    return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
+  }
+  const { rerender } = render(page('Original'))
+  const open = async (name: string) => {
+    fireEvent.contextMenu(screen.getByRole('link', { name }), { clientX: 40, clientY: 40 })
+    await user.click(await screen.findByRole('menuitem', { name: /Edit…/ }))
+    return screen.findByLabelText('View name')
+  }
+  const input = await open('Original')
+  await user.click(input)
+  rerender(page('Fresh'))
+  expect(input).toHaveValue('Fresh')
+  await user.clear(input)
+  await user.keyboard('Local')
+  rerender(page('Remote'))
+  expect(input).toHaveFocus()
+  await user.keyboard(' more{Escape}')
+  expect(save).not.toHaveBeenCalled()
+  const next = await open('Remote')
+  expect(next).toHaveValue('Remote')
+  await user.clear(next)
+  await user.keyboard('Again')
+  rerender(page('Later'))
+  await user.keyboard(' here{Control>}{Enter}{/Control}')
+  await waitFor(() => expect(save).toHaveBeenCalledWith(data.savedViews[0].id, expect.objectContaining({ name: 'Again here' })))
+})
