@@ -6686,8 +6686,10 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
 	normalizeZeroEstimate(data.TeamSettings, issue, &input)
-	if err := checkArchivedIssueUpdate(*issue, input); err != nil {
-		return nil, err
+	// A label or subscriber choice can be a no-op once resolved against the locked issue.
+	archiveErr := checkArchivedIssueUpdate(*issue, input)
+	if archiveErr != nil && !input.EditsSet() {
+		return nil, archiveErr
 	}
 	before := *issue
 	// Cycle graphs replay membership history, so every cycle change records its previous cycle.
@@ -7057,6 +7059,9 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		before.Labels, issue.Labels = live.Labels, live.Labels
 		next = append(next, added...)
 		if !sameStringSet(issueLabelIDs(next), issueLabelIDs(issue.Labels)) {
+			if archiveErr != nil {
+				return nil, archiveErr
+			}
 			issue.Labels = next
 			changes["labels"] = strings.Join(issueLabelIDs(next), ",")
 		}
@@ -7107,6 +7112,9 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		}
 		if input.EditsSubscribers() && slices.Equal(issue.SubscriberIDs, *input.SubscriberIDs) {
 			return changes, nil
+		}
+		if archiveErr != nil {
+			return nil, archiveErr
 		}
 		issue.SubscriberIDs = slices.Clone(*input.SubscriberIDs)
 		changes["subscribers"] = strings.Join(*input.SubscriberIDs, ",")
