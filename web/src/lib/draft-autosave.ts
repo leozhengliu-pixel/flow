@@ -144,8 +144,7 @@ async function retryCleanup<T>(write: () => Promise<T>) {
 
 export class DraftAutosave {
   private readonly session = currentWriteSession()
-  private readonly workspace: string
-  constructor(workspace = currentWorkspaceKey()) { this.workspace = workspace }
+  private readonly workspace = currentWorkspaceKey()
   hooks: DraftAutosaveHooks = {}
   private generation = freshGeneration()
   private readonly posting = new Set<Generation>()
@@ -247,15 +246,6 @@ export class DraftAutosave {
       },
       restore: () => {
         if (this.generation === generation) return true
-        const wanted = generation.wanted
-        if (!this.pristine && !this.session.aborted && wanted?.input.metadata?.resourceType === 'project' && wanted.fingerprint !== generation.confirmed) {
-          // Keep the refused edit in Drafts without replacing the new editor's mirror.
-          const recovery = new DraftAutosave(this.workspace)
-          const key = recovery.generation.clientKey
-          autosaves.set(key, recovery)
-          recovery.hooks.saved = () => { autosaves.delete(key) }
-          recovery.save(wanted.input)
-        }
         if (!this.pristine) return false
         generation.open = true
         generation.retries = 0

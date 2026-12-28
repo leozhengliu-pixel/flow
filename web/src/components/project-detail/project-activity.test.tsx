@@ -427,25 +427,6 @@ describe('ProjectActivity', () => {
       expect(apiMocks.updateDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ type, body: 'Submitted' }), expect.any(String))
     })
 
-    it.for([false, true])('saves a refused edit separately when the reopened composer has text (saved first %s)', async (savedFirst, { onTestFinished }) => {
-      vi.useFakeTimers()
-      onTestFinished(() => { vi.useRealTimers() })
-      const first = open()
-      first.submit()
-      first.unmount()
-      const second = open()
-      write('New text')
-      if (savedFirst) await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY))
-      await first.finish(false)
-      expect(field()).toHaveTextContent('New text')
-      second.unmount()
-      expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: 'New text' }), expect.any(String))
-      expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: 'Submitted' }), expect.any(String))
-      const keys = (apiMocks.createDraft.mock.calls as unknown as [{ clientKey: string }][]).map(([input]) => input.clientKey)
-      expect(new Set(keys).size).toBe(2)
-      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
-    })
-
     it.each([true, false])('flushes on leaving and keeps newer typing after reopening (post succeeds %s)', async success => {
       const first = open()
       first.submit()
