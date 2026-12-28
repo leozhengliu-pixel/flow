@@ -269,7 +269,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			if scopedSettings && settingsInput.InheritCycles != nil && *settingsInput.InheritCycles && !moving && settingsInput.DefaultStateID == nil && settingsInput.Access == nil {
 				snap.removedCycles = map[string]string{}
 			}
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap, nil)
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, "team_id", resolve(&next), &snap, nil)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
@@ -304,8 +304,7 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 		}
 		upserts, err := collectDirtyTeamRecords(eventType, aggregateID, &snap, next)
 		if err == nil && cascade != nil && len(snap.removedCycles) != 0 {
-			tx = cascade.tx
-			cascade, next.Issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, sortedKeys(snap.removedCycles), nil, snap.removedCycles)
+			cascade, next.Issues, err = s.loadTeamIssueCascade(ctx, cascade.tx, workspaceKey, &next, "cycle_id", sortedKeys(snap.removedCycles), nil, snap.removedCycles)
 		}
 		if err != nil {
 			rollbackTeamMutation(&next, &snap, aggregateID)
