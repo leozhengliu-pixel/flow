@@ -45,6 +45,8 @@ describe('AgentMentionInput', () => {
     await user.keyboard('@Pay')
     const menu = await screen.findByRole('listbox', { name: 'Mention' })
     expect(menu).toHaveTextContent('Initiatives')
+    expect(fireEvent.keyDown(screen.getByRole('textbox', { name: 'Ask' }), { key: 'Enter', isComposing: true })).toBe(true)
+    expect(menu).toBeVisible()
     await user.click(screen.getByRole('option', { name: /Payments Q4/ }))
     await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.any(String), [{ type: 'initiative', id: 'initiative-1', label: 'Payments Q4' }], []))
     expect(screen.getByRole('textbox', { name: 'Ask' })).toHaveTextContent('Payments Q4')

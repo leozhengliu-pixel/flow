@@ -1,7 +1,9 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
-import { readParts, retryRead } from '@/lib/read-retry'
-import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
+import { useLatestRef } from '@/hooks/use-latest-ref'
+import { waitForVisibility } from '@/lib/wait-for-visibility'
+import { readParts, retryRead, stopWithReadSession } from '@/lib/read-retry'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
@@ -16,6 +18,7 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
   let cursor: string | undefined
   do {
     signal.throwIfAborted()
+    if (document.visibilityState === 'hidden') await waitForVisibility(signal)
     const page = await part(cursor ?? '', () => listIssueRecords({ ...query, cursor, limit: 500, includeTotal: false, sort: 'createdAt', direction: 'asc', groupBy: 'none', groupValue: undefined }, signal, workspace))
     signal.throwIfAborted()
     items.push(...page.items)
@@ -29,38 +32,64 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
 }
 
 export function useInsightSource(data: BootstrapData, query: IssueQueryInput | undefined, refresh: number, countsOnly = false) {
-  const enabled = Boolean(query)
-  const [revision, setRevision] = useState(0)
   const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
-  const queryRef = useRef(query)
-  useInsertionEffect(() => { queryRef.current = query })
-  useEffect(() => {
-    if (!enabled) return
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const invalidate = (event: Event) => {
-      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-      if (detail.workspaceKey !== data.workspace.urlKey) return
-      clearTimeout(timer)
-      if (detail.force) return
-      timer = setTimeout(() => setRevision(value => value + 1), 120)
-    }
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-    return () => { clearTimeout(timer); window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate) }
-  }, [enabled, data.workspace.urlKey])
+  const queryRef = useLatestRef(query)
+  const request = useRef<(immediate: boolean) => void>(undefined)
   useEffect(() => {
     const query = queryRef.current
     if (!query) return
-    const abort = readController()
-    void retryRead(abort.signal, part => readInsightPages(query, abort.signal, data.workspace.urlKey, part), error => {
-      setState(current => current?.key === key ? current : { key, error })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let active: AbortController | undefined
+    let earliest = 0
+    // Zero means an explicit read. Edits during a read share one trailing deadline.
+    let due: number | undefined
+    const lifetime = new AbortController()
+    const run = () => {
+      clearTimeout(timer)
+      if (due === undefined || document.visibilityState === 'hidden' || (active && due !== 0)) return
+      const start = Date.now()
+      const delay = due && Math.max(earliest, due) - start
+      if (delay > 0) { timer = setTimeout(run, delay); return }
+      due = undefined
+      const controller = readController()
+      active = controller
+      const abort = () => controller.abort()
+      lifetime.signal.addEventListener('abort', abort)
+      void retryRead(controller.signal, part => readInsightPages(query, controller.signal, data.workspace.urlKey, part), error => {
+        if (active === controller) setState(current => current?.key === key ? current : { key, error })
+      }).then(page => {
+        if (active !== controller) return
+        const end = Date.now()
+        earliest = end + Math.max(3000, 5 * (end - start))
+        setState({ key, page })
+      }).catch(error => {
+        if (active === controller) setState({ key, error: String(error.message ?? error) })
+      }).finally(() => {
+        lifetime.signal.removeEventListener('abort', abort)
+        if (active === controller) { active = undefined; run() }
+      })
+    }
+    request.current = immediate => {
+      if (due !== 0) due = immediate ? 0 : Date.now() + 120
+      run()
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (!detail.force && detail.workspaceKey === data.workspace.urlKey) request.current?.(false)
+    }, { signal: lifetime.signal })
+    document.addEventListener('visibilitychange', run, { signal: lifetime.signal })
+    return stopWithReadSession(() => {
+      request.current = undefined
+      active = undefined
+      clearTimeout(timer)
+      lifetime.abort()
     })
-      .then(page => { if (!abort.signal.aborted) setState({ key, page }) })
-      .catch(error => { if (!abort.signal.aborted) setState({ key, error: String(error.message ?? error) }) })
-    return () => abort.abort()
-  }, [readController, key, revision, refresh, data.issueCollectionRevision, data.workspace.urlKey])
+  }, [readController, key, queryRef, data.workspace.urlKey])
+  useEffect(() => request.current?.(false), [data.issues])
+  useEffect(() => request.current?.(true), [key, refresh, data.issueCollectionRevision])
   const ready = state?.key === key
   const { rows, detail } = useMemo(() => {
     const page = ready && state.page

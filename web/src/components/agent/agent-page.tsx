@@ -354,7 +354,7 @@ export function AgentPage({
       else await streamNewAgentSession({ message, ...mentioned, location: "page" }, onEvent, controller.signal);
       coalescer.flush();
       if (!retrying) {
-        clearAgentDraft(agentDraftKey);
+        if (!current) clearAgentDraft(agentDraftKey);
         setEditingId(undefined);
       }
     } catch (reason) {

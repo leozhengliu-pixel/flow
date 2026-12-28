@@ -73,6 +73,7 @@ type Props = {
   onCreateReminder: (id: string, remindAt: string) => Promise<unknown>
   onOpenSidebar?: () => void
   createOnMount?: boolean
+  onCloseCreate?: () => void
   displayDefault?: { grouping?: string; ordering?: string; properties?: string[]; showTeamInitiatives?: boolean; showNestedInitiatives?: boolean; showParentInitiatives?: boolean }
   onSetDefault: (value: { grouping: string; ordering: string; properties: string[]; showTeamInitiatives: boolean; showNestedInitiatives?: boolean; showParentInitiatives?: boolean }) => Promise<void>
 }
@@ -202,6 +203,11 @@ export function InitiativesPage(props: Props) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+  const closeCreate = () => {
+    setCreating(false)
+    setCreatingParentId(undefined)
+    if (createOnMount) props.onCloseCreate?.()
+  }
   // Opening the page with `createOnMount` starts the create row.
   const [createRequested, setCreateRequested] = useState(false)
   if (Boolean(createOnMount) !== createRequested) {
@@ -245,7 +251,7 @@ export function InitiativesPage(props: Props) {
     <div className={`li-list-body${showDetails ? ' has-details' : ''}`}>
       <div className={`li-table${showDetails ? ' has-details' : ''}${(remote.enabled ? pageEntries : listEntries).length > INITIATIVE_VIRTUALIZATION_THRESHOLD ? ' is-virtualized' : ''}`} style={{ '--li-extra-columns': columns.length } as React.CSSProperties}>
         {pageEntries.length <= INITIATIVE_VIRTUALIZATION_THRESHOLD && tableHeader}
-        {creating && <InitiativeCreateRow initialLeadTeamId={props.teamContext?.id} labels={labels} teams={teams} users={users} viewer={viewer} view={view} onCancel={() => { setCreating(false); setCreatingParentId(undefined) }} onCreate={async input => { await onCreate(creatingParentId ? { ...input, parentInitiativeIds: [creatingParentId] } : input); setCreating(false); setCreatingParentId(undefined) }} onCreateLabel={onCreateLabel}/>}
+        {creating && <InitiativeCreateRow initialLeadTeamId={props.teamContext?.id} labels={labels} teams={teams} users={users} viewer={viewer} view={view} onCancel={closeCreate} onCreate={async input => { await onCreate(creatingParentId ? { ...input, parentInitiativeIds: [creatingParentId] } : input); closeCreate() }} onCreateLabel={onCreateLabel}/>}
         {pageEntries.length > INITIATIVE_VIRTUALIZATION_THRESHOLD ? <VirtualColumnList
           header={tableHeader}
           scrollerClassName="li-virtual-list"

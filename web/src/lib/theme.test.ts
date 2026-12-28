@@ -39,6 +39,39 @@ describe('theme persistence', () => {
     expect(document.documentElement.dataset.theme).toBe('dark')
   })
 
+  it('uses the standard light theme only during print and restores dark screen colors', async () => {
+    const stored = JSON.stringify({ interfaceTheme: 'Dark', lightTheme: 'Light', darkTheme: 'Dark' })
+    localStorage.setItem('flow.theme', stored)
+    const { initializeTheme, getResolvedTheme } = await import('./theme')
+    initializeTheme()
+    const root = document.documentElement
+    const screenText = root.style.getPropertyValue('--theme-text-primary')
+    expect(getResolvedTheme()).toBe('dark')
+    window.dispatchEvent(new Event('beforeprint'))
+    expect(getResolvedTheme()).toBe('light')
+    expect(root.dataset.themeVariant).toBe('light')
+    expect(root.style.getPropertyValue('--theme-text-primary')).toBe('')
+    expect(localStorage.getItem('flow.theme')).toBe(stored)
+    window.dispatchEvent(new Event('afterprint'))
+    expect(getResolvedTheme()).toBe('dark')
+    expect(root.style.getPropertyValue('--theme-text-primary')).toBe(screenText)
+    expect(localStorage.getItem('flow.theme')).toBe(stored)
+  })
+
+  it('keeps paper light across system changes and restores the screen on focus without afterprint', async () => {
+    localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: 'Follow system', darkTheme: 'Dark high contrast' }))
+    const { initializeTheme } = await import('./theme')
+    mediaState.listeners.clear()
+    initializeTheme()
+    const root = document.documentElement
+    window.dispatchEvent(new Event('beforeprint'))
+    for (const listener of mediaState.listeners) listener({ matches: true } as MediaQueryListEvent)
+    expect.soft(root.dataset.themeVariant).toBe('light')
+    window.dispatchEvent(new Event('beforeprint'))
+    window.dispatchEvent(new Event('focus'))
+    expect(root.dataset.themeVariant).toBe('dark-high-contrast')
+  })
+
   it('applyAccountTheme keeps cached Dark when account still says System preference', async () => {
     localStorage.setItem('flow.theme', JSON.stringify({ interfaceTheme: 'Dark' }))
     const { initializeTheme, applyAccountTheme, readThemeSettings, themeNeedsAccountSync } = await import('./theme')

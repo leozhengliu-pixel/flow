@@ -31,6 +31,21 @@ async function openMenu() {
 const groupRow = (dialog: HTMLElement, name: string) => [...dialog.querySelectorAll<HTMLElement>('.property-command-label-group-option')].find(row => row.querySelector('.property-command-group-copy > .property-command-label')?.textContent === name)!
 
 describe('label group rows', () => {
+  it('returns to the label search when a live edit removes the last label in a group', async () => {
+    const menu = (labels: PropertyOption[]) => <I18nProvider><PropertyMenu multiple kind="labels" label="Labels" options={labels}/></I18nProvider>
+    const { rerender } = render(menu([options[0], options[3]]))
+    const { user, dialog } = await openMenu()
+    const search = within(dialog).getByRole('textbox')
+    await user.click(groupRow(dialog, longGroup))
+    const submenu = await screen.findByRole('option', { name: '缺陷' })
+    await waitFor(() => expect(submenu.closest('.property-command-label-submenu')?.querySelector('input')).toHaveFocus())
+    rerender(menu([options[3]]))
+    expect(submenu).not.toBeInTheDocument()
+    expect(search).toHaveFocus()
+    await user.keyboard('c')
+    expect(search).toHaveValue('c')
+  })
+
   it('keeps a newer focus choice in the main property menu', async () => {
     const nextFrame = controlAnimationFrames()
     renderMenu()
@@ -91,9 +106,22 @@ describe('label group rows', () => {
     await user.click(groupRow(dialog, longGroup))
     const submenu = await waitFor(() => { const element = document.querySelector<HTMLElement>('.property-command-label-submenu'); expect(element).not.toBeNull(); return element! })
     expect(within(submenu).getAllByRole('option').map(option => option.textContent)).toEqual(['缺陷', '功能请求'])
+    expect(fireEvent.keyDown(within(submenu).getByRole('textbox'), { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
     await user.click(within(submenu).getByRole('option', { name: '功能请求' }))
     expect(onChange).toHaveBeenCalledWith('request')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change Labels' })).not.toBeInTheDocument())
+  })
+
+  it('waits for composition before creating a label from search', async () => {
+    const { onCreate } = renderMenu()
+    const { user, dialog } = await openMenu()
+    const input = within(dialog).getByRole('textbox')
+    await user.type(input, '性能')
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onCreate).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(onCreate).toHaveBeenCalledWith('性能')
   })
 
   it('create a label inside the group from its submenu', async () => {

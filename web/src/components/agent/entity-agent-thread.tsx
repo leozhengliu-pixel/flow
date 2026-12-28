@@ -76,6 +76,7 @@ export type EntityAgentThreadProps = {
   welcome?: { title: string; subtitle: string; suggestions?: { label: string; icon?: ReactNode; prompt: string }[] }
   /** Workspace data for @-mentions; when set the composer becomes a mention editor. */
   mentionData?: BootstrapData
+  focusComposer?: boolean
   onMentionsChange?: (mentions: AgentMention[]) => void
   /** The skill chips in the message change (they run with the message). */
   onSkillsChange?: (skills: AgentSkillMention[]) => void
@@ -149,6 +150,7 @@ export function EntityAgentThread({
   composerDisabled = false,
   welcome,
   mentionData,
+  focusComposer,
   onMentionsChange,
   onSkillsChange,
   insertSkillRef,
@@ -176,6 +178,7 @@ export function EntityAgentThread({
   // A reply the user stopped keeps only its work (no partial text, "stopped" row or rating).
   const messages = useMemo(() => savedMessages.map(settleStoppedAgentReply), [savedMessages])
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const mentionRef = useRef<HTMLDivElement>(null)
   const logRef = useRef<HTMLDivElement>(null)
   const followLatestRef = useRef(true)
   const draftKey = agentDraftStorageKey(conversationDraftKey)
@@ -233,9 +236,10 @@ export function EntityAgentThread({
     requestAnimationFrame(() => {
       // Don't steal focus from the page (e.g. the document editor the user is clicking into) or scroll it.
       const active = document.activeElement
-      const pageHasFocus = active && active !== document.body && !inputRef.current?.closest('[data-agent-thread]')?.contains(active)
+      const input = inputRef.current ?? mentionRef.current
+      const pageHasFocus = active && active !== document.body && !input?.closest('[data-agent-thread]')?.contains(active)
       if (pageHasFocus) return
-      inputRef.current?.focus({ preventScroll: true })
+      input?.focus({ preventScroll: true })
     })
   }, [conversationDraftKey])
 
@@ -476,6 +480,7 @@ export function EntityAgentThread({
       <div className={styles.composer} data-tooltip-elevated="">
         {mentionData ? (
           <AgentMentionInput
+            editorRef={focusComposer ? mentionRef : undefined}
             ariaLabel={t('Send a message to Flow Agent')}
             data={mentionData}
             disabled={!enabled || composerDisabled || loading}

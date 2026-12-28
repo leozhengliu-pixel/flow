@@ -1,3 +1,4 @@
+import { fetchKeepalive } from './keepalive'
 import { SnapshotUnconfirmedError, snapshotWriteGate } from '@/lib/snapshot-write-gate'
 import { invalidateLocalStoreResponse, localViewer, verifyViewer, viewerConfirmation } from '@/lib/local-store-db'
 import { endsSession, issueWriteHolds, newWriteHold, registerSessionCacheClearer } from '@/lib/session-cache-registry'
@@ -324,7 +325,7 @@ function sendWithProgress(url: string, init: RequestInit, headers: Headers, onPr
 }
 
 function send(url: string, init: RequestInit, headers: Headers, quiet: boolean | undefined, workspaceKey: string, onUploadProgress?: (fraction: number) => void) {
-	const sent = onUploadProgress && typeof XMLHttpRequest !== 'undefined' ? sendWithProgress(url, init, headers, onUploadProgress) : fetch(url, { ...init, headers, credentials: 'same-origin' })
+	const sent = onUploadProgress && typeof XMLHttpRequest !== 'undefined' ? sendWithProgress(url, init, headers, onUploadProgress) : (init.keepalive ? fetchKeepalive : fetch)(url, { ...init, headers, credentials: 'same-origin' })
 	return sent.then(async response => {
     if (url === '/api/auth/session' || url === '/api/auth/login' || url === '/api/auth/token-login') {
       configureBrowserTelemetry(response)

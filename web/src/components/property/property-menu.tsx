@@ -213,6 +213,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     intercept: option => { if (!option.submenu) return false; setOpenSubmenuId(option.id); return true },
     onSelect: option => { if (kind === 'labels') recordLabelUsage(option.id); void onChange?.(option.id) },
   })
+  useLayoutEffect(() => {
+    if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
+    if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
+  }, [commandInputRef, open, openLabelGroupId, orderedOptions])
   const labelMatches = useMemo(() => new Set(command.filteredOptions.map(option => option.id)), [command.filteredOptions])
   const labelMenu = labelMenuModel(kind === 'labels' ? orderedOptions : [], selectedSet, command.query.trim() ? { query: command.query, matches: option => labelMatches.has(option.id), groupMatches: name => matchesSearch(command.query.trim(), [name], undefined, { fuzzy: true }) } : undefined)
   // The reference's label picker: with nothing selected and no query, labels already in use (on issues, or picked by the viewer before) list first under "Frequently used";
@@ -295,7 +299,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
   })
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
+    if (event.nativeEvent.isComposing || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return
     if (embedded) {
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
@@ -413,6 +417,7 @@ function LabelGroupOption({ group, open, selectedIds, listboxId, onOpenChange, o
     if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = undefined }
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onOpenChange(false); return }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
@@ -502,6 +507,7 @@ function OptionSubmenuRow({ option, submenu, active, checked, listboxId, multi, 
   }
   const cancelHoverOpen = () => { if (openTimer.current) { clearTimeout(openTimer.current); openTimer.current = undefined } }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
     if (event.key === 'Escape' || (event.key === 'ArrowLeft' && !query)) { event.preventDefault(); event.stopPropagation(); onOpenChange(false); return }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()

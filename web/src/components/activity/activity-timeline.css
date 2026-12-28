@@ -352,6 +352,7 @@
 .issue-activity-timeline .timeline-item.agent-session[data-activity-highlight] { --activity-highlight-inset: ; }
 
 @media print {
+  .issue-activity-timeline .comment-thread__reply { display: none !important; }
   .issue-activity-timeline:not(:is(dialog, [role="dialog"]) *) .resolved-comment__thread[data-expanded="false"] { display: block !important; }
   .issue-scroll:has(.issue-activity-timeline):not(:is(dialog, [role="dialog"]) *) {
     position: absolute;

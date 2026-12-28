@@ -81,6 +81,7 @@ export function WorkspaceDirectoryPage({
   data,
   inviteOnOpen = false,
   customerOnOpen = false,
+  onCloseCreate,
   onOpenSidebar,
   onNavigateTeamMembers,
   onNavigateMember,
@@ -100,6 +101,7 @@ export function WorkspaceDirectoryPage({
   data: BootstrapData;
   inviteOnOpen?: boolean;
   customerOnOpen?: boolean;
+  onCloseCreate?: () => void;
   onOpenSidebar: () => void;
   onNavigateTeamMembers: (team: Team) => void;
   onNavigateMember: (user: User) => void;
@@ -204,7 +206,10 @@ export function WorkspaceDirectoryPage({
         statuses={data.customerStatuses}
         tiers={data.customerTiers}
         users={data.users}
-        onOpenChange={setCustomerOpen}
+        onOpenChange={open => {
+          setCustomerOpen(open);
+          if (!open && customerOnOpen) onCloseCreate?.();
+        }}
         onSubmit={async (input) => {
           await onCreateCustomer(input);
         }}

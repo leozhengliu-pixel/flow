@@ -706,6 +706,85 @@ func TestAgentChangeRequestedSteps(t *testing.T) {
 	}
 }
 
+func TestAgentChangeIssueReplayTargets(t *testing.T) {
+	for _, field := range []string{"estimate", "cycle"} {
+		t.Run(field, func(t *testing.T) {
+			f, r, session, reply := agentViewChangeReply(t)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			path := f.host.URL + "/api/teams/" + team
+			create := map[string]any{"title": "Original", "teamId": team}
+			args := map[string]any{}
+			var changeRules func()
+			if field == "estimate" {
+				child := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]string{"name": "Child", "key": "CHD"}, ws, http.StatusCreated)
+				settings := func(zero bool) {
+					authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, path+"/settings", map[string]any{"estimateType": "flow", "estimateAllowZero": zero}, ws, http.StatusOK)
+				}
+				settings(true)
+				childPath := f.host.URL + "/api/teams/" + child.ID + "/settings"
+				authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, childPath, map[string]any{"estimateAllowZero": true}, ws, http.StatusOK)
+				authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, childPath, map[string]any{"parentTeamId": team}, ws, http.StatusOK)
+				create["teamId"], create["estimate"], args[field] = child.ID, 0, 3.0
+				changeRules = func() { settings(false) }
+			} else {
+				settings := func(auto bool) {
+					authRequest[domain.CycleSettings](t, f.admin, http.MethodPatch, path+"/cycle-settings", map[string]any{"enabled": true, "autoCreate": true, "autoAddDueDate": auto}, ws, http.StatusOK)
+				}
+				settings(false)
+				data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
+				cycle := currentCycle(&data, team)
+				if cycle == nil {
+					next := earliestUpcomingCycle(&data, team)
+					if next == nil {
+						t.Fatal("missing upcoming cycle")
+					}
+					started := authRequest[domain.Cycle](t, f.admin, http.MethodPost, f.host.URL+"/api/cycles/"+next.ID+"/start", nil, ws, http.StatusOK)
+					cycle = &started
+				}
+				create["dueDate"], args[field] = cycle.EndsAt.Format("2006-01-02"), cycle.ID
+				changeRules = func() { settings(true) }
+			}
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", create, ws, http.StatusCreated)
+			args["id"] = issue.ID
+			before, _ := agentSnapshotOf(issue, "")
+			capture := &agentChangeCapture{entity: "issue", action: "updated", before: &before, args: args}
+			actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+			ctx := context.WithValue(mcpRouteContext(t.Context(), actor), agentChangeCaptureKey{}, capture)
+			if _, err := f.service.callFlowTool(ctx, actor, "save_issue", args); err != nil {
+				t.Fatal(err)
+			}
+			change := finishAgentChange(ws, capture, nil)
+			if !change.Undoable || !slices.Contains(change.Fields, field) || field == "estimate" && !sameEstimate(issue.Estimate, 0) {
+				t.Fatalf("unexpected change: %+v", change)
+			}
+			raw, _ := json.Marshal(args)
+			call := &domain.AgentToolCall{ID: field, Name: "save_issue", Status: "completed", Arguments: raw, Change: change}
+			reply.Parts = append(reply.Parts[:1], domain.AgentMessagePart{ID: field, Type: "toolCall", ToolCall: call})
+			if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+				t.Fatal(err)
+			}
+			changeRules()
+			read := func() domain.Issue {
+				return authRequest[domain.Issue](t, f.admin, http.MethodGet, f.host.URL+"/api/issue-records/"+issue.ID, nil, ws, http.StatusOK)
+			}
+			saved := read()
+			undo := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+			answer := authRequest[changeAnswer](t, f.admin, http.MethodPost, undo, map[string]any{}, ws, http.StatusOK)
+			want := agentChangeName(*change) + " changed after the agent's edit (" + strings.Join(change.Fields, ", ") + "), so nothing was changed"
+			if answer.Outcomes["saved"] != "Undone" || answer.Outcomes[field] != "Conflict" || answer.ConflictReasons[field] != want {
+				t.Errorf("outcomes %v, reasons %v", answer.Outcomes, answer.ConflictReasons)
+			}
+			if got := read(); got.Version != saved.Version || got.State.ID != saved.State.ID || optionalID(got.CycleID) != optionalID(saved.CycleID) || field == "estimate" && !sameEstimate(got.Estimate, 3) {
+				t.Error("refused undo changed the issue")
+			}
+			refused := authRequest[changeRefusal](t, f.admin, http.MethodPost, undo, map[string]any{"partIds": []string{field}}, ws, http.StatusConflict)
+			if refused.Error != want {
+				t.Error(refused.Error)
+			}
+		})
+	}
+}
+
 func TestAgentTeamMoveLeftAlone(t *testing.T) {
 	repo, f := toolWaitDatabase(t)
 	ws := f.data.Workspace.URLKey

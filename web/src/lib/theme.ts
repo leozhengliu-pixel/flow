@@ -41,6 +41,7 @@ export const EXPLICIT_SYSTEM_THEME = "Follow system";
 const media = window.matchMedia("(prefers-color-scheme: dark)");
 
 let currentSettings: ThemeSettings = readStoredSettings();
+let printing = false;
 
 function readStoredSettings(): ThemeSettings {
   try {
@@ -83,6 +84,7 @@ function resolveVariant(settings: ThemeSettings, theme: ResolvedTheme) {
 const LIGHT_STATIC_TOKENS = ["--theme-surface-1", "--theme-surface-2", "--theme-border", "--theme-border-strong", "--theme-text-primary"];
 
 function syncRoot(settings: ThemeSettings) {
+  if (printing) settings = { interfaceTheme: CANONICAL.light, lightTheme: "Light" };
   const theme = resolveTheme(settings);
   const root = document.documentElement;
   root.dataset.theme = theme;
@@ -156,6 +158,17 @@ export function reconcileThemeSettings(account: ThemeSettings, cached: ThemeSett
 export function initializeTheme() {
   currentSettings = readStoredSettings();
   syncRoot(normalizeThemeSettings(currentSettings));
+  // Use the standard light tokens on paper without saving a new preference.
+  const paper = window.matchMedia("print");
+  const restore = () => {
+    if (!printing) return;
+    printing = false;
+    syncRoot(currentSettings);
+  };
+  window.addEventListener("beforeprint", () => { printing = true; syncRoot(currentSettings); });
+  window.addEventListener("afterprint", restore);
+  paper.addEventListener("change", event => { if (!event.matches) restore(); });
+  window.addEventListener("focus", () => { if (!paper.matches) restore(); });
   media.addEventListener("change", () => {
     if (normalizePreference(currentSettings.interfaceTheme) === "system") syncRoot(currentSettings);
   });

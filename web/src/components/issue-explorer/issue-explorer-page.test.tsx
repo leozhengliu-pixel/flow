@@ -72,9 +72,9 @@ describe('complete issue grouping', () => {
     onTestFinished(() => { records.mockRestore(); groups.mockRestore(); now.mockRestore(); clearPagedIssueListCache() })
     const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
     const properties = new Set(['status', 'timeInStatus', 'labels', 'project'] as const)
-    const view = (issues: BootstrapData['issues']) => <I18nProvider>
+    const view = (issues: BootstrapData['issues'], directory = data) => <I18nProvider>
       <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
-        <paged.PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'none' }} displayProperties={properties} onOpenIssueRecord={vi.fn()}/>
+        <paged.PagedIssueList data={{ ...directory, issues }} query={{ groupBy: 'none' }} displayProperties={properties} onOpenIssueRecord={vi.fn()}/>
       </VirtuosoMockContext.Provider>
     </I18nProvider>
     const { rerender } = render(view([]))
@@ -82,12 +82,21 @@ describe('complete issue grouping', () => {
     now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
     rerender(view([]))
     expect(screen.getByLabelText('1m in status')).toBeVisible()
-    rerender(view([{ ...item, version: 2, title: 'Edited', state: backlog,
-      labels: [{ ...label, name: 'Renamed label' }], project: { ...project, name: 'Renamed project' } }]))
+    const edited = { ...item, version: 2, title: 'Edited', state: backlog,
+      labels: [{ ...label, name: 'Renamed label' }], project: { ...project, name: 'Renamed project' } }
+    rerender(view([edited], { ...data, labels: [], projects: [] }))
     expect(screen.getByText('Edited')).toBeVisible()
     expect(screen.getByLabelText('Change status. Current status is Backlog')).toBeVisible()
     expect(screen.getByText('Renamed label')).toBeVisible()
     expect(screen.getByText('Renamed project')).toBeVisible()
+    const directory = { ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Winter drive' }] }
+    rerender(view([edited], directory))
+    expect(screen.getByText('Blueberry')).toBeVisible()
+    expect(screen.getByText('Winter drive')).toBeVisible()
+    rerender(view([{ ...edited, title: 'Later reply', version: 3 }], directory))
+    expect(screen.getByText('Later reply')).toBeVisible()
+    expect(screen.getByText('Blueberry')).toBeVisible()
+    expect(screen.getByText('Winter drive')).toBeVisible()
   })
 
   it('defers list counts until requested and shares the result for the current edit', () => {

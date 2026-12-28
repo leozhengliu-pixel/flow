@@ -62,6 +62,7 @@ export function AgentChatPanel({
   onUseResponse,
   useResponseLabel = 'Use response',
   open,
+  focusComposer,
   pageContext,
   autoSubmit = false,
   draftFence = 'update',
@@ -91,6 +92,7 @@ export function AgentChatPanel({
   onUseResponse?: (content: string) => void
   useResponseLabel?: string
   open: boolean
+  focusComposer?: boolean
   /** Current page entity (project, initiative, document, issue) shown as a removable context chip for new conversations; a list selection passes several. */
   pageContext?: AgentPageContext | AgentPageContext[]
   /** Send `initialPrompt` as soon as the panel opens (the reference app's "Write with Agent"). */
@@ -558,6 +560,7 @@ export function AgentChatPanel({
         contextEntities={pageContextEntities}
         contextIssues={contextIssues}
         mentionData={data}
+        focusComposer={focusComposer}
         onMentionsChange={setMentions}
         onSkillsChange={setSkills}
         insertSkillRef={insertSkillRef}
