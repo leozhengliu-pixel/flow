@@ -311,13 +311,10 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				observe(bodies)
 			}
 		}
-		// Keep only a small target or the family locked for a status edit.
 		// The writer checks for intervening writes before using these rows.
-		var prior lockedIssueRows
+		prior := lockedIssueRows{tx, workspace, tx.metadataWrites, nil}
 		if scope.ReuseLockedTarget && len(ids) == 1 && len(raw) <= metadataSummaryMaxBytes {
-			prior = lockedIssueRows{tx, workspace, tx.metadataWrites, map[string][]byte{id: raw}}
-		} else if len(bodies) > 1 && scope.IncludeFamily && input.StateID != nil && s.BoundedMetadataEnabled() {
-			prior = lockedIssueRows{tx, workspace, tx.metadataWrites, bodies}
+			prior.rows = map[string][]byte{id: raw}
 		}
 		locked = true
 		var original domain.Issue
@@ -461,6 +458,24 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				}
 			}
 		}
+		// Only a status group can reuse family rows. A missing preimage selects single-row writes.
+		if len(bodies) > 1 && scope.IncludeFamily && input.StateID != nil && tx.expectedEpoch == nil && s.BoundedMetadataEnabled() &&
+			reflect.DeepEqual(input, domain.IssueUpdateInput{StateID: input.StateID, ExpectedVersion: input.ExpectedVersion}) {
+			keep, size := map[string][]byte{}, 0
+			for _, issue := range metadata.Issues {
+				if body := bodies[issue.ID]; len(body) > 0 && len(body) <= 64<<10 && size+cap(body)+128 <= issueRecordBatchBytes {
+					keep[issue.ID] = body
+					size += cap(body) + 128
+				}
+			}
+			if len(keep) > 1 && keep[id] != nil {
+				if _, release, err := s.tryMetadataWork(ctx, size, true); err == nil {
+					defer release()
+					prior.rows = keep
+				}
+			}
+		}
+		raw, bodies = nil, nil
 		for _, lookup := range lookups {
 			rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+lookup.where+` ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, append([]any{workspace}, lookup.args...)...)
 			if err != nil {
