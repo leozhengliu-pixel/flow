@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative view edits keep your description and use the latest untouched fields.
 - Issue titles keep your selection while you edit and show teammates’ renames when you leave an untouched title.
 - Team settings keep your name and description edits through refreshes, including the reload after a rename.
 - Project and initiative names, summaries and descriptions keep your edits through refreshes and retry refused saves on the next blur. Milestone descriptions do too. Milestone names keep your typing until you save or cancel.

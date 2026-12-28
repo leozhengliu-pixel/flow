@@ -32,8 +32,8 @@ function viewEditor() {
   const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const save = vi.fn().mockResolvedValue(undefined)
-  const page = (name: string) => {
-    const savedViews = !name ? [] : [{ ...data.savedViews[0], name, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
+  const page = (name: string, description = 'Old', color = '#123456') => {
+    const savedViews = !name ? [] : [{ ...data.savedViews[0], name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
     const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
     return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
   }
@@ -57,4 +57,23 @@ it('requires another Edit after a removed initiative view returns', async ({ onT
   expect(screen.queryByLabelText('View name')).toBeNull()
   expect(await open('Restored')).toHaveValue('Restored')
   expect(save).not.toHaveBeenCalled()
+})
+
+it('saves an initiative view rename with the latest untouched description and color', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { page, open, rerender, save, user } = viewEditor()
+  const name = await open('Original')
+  await user.clear(name)
+  await user.type(name, 'Local')
+  rerender(page('Remote', 'New', '#654321'))
+  const description = screen.getByLabelText('View description')
+  expect(description).toHaveValue('New')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ name: 'Local', description: 'New', color: '#654321' }))
+  await open('Remote')
+  await user.clear(screen.getByLabelText('View description'))
+  rerender(page('Again', 'Updated'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ name: 'Again', description: '' }))
 })
