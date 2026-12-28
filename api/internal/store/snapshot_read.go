@@ -178,6 +178,12 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 	// Sync response encoding is admitted by the server's JSON writer.
 	preflight := telemetry.Begin(ctx, telemetry.ScaleSnapshotPreflight)
 	projected, err := r.projectedWork(ctx, fields, (limit-r.work)/2, projectsManifest)
+	var measured []string
+	if !projectsManifest && errors.Is(err, ErrScaleSnapshotLimit) {
+		measured = []string{"projects", "initiatives", "documents", "users", "members", "teamMembers", "userSettings"}
+		fields = slices.DeleteFunc(slices.Clone(fields), func(name string) bool { return slices.Contains(measured, name) })
+		projected, err = r.projectedWork(ctx, fields, (limit-r.work)/2, false)
+	}
 	referenced := false
 	if projectsManifest && errors.Is(err, ErrScaleSnapshotLimit) && slices.Contains(fields, "projects") {
 		// Past the header budget the manifest keeps only the projects its
@@ -199,6 +205,11 @@ func (s *SQLiteStore) snapshotAt(ctx context.Context, workspace, principal strin
 		return nil, err
 	}
 	r.work += projected * 2
+	for _, name := range measured {
+		if err = r.loadMeasuredRows(ctx, name); err != nil {
+			return nil, err
+		}
+	}
 	if err = r.load(ctx, fields, projectsManifest); err != nil {
 		return nil, err
 	}
@@ -320,6 +331,17 @@ func snapshotSummaryFields(collection string, projectsManifest bool) []string {
 	}
 }
 
+func (r *SnapshotRead) milestoneWork(ctx context.Context, item metadataLogicalNode, add func(uint64, error) error) error {
+	return item.Children(ctx, func(key reflect.Value, milestones metadataLogicalNode) error {
+		if key.String() != "Milestones" {
+			return nil
+		}
+		return r.owner.nativeArray(ctx, milestones, func(_ int, milestone metadataLogicalNode) error {
+			return add(snapshotHeaderWork(ctx, milestone, directoryOutputFields(reflect.TypeFor[domain.ProjectMilestone](), "Description", "DescriptionRevisions")))
+		})
+	})
+}
+
 func (r *SnapshotRead) projectedWork(ctx context.Context, fields []string, limit uint64, projectsManifest bool) (uint64, error) {
 	cost := uint64(4096)
 	add := func(part uint64, err error) error {
@@ -357,14 +379,7 @@ func (r *SnapshotRead) projectedWork(ctx context.Context, fields []string, limit
 				if name != "projects" || projectsManifest {
 					return nil
 				}
-				return item.Children(ctx, func(key reflect.Value, milestones metadataLogicalNode) error {
-					if key.String() != "Milestones" {
-						return nil
-					}
-					return r.owner.nativeArray(ctx, milestones, func(_ int, milestone metadataLogicalNode) error {
-						return add(snapshotHeaderWork(ctx, milestone, directoryOutputFields(reflect.TypeFor[domain.ProjectMilestone](), "Description", "DescriptionRevisions")))
-					})
-				})
+				return r.milestoneWork(ctx, item, add)
 			})
 		case "projectUpdates", "initiativeUpdates":
 			err = node.Children(ctx, func(key reflect.Value, updates metadataLogicalNode) error {
@@ -390,6 +405,102 @@ func (r *SnapshotRead) projectedWork(ctx context.Context, fields []string, limit
 		}
 	}
 	return cost, ctx.Err()
+}
+
+// Charge each container and its referenced storage twice for projection.
+// The native readers reserve their full decode estimates one row at a time.
+func (r *SnapshotRead) loadMeasuredRows(ctx context.Context, name string) error {
+	index, field, _ := metadataLogicalField(name)
+	node := r.owner.source.fields[index]
+	if node.blocked {
+		return ErrBoundedMetadataCoverage
+	}
+	count, present, err := metadataLogicalCollectionSize(ctx, node)
+	if err != nil || !present && name != "projects" {
+		return err
+	}
+	stride := uint64(field.Type.Elem().Size())
+	if uint64(count) > (snapshotMaxWork-r.work)/stride {
+		return ErrScaleSnapshotLimit
+	}
+	container := bootstrapNativeAllocation(uint64(count) * stride)
+	if field.Type.Kind() == reflect.Map {
+		container = decodedMapBytes(count, field.Type.Key().Size()+field.Type.Elem().Size())
+	}
+	if err := r.reserve(ctx, 2*container+256); err != nil {
+		return err
+	}
+	rows := reflect.ValueOf(&r.Snapshot.Data).Elem().Field(field.Index[0])
+	if rows.Kind() == reflect.Map {
+		rows.Set(reflect.MakeMapWithSize(field.Type, count))
+	} else {
+		rows.Set(reflect.MakeSlice(field.Type, count, count))
+	}
+	scratch := &ResourceRead{store: r.owner.store}
+	defer scratch.Close()
+	header := &DocumentDirectoryRead{owner: scratch}
+	return node.children(ctx, false, func(key reflect.Value, item metadataLogicalNode) error {
+		var cost uint64
+		add := func(part uint64, err error) error {
+			if err != nil {
+				return err
+			}
+			if part > snapshotMaxWork-r.work-cost {
+				return ErrScaleSnapshotLimit
+			}
+			cost += part
+			return nil
+		}
+		var row reflect.Value
+		var err error
+		switch name {
+		case "projects", "initiatives", "documents":
+			fields := snapshotSummaryFields(name, false)
+			if err := add(snapshotHeaderWork(ctx, item, fields)); err != nil {
+				return err
+			}
+			if name == "projects" {
+				if err := r.milestoneWork(ctx, item, add); err != nil {
+					return err
+				}
+				var project domain.Project
+				project, err = projectDirectoryNative(ctx, scratch, item, fields, true)
+				row = reflect.ValueOf(project)
+			} else {
+				row, err = header.header(ctx, item, fields)
+			}
+		default:
+			available := snapshotMaxWork - r.work
+			if available < 128<<10 || item.cost > (available-(128<<10))/8 {
+				return ErrScaleSnapshotLimit
+			}
+			cost = item.cost*8 + 128<<10
+			row, err = scratch.node(ctx, item, false)
+		}
+		if err != nil {
+			return err
+		}
+		// Admit the retained work while the decode reservation still covers
+		// the value. Include bookkeeping for the lease and projection indexes.
+		keep := 2 * (uint64(decodedValueBytes(row)) + uint64(decodedValueBytes(key)) + 512)
+		if keep > snapshotMaxWork-r.work-cost {
+			return ErrScaleSnapshotLimit
+		}
+		if err := r.reserve(ctx, keep); err != nil {
+			return err
+		}
+		if rows.Kind() == reflect.Map {
+			rows.SetMapIndex(key, row)
+		} else {
+			rows.Index(int(key.Int())).Set(row)
+		}
+		for _, release := range scratch.release {
+			release()
+		}
+		clear(scratch.release)
+		scratch.release = scratch.release[:0]
+		return nil
+	})
 }
 
 func (r *SnapshotRead) load(ctx context.Context, fields []string, projectsManifest bool) error {
