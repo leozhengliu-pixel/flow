@@ -241,7 +241,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
   const trackStatusTime = display.properties.has('timeInStatus') || display.ordering === 'timeInStatus'
-  const displayedOverrides = useMemo(() => displayRowOverrides(rowOverrides, data.labels), [rowOverrides, data.labels])
+  const displayedOverrides = useMemo(() => displayRowOverrides(rowOverrides, data.labels, data.states), [rowOverrides, data.labels, data.states])
   const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData, trackStatusTime).map((row, index) => displayedOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, displayedOverrides, visibleIssues, trackStatusTime])
   const rows = useMemo(() => drillRows?.map(row => {
     const current = issuesById.get(row.id)
