@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
+import { useLocation } from 'react-router-dom'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { useI18n } from '@/i18n/i18n'
+import { fetchIssueHistory, fetchVisibleIssueIds, type IssueHistoryPage } from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
+import { accessReadWindow } from '@/lib/inbox-unread'
+import { loadLocalIssueHistory, localSliceScope, type IssueVisit } from '@/lib/local-store-slices'
+import { syncClientFor, syncScopeMatches } from '@/lib/sync-client'
+import type { BootstrapData, Comment, Issue } from '@/types/flow'
+import { useLatestRef, useStableCallback } from './use-latest-ref'
+
+// A post can finish before an older history response, or still be awaiting its server ID.
+export function historyComments(before: Comment[] = [], current: Comment[] = [], page: Comment[] = [], viewerId: string) {
+  if (!current.length) return page
+  const known = new Set([...before, ...page].map(comment => comment.id))
+  const posted = current.filter(comment => comment.user.id === viewerId &&
+    (comment.id.startsWith('optimistic-') || !known.has(comment.id)))
+  return posted.length ? [...page, ...posted] : page
+}
+
+export function useIssueHistory({ data, issue, setData, enabled, accessPending, checkpoint, visit, onAccessLost }: {
+  data: BootstrapData | null
+  issue?: Issue | null
+  setData: Dispatch<SetStateAction<BootstrapData | null>>
+  enabled: boolean
+  accessPending?: boolean
+  checkpoint?: boolean
+  visit?: RefObject<IssueVisit | undefined>
+  onAccessLost?: () => void
+}) {
+  const location = useLocation()
+  const { t } = useI18n()
+  const id = issue?.id, workspace = data?.workspace.urlKey, workspaceId = data?.workspace.id, viewerId = data?.viewer.id
+  const client = syncClientFor(data)
+  const version = id && client?.get({ kind: 'issue', id })?.version
+  const retained = Boolean(id && localSliceScope(data))
+  const navigationKey = retained ? `${viewerId}:${workspaceId}:${id}` : ''
+  const historyLocation = retained ? location : undefined
+  const [verified, setVerifiedHistory] = useState<{ location: typeof location; key: string }>()
+  const historyUnverified = retained && (verified?.location !== location || verified.key !== navigationKey)
+  const loaded = Boolean(id && Object.hasOwn(data?.issueHistoryCursors ?? {}, id))
+  // Preview rows can stay summaries in the list cache even after the detail read.
+  const needed = retained ? historyUnverified || !loaded :
+    !loaded && (!issue?.isSummary || Boolean(onAccessLost)) && (data?.issueCollectionPaged || checkpoint)
+  const view = useLatestRef({ id, location, navigationKey })
+  const historyRefreshSequence = useRef(0)
+  const [state, setIssueHistoryState] = useState<{ key: string; loading: boolean; error: boolean }>()
+  const initial = useRef<AbortController | undefined>(undefined)
+  const active = useRef<AbortController | undefined>(undefined)
+  const key = `${workspace}:${id}`
+  // A write can refresh several issue records together with the active timeline.
+  const beginRefresh = (issueId: string) => {
+    const target = view.current
+    const selected = target.id === issueId
+    const sequence = selected ? ++historyRefreshSequence.current : historyRefreshSequence.current
+    const superseded = () => view.current.id === issueId && sequence !== historyRefreshSequence.current
+    const finish = (success: boolean) => {
+      if (!selected || view.current.location !== target.location || view.current.id !== issueId || superseded()) return
+      if (success && target.navigationKey) setVerifiedHistory({ location: target.location, key: target.navigationKey })
+      setIssueHistoryState({ key: `${workspace}:${issueId}`, loading: false, error: !success })
+    }
+    return { superseded, finish }
+  }
+
+  const read = useStableCallback(async (first: boolean, verify = false) => {
+    if (!enabled || !id || !workspace || !viewerId || !data) return
+    const request = first ? initial : active
+    request.current?.abort()
+    const controller = request.current = new AbortController()
+    const signal = client?.requestSignal(controller.signal) ?? controller.signal
+    const sequence = ++historyRefreshSequence.current
+    const currentRead = () => !signal.aborted && sequence === historyRefreshSequence.current
+    const scope = localSliceScope(data)
+    const warm = first && scope ? visit?.current?.takeHistory(id, scope, client) : undefined
+    if ((first && !warm) || state?.error) setIssueHistoryState({ key, loading: true, error: false })
+    try {
+      if (verify) {
+        const visible = await fetchVisibleIssueIds(workspace, [id], signal)
+        if (!currentRead()) return
+        if (!visible.ids.includes(id)) { onAccessLost?.(); return }
+      }
+      const page: IssueHistoryPage = await (warm ?? (scope
+        ? loadLocalIssueHistory(id, scope, signal, undefined, !first)
+        : fetchIssueHistory(id, signal, undefined, workspace)))
+      if (!currentRead()) return
+      request.current = undefined
+      if (first && scope) performance.mark('flow:local-store:detail-history-ready')
+      const replace = first && scope
+      setData(current => current && current.workspace.id === workspaceId && current.workspace.urlKey === workspace &&
+        current.viewer.id === viewerId && syncScopeMatches(current, client) ? {
+        ...current,
+        comments: { ...(replace ? {} : current.comments), [id]: historyComments(data.comments[id], current.comments[id], page.comments, viewerId) },
+        activities: { ...(replace ? {} : current.activities), [id]: page.activities },
+        issueHistoryCursors: { ...(replace ? {} : current.issueHistoryCursors), [id]: { commentsCursor: page.commentsCursor, activitiesCursor: page.activitiesCursor } },
+      } : current)
+      if (scope) setVerifiedHistory({ location, key: navigationKey })
+      setIssueHistoryState({ key, loading: false, error: false })
+    } catch (error) {
+      if (!currentRead()) return
+      if (onAccessLost && error instanceof ApiError && [403, 404].includes(error.status)) return onAccessLost()
+      setIssueHistoryState({ key, loading: false, error: true })
+    }
+  })
+  useEffect(() => {
+    if (!enabled || accessPending || !id || !needed) return
+    void read(true)
+    const controller = initial.current
+    return () => controller?.abort()
+  }, [enabled, accessPending, id, workspace, workspaceId, viewerId, historyLocation, needed, version, client, read])
+
+  useEffect(() => {
+    if (!id || !enabled) return
+    let lastForce: string | undefined
+    const edits = accessReadWindow(910)
+    const listener = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== id || 'historyInvalidated' in event) return
+      if ('foreignEdit' in event && event.foreignEdit) edits.changed(() => void read(false))
+      else { edits.cancel(); void read(false) }
+    }
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail.workspaceKey !== workspace || (!detail.force && detail.issueId !== id)) return
+      const eventId = detail.appliedEventId ?? detail.eventId
+      if (eventId && eventId === lastForce) return
+      lastForce = eventId
+      edits.cancel(); active.current?.abort(); initial.current?.abort()
+      if (detail.force) void read(false, true)
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    window.addEventListener('flow-issue-history-changed', listener)
+    return () => {
+      if (active.current || edits.pending()) setData(current => {
+        if (!current || current.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current
+        const issueHistoryCursors = { ...current.issueHistoryCursors }
+        delete issueHistoryCursors[id]
+        return { ...current, issueHistoryCursors }
+      })
+      edits.cancel(); active.current?.abort(); active.current = undefined
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+      window.removeEventListener('flow-issue-history-changed', listener)
+    }
+  }, [enabled, id, historyLocation, workspace, workspaceId, viewerId, client, setData, read])
+
+  const error = state?.key === key && state.error
+  const props = {
+    historyUnverified,
+    historyLoading: !error && Boolean(historyUnverified || needed || state?.key === key && state.loading),
+    historyError: error ? t('Could not load issue history') : undefined,
+    onRetryHistory: () => void read(false),
+  }
+  return { props, historyUnverified, beginRefresh }
+}
