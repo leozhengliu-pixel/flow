@@ -579,8 +579,12 @@ func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {
 }
 
 func respondWorkflowMutation(w http.ResponseWriter, err error, success int, value any) {
+	respondBudgetedMutation(w, err, success, value, "An administrator can temporarily raise server.database.maxTransactionBytes for this change.")
+}
+
+func respondBudgetedMutation(w http.ResponseWriter, err error, success int, value any, advice string) {
 	if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.")
+		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This change exceeds the configured transaction limit. Nothing was changed. "+advice)
 		return
 	}
 	respondMutation(w, err, success, value)
@@ -727,21 +731,13 @@ func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
-func respondIssueDeletion(w http.ResponseWriter, err error, advice string) {
-	if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
-		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This deletion exceeds the configured transaction limit. Nothing was changed. "+advice)
-		return
-	}
-	respondMutation(w, err, http.StatusNoContent, nil)
-}
-
 func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 	teamID, stateID := r.PathValue("id"), r.PathValue("stateId")
 	var input domain.WorkflowStateMutationInput
 	if r.Body != nil && r.ContentLength != 0 && !decodeJSON(w, r, &input) {
 		return
 	}
-	err := s.store.DeleteWorkflowStateRecords(r.Context(), workspaceKey(r), teamID, func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+	validate := func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
 		if teamSettings(data, teamID).InheritWorkflowStatuses {
 			return domain.WorkflowState{}, nil, fmt.Errorf("%w: issue statuses are inherited from the parent team", errInvalid)
 		}
@@ -772,12 +768,16 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 			return domain.WorkflowState{}, nil, fmt.Errorf("%w: replacementStateId is required for a status in use", errInvalid)
 		}
 		return *state, replacement, nil
-	})
+	}
+	err := store.ErrTransactionWriteBudget
+	if !s.store.DeletionTooLarge(r.Context(), workspaceKey(r), stateID, teamID, validate) {
+		err = s.store.DeleteWorkflowStateRecords(r.Context(), workspaceKey(r), teamID, validate)
+	}
 	if errors.Is(err, errInvalid) {
 		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
 		return
 	}
-	respondIssueDeletion(w, err, "Move some issues to another status first.")
+	respondBudgetedMutation(w, err, http.StatusNoContent, nil, "Move some issues to another status first.")
 }
 
 func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {

@@ -73,21 +73,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		metadata := domain.Bootstrap{}
 		metadata.Teams = slices.Clone(current.Teams)
 		metadata.TeamSettings = current.TeamSettings
-		teams := []string{teamID}
-		for candidateID, settings := range current.TeamSettings {
-			if !settings.InheritWorkflowStatuses || settings.ParentTeamID == "" {
-				continue
-			}
-			seen := map[string]bool{candidateID: true}
-			for parent := settings.ParentTeamID; parent != "" && !seen[parent]; parent = current.TeamSettings[parent].ParentTeamID {
-				seen[parent] = true
-				if parent == teamID {
-					teams = append(teams, candidateID)
-					break
-				}
-			}
-		}
-		teamClause, teamArgs := bindList("team_id", teams)
+		teamClause, teamArgs := deletionTeamClause(current.TeamSettings, teamID)
 		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace)
 		if err != nil {
 			return err
@@ -239,4 +225,50 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: event.Payload, CreatedAt: event.CreatedAt})
 	}
 	return nil
+}
+
+func deletionTeamClause(settings map[string]domain.TeamSettings, teamID string) (string, []any) {
+	teams := []string{teamID}
+	for candidateID, child := range settings {
+		if candidateID != teamID && child.InheritWorkflowStatuses && slices.Contains(teamChain(settings, child.ParentTeamID), teamID) {
+			teams = append(teams, candidateID)
+		}
+	}
+	return bindList("team_id", teams)
+}
+
+const deletionIssueMinBytes = 1360
+
+// DeletionTooLarge uses counters only as a hint and checks matching rows in one snapshot.
+func (s *SQLiteStore) DeletionTooLarge(ctx context.Context, workspace, id, teamID string, validate func(*domain.Bootstrap, bool) (domain.WorkflowState, *domain.WorkflowState, error)) bool {
+	limit := int64(s.db.maxTransactionBytes)
+	where, scope, args := "project_id=?", "scope_type='project' AND scope_id=?", []any{workspace, id}
+	if validate != nil {
+		scope, args = "scope_type='workspace' AND scope_id='' AND state_id IN (?,?)", append(args, teamID+"_"+id)
+	}
+	var count, minimum int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND "+scope, args...).Scan(&count); err != nil || count <= limit/2048 {
+		return false
+	}
+	if validate != nil {
+		read, release, err := s.BeginWorkspaceRead(WithMetadataRecords(ctx, MetadataRecordScope{Fields: []string{"states", "teamSettings"}}), workspace)
+		if err != nil {
+			return false
+		}
+		defer release()
+		ctx = read
+		_, data, _ := s.workspaceReadSource(ctx, workspace)
+		state, _, err := validate(&data, true)
+		if err != nil {
+			return false
+		}
+		clause, teams := deletionTeamClause(data.TeamSettings, teamID)
+		where, args = "state_id=? AND "+clause, append([]any{workspace, state.ID}, teams...)
+	}
+	// Detail and list with archivedAt or statusChangedAt cost >=525+542,
+	// issue tuple, scalars and dates 41+64+60, history tuple, kind, date
+	// and JSON >=21+19+20+80. Each string is in both JSONs and a column,
+	// with three more copies of the ID in history and two workspace keys.
+	query := "SELECT SUM(?+3*(2*LENGTH(id)+LENGTH(identifier)+LENGTH(team_id)+LENGTH(creator_id)+LENGTH(title))) FROM issue_records WHERE workspace_key=? AND " + s.deletionTextIDSQL() + " AND " + where
+	return s.db.QueryRowContext(ctx, query, append([]any{deletionIssueMinBytes + 2*len(workspace)}, args...)...).Scan(&minimum) == nil && minimum > limit
 }

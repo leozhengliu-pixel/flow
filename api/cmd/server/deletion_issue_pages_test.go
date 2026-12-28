@@ -168,6 +168,8 @@ var deletionGroups = []string{"previous", "history-read", "history-write", "issu
 // Upserts count tuples. Page reads include the terminal empty result.
 func deletionStatement(q string, args []any) (string, int) {
 	switch {
+	case strings.HasPrefix(q, "SELECT SUM(") && strings.Contains(q, "LENGTH(creator_id)"):
+		return "deletion-size", 0
 	case strings.HasPrefix(q, "SELECT data,sort_order,id") && strings.Contains(q, " FROM issue_records ") && strings.Contains(q, "LIMIT 100"),
 		strings.HasPrefix(q, "SELECT id,collection_order,data") && strings.Contains(q, " FROM issue_records ") && strings.Contains(q, "LIMIT 32"):
 		return "page", 0
@@ -250,7 +252,7 @@ func (f deletionFixture) checkBudgetRefusal(t *testing.T, w *httptest.ResponseRe
 	t.Helper()
 	body := decodeErrorBody(t, w)
 	message, _ := body["error"].(string)
-	if w.Code != http.StatusRequestEntityTooLarge || body["code"] != "INVALID_INPUT" ||
+	if w.Header().Get("X-Request-ID") == "" || w.Code != http.StatusRequestEntityTooLarge || body["code"] != "INVALID_INPUT" ||
 		!strings.Contains(message, "exceeds the configured transaction limit") || !strings.Contains(message, "Nothing was changed") ||
 		!strings.Contains(message, "Move") || !strings.Contains(message, "issues") ||
 		(strings.HasPrefix(f.path, "/api/projects/") && !strings.Contains(message, "archive")) {
@@ -264,10 +266,10 @@ func TestDeletionTooLargeAnswer(t *testing.T) {
 	useProductionAggregateLookups(t)
 	for name, workflow := range map[string]bool{"project": false, "workflow": true} {
 		t.Run(name, func(t *testing.T) {
-			// Long descriptions exercise the transaction's own budget check.
+			// Large description states exercise the transaction's own budget check.
 			f := deletionSeedWithLimit(t, workflow, 32, false, func(issues []domain.Issue) []domain.Issue {
 				for i := range issues {
-					issues[i].Description = strings.Repeat("x", 40<<10)
+					issues[i].DescriptionState = strings.Repeat("x", 40<<10)
 				}
 				return issues
 			}, deletionTestLimit)
@@ -283,6 +285,15 @@ func TestDeletionTooLargeAnswer(t *testing.T) {
 	}
 }
 
+func deletionWriteStatement(query string) bool {
+	verb, _, _ := strings.Cut(strings.TrimSpace(query), " ")
+	switch strings.ToUpper(verb) {
+	case "INSERT", "UPDATE", "DELETE", "REPLACE":
+		return true
+	}
+	return false
+}
+
 func TestDeletionTooLargeRefusedEarly(t *testing.T) {
 	useProductionAggregateLookups(t)
 	// Keep the same issues per MiB as the 20,000-issue timing fixture.
@@ -292,8 +303,7 @@ func TestDeletionTooLargeRefusedEarly(t *testing.T) {
 			f := deletionSeedWithLimit(t, workflow, n, false, nil, deletionTestLimit)
 			var writes atomic.Int64
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-				switch strings.Fields(query)[0] {
-				case "INSERT", "UPDATE", "DELETE", "REPLACE":
+				if deletionWriteStatement(query) {
 					writes.Add(1)
 				}
 			})
@@ -379,6 +389,7 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 	statements, keys := map[string]int{}, map[string]int{}
 	byGroup := map[string]time.Duration{}
 	written := map[string]int{}
+	writes := 0
 	// The wrapper calls the observer just before each driver timer starts.
 	finish := func() {
 		total := elapsed(telemetry.SQL)
@@ -392,6 +403,9 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 		var count int
 		group, count = deletionStatement(q, args)
 		statements[group]++
+		if deletionWriteStatement(q) {
+			writes++
+		}
 		keys[group] += count
 		if group == "issue-write" {
 			for i := 1; i < len(args); i += 20 {
@@ -430,7 +444,13 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 		named += statements[group]
 	}
 	t.Logf("transactions=%d named=%d statements=%v keysOrTuples=%v distinctIssueWrites=%d", txs.Load(), named, statements, keys, len(written))
+	if n <= 200 && statements["deletion-size"] != 0 {
+		t.Error("ordinary deletion scanned issue sizes")
+	}
 	if n == deletionRollbackSize {
+		if writes != 0 || statements["deletion-size"] != 1 {
+			t.Errorf("write statements=%d size queries=%d", writes, statements["deletion-size"])
+		}
 		f.checkBudgetRefusal(t, w)
 		current := hotMutationRows(t, f.db)
 		if len(rows["events"]) != len(current["events"]) || head != journalHead(t, f.repository, f.db.workspaceID) ||

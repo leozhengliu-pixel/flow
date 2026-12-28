@@ -353,3 +353,42 @@ func TestDeletionIssuePageSQLiteStorageClass(t *testing.T) {
 		})
 	}
 }
+
+// Charge just the tuples, excluding statement headers, updates and separators.
+// The one-byte budget stops ExecContext at admission, before any driver call.
+func TestDeletionWriteMinimum(t *testing.T) {
+	bill := func(tuple string, args []any) int {
+		t.Helper()
+		var cost int
+		ctx := withSQLWriteBytesObserver(t.Context(), func(n int) { cost += n })
+		tx := &sqlTx{maxTransactionBytes: 1}
+		if _, err := tx.ExecContext(ctx, tuple, args...); !errors.Is(err, ErrTransactionWriteBudget) {
+			t.Fatalf("expected admission to stop the write, got %v", err)
+		}
+		return cost
+	}
+	for _, key := range []string{"", "tiny", "界"} {
+		// True is the shortest JSON boolean. Zero dates omit fractional seconds.
+		issue := domain.Issue{ID: key, Identifier: key, Title: key, Team: domain.Team{ID: key},
+			Creator: domain.User{ID: key, Active: true, EmailVerified: true}}
+		for _, workflow := range []bool{false, true} {
+			if workflow {
+				issue.ArchivedAt, issue.StatusChangedAt = nil, &time.Time{}
+			} else {
+				issue.ArchivedAt = &time.Time{}
+			}
+			values, err := issueRecordValues(key, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := contentRecordRowFor(key, issueFieldHistoryKind, key, nextIssueFieldHistory(key, time.Time{}, 1, 1, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := bill(issueRecordValuesSQL, values) + bill(contentRecordTuple, row.args())
+			if minimum := deletionIssueMinBytes + (2+3*6)*len(key); got < minimum {
+				t.Errorf("workflow=%t key=%q: tuple charge %d below minimum %d", workflow, key, got, minimum)
+			}
+		}
+	}
+}
