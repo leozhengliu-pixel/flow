@@ -148,7 +148,7 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	changed := []domain.Issue{}
 	written := []string{}
 	for _, issue := range issues {
-		// Standalone status groups already proved every version changed.
+		// Status groups already proved every version changed.
 		if _, family := ctx.Value(issueFamilyWorkKey{}).(*resourceReadAllowance); family {
 			var before domain.Issue
 			if err := json.Unmarshal(previous[issue.ID], &before); err != nil {

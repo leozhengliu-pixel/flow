@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -11,13 +12,15 @@ import (
 	"testing"
 )
 
-// Replay the product statement verbatim. For the baseline expand its
-// bound alternatives into the old UNION of individually visible branches.
-// Leave the caller's CTEs, filters, index hints, order and cap intact.
-func candidatePerTermStatement(t *testing.T, db scaleDB, product candidateStatement) candidateStatement {
+// Replay the captured statement in its own slot and build the other form
+// from the same terms. A checks each branch, C groups the phrase hits.
+func candidateStatements(t *testing.T, db scaleDB, caller string, product candidateStatement) ([2]candidateStatement, string) {
 	t.Helper()
 	if db.driver == "sqlite" {
-		return product // The same trigram OR and short-term branches in both runs.
+		if strings.Count(product.query, "issue_search_fts MATCH") != 1 {
+			t.Fatalf("%s: expected one combined trigram search", caller)
+		}
+		return [2]candidateStatement{product, product}, "sqlite-fts"
 	}
 	const open = "SELECT hit.issue_id FROM ("
 	const join = ") hit JOIN issue_records vis"
@@ -41,6 +44,9 @@ func candidatePerTermStatement(t *testing.T, db scaleDB, product candidateStatem
 	}
 	args := slices.Clone(product.args[:nargs(before)])
 	var branches []string
+	perTerm := db.driver == "mysql" && caller == "similar"
+	var hits []string
+	var hitArgs []any
 	// A branch can already have its own visibility join inside the union.
 	// Locate its binds in the original so those joins consume no term slots.
 	for _, loc := range regexp.MustCompile(regexp.QuoteMeta(head)).FindAllStringIndex(q, -1) {
@@ -60,6 +66,11 @@ func candidatePerTermStatement(t *testing.T, db scaleDB, product candidateStatem
 			branches = append(branches, open+head+match+visibility)
 			args = append(args, product.args[pos], product.args[pos+1+i])
 			args = append(args, visible...)
+			if perTerm {
+				// Similar issues supply individual words, all full-text hits.
+				hits = append(hits, head+match)
+				hitArgs = append(hitArgs, product.args[pos], product.args[pos+1+i])
+			}
 		}
 	}
 	end := strings.LastIndex(q, close) + len(close)
@@ -68,7 +79,18 @@ func candidatePerTermStatement(t *testing.T, db scaleDB, product candidateStatem
 	if len(branches) < 2 || nargs(old) != len(args) {
 		t.Fatal("unexpected per-term argument count")
 	}
-	return candidateStatement{db.rebind(old), args}
+	baseline := candidateStatement{db.rebind(old), args}
+	if reflect.DeepEqual(product, baseline) != perTerm {
+		t.Fatalf("%s %s: expected per-term visibility=%t", db.driver, caller, perTerm)
+	}
+	if perTerm {
+		grouped := before + open + strings.Join(hits, " UNION ") + visibility + q[end:]
+		binds := append(slices.Clone(product.args[:nargs(before)]), hitArgs...)
+		binds = append(binds, visible...)
+		binds = append(binds, product.args[nargs(q[:end]):]...)
+		return [2]candidateStatement{product, {grouped, binds}}, "A-per-term"
+	}
+	return [2]candidateStatement{baseline, product}, "C-grouped"
 }
 
 // Count only base-table access iterators. MySQL reports rows per loop,

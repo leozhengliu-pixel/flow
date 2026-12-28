@@ -567,7 +567,7 @@ func documentDirectoryHeaderBytes(value reflect.Value) uint64 {
 }
 
 // decodeHeader admits a header's decode estimate before decoding it. With
-// measured, the estimate is held only while the header decodes, and the read
+// only native fields selected in measured mode, the read
 // then holds the header's measured size until Close: a directory keeps every
 // header of the workspace, and the estimate (eight times each field's frame
 // cost) is tens of times what a decoded header holds.
@@ -607,6 +607,8 @@ func (r *DocumentDirectoryRead) decodeHeaderVisiting(ctx context.Context, node m
 			return ErrMetadataWorkBudget
 		}
 		cost += child.cost * 8
+		// Wire decoding can create time zones the measured size omits.
+		measured = measured && !child.unavailable
 		selected = append(selected, metadataHeaderField{name, child})
 		return nil
 	}); err != nil {

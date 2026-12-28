@@ -213,7 +213,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "9c7deb5ccc1609dc7168522911368ed282b70143824a4bfce3a32f0bfc9b4295",
+		"issue_query.go": "0060361b88848588c1e35529e050172c2adf5fb24535ca808a4f272b6a285777",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -255,7 +255,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/advanced_features.go": "38311b9e6aa061640757a1155e47a6ab8692ec0aef4cfe0f301c9cceb45f3c14",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
-		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
+		"../../cmd/server/dashboards_content_search.go": "ce5fcf7018143da1b7485f873c9a37f24a4adb91ebf3bfc2e125fa64f40456d5",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
 		"../../cmd/server/main.go":               "ec266aff1a83b11a94c0983f9571e88de74431d23055b21145ec91da9ae53f03",
@@ -348,7 +348,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"delivery_context.go":              "8c9fd54810c7fee9bed4a6ba96b9308f1c6aad3bdd1e3d14a7a41d1d88770268",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
-		"document_directory_read.go":       "ecd85f0962d6df00feec029910e78b24ecae0048d843ef6e08f0973e2bd66277",
+		"document_directory_read.go":       "8f5aca8f8bd3b435343fe1e355de192fdbc22b49c11cfc3b1fd673e2c7b5e0bb",
 		"document_read.go":                 "6f74b3b4c4e5735c821712d0dd52627e1a13cbf27d2f3c07a0baab9a2985ef30",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
@@ -390,7 +390,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
 		// Each borrows only the request transaction through output validation.
-		"resource_directory_read.go": "da61c4c86b063caece25172b1427261d3e9d730d2467c2591430e98196ef3217",
+		"resource_directory_read.go": "5af3e53e79397f4d0f0f570730465e13573e325727596a460ac50bfabd257ad8",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",

@@ -83,7 +83,7 @@ func checkCandidateBranches(t *testing.T, s *SQLiteStore, q IssueRecordQuery, wo
 			if !slices.Contains(args, any(phrase)) {
 				t.Errorf("missing separate MATCH parameter for %q", word)
 			}
-			if !strings.HasPrefix(phrase, "+") {
+			if q.CandidateCaller != SimilarCandidates && !strings.HasPrefix(phrase, "+") {
 				group = true
 				branches++
 				continue
@@ -223,6 +223,23 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 			got, _ = read(t, q, terms, 100)
 			if !slices.Equal(got, []string{items[4].ID, items[0].ID, items[1].ID, items[2].ID, items[3].ID, items[5].ID}) {
 				t.Fatalf("short page with shared parent and child %v", got)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		caller IssueCandidateCaller
+	}{
+		{"semantic", SemanticCandidates},
+		{"triage", TriageCandidates},
+		{"similar", SimilarCandidates},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			q := member
+			q.CandidateCaller = tc.caller
+			got, _ := read(t, q, terms, 3)
+			if !slices.Equal(got, before) {
+				t.Fatalf("ordered candidates %v, want %v", got, before)
 			}
 		})
 	}

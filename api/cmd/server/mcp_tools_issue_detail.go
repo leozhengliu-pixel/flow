@@ -486,6 +486,7 @@ func (s *server) searchMCPIssues(ctx context.Context, actor mcpActor, data domai
 		if len(terms) > 32 {
 			return nil, fmt.Errorf("query %q has too many terms", query)
 		}
+		q.CandidateCaller = store.SemanticCandidates
 		err := s.store.SearchIssueCandidateTerms(ctx, q, terms, nil, min(max(limit*4, 40), 200), func(issue domain.Issue) error {
 			labels := []string{}
 			for _, label := range issue.Labels {
