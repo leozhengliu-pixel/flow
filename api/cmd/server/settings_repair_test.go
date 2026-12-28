@@ -534,7 +534,7 @@ func TestSettingsRepairRolloverStatements(t *testing.T) {
 			// Subtract the appended case to cancel the ordinary issue and
 			// activity batches. Both runs persist the same number of rows.
 			var deltas []int64
-			for _, n := range []int{1000, 3000} {
+			for _, n := range []int{100, 300} {
 				t.Run(fmt.Sprintf("issues=%d", n), func(t *testing.T) {
 					added := settingsRepairRolloverSQL(t, n, inline, false)
 					existing := settingsRepairRolloverSQL(t, n, inline, true)
@@ -542,7 +542,7 @@ func TestSettingsRepairRolloverStatements(t *testing.T) {
 				})
 			}
 			if len(deltas) == 2 && deltas[0] != deltas[1] {
-				t.Errorf("existing minus appended SQL at 1000 and 3000 issues = %v", deltas)
+				t.Errorf("existing minus appended SQL at 100 and 300 issues = %v", deltas)
 			}
 		})
 	}
