@@ -119,20 +119,24 @@ func (s *SQLiteStore) ReadAgentPromptRecords(ctx context.Context, policy domain.
 
 func appendAgentItem[T any](items *[]T) func(string, int, []byte) error {
 	return func(_ string, _ int, raw []byte) error {
-		var item T
-		if err := json.Unmarshal(raw, &item); err != nil {
-			return err
-		}
-		*items = append(*items, item)
-		return nil
+		var zero T
+		*items = append(*items, zero)
+		return json.Unmarshal(raw, &(*items)[len(*items)-1])
 	}
 }
 
 func loadAgentChoices(ctx context.Context, tx *sqlTx, owner *ResourceRead, workspace string, skillIDs, loopIDs []string, data *domain.Bootstrap) error {
-	if err := visitAgentRecords(ctx, tx, owner, workspace, "agentSkills", skillIDs, appendAgentItem(&data.AgentSkills)); err != nil {
-		return err
+	for _, id := range skillIDs {
+		if err := visitAgentRecords(ctx, tx, owner, workspace, "agentSkills", []string{id}, appendAgentItem(&data.AgentSkills)); err != nil {
+			return err
+		}
 	}
-	return visitAgentRecords(ctx, tx, owner, workspace, "loops", loopIDs, appendAgentItem(&data.Loops))
+	for _, id := range loopIDs {
+		if err := visitAgentRecords(ctx, tx, owner, workspace, "loops", []string{id}, appendAgentItem(&data.Loops)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func readAgentRecord(ctx context.Context, tx *sqlTx, owner *ResourceRead, workspace, field, id string, value any) (order int, found bool, err error) {
@@ -185,41 +189,38 @@ func visitAgentRecords(ctx context.Context, tx *sqlTx, owner *ResourceRead, work
 		requested, args := agentRequestedIDs(batch, "")
 		from := " FROM workspace_metadata_records JOIN " + requested + " ON " + s.metadataRecordKeyEquals("record_key", "wanted.ref") + " WHERE workspace_key=? AND field=?"
 		args = append(args, workspace, field)
-		lengths, err := tx.QueryContext(ctx, "SELECT collection_order,"+owner.byteLength(expression)+from+" ORDER BY wanted.ordinal", args...)
-		if err != nil {
-			return err
-		}
-		defer lengths.Close()
-		var count, order, size int
-		for lengths.Next() {
-			if err := lengths.Scan(&order, &size); err != nil {
-				return err
-			}
-			if err := reserveAgentRecord(ctx, owner, size); err != nil {
-				return err
-			}
-			count++
-		}
-		if err := lengths.Err(); err != nil || count == 0 {
-			return err
-		}
-		// Only sort lengths in SQL. Replay admitted bodies in request order.
 		records := make([]metadataRecord, len(batch))
-		rows, err := tx.QueryContext(ctx, "SELECT wanted.ordinal,collection_order,"+expression+from, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var i int
-			var raw []byte
-			if err := rows.Scan(&i, &order, &raw); err != nil {
+		count := 0
+		for pass, columns := range []string{owner.byteLength(expression) + from + " ORDER BY wanted.ordinal", expression + from} {
+			rows, err := tx.QueryContext(ctx, "SELECT wanted.ordinal,collection_order,"+columns, args...)
+			if err != nil {
 				return err
 			}
-			records[i] = metadataRecord{data: raw, order: order}
+			defer rows.Close()
+			for rows.Next() {
+				var i, order, size int
+				var raw []byte
+				if pass == 0 {
+					if err = rows.Scan(&i, &order, &size); err == nil {
+						err = reserveAgentRecord(ctx, owner, size)
+					}
+					count++
+				} else {
+					if err = rows.Scan(&i, &order, &raw); err == nil {
+						records[i] = metadataRecord{raw, order}
+					}
+					count--
+				}
+				if err != nil {
+					return err
+				}
+			}
+			if err := rows.Err(); err != nil || pass == 0 && count == 0 {
+				return err
+			}
 		}
-		if err := rows.Err(); err != nil {
-			return err
+		if count != 0 {
+			return sql.ErrNoRows
 		}
 		for i, record := range records {
 			if record.data != nil {
