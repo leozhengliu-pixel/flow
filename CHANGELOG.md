@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Connecting to a workspace with no other viewers skips redundant presence updates.
 - Issue lists keep the toolbar in place while waiting for the first page.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
