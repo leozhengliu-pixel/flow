@@ -1439,11 +1439,13 @@ function SlackSettings({
   const { t } = useI18n();
   const navigate = useNavigate();
   const chat = useChatPlatform(data);
-  const { settings, setSettings, save } = useTeamSettings(data, team, onReload);
+  const { settings, save } = useTeamSettings(data, team, onReload);
   const slack = data.integrationConnections.find(
     (item) =>
       item.provider.toLowerCase() === "slack" && item.status === "connected",
   );
+  const [channel, setChannel] = useServerDraft(data.teamSettings?.[team.id]?.slackChannelName ?? "");
+  useResetOnChange([data.workspace.id, data.viewer.id, team.id, slack?.id, chat.provider], () => setChannel(data.teamSettings?.[team.id]?.slackChannelName ?? ""));
   const choices = [
     ["projectUpdates", "New project update is posted"],
     ["issueCreated", "An issue is added to the team"],
@@ -1461,10 +1463,8 @@ function SlackSettings({
           <InputRow
             title="Connect a Slack channel"
             description="Connect a channel to broadcast notifications from this team, for example #engineering"
-            value={settings.slackChannelName ?? ""}
-            onChange={(value) =>
-              setSettings((current) => ({ ...current, slackChannelName: value }))
-            }
+            value={channel}
+            onChange={setChannel}
             onCommit={(value) => save({ slackChannelName: value })}
           />
         ) : (
@@ -1484,7 +1484,7 @@ function SlackSettings({
         )}
       </TeamSection>
       <>
-        <TeamSection title="Notifications" disabled={!slack || !settings.slackChannelName}>
+        <TeamSection title="Notifications" disabled={!slack || !channel}>
           {choices.map(([key, label]) => (
             <ToggleRow
               key={key}

@@ -2384,6 +2384,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Team notifications keep the channel name you are typing when another team setting changes.
+
 - The team project update prompt keeps newer text when an earlier save finishes.
 
 - The team identifier field keeps your edits when team settings refresh.

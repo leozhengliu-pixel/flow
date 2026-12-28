@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -96,6 +96,32 @@ describe('chat platform entry points', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Slack' })).toBeInTheDocument()
     expect(screen.getAllByText('Connect a Slack channel').length).toBeGreaterThan(0)
     expect(chatApi.fetchChatIntegration).not.toHaveBeenCalled()
+  })
+
+  it('keeps a channel draft across refreshed team settings and clears it for a new connection', () => {
+    const data = workspace('slack')
+    const team = data.teams[0]
+    const page = (name: string, id = 'one') => {
+      const connection = { ...chatSettings().connection!, id, provider: data.chatPlatform! }
+      const settings = { ...data.teamSettings[team.id], slackChannelName: name }
+      const current = { ...data, teamSettings: { [team.id]: settings }, integrationConnections: [connection] }
+      return <MemoryRouter><I18nProvider><TeamWorkflowSettings data={current} team={team} section="notifications"
+        onNavigate={vi.fn()} onReload={vi.fn()}/></I18nProvider></MemoryRouter>
+    }
+    const { rerender } = render(page('#before'))
+    const channel = screen.getByDisplayValue('#before')
+    channel.focus()
+    fireEvent.change(channel, { target: { value: '#draft' } })
+    rerender(page('#before'))
+    expect(channel).toHaveFocus()
+    expect(channel).toHaveValue('#draft')
+    rerender(page('#draft'))
+    rerender(page('#fresh'))
+    expect(channel).toHaveValue('#fresh')
+    fireEvent.change(channel, { target: { value: '#later' } })
+    rerender(page('#new', 'two'))
+    expect(screen.getByRole('textbox')).toHaveValue('#new')
+    expect(api.updateStructuredTeamSettings).not.toHaveBeenCalled()
   })
 
   it('lists the team chat page under its Lark name in the team settings overview', async () => {
