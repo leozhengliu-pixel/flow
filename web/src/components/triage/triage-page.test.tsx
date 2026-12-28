@@ -66,6 +66,20 @@ describe('TriagePage', () => {
   })
   afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
 
+  it.each(['ContextMenu', 'F10'])('restores the triage link after a first %s menu', async key => {
+    const issue = triageIssue(1)
+    const onSelectIssue = vi.fn()
+    renderPage({ data: setup([issue]), onSelectIssue })
+    const link = screen.getByText(issue.title).closest('a')!
+    act(() => link.focus())
+    if (fireEvent.keyDown(link, { key, shiftKey: key === 'F10' })) fireEvent.contextMenu(link)
+    expect(screen.getByRole('menu')).toHaveTextContent('Accept')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(link).toHaveFocus())
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(onSelectIssue).not.toHaveBeenCalled()
+  })
+
   it('keeps closed triage controls idle and shows a new favorite on first interaction', async () => {
     const menu = vi.spyOn(filters, 'MyIssuesFilterMenu')
     try {

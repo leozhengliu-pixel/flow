@@ -112,3 +112,34 @@ it('shares one local midnight timer and redraws only the newly overdue row', () 
     timer.mockRestore()
   } finally { vi.useRealTimers() }
 })
+
+it.each(['ContextMenu', 'F10'])('returns to the original issue after opening its first menu with %s', async key => {
+  const action = vi.fn()
+  render(list(row, action), { reactStrictMode: true })
+  const link = screen.getByText(row.title).closest('a')!
+  act(() => link.focus())
+  if (fireEvent.keyDown(link, { key, shiftKey: key === 'F10' })) fireEvent.contextMenu(link)
+  expect(screen.getByRole('menu')).toHaveTextContent('Delete')
+  await userEvent.keyboard('{Escape}')
+  await vi.waitFor(() => expect(link).toHaveFocus())
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(action).not.toHaveBeenCalled()
+})
+
+it.each(['touch', 'pen'])('cancels a pending %s row menu on movement and opens on the next hold', pointerType => {
+  vi.useFakeTimers()
+  try {
+    const action = vi.fn()
+    render(list(row, action), { reactStrictMode: true })
+    const title = screen.getByText(row.title)
+    fireEvent.pointerDown(title, { pointerType })
+    fireEvent.pointerMove(title, { pointerType })
+    act(() => vi.advanceTimersByTime(700))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.pointerUp(title, { pointerType })
+    fireEvent.pointerDown(title, { pointerType })
+    act(() => vi.advanceTimersByTime(700))
+    expect(screen.getByRole('menu')).toHaveTextContent('Delete')
+    expect(action).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})
