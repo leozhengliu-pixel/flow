@@ -103,6 +103,40 @@ type issueProgressWork struct {
 	weeklyPrefix map[string]bool
 }
 
+func (r *issueHotInputs) prepareProgressTeams(ctx context.Context, issues []progressIssue) error {
+	teams := map[string]bool{}
+	for _, issue := range issues {
+		if _, loaded := r.data.TeamSettings[issue.teamID]; loaded {
+			continue
+		}
+		if err := r.addKey(ctx, teams, issue.teamID); err != nil {
+			return err
+		}
+	}
+	return r.selectProgressTeams(ctx, teams)
+}
+
+// Select one level at a time from the same frame. Loaded parents are shared
+// across projects and terminate cycles.
+func (r *issueHotInputs) selectProgressTeams(ctx context.Context, teams map[string]bool) error {
+	for len(teams) != 0 {
+		if err := r.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated", "ParentTeamID", "InheritIssueEstimation"); err != nil {
+			return err
+		}
+		parents := map[string]bool{}
+		for id := range teams {
+			row := r.data.TeamSettings[id]
+			if _, loaded := r.data.TeamSettings[row.ParentTeamID]; row.InheritIssueEstimation && row.ParentTeamID != "" && !loaded {
+				if err := r.addKey(ctx, parents, row.ParentTeamID); err != nil {
+					return err
+				}
+			}
+		}
+		teams = parents
+	}
+	return ctx.Err()
+}
+
 func issueProgressWorkFrom(ctx context.Context) *issueProgressWork {
 	work, _ := ctx.Value(issueProgressWorkKey{}).(*issueProgressWork)
 	return work

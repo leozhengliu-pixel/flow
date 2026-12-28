@@ -203,14 +203,14 @@ func (image projectProgressCheckImage) digest(project domain.Project) [sha256.Si
 				continue
 			}
 			before := event.Metadata["stateBeforeId"]
-			state, estimate := event.Metadata["stateBeforeType"], event.Metadata["estimateBefore"]
-			if before == "" && estimate == "" {
+			estimate, present := event.Metadata["estimateBefore"]
+			if before == "" && !present {
 				continue
 			}
-			raw = append(raw, 1)
+			raw = append(raw, 1, byte(boolInt(present)))
 			raw = binary.AppendVarint(raw, utcDay(event.CreatedAt).Unix())
 			appendString(before)
-			appendString(state)
+			appendString(event.Metadata["stateBeforeType"])
 			resolved, found := image.states[strings.TrimSpace(before)]
 			if found {
 				raw = append(raw, 1)

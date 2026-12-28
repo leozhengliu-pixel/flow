@@ -70,7 +70,7 @@ func TestTeamPurgeWorkAdmission(t *testing.T) {
 	// changes are needed to exercise the scan in this rollback-only call.
 	defer view.SetMetadataWorkLimitForTesting(before + (1 << 20))()
 	event := domain.DomainEvent{Type: "team.deleted", AggregateID: src.Team.ID}
-	_, err := view.persistTeamMetadata(t.Context(), nil, ws, f.data, &event, nil, false, false,
+	_, err := view.persistTeamMetadata(t.Context(), nil, ws, f.data.TeamSettings, f.data, &event, nil, false, false,
 		func(*sqlTx) error { return errors.New("unexpected prepare") }, nil, nil, nil)
 	if !errors.Is(err, ErrMetadataWorkBudget) {
 		t.Fatalf("purge over budget: %v", err)
@@ -128,7 +128,7 @@ func TestTeamPurgePagedStatistics(t *testing.T) {
 			}
 		}
 	})
-	_, err = view.persistTeamMetadata(ctx, tx, ws, f.data, &event, nil, false, false, func(tx *sqlTx) error {
+	_, err = view.persistTeamMetadata(ctx, tx, ws, f.data.TeamSettings, f.data, &event, nil, false, false, func(tx *sqlTx) error {
 		if err := tx.flushIssueCounts(); err != nil {
 			return err
 		}
