@@ -157,6 +157,17 @@ it('follows a refreshed drill record when the same issue stays selected', async 
   expect(counts()).toEqual([1, 3, 2])
 })
 
+it('falls back to the current drill row when refreshing its older detail fails', async () => {
+  const { link, second, matches, refresh } = await splitDrill()
+  await act(async () => { fireEvent.click(link) })
+  expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', second.title)
+  matches[1] = { ...second, version: 2, title: 'Updated off page' }
+  vi.mocked(api.fetchIssueRecord).mockRejectedValueOnce(new api.ApiError('Unavailable', 503))
+  await act(async () => refresh({ issueCollectionRevision: 1 }))
+  expect(screen.getAllByText(matches[1].title).length).toBeGreaterThan(0)
+  expect(screen.queryByText('Preview TST-2')).toBeNull()
+})
+
 it.each(['removal', 'access reset'])('drops the off-page preview immediately on %s during a scan', async reason => {
   const { link, second, refresh } = await splitDrill()
   await act(async () => { fireEvent.click(link) })

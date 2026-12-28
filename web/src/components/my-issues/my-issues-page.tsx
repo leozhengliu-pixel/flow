@@ -247,7 +247,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const loadedPreview = (cachedPreview?.version ?? 0) < (drillRow?.version ?? 0) ? undefined : cachedPreview
   const missingId = loadedPreview ? undefined : drillRow?.id
   const [drillPreview, setDrillPreview] = useState<Issue>()
-  if (drillPreview && drillPreview.id !== missingId) setDrillPreview(undefined)
+  if (drillPreview && (drillPreview.id !== missingId || (drillPreview.version ?? 0) < (drillRow?.version ?? 0))) setDrillPreview(undefined)
   useEffect(() => {
     if (!missingId) return
     const request = new AbortController()
