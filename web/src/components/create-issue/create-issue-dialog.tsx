@@ -696,10 +696,12 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
   }
 
   const returnControl = useRef<string | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const focusTitleOnOpen = (event: Event) => {
     const dialog = event.currentTarget
     if (!(dialog instanceof HTMLElement)) return
     event.preventDefault()
+    if (!opener.current && document.activeElement instanceof HTMLElement) opener.current = document.activeElement
     const control = returnControl.current
     if (control) {
       const previous = Array.from(dialog.querySelectorAll('button')).find(button => button.getAttribute('aria-label') === control)
@@ -722,7 +724,10 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
       <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} data-create-issue-dialog="" aria-label="Create issue" onFocusCapture={event => {
           if (event.currentTarget.contains(event.target)) returnControl.current = event.target.getAttribute('aria-label')
-        }} onOpenAutoFocus={focusTitleOnOpen} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
+        }} onOpenAutoFocus={focusTitleOnOpen} onCloseAutoFocus={event => {
+          event.preventDefault()
+          if (document.activeElement === document.body && opener.current?.isConnected) opener.current.focus({ preventScroll: true })
+        }} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
           <header className={styles.header}>
             <PropertyMenu compact label="Team" value={team?.key ?? 'Team'} selectedId={teamId} options={phone?issueTeams(data).map(item=>({id:item.id,label:item.name,keywords:item.key,icon:<TeamIcon team={item}/>,i18nIgnore:true})):teamTreeOptions(data,issueTeams(data))} tree={phone ? false : 'check'} hideSearch={!phone} groupHeading={phone?undefined:'Showing all items'} searchPlaceholder={phone?undefined:t('Move to team…')} trigger={<><TeamIcon team={team}/><span data-i18n-ignore>{team?.key ?? 'Team'}</span></>} triggerClassName={styles.team} ariaLabel="Set team" onChange={id=>{setTeamId(id);setCycleId('');setLabelIds([]);setTemplateId('');setFormValues({})}}/>
