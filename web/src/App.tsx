@@ -3361,7 +3361,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       throw new Error("batch updates are limited to 1000 issues");
     }
     const { finish: finishChoice, settle } = choices.begin(ids, input);
-    const pending = new Set(ids), uncertain: string[] = [];
+    const pending = new Set(ids), refresh: string[] = [];
+    let uncertain = false;
     const saved = (rows: Issue[]) => {
       rows.forEach(row => confirmedLabelEdits.add(row));
       if (active()) setData(current => current?.issueCollectionPaged
@@ -3371,7 +3372,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     let failure: unknown;
     const failed = (keys: string[], error: unknown) => {
       failure = error;
-      if (uncertainLabelWrite(error)) uncertain.push(...keys);
+      const unconfirmed = uncertainLabelWrite(error);
+      uncertain ||= unconfirmed;
+      if (unconfirmed || error instanceof DOMException && error.name === 'TimeoutError') refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };
     const workspace = data.workspace.urlKey;
@@ -3383,9 +3386,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     finish?.(keep);
     if (failure) {
       const conflict = failure instanceof ApiError && failure.status === 409 && failure.code === "VERSION_CONFLICT";
-      toast.error(translateTitle(uncertain.length ? "The server could not confirm this change. It may have been saved."
+      toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved."
         : conflict ? "Issue changed in another session" : "Could not update selected issue labels"));
-      if (uncertain.length) refreshAfterConfirmedWrite(() => refreshIssuesById(workspace, uncertain, session));
+      if (refresh.length) refreshAfterConfirmedWrite(() => refreshIssuesById(workspace, refresh, session));
       if (!rows.length) throw failure;
     }
     if (sortOrder !== undefined) return [await updateIssueById(rows[0], { sortOrder, expectedVersion: rows[0].version })];

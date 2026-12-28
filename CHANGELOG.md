@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Label requests share a 30-second deadline across retries. Flow refreshes affected issues when the deadline expires.
 - Bulk label changes wait for earlier edits to the selected issues and keep the selection if they cannot start.
 - Reordering cards within a board column updates only their order.
 - Issue label pickers show pending choices and apply a shared change to selected issues together.

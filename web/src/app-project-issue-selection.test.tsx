@@ -1213,6 +1213,35 @@ it.each([300, 1000, 1001])('checks the label request limit for %i paged issues',
   expect(batches).toEqual([{ issueIds: issues.map(issue => issue.id), update: add('A') }])
 })
 
+it.each([1, 2])('bounds the whole label retry and reads back the selection for %i issues', async count => {
+  const { patches, batches, reply, issues } = await openProject()
+  const error = vi.spyOn(toast, 'error')
+  const gate = deferred()
+  const targets = issues.slice(0, count)
+  const old = Response.json(count === 1 ? targets[0] : targets)
+  reply.mockResolvedValueOnce(unsupportedLabel()).mockImplementationOnce(async () => {
+    await gate.promise
+    return old
+  })
+  for (let i = 1; i <= count; i++) await selectRow(i)
+  await pick('A')
+  await act(async () => { await vi.advanceTimersByTimeAsync(3100) })
+  await pick('B')
+  expect(patches.length + batches.length).toBe(2)
+  const requests = vi.spyOn(globalThis, 'fetch')
+  await act(async () => { await vi.advanceTimersByTimeAsync(27000) })
+  expect(reply.mock.calls.map(([, input]) => input)).toEqual([add('A'), add('A'), add('B')])
+  expect(error).toHaveBeenCalledExactlyOnceWith('Could not update selected issue labels')
+  expect(requests.mock.calls.some(([url]) => {
+    const filter = new URL(String(url), location.origin).searchParams.get('filter')
+    return filter && JSON.parse(filter).field === 'id'
+  })).toBe(true)
+  gate.release()
+  await flush()
+  expect(targets.map(row => row.labels.map(item => item.id))).toEqual(Array(count).fill([label.id, 'B']))
+  expect(screen.getByText(count + ' selected')).toBeVisible()
+})
+
 it('keeps the intent when an updated peer accepts the retry', async () => {
   const { patches, reads, reply, issues } = await openProject()
   await selectRow(2)

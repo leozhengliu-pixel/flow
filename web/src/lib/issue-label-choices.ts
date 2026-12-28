@@ -84,12 +84,25 @@ export function useBulkLabels() {
 
 export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspace: string, scope: LocalStoreScope | undefined,
   signal: AbortSignal, saved: (issues: Issue[]) => void, failed: (ids: string[], error: unknown) => void) {
+  // Start one deadline at dispatch, shared by the batch, separate edits and retry delays.
+  const timeout = new AbortController()
+  const sending = AbortSignal.any([signal, timeout.signal])
+  let deadline: Promise<never> | undefined
+  const bounded = <T,>(work: Promise<T>) => {
+    deadline ??= abortableDelay(30_000, sending).then(() => {
+      const error = new DOMException('Could not update issue', 'TimeoutError')
+      timeout.abort(error)
+      throw error
+    })
+    return Promise.race([work, deadline])
+  }
   const send = async <T,>(path: string, init: RequestInit) => {
     for (let attempt = 0; ; attempt++) {
-      try { return await request<T>(path, { ...init, signal, headers: { ...init.headers, 'X-Workspace-Key': workspace } }) }
+      sending.throwIfAborted()
+      try { return await bounded(request<T>(path, { ...init, signal: sending, headers: { ...init.headers, 'X-Workspace-Key': workspace } })) }
       catch (error) {
         if (attempt >= 3 || !(error instanceof ApiError && unsupportedChoice(error, input))) throw error
-        await abortableDelay(3000, signal)
+        await abortableDelay(3000, sending)
       }
     }
   }
@@ -98,15 +111,11 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
     signal.throwIfAborted()
     if (ids.length > 1) {
       if (scope) {
-        const timeout = new AbortController()
-        const waiting = AbortSignal.any([signal, timeout.signal])
-        try {
-          const deadline = abortableDelay(30_000, waiting).then(() => { throw new Error('Could not update issue') })
-          await Promise.race([drainIssueEdits(scope, new Set(ids), waiting), deadline])
-        } catch {
+        try { await bounded(Promise.resolve(drainIssueEdits(scope, new Set(ids), sending))) }
+        catch {
           // No batch was sent. Keep the selection and report a definite failure.
           throw new Error('Could not update issue')
-        } finally { timeout.abort() }
+        }
       }
       try {
         const issues = await send<Issue[]>('/api/issues/batch', jsonRequest('POST', { issueIds: ids, update: input }))
@@ -121,6 +130,7 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
     await Promise.all(Array.from({ length: Math.min(6, ids.length) }, async () => {
       for (const id of remaining) {
         signal.throwIfAborted()
+        if (sending.aborted) return
         try {
           const path = '/api/issue-records/' + encodeURIComponent(id)
           const queued = ids.length === 1 && scope && await queueDurableIssueEdit(scope, id, input)
@@ -141,7 +151,7 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
       }
     }))
     return issues
-  }, workspace).then(rows => receipt ?? rows)
+  }, workspace).finally(() => timeout.abort()).then(rows => receipt ?? rows)
 }
 
 export const uncertainLabelWrite = (error: unknown) => isConnectivityError(error) || error instanceof ApiError && error.status >= 500

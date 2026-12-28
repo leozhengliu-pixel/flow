@@ -1,12 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { createLabelChoices, sendLabelChoices } from './issue-label-choices'
-import { resetIssueMutationQueue } from './issue-mutation-queue'
+import { queueIssueUpdate, resetIssueMutationQueue } from './issue-mutation-queue'
 import { makeBootstrap, makeIssue, label } from '@/test/fixtures'
 import { labelChoice } from './labels'
 
 afterEach(() => {
   resetIssueMutationQueue()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 it('settles just the matching choice over live group membership without changing the row', () => {
@@ -42,6 +43,34 @@ it('retains the failed issue when two durable receipts settle together', () => {
   expect(first.finish()).toEqual(new Set(ids))
   expect(second.finish()).toEqual(new Set(ids))
   expect(store.snapshot(ids[0])).toBeUndefined()
+})
+
+it('releases a queued status change when a separate label retry stops answering', async () => {
+  vi.useFakeTimers()
+  const issue = makeIssue(), failed = vi.fn(), saved = vi.fn()
+  let held!: AbortSignal
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 'SEPARATE_EDITS_REQUIRED' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ error: 'Unsupported field "clearLabels"' }, { status: 400 }))
+    .mockResolvedValueOnce(Response.json(makeIssue({ id: 'second' })))
+    .mockImplementationOnce((_url, init) => new Promise<Response>((_, reject) => {
+      held = init.signal
+      held.addEventListener('abort', () => reject(held.reason))
+    }))
+  vi.stubGlobal('fetch', fetch)
+  const edit = sendLabelChoices([issue.id, 'second'], { clearLabels: true }, 'workspace', undefined,
+    new AbortController().signal, saved, failed)
+  const status = vi.fn(async () => issue)
+  const next = queueIssueUpdate(issue.id, 'issue', { stateId: 'todo' }, status, 'workspace')
+  await vi.advanceTimersByTimeAsync(29999)
+  expect(held.aborted).toBe(false)
+  expect(status).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(1)
+  expect(held.aborted).toBe(true)
+  await Promise.all([edit, next])
+  expect(status).toHaveBeenCalledOnce()
+  expect(failed).toHaveBeenCalledExactlyOnceWith([issue.id], expect.anything())
+  expect(saved).toHaveBeenCalledOnce()
 })
 
 it('bounds separate edits, settles failures immediately and reserves overlapping queue slots', async () => {
