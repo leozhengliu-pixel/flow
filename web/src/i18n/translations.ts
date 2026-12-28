@@ -5752,6 +5752,8 @@ Object.assign(zhCN, {
   "Choose the coding tools you can open issues in from the issue work menu": "选择可从事项工作菜单中打开事项的编码工具",
   "Tools": "工具",
   "Custom link": "自定义链接",
+  "Open a web based coding tool with a custom link": "使用自定义链接打开网页版编码工具",
+  "Work on Flow issue {{issue.identifier}}:\n\nSuggested branch name: {{issue.branchName}}\n\n{{context}}": "处理 Flow 事项 {{issue.identifier}}：\n\n建议的分支名称：{{issue.branchName}}\n\n{{context}}",
   "Custom link URL": "自定义链接 URL",
   "Custom URL…": "自定义 URL…",
   "The link must start with http:// or https://": "链接必须以 http:// 或 https:// 开头",

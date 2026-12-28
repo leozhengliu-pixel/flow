@@ -81,7 +81,7 @@ export function CodingToolsSettingsPage({
             aria-label={t('Prompt template')}
             className="welcome-message-editor__content"
             maxLength={8000}
-            placeholder={DEFAULT_CODING_PROMPT_TEMPLATE}
+            placeholder={t(DEFAULT_CODING_PROMPT_TEMPLATE)}
             rows={6}
             value={prompt.value}
             onChange={event => prompt.onChange(event.target.value)}
