@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
@@ -137,6 +138,25 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 	items[3].ParentID = &items[2].ID
 	if err := f.ImportIssues(t.Context(), ws.URLKey, items); err != nil {
 		t.Fatal(err)
+	}
+	// Wait for the imported split phrase before comparing independent reads.
+	// Keep the probe outside the statement observer and exercise each query once.
+	if f.dialect == "mysql" {
+		for attempt := 1; ; attempt++ {
+			var id string
+			err := f.db.QueryRowContext(t.Context(), issueTextDocuments+mysqlMetadataTermMatch+" AND s.issue_id=?", ws.URLKey, mysqlBooleanPhrase(long), items[5].ID).Scan(&id)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, sql.ErrNoRows) || attempt == 20 {
+				t.Fatalf("imported split phrase after %d probes: %v", attempt, err)
+			}
+			select {
+			case <-t.Context().Done():
+				t.Fatal(t.Context().Err())
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
 	}
 	policy := domain.Bootstrap{Workspace: ws, Teams: []domain.Team{public, private}, Viewer: f.data.Viewer,
 		TeamMembers: []domain.TeamMember{{TeamID: public.ID, UserID: f.data.Viewer.ID, Role: "member"}}}

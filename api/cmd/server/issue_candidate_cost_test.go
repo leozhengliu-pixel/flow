@@ -22,8 +22,9 @@ import (
 func TestIssueCandidateCost(t *testing.T) {
 	// Grouped suites also compare plans and ordered IDs. A dedicated
 	// timing run can select one corpus, role and caller at a time.
-	name, _, _ := strings.Cut(flag.Lookup("test.run").Value.String(), "/")
-	timed := name == t.Name() || name == "^"+t.Name()+"$" || name == "^("+t.Name()+")$"
+	// The resume script wraps even a single remaining test in ^(...)$.
+	name, _, subcase := strings.Cut(flag.Lookup("test.run").Value.String(), "/")
+	timed := name == t.Name() || name == "^"+t.Name()+"$" || subcase && name == "^("+t.Name()+")$"
 	useProductionAggregateLookups(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
 	defer cancel()
