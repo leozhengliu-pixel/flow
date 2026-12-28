@@ -41,7 +41,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
 - Dismissing the Save to drafts prompt with Escape or a click outside returns focus to the previous issue control.
 - Cmd+K and Ctrl+K open the workspace command menu in Settings. The menu closes when you navigate away.
-- New issue keeps your edits and attachments when you retry a failed page load.
+- New issue keeps your edits and attachments through a page retry, even when New project opens over it.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.
