@@ -207,6 +207,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       if (sent) return
       sent = true
       window.clearTimeout(pending.current)
+      pending.current = undefined
       const key = JSON.stringify([data.workspace.id, document.id])
       const attempt = Symbol()
       latestTitleWrite.set(key, attempt)
@@ -462,6 +463,15 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
         onBlur={() => { setTitleAtFocus(undefined); if (!saveTitle.current && titleAtFocus !== document.title) setTitle(document.title); else if (canEdit && saveState !== 'conflict' && title !== document.title) void saveTitle.current?.(true) }}
         onChange={event => { setTitle(event.target.value); schedule({ title: event.target.value }) }}
         onFocus={() => { setTitleAtFocus(document.title) }}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing || (saveTitle.current && pending.current === undefined)) return
+          window.clearTimeout(pending.current)
+          pending.current = undefined
+          saveTitle.current = undefined
+          setSaveState('idle')
+          setTitle(document.title)
+          event.currentTarget.blur()
+        }}
         placeholder={t('New document')}
         readOnly={!canEdit}
         value={title}
