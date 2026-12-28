@@ -8,7 +8,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Filtered lists and boards use the same date cutoff for rows and totals until the next scheduled refresh or view change.
-
 - A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.
@@ -26,7 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
 - My issues keeps a refused or removed preview closed when you leave Insights and restores your selection after a successful reconnect.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
-- In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups.
+- In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups. The highlighted choice follows it only while still visible and available.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.

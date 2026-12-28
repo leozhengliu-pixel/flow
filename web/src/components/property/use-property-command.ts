@@ -5,7 +5,8 @@ import { matchesSearch } from '@/lib/search-match'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePeopleDirectory } from './people-context'
 
-export type RowMenuMoves = Map<string, { label: string; query: string }>
+type RowMenuState = { label: string; query: string; activeId?: string }
+export type RowMenuMoves = Map<string, RowMenuState>
 export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 
 export interface PropertyCommandOption {
@@ -19,8 +20,8 @@ export interface PropertyCommandOption {
   searchOnly?: boolean
 }
 
-export function usePropertyCommand<T extends PropertyCommandOption>({ initialQuery, autoFocus = true, highlightOnOpen = true, closeOnSelect = true, keepSelectedVisible = false, pinnedIds, intercept, onOpenChange, onSelect, open, options, resetKey, selectedIds = [], personOptions = false }: {
-  initialQuery?: string
+export function usePropertyCommand<T extends PropertyCommandOption>({ transfer, autoFocus = true, highlightOnOpen = true, closeOnSelect = true, keepSelectedVisible = false, pinnedIds, intercept, onOpenChange, onSelect, open, options, resetKey, selectedIds = [], personOptions = false }: {
+  transfer?: RowMenuState
   autoFocus?: boolean
   highlightOnOpen?: boolean
   closeOnSelect?: boolean
@@ -45,8 +46,9 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ initialQue
     if (person) return personMatchesQuery({ ...person, ...directoryPerson(directory.users, person.id), label: option.label }, query) || matchesSearch(query, [t(option.label)])
     return matchesSearch(query, [option.label, option.keywords], t, { fuzzy: true })
   }, [directory.users, personOptions, t])
-  const [query, setQuery] = useState('')
-  const [activeId, setActiveId] = useState<string>()
+  const [query, setQuery] = useState(transfer?.query ?? '')
+  // A transferred menu with no valid highlight must wait for an explicit choice.
+  const [activeId, setActiveId] = useState<string | null>(transfer?.activeId)
   const inputRef = useRef<HTMLInputElement>(null)
   // A change to the active ID or its position alone is not a request to scroll.
   const [navigation, navigate] = useReducer((step: number) => step + 1, 0)
@@ -64,8 +66,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ initialQue
   const openingChanged = !seenOpening || seenOpening.autoFocus !== autoFocus || seenOpening.highlightOnOpen !== highlightOnOpen || seenOpening.open !== open || seenOpening.resetKey !== resetKey
   if (openingChanged) {
     setSeenOpening({ autoFocus, highlightOnOpen, open, resetKey })
-    if (open && !seenOpening && initialQuery) onQueryChange(initialQuery)
-    else if (open) {
+    if (open && (seenOpening || !transfer)) {
       setQuery('')
       setActiveId(highlightOnOpen ? options.find(option => selectedIds.includes(option.id) && !option.disabled)?.id ?? options.find(option => !option.disabled && !option.searchOnly)?.id : undefined)
     }
@@ -147,7 +148,9 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ initialQue
   }
 
   return {
-    activeId,
+    activeId: activeId ?? undefined,
+    restoring: !seenOpening && transfer,
+    waiting: activeId === null,
     navigation,
     choose,
     filteredOptions,
