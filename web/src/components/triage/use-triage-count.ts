@@ -10,6 +10,7 @@ const emptyCounts: ReadonlyMap<string, number> = new Map()
 
 export function triageSummary(issues: BootstrapData['issues'], teamSettings: BootstrapData['teamSettings'], teamKey: string, paged: boolean) {
   const local = new Map<string, number>()
+  let expired = false
   const candidates: string[] = []
   const enabled = new Set(teamKey.split(','))
   if (teamKey) for (const issue of issues) {
@@ -17,9 +18,12 @@ export function triageSummary(issues: BootstrapData['issues'], teamSettings: Boo
     if (!enabled.has(teamId)) continue
     // A first-seen update can leave triage even if the old row was off-screen.
     if (paged) candidates.push(`${teamId}:${issue.id}:${issue.state.type}:${issue.triagedAt ?? ''}:${issue.snoozedUntil ?? ''}:${issue.archivedAt ?? ''}`)
-    else if (!issue.archivedAt && isIssueInTriage(issue, teamSettings) && !isSnoozed(issue)) local.set(teamId, (local.get(teamId) ?? 0) + 1)
+    else if (!issue.archivedAt && isIssueInTriage(issue, teamSettings) && !isSnoozed(issue)) {
+      expired ||= Boolean(issue.snoozedUntil)
+      local.set(teamId, (local.get(teamId) ?? 0) + 1)
+    }
   }
-  return { local, signature: candidates.sort().join('|') }
+  return { local, expired, signature: candidates.sort().join('|') }
 }
 
 /** Count all sidebar badges together. One request per team can fill the browser's connection pool. */

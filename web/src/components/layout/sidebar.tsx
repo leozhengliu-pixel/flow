@@ -191,11 +191,10 @@ function sameFields<T extends object>(a: T, b: T) {
 
 function sameSidebarData(a: BootstrapData, b: BootstrapData) {
   if (a === b) return true;
-  const { issues: left, userSettings: previous, ...before } = a;
-  const { issues: right, userSettings: current, ...after } = b;
+  const { issues: left, userSettings: previous, issueCollectionRevision: oldRevision, ...before } = a;
+  const { issues: right, userSettings: current, issueCollectionRevision: revision, ...after } = b;
   if (!sameFields(before, after) || previous[a.viewer.id]?.codeReviewsEnabled !== current[b.viewer.id]?.codeReviewsEnabled) return false;
-  if (left === right) return true;
-
+  if (left === right && oldRevision === revision) return true;
   // Only starred issues and triage badges read issue records in the sidebar.
   const ids = new Set(a.favorites?.filter(f => f.userId === a.viewer.id && f.resourceType === 'issue').map(f => f.resourceId));
   const starred = (issues: Issue[]) => issues.filter(issue => ids.has(issue.id) || ids.has(issue.identifier));
@@ -205,9 +204,11 @@ function sameSidebarData(a: BootstrapData, b: BootstrapData) {
   const joined = new Set(a.teamMembers.filter(member => member.userId === a.viewer.id).map(member => member.teamId));
   const teamKey = enabled.filter(team => joined.has(team.id)).map(team => team.id).join(',');
   if (!teamKey) return true;
+  if (a.issueCollectionPaged && oldRevision !== revision) return false;
   const summary = (issues: Issue[]) => triageSummary(issues, a.teamSettings, teamKey, Boolean(a.issueCollectionPaged));
   const oldCounts = summary(left), newCounts = summary(right);
-  return oldCounts.signature === newCounts.signature && sameFields(Object.fromEntries(oldCounts.local), Object.fromEntries(newCounts.local));
+  // A snooze may have ended since the old count was rendered.
+  return !oldCounts.expired && oldCounts.signature === newCounts.signature && sameFields(Object.fromEntries(oldCounts.local), Object.fromEntries(newCounts.local));
 }
 
 export const Sidebar = memo(function Sidebar({

@@ -462,6 +462,24 @@ describe('mounted sidebar updates', () => {
     expect(renders).toHaveBeenCalledTimes(0)
   })
 
+  it('ignores an off-page revision when no team displays triage', () => {
+    const renders = vi.spyOn(layout, 'useSidebarLayout')
+    const update = mount({ ...base, issueCollectionPaged: true, issueCollectionRevision: 1 })
+    renders.mockClear()
+    update({ issueCollectionRevision: 2 })
+    expect(renders).toHaveBeenCalledTimes(0)
+  })
+
+  it('counts a local issue when its snooze ends before the next issue update', () => {
+    const until = Date.now() + 60_000
+    const issue = { ...base.issues[0], state: backlog, snoozedUntil: new Date(until).toISOString() }
+    const update = mount({ ...data, favorites: [], issues: [issue] })
+    expect(document.querySelector('.team-links .nav-count')).toBeNull()
+    vi.spyOn(Date, 'now').mockReturnValue(until + 1)
+    update({ issues: [{ ...issue, snoozedUntil: undefined }] })
+    expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('1')
+  })
+
   it('keeps favorites and triage still when another title changes', () => {
     const other = { ...data.issues[0], id: 'other', identifier: 'TST-2', state: backlog }
     const renders = vi.spyOn(layout, 'useSidebarLayout')
