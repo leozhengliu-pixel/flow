@@ -6187,10 +6187,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider>
     </WorkspaceStoreProvider>
   );
-  const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode) => withStore(
+  const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode, chat?: ReactNode) => withStore(
     <PeopleProvider users={snapshot?.users ?? []} viewerId={snapshot?.viewer.id} workspaceName={snapshot?.workspace.name} workspaceKey={snapshot?.workspace.urlKey} presence={snapshot && realtime.connected ? realtime.presence : undefined} members={snapshot?.members} teams={snapshot?.teams} teamMembers={snapshot?.teamMembers} projects={snapshot?.projects} documents={snapshot?.documents} teamSettings={snapshot?.teamSettings}>
       <ActiveTeamProvider><div className="app"><SkipToContent />{children}</div></ActiveTeamProvider>
       {issueComposer}
+      <Suspense key="floating-chat" fallback={null}>{chat}</Suspense>
     </PeopleProvider>
   );
   const workspaceMain = (issues: ReactNode, other?: ReactNode) => (
@@ -6638,6 +6639,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       initialQuote={floatingAgentRequest?.quote}
       initialMentions={floatingAgentRequest?.mentions}
       autoSubmit={Boolean(floatingAgentRequest?.prompt)}
+      onAutoSubmit={() => setFloatingAgentRequest(current => current && current === floatingAgentRequest ? { ...current, prompt: undefined } : current)}
       pageContext={
         // Issues ride along through `issues`; projects, initiatives and documents attach as the page entity.
         page === "project-detail" && selectedProject
@@ -6823,7 +6825,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       </Suspense>
       {issueComposer}
       {commandDialogs}
-      <Suspense fallback={null}>{floatingChat()}</Suspense>
+      <Suspense key="floating-chat" fallback={null}>{floatingChat()}</Suspense>
       </PeopleProvider>
     );
   }
@@ -8890,7 +8892,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }}
         />
       )}
-      {floatingChat(page)}
       </Suspense>
       <div className="bottom-agent">
         {/* Minimized floating chats park here as pills's bottom bar. */}
@@ -8949,7 +8950,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         sessions={data.agentSessions}
         toolbarSessionIds={[toolbarAgentSession?.id, floatingAgentSession?.id].filter((id): id is string => Boolean(id))}
       />
-    </>
+    </>, floatingChat(page)
   );
 }
 

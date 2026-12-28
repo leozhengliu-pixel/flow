@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import * as streams from '@/lib/agent-stream'
+import * as api from '@/lib/api'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
 import { lazyPage } from '@/lib/lazy-page'
 import { toast } from '@/lib/toast'
@@ -31,6 +33,8 @@ vi.mock('@/components/layout/sidebar', async original => ({
 let realComposer = false
 let customerCommands = false
 let guardSettings = false
+type ChatPanel = typeof import('@/components/agent/agent-chat-panel').AgentChatPanel
+let RealChat: ChatPanel | undefined
 function GuardedSettings() {
   const blocker = useBlocker(({ nextLocation }) => !nextLocation.search)
   return blocker.state === 'blocked' ? <button onClick={blocker.reset}>Keep editing</button> : <Link to="/workspace/my-issues?leave=1">Leave settings</Link>
@@ -54,7 +58,7 @@ vi.mock('@/lib/route-pages', async () => {
         <button onClick={async () => onUpload?.((await onCreate(input)).id, file)}>Attach issue</button>
       </div> : null
     }, { preload: page.preload }),
-    AgentChatPanel: ({ open }: { open: boolean }) => open ? <aside>New chat</aside> : null,
+    AgentChatPanel: (props: React.ComponentProps<ChatPanel>) => RealChat ? <RealChat {...props}/> : props.open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
     WorkspaceSearchPage: page, ProjectsPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
     CommandMenu: (props: React.ComponentProps<typeof CommandMenu>) => DeferredMenu ? <DeferredMenu/> : customerCommands ? <>
@@ -279,7 +283,7 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
 })
 
 function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member') {
-  const data = makeBootstrap({ viewerRole, userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  const data = makeBootstrap({ viewerRole, favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
   stubEditorDom()
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
@@ -312,6 +316,29 @@ it.each(['guest', 'member'] as const)('leaves Settings search and restricted com
   expect.soft(screen.queryAllByRole('option', { name: /Create new (project template|issue template|label)|Create a team/ })).toHaveLength(0)
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
   expect(fireEvent.keyDown(document.body, { key: '/' })).toBe(true)
+})
+
+it('sends a Settings chat question once across navigation and a route reload', async () => {
+  settingsWorkspace()
+  const status = vi.spyOn(api, 'fetchAgentStatus').mockResolvedValue({ enabled: true } as Awaited<ReturnType<typeof api.fetchAgentStatus>>)
+  const send = vi.spyOn(streams, 'streamNewAgentSession').mockImplementation(() => new Promise(() => {}))
+  RealChat = (await import('@/components/agent/agent-chat-panel')).AgentChatPanel
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}>
+      <Link to="/workspace/my-issues">Leave settings</Link><Link to={projectsPath('workspace')}>All projects</Link>
+      <I18nProvider><App/></I18nProvider>
+    </MemoryRouter>) })
+    fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+    const menu = screen.getByLabelText('Command menu', { selector: 'input' })
+    fireEvent.change(menu, { target: { value: 'Test question' } })
+    await act(async () => { fireEvent.keyDown(menu, { key: 'Tab' }) })
+    expect(send).toHaveBeenCalledOnce()
+    await act(async () => { fireEvent.click(screen.getByText('Leave settings')) })
+    expect.soft(send).toHaveBeenCalledOnce()
+    expect(screen.getByText('Test question')).toBeVisible()
+    await act(async () => { fireEvent.click(screen.getByText('All projects')) })
+    expect(send).toHaveBeenCalledOnce()
+  } finally { RealChat = undefined; status.mockRestore(); send.mockRestore() }
 })
 
 it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from the Settings command menu', async action => {

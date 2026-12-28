@@ -490,10 +490,7 @@ export function IssueTemplateEditor({
   const confirmDiscard = () => confirmTemplateAction({ title: t("Discard changes?"), description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), cancelLabel: t("Cancel") });
   const allowNavigation = useUnsavedNavigation(dirty, confirmDiscard);
   const finish = () => { allowNavigation(); onClose(); };
-  const close = async () => {
-    if (dirty && !(await confirmDiscard())) return;
-    finish();
-  };
+  const close = async () => { if (!dirty || await confirmDiscard()) finish(); };
   const nameRef = useRef<HTMLInputElement>(null);
   const save = async () => {
     if (saving) return;

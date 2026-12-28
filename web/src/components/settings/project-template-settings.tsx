@@ -416,10 +416,7 @@ function ProjectTemplateEditor({
   const confirmDiscard = () => confirmAction(t("Discard changes?"), { description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), danger: true });
   const allowNavigation = useUnsavedNavigation(dirty, confirmDiscard);
   const finish = () => { allowNavigation(); onClose(); };
-  const close = async () => {
-    if (dirty && !(await confirmDiscard())) return;
-    finish();
-  };
+  const close = async () => { if (!dirty || await confirmDiscard()) finish(); };
 
   const save = async () => {
     if (saving) return;
