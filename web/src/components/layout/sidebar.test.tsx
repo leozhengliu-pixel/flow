@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { TriagePage } from '@/components/triage/triage-page'
 import { pulseUnread } from '@/components/pulse/pulse-unread'
 import { inboxUnread } from '@/lib/inbox-unread'
 import { useI18n, I18nProvider } from '@/i18n/i18n'
@@ -15,10 +16,10 @@ import { sidebarEntryAvailable, workspaceFeatureEnabled, type SidebarOrder, type
 import { teamIndentPx } from '@/lib/team-hierarchy'
 import { Sidebar, SidebarCustomization, type PageId } from './sidebar'
 import * as layout from './use-sidebar-layout'
-import { listDrafts, listIssueRecordGroups, updateFavorite } from '@/lib/api'
+import { listDrafts, listIssueRecordGroups, listIssueRecords, updateFavorite } from '@/lib/api'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 
-vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn(), listIssueRecordGroups: vi.fn(), updateFavorite: vi.fn() }))
+vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn(), listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn(), updateFavorite: vi.fn() }))
 
 const order: SidebarOrder = {
   personal: ['inbox', 'reviews', 'myIssues', 'pulse', 'drafts', 'agent'],
@@ -471,19 +472,26 @@ describe('mounted sidebar updates', () => {
     expect(renders).toHaveBeenCalledTimes(0)
   })
 
-  it.each([false, true])('wakes a rescheduled snooze without another edit (paged %s)', async paged => {
+  it.each([[false, false], [true, false], [true, true]])('wakes a rescheduled snooze without another edit (paged %s, server only %s)', async (paged, serverOnly) => {
     vi.useFakeTimers()
     const read = vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [] })
       .mockResolvedValue({ groups: [{ value: 'team-1', count: 1 }] })
     const snoozed = (ms: number) => ({ ...base.issues[0], state: backlog, snoozedUntil: new Date(Date.now() + ms).toISOString() })
     try {
       const update = mount({ ...data, favorites: [], issueCollectionPaged: paged, issues: [snoozed(120_000)] })
-      update({ issues: [snoozed(30_000)] })
+      const issue = snoozed(30_000), issues = serverOnly ? [] : [issue]
+      vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], total: 1, hasMore: false })
+      update({ issues })
+      render(<MemoryRouter><I18nProvider><TooltipProvider><TriagePage team={data.teams[0]} data={{ ...data, issues, issueCollectionPaged: paged }}/></TooltipProvider></I18nProvider></MemoryRouter>)
       await act(async () => { await vi.advanceTimersByTimeAsync(500) })
       expect(document.querySelector('.team-links .nav-count')).toBeNull()
+      expect(screen.queryByText(issue.title)).toBeNull()
       await act(async () => { await vi.advanceTimersByTimeAsync(29_500) })
       await act(async () => { await vi.advanceTimersByTimeAsync(150) })
       expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('1')
+      expect(screen.getByText(issue.title)).toBeVisible()
+      expect(screen.getByText('1 issue to triage')).toBeVisible()
+      expect(document.title).toContain('(1)')
       expect(read).toHaveBeenCalledTimes(paged ? 2 : 0)
     } finally { read.mockReset(); vi.useRealTimers() }
   })

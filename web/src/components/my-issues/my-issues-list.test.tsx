@@ -89,6 +89,8 @@ it('redraws only the affected list row on directory renames and refreshes the ot
   const page = render(<List snapshot={{ ...data, labels: [label, other] }}/>)
   expect(title).toHaveBeenCalled()
   title.mockClear()
+  page.rerender(<List snapshot={{ ...data, labels: [label, other], states: [{ ...data.states[0], color: '#112233' }, ...data.states.slice(1)] }}/>)
+  expect(title).not.toHaveBeenCalled()
   page.rerender(<List snapshot={{ ...data, labels: [{ ...label, name: 'Blueberry', groupId: undefined }, other],
     projects: [{ ...project, name: 'Winter' }], users: [teammate, { ...viewer, displayName: 'Ari' }] }}/>)
   expect.soft(title).not.toHaveBeenCalled()

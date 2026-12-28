@@ -35,6 +35,12 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('does not store workspace generations for inactive scopes', () => {
+  const writes = vi.spyOn(Map.prototype, 'set')
+  for (let i = 0; i < 100; i++) clearNavigationCache('viewer', 'unknown-' + i)
+  expect(writes).not.toHaveBeenCalledWith(expect.stringMatching(/^unknown-/), expect.any(Number))
+})
+
 it('reconciles an overflowing cycle queue in one refresh', async () => {
   const query = { filter: { field: 'cycle', values: ['current'] } }
   const issueIds = Array.from({ length: 2001 }, (_, i) => String(i))

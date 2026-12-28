@@ -96,7 +96,7 @@ describe('server-backed issue groups', () => {
 
   it('refreshes just the card with renamed labels, project and assignee without rereading the page', async () => {
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
-    const items = [makeIssue({ project: { ...project, name: 'Fresh' }, cycleId: 'c', state: backlog }), makeIssue({ id: 'second', title: 'Other', creator: viewer, state: started, labels: [], assignee: undefined })]
+    const items = [makeIssue({ subIssueIds: ['second'], project: { ...project, name: 'Fresh' }, cycleId: 'c', state: backlog }), makeIssue({ id: 'second', title: 'Other', creator: viewer, state: started, labels: [], assignee: undefined })]
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: items.length }] })
     vi.mocked(listIssueRecords).mockResolvedValue({ items, hasMore: false, total: items.length })
     const view = (snapshot: BootstrapData) => <I18nProvider>
@@ -106,10 +106,21 @@ describe('server-backed issue groups', () => {
     const card = vi.spyOn(board, 'IssueBoardCard')
     try {
       const { rerender } = render(view(data))
-      rerender(view({ ...data, labels: [{ ...label, name: 'In flight' }] }))
+      const labels = [{ ...label, name: 'In flight' }]
+      rerender(view({ ...data, labels }))
       await screen.findByText('Other')
       expect(screen.getByText('In flight')).toBeVisible()
       expect.soft(screen.queryByText('Fresh')).toBeInTheDocument()
+      const state = { ...started, color: '#334455', name: 'Finished', type: 'completed' as const }
+      const snapshot = { ...data, labels, states: [backlog, state, completed] }
+      card.mockClear()
+      rerender(view(snapshot))
+      expect(card.mock.calls.map(([props]) => props.issue.id)).toEqual([items[0].id, 'second'])
+      expect(card.mock.calls[0][0].issue).toMatchObject({ subIssues: [{ state }], subIssueProgress: { completed: 1 } })
+      card.mockClear()
+      rerender(view({ ...snapshot, states: [backlog, state, { ...completed, color: '#444444' }] }))
+      expect(card).not.toHaveBeenCalled()
+      rerender(view(data))
       card.mockClear()
       rerender(view({ ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Winter' }],
         users: [teammate, { ...viewer, displayName: 'Ari', avatarUrl: '/ari' }], cycles: [{ id: 'c', name: 'Autumn' }] as never,
