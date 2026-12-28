@@ -1,3 +1,4 @@
+import { useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
 import { abortableDelay } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
@@ -419,6 +420,7 @@ export function TeamWorkflowSettings({
       )}
       {Content && (
         <Content
+          key={section === "general" ? team.id : undefined}
           data={data}
           team={team}
           onReload={onReload}
@@ -816,7 +818,9 @@ function GeneralSettings({
   const initial =
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
   const [settings, setSettings] = useState(initial);
-  const [name, setName] = useState(team.name);
+  const name = useBlurText(team.name, next => {
+    void updateTeam(data.workspace.urlKey, team.id, { name: next }).then(() => refreshAfterConfirmedWrite(onReload));
+  });
   const [identifier, setIdentifier] = useState(team.key);
   const [icon, setIcon] = useState(team.icon || "Team");
   const [color, setColor] = useState(team.color);
@@ -828,13 +832,11 @@ function GeneralSettings({
       team.icon,
       team.id,
       team.key,
-      team.name,
     ],
     () => {
       setSettings(
         data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
       );
-      setName(team.name);
       setIdentifier(team.key);
       setIcon(team.icon || "Team");
       setColor(team.color);
@@ -896,18 +898,7 @@ function GeneralSettings({
               prependTeam
               triggerClassName="team-icon-trigger"
             />
-            <input
-              className="settings-input"
-              aria-label="Name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={() => {
-                if (name.trim() && name.trim() !== team.name)
-                  void updateTeam(data.workspace.urlKey, team.id, {
-                    name: name.trim(),
-                  }).then(() => refreshAfterConfirmedWrite(onReload));
-              }}
-            />
+            <input className="settings-input" aria-label="Name" {...name} />
           </div>
         </TeamRow>
         <InputRow

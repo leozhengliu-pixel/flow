@@ -1,0 +1,40 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { expect, it, vi } from 'vitest'
+import { updateTeam } from '@/lib/api'
+import { makeBootstrap } from '@/test/fixtures'
+import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
+import { TeamWorkflowSettings } from './team-workflow-settings'
+
+vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), updateTeam: vi.fn().mockResolvedValue(undefined) }))
+
+it('saves the team name on blur and cancels a later edit to the latest name', ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
+  const team = data.teams[0]
+  const page = (name: string) => <MentionShell data={data}><TeamWorkflowSettings data={data} team={{ ...team, name }} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const { rerender } = render(page('Initial'))
+  const input = screen.getByLabelText('Name')
+  input.focus()
+  rerender(page('New'))
+  expect(input).toHaveValue('New')
+  fireEvent.change(input, { target: { value: 'Local' } })
+  rerender(page('Remote'))
+  expect(input).toHaveValue('Local')
+  fireEvent.change(input, { target: { value: 'Local more' } })
+  act(() => input.blur())
+  expect(updateTeam).toHaveBeenCalledWith(data.workspace.urlKey, team.id, { name: 'Local more' })
+  rerender(page('Local more'))
+  input.focus()
+  fireEvent.change(input, { target: { value: 'Next' } })
+  rerender(page('Latest'))
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input).toHaveValue('Latest')
+  expect(input).not.toHaveFocus()
+  expect(updateTeam).toHaveBeenCalledOnce()
+  input.focus()
+  fireEvent.change(input, { target: { value: 'Pending' } })
+  rerender(<MentionShell data={data}><TeamWorkflowSettings data={data} team={{ ...team, id: 'another', name: 'Other' }} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>)
+  expect(screen.getByLabelText('Name')).toHaveValue('Other')
+  expect(updateTeam).toHaveBeenCalledOnce()
+})
