@@ -2372,7 +2372,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Release Issues keeps the saved labels visible while the release refreshes.
 - Assigned Insights shows saved labels immediately, so the next click reverses the change.
 - After a label save times out, the selection keeps only issues whose changes could not be confirmed.
-- Issue edits that finish after an access change update only issues still in the workspace cache.
+- After an access change, Flow checks edited issues outside the workspace cache before showing the saved values.
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
 - Team Documents shows the creator’s current name on documents without an explicit permissions list.

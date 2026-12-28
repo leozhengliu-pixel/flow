@@ -551,6 +551,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const sessionViewerRef=useRef(session?.user.id);
   sessionViewerRef.current=session?.user.id;
   const settingsAnswer = useRef({ user: 0, workspace: 0, name: 0 });
+  const accessHead = useRef(0);
+  const changeAccess = useCallback(() => { accessHead.current++; dispatchData('accessChanged'); }, []);
   const dataRef=useRef(baseData);
   dataRef.current=baseData;
   const settleWorkspaceSaves = useCallback(async ({ name, workspace }: SettingsAnswers, next: BootstrapData) => {
@@ -811,16 +813,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void) => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, valid?: () => boolean) => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500);
       const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
-      const page = checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
+      const page = valid && reconcile ? await singleReadAttempt(reconcile, read).catch(error => {
+        if (error instanceof ApiError && [403, 404].includes(error.status)) return { items: [], hasMore: false };
+        throw error;
+      }) : checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
+      if (valid && !valid()) return;
+      if (valid) page.items = page.items.filter(row => chunk.includes(row.id));
       if (checkChoice) page.items.forEach(checkChoice);
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
         const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
-        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (!valid || removedIssueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
         if (removedIssueIds.length) dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !removedIssueIds.includes(issue.id)) }) : current);
       }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
@@ -2126,14 +2133,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if(initialIssueRef.current?.key===key)initialIssueRef.current=null;
       setInitialIssue(current=>current?.key===key?null:current);
       if (error instanceof ApiError && [403,404].includes(error.status)) {
-        dispatchData('accessChanged');
+        changeAccess();
         dispatchData(current=>current?.workspace.urlKey===detailWorkspaceKey && syncScopeMatches(current, syncClient)?{...current,issues:current.issues.filter(issue=>issue.identifier.toUpperCase()!==recordIdentifier.toUpperCase())}:current);
       }
       toast.error('Could not load issue', { description: error.message });
     } })
       .finally(() => { if (!signal.aborted) setIssueContextLoading(false); });
     return () => controller.abort();
-  }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient]);
+  }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient,changeAccess]);
   const historyIssueId=selectedIssue?.id;
   const historyIssueSummary=Boolean(selectedIssue?.isSummary);
   const historyRequests = useMemo(() => new IssueHistoryRequests(setData), [setData]);
@@ -2447,17 +2454,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const resourceWindowCursor = syncClient?.manifest.capabilities.includes('resource-windows') ? syncClient.manifest.head : undefined;
   const journalRealtime = Boolean(syncClient) && resourceWindowCursor === undefined;
   useEffect(() => {
+    let lastForce: string | undefined;
     const invalidateIssues = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
       const current = dataRef.current;
-      if (detail?.force && current?.workspace.urlKey === detail.workspaceKey) dispatchData('accessChanged');
+      if (detail?.force && current?.workspace.urlKey === detail.workspaceKey && (!detail.eventId || lastForce !== detail.eventId)) {
+        lastForce = detail.eventId;
+        changeAccess();
+      }
       if (!detail?.labelIds?.length || !current || current.workspace.urlKey !== detail.workspaceKey) return;
       clearNavigationCache(current.viewer.id, detail.workspaceKey);
       dispatchData({ workspaceId: current.workspace.id, deletedLabelIds: detail.labelIds });
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidateIssues);
-  }, []);
+  }, [changeAccess, projectWorkspaceId, projectViewerId]);
   const realtime = useWorkspaceRealtime({
     // The stream starts once a bootstrap confirmed the workspace, resuming from the cursor it left off at; a
     // cached snapshot is never patched by replayed events.
@@ -2828,9 +2839,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => { active = false; clearTimeout(retry); };
   }, [syncClient, realtime.connected, refreshOpenDocumentBaseline]);
   const applyIssueReplies = (replies: Issue[], counts = false) => {
-    if (data) dispatchData({ workspaceId: data.workspace.id, viewerId: data.viewer.id, access, epoch: data.sync?.authzEpoch, replies, counts });
+    const current = dataRef.current, generation = accessHead.current;
+    if (!data || !sameWorkspace(current) || sessionViewerRef.current !== data.viewer.id) return;
+    dispatchData({ workspaceId: data.workspace.id, viewerId: data.viewer.id, access, epoch: data.sync?.authzEpoch, replies, counts });
+    const epoch = current.sync?.authzEpoch;
+    if (!current.issueCollectionPaged || (generation === access && epoch === data.sync?.authzEpoch)) return;
+    const held = new Set(current.issues.map(row => row.id));
+    const ids = replies.map(row => row.id).filter(id => !held.has(id));
+    if (!ids.length) return;
+    const session = currentWriteSession(currentReadSession());
+    const valid = () => !session.aborted && generation === accessHead.current && sameWorkspace(dataRef.current) &&
+      sessionViewerRef.current === current.viewer.id && dataRef.current.sync?.authzEpoch === epoch;
+    return { ids, done: refreshIssuesById(current.workspace.urlKey, ids, session, undefined, valid).catch(() => undefined) };
   };
-  const replaceIssue = (issue: Issue) => applyIssueReplies([issue], true);
+  const replaceIssue = (issue: Issue) => { applyIssueReplies([issue], true); };
   const updateIssueAttachments = (issueId: string, update: (attachments: Issue['attachments']) => Issue['attachments']) =>
     setData(current => current && current.workspace.id === data?.workspace.id && current.viewer.id === data?.viewer.id
       ? { ...current, issues: current.issues.map(issue => issue.id === issueId ? { ...issue, attachments: update(issue.attachments ?? []) } : issue) }
@@ -3346,6 +3368,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const ids = [...new Set(targets)], session = currentWriteSession(AbortSignal.any([currentReadSession(), choices.session]));
     const active = () => !session.aborted && sameWorkspace(dataRef.current) && sessionViewerRef.current === data?.viewer.id;
     if (!data || !active() || !ids.length) throw new Error("Workspace changed");
+    const label = input.addedLabelIds?.[0] ?? input.removedLabelIds?.[0];
+    const key = (id: string) => JSON.stringify([id, label]);
+    if (label && ids.some(id => choices.checking.has(key(id)))) return [];
+    const checks: Promise<void>[] = [];
     const subscriberEdit = Boolean(input.addedSubscriberIds || input.removedSubscriberIds || input.clearSubscribers);
     const errorTitle = subscriberEdit ? "Could not update selected issues" : "Could not update selected issue labels";
     if (ids.length > 1000) {
@@ -3357,8 +3383,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
       rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
-      if (active()) applyIssueReplies(rows);
-      settle(rows.map(row => row.id).filter(id => pending.delete(id)));
+      const check = active() && applyIssueReplies(rows);
+      const done = rows.map(row => row.id).filter(id => pending.delete(id));
+      if (!check) return settle(done);
+      const waiting = new Set(check.ids);
+      if (waiting.size < done.length) settle(done.filter(id => !waiting.has(id)));
+      const keys = check.ids.map(key);
+      keys.forEach(id => choices.checking.add(id));
+      checks.push(check.done.then(() => { keys.forEach(id => choices.checking.delete(id)); settle(check.ids); }));
     };
     let failure: unknown;
     const failed = (keys: string[], error: unknown) => {
@@ -3372,6 +3404,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const workspace = data.workspace.urlKey;
     const rows = await sendIssueChoices(ids, input, workspace, localRealtimeScope, session, saved, failed, mutationId)
       .catch(error => { failed([...pending], error); return []; });
+    if (checks.length) await Promise.all(checks);
     if (pending.size) failed([...pending], new Error("Could not update issue"));
     const keep = finishChoice(), uncertain = verify.size > 0;
     for (const id of verify) if (choices.snapshot(id)) verify.delete(id);

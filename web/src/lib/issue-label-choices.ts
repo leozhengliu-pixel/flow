@@ -40,6 +40,7 @@ export function createIssueChoices() {
     return value
   }
   return {
+    checking: new Set<string>(),
     session: new AbortController().signal,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     snapshot: (id?: string) => id && !restored.has(id) ? pending.get(id)?.choices : revision,

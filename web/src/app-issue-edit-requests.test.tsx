@@ -140,6 +140,7 @@ type Probe = {
   missingVersion?: boolean
   switched?: boolean
   versionReadStatus?: number
+  readback?: (ids: string[]) => Promise<Response>
   refreshSignal?: AbortSignal | null
   triage?: boolean
   preview?: boolean | 'split'
@@ -373,6 +374,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
       if (path === records && JSON.parse(params.get('filter') ?? 'null')?.field === 'id') {
         probe.refreshSignal = init.signal
+        if (probe.readback) return probe.readback(JSON.parse(params.get('filter')!).values)
       }
       const rows = [issue, ...rest].filter(item => !removed.has(item.id) && item.id !== probe.deletedId && (!mine || item.assignee?.id === viewer.id))
       if (probe.many) return Response.json(path === groups
@@ -1886,6 +1888,64 @@ async function pickOption(name: string) {
   fireEvent.click(option!)
   await advance(200)
 }
+
+it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a page-only label after an unrelated share (%s)', async outcome => {
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const held = () => stores.mock.lastCall?.[0]?.issues.find(row => row.id === 'issue-1')
+  const write = pending<Response>(), read = pending<Response>()
+  const readback = vi.fn(() => read.promise)
+  const edit = vi.fn().mockReturnValueOnce(write.promise)
+  let first!: Issue
+  const { send, data, probe, head } = await openPage(previewList, {
+    edit, readback, setupLabels(issues, workspace) {
+      first = issues[0]
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      first.labels = [workspace.labels[1]]
+    },
+  })
+  const chip = (n = 1) => issueRow(n).querySelector('[data-property="labels"]')!
+  fireEvent.click(chip())
+  await pickOption('Alpha')
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  send('issue.shared', {}, 'issue-3')
+  await advance(2000)
+  expect(held()).toBeUndefined()
+  const saved = { ...first, version: 2, labels: data.labels }
+  write.resolve(Response.json(saved))
+  await advance(500)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  expect(readback).toHaveBeenCalledExactlyOnceWith(['issue-1'])
+  fireEvent.click(chip())
+  await pickOption('Alpha')
+  expect(edit).toHaveBeenCalledOnce()
+  if (outcome === 'superseded') {
+    probe.deletedId = first.id
+    send('issue.unshared', {})
+    await advance(2000)
+  }
+  if (outcome === 'duplicate') {
+    const event = { workspaceKey: data.workspace.urlKey, force: true, eventId: 'issue.shared' + head() }
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: event })))
+  }
+  // Subsequent page reads reflect the same visibility as the ID read.
+  if (outcome === 'missing' || outcome === 'refused') probe.deletedId = first.id
+  read.resolve(outcome === 'refused' ? Response.json({}, { status: 403 })
+    : Response.json({ items: outcome === 'missing' ? [] : [{ ...saved, version: 3 }], hasMore: false }))
+  await advance(1000)
+  if (outcome === 'visible' || outcome === 'duplicate') {
+    expect(held()?.version).toBe(3)
+    expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+    edit.mockResolvedValueOnce(Response.json({ ...first, version: 4 }))
+    await pickOption('Alpha')
+    expect(edit.mock.calls.map(([, input]) => input)).toEqual([{ addedLabelIds: ['Alpha'] }, { removedLabelIds: ['Alpha'] }])
+  } else {
+    expect(held()).toBeUndefined()
+    expect(issueRow()).toBeNull()
+    fireEvent.click(issueRow(2).querySelector('[role="checkbox"]')!)
+    expect(issueRow(2)).toHaveAttribute('data-selected', 'true')
+  }
+  expect(readback).toHaveBeenCalledOnce()
+})
 
 it.each(['chip', 'status', 'title', 'bulk', 'detail'])('keeps revoked rows out of a late %s reply and opens the next issue', async kind => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
