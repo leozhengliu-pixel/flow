@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Settings → Members skips unchanged rows as you search and scroll.
 - Inline review comments no longer redraw every file as you type, and Flow asks before discarding a draft.
 - Long chats skip redrawing unchanged messages when you open a conversation, send a message or receive a reply.
+- Customers and Views load row menus on first use, and choosing an owner keeps the directory open.
+- Scrolling Views keeps unchanged rows in place and avoids loading extra rows below the screen.
+- Scrolling Customers redraws only rows that enter the list or change.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
 - Back and Forward remember your place in issue lists, board columns and Projects.
