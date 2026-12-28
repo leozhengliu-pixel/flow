@@ -41,7 +41,6 @@ type IssueBoardProps = Parameters<typeof IssueBoardColumns>[0]
  * (every column has a cell in every row) and render as one grid: see `IssueBoardRows`.
  */
 export function IssueBoard(props: IssueBoardProps) {
-  useListPlace('issues')
   if (!props.groups.some(group => group.parentGroupId)) return <IssueBoardColumns {...props}/>
   return <IssueBoardRows {...props}/>
 }
@@ -84,6 +83,7 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
  * "Show empty columns" and hidden columns apply to whole columns; "Show empty rows" is applied by `buildIssueGroups`.
  */
 function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, properties, propertyOptions = EMPTY_OPTIONS, selectedIds, createIssueLabel = 'Add new issue', canDrop, onCreateIssue, onHideGroup, onShowGroup, onMove, onOpenIssue, onPropertyChange, onSelectIssue }: IssueBoardProps) {
+  const { owner } = useListPlace('board')
   const { t } = useI18n()
   const translate = useOptionalTranslate()
   const labelColors = useLabelColors()
@@ -126,7 +126,7 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
   const columnEstimate = (group: MyIssuesGroupData) => properties.has('estimate') ? sumEstimatePoints(group.issues, estimateSettingsFor) : undefined
   // A row shows the estimate glyph before its count when its issues' teams use estimates (as group headers do).
   const laneIssues = (lane: (typeof lanes)[number]) => new Map([...lane.cells.values()].flatMap(cell => cell.issues.map(issue => [issue.id, issue] as const)))
-  return <div ref={scrollerRef} className={styles.rowsBoard} role="list" aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} style={{ '--rows-viewport': viewportWidth === undefined ? undefined : `${viewportWidth}px` } as CSSProperties}>
+  return <div ref={scrollerRef} className={styles.rowsBoard} role="list" data-list-owner={owner} aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} style={{ '--rows-viewport': viewportWidth === undefined ? undefined : `${viewportWidth}px` } as CSSProperties}>
     <div className={styles.rowsGrid} style={{ '--rows-columns': visibleColumns.length } as CSSProperties}>
       <div className={styles.rowsHeader}>
         {visibleColumns.map(column => <div key={column.id} className={styles.rowsColumn} role="listitem" aria-label={column.label} data-board-column>
@@ -236,6 +236,7 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>
   onSelectIssue: (issueId: string, selected: boolean, range: boolean) => void
 }) {
+  const { owner } = useListPlace('board')
   const { t } = useI18n()
   const { draggingId, setDraggingId, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
   const [revealed, setRevealed] = useState<{ setting: boolean; ids: string[] }>({ setting: showEmptyGroups, ids: [] })
@@ -274,7 +275,7 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   const virtualizeColumns = visibleGroups.length > COLUMN_VIRTUALIZATION_THRESHOLD
 
   const hiddenPanel = <HiddenBoardColumns groups={hiddenGroups} onShowGroup={id => { setRevealed(current => ({ setting: showEmptyGroups, ids: [...current.ids, id] })); onShowGroup?.(id) }}/>
-  return <div className={styles.board} role="list" aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} data-virtualized-columns={virtualizeColumns || undefined}>
+  return <div className={styles.board} role="list" data-list-owner={owner} aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} data-virtualized-columns={virtualizeColumns || undefined}>
     {virtualizeColumns ? (
       <Virtuoso
         horizontalDirection

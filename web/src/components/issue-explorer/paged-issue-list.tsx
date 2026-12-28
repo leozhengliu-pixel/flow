@@ -791,7 +791,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
       }
       const options = rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }
-      return <BoardPickerProvider value={options}><div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
+      return <BoardPickerProvider value={options}><div data-list-owner={identifierColumn.owner} className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
         {visibleBoardGroups.map(group => {
           const groupData = descriptor(group)
           const columnLabel = groupData.translatableLabel ? translate(groupData.label) : groupData.label

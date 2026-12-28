@@ -314,7 +314,7 @@ export function ProjectsPage({
     const removedTeams = new Set<string>()
     let current: AbortController | undefined
     let cursor: string | undefined
-    let depth = Math.max(visit.depth, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
+    let depth = Math.max(visit.depth.current, Math.ceil(directoryRows.current.length / DIRECTORY_PAGE_SIZE))
     let loaded = directoryRows.current.length > 0
     const hidden = () => document.visibilityState === 'hidden'
     let started = false
@@ -443,7 +443,7 @@ export function ProjectsPage({
           loaded = true
           cursor = after
           if (!cursor) moreRequested = false
-          visit.depth = depth = append ? requestedDepth : pages.length
+          visit.depth.current = depth = append ? requestedDepth : pages.length
           break
         }
       } catch (error) {
@@ -1037,7 +1037,7 @@ export function ProjectsPage({
     views={projectViews}
   >
     <div className={`lp-projects__workspace ${sidebarOpen ? 'has-insights' : ''}`}>
-      <div className="lp-projects__data" ref={directoryRoot}><ProjectWindowTimelineContext.Provider value={projectWindow.enabled ? projectWindow.metadata?.timeline : undefined}><ProjectsDataView
+      <div className="lp-projects__data" data-list-owner={visit.owner} ref={directoryRoot}><ProjectWindowTimelineContext.Provider value={projectWindow.enabled ? projectWindow.metadata?.timeline : undefined}><ProjectsDataView
         {...view.dataViewProps}
         groups={projectWindow.enabled ? projectWindowGroups(view.groups, leadScopedVisibleItems, projectWindow.metadata) : view.dataViewProps.groups}
         loading={loading || (projectWindow.enabled ? projectWindow.loading : directoryLoading) && !items.length}
