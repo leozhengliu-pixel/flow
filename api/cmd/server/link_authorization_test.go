@@ -232,6 +232,17 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 	}
 	run := func(t *testing.T, kind, scenario string, old bool, want int) any {
 		t.Helper()
+		runName := "new"
+		if old {
+			runName = "old"
+		}
+		w := httptest.NewRecorder()
+		w.Code = 0 // Keep an unwritten response distinct from HTTP 200.
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("%s status=%d header=%v body=%s", runName, w.Code, w.Header(), w.Body.String())
+			}
+		})
 		user, svc := member, f.service
 		if scenario == "guest" {
 			user = guest
@@ -246,6 +257,19 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 		if scenario == "behind" || scenario == "large" {
 			seed(t, "allowed")
 			svc = peerServer()
+		}
+		if scenario == "large" {
+			data, found, err := svc.store.WorkspaceMetadataScoped(ctx, ws.URLKey, store.MetadataRecordScope{Fields: []string{"projects", "initiatives"}})
+			if err != nil || !found {
+				t.Fatalf("%s peer metadata found=%t err=%v", runName, found, err)
+			}
+			for _, id := range ids {
+				checkInitiativeLink(t, runName+" peer before PATCH", data, id, "link-initiative", false)
+			}
+			project, err := fullProjectByID(&data, "reference-project-0000")
+			if err != nil || !slices.Equal(project.DependencyIDs, []string{ids[1], ids[0]}) {
+				t.Fatalf("%s peer missing reversed dependencies before PATCH", runName)
+			}
 		}
 		if scenario == "revoked" {
 			if err := repo.SetTeamMembership(ctx, ws.ID, private.ID, user.ID, "member", true); err != nil {
@@ -322,7 +346,6 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 			})
 			defer stop()
 		}
-		w := httptest.NewRecorder()
 		start := time.Now()
 		ok := svc.boundedRecordDecision(r, ws.URLKey, user.ID, field, ref, func(a store.AccessContext, d domain.Bootstrap) (bool, error) {
 			attempts++
@@ -352,8 +375,8 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 				svc.updateSavedView(w, r)
 			}
 		}
-		if w.Code != want {
-			t.Fatalf("%s/%s old=%t HTTP %d want %d", kind, scenario, old, w.Code, want)
+		if w.Code != want || w.Header().Get("Content-Type") == "" {
+			t.Fatalf("%s expected a written HTTP %d response with Content-Type", runName, want)
 		}
 		changes, err := repo.WorkspaceChanges(ctx, ws.ID, head, 100)
 		if err != nil || changes.HasMore || changes.ResyncRequired {
@@ -369,7 +392,7 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 		}
 		if want == 200 {
 			if delta[0] != 1 || len(changes.Records) != 1 {
-				t.Fatalf("delta=%v events=%d", delta, len(changes.Records))
+				t.Fatalf("%s delta=%v events=%d", runName, delta, len(changes.Records))
 			}
 		} else {
 			if delta != [3]int64{} || !reflect.DeepEqual(before, after) {
@@ -397,7 +420,7 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 			events = append(events, []any{event.Type, event.AggregateID, change.ActorID, event.Payload, event.PreviousValues, map[string]any{"createdAt": event.CreatedAt}})
 		}
 		var result map[string]any
-		decoder := json.NewDecoder(w.Body)
+		decoder := json.NewDecoder(bytes.NewReader(w.Body.Bytes()))
 		decoder.UseNumber()
 		if err := decoder.Decode(&result); err != nil {
 			t.Fatal(err)
@@ -415,6 +438,7 @@ func TestLinkAuthorizationDifferential(t *testing.T) {
 		{"projects", "allowed", 200}, {"projects", "archived", 200}, {"projects", "duplicate", 200},
 		{"projects", "hidden", 403}, {"projects", "missing", 403}, {"projects", "guest", 403},
 		{"projects", "alias", 400}, {"projects", "behind", 403}, {"projects", "revoked", 403},
+		{"projects", "large", 200},
 		{"initiatives", "allowed", 200}, {"initiatives", "hidden", 403}, {"initiatives", "missing", 403},
 		{"initiatives", "behind", 403}, {"initiatives", "large", 200},
 		{"views", "allowed", 200}, {"views", "missing", 200}, {"views", "guest", 403},
