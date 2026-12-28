@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -353,8 +354,11 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 		size, keyBytes := 0, 0
 		for i, body := range raw {
 			id := idAt(i)
-			if _, duplicate := expected[id]; duplicate {
-				return ErrConcurrentWrite
+			if prior, duplicate := expected[id]; duplicate {
+				if !bytes.Equal(prior, body) {
+					return ErrConcurrentWrite
+				}
+				continue
 			}
 			expected[id] = body
 			size += len(body) + 2*len(id)
