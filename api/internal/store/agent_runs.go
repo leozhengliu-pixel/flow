@@ -845,6 +845,11 @@ func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, a
 
 const agentRunExpiredMessage = "The worker stopped responding (lease expired)."
 
+type agentRunExpiryCursor struct {
+	leaseUntil int64
+	id         string
+}
+
 // ReleaseExpiredAgentRuns recovers runs whose lease expired while leased or
 // running: a run that wrote nothing and has attempts left is queued again;
 // the others become interrupted (returned, so the caller can tell the
@@ -854,14 +859,25 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 		maxAttempts = 2
 	}
 	at := millis(now)
-	rows, err := s.db.QueryContext(ctx, `SELECT `+agentRunColumns+` FROM agent_runs WHERE status IN ('leased','running') AND lease_until<? ORDER BY lease_until LIMIT 100`, at)
+	after := s.agentRunExpiry.Load()
+	query := `SELECT ` + agentRunColumns + ` FROM agent_runs WHERE status IN ('leased','running') AND lease_until<?`
+	args := []any{at}
+	if after != nil {
+		query += ` AND (lease_until>? OR (lease_until=? AND id>?))`
+		args = append(args, after.leaseUntil, after.leaseUntil, after.id)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY lease_until,id LIMIT 100`, args...)
 	if err != nil {
 		return nil, nil, err
 	}
 	var failures []error
 	expired := []AgentRun{}
-	for rows.Next() {
+	var next *agentRunExpiryCursor
+	for n := 1; rows.Next(); n++ {
 		run, err := scanAgentRun(rows.Scan)
+		if n == 100 {
+			next = &agentRunExpiryCursor{run.LeaseUntil, run.ID}
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -871,6 +887,9 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		failures = append(failures, err)
+	} else {
+		// Advance even if individual finishes fail. A short page wraps to retry them.
+		s.agentRunExpiry.CompareAndSwap(after, next)
 	}
 	const revoke = `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`
 	for _, run := range expired {

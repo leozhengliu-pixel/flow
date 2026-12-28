@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,30 @@ func TestWorkerExpiryContinuesAfterReadError(t *testing.T) {
 				// unreadable session stops. The released runs must still count.
 			}
 		})
+	}
+}
+
+func TestWorkerExpiryContinuesPastUnreadablePage(t *testing.T) {
+	db, h, data := workerReadDatabaseWithConfig(t, workerQueueConfig(t))
+	ctx, owner := t.Context(), data.Viewer.ID
+	bad := claimedWorkerChat(t, h, db.key, owner)
+	good := claimedWorkerChat(t, h, db.key, owner)
+	metadataReloadSourceExec(t, db, "UPDATE agent_runs SET lease_until=1,wrote=1 WHERE id=?", bad.ID)
+	// Leave one more unreadable reply at the same lease time across the page boundary.
+	for i := range 100 {
+		metadataReloadSourceExec(t, db, `INSERT INTO agent_runs
+			(id,workspace_key,session_id,kind,priority,status,lease_owner,lease_until,next_attempt_at,attempts,wrote,principal,payload,created_at,updated_at)
+			SELECT ?,workspace_key,session_id,kind,priority,status,lease_owner,lease_until,next_attempt_at,attempts,wrote,principal,payload,created_at,updated_at
+			FROM agent_runs WHERE id=?`, fmt.Sprintf("%s-%03d", bad.ID, i), bad.ID)
+	}
+	unreadableWorkerSession(t, db, bad, owner)
+	repairFixtureJournal(t, db.repo)
+	for sweep, want := range []int{0, 1, 0} {
+		queued, stopped, err := db.repo.ReleaseExpiredAgentRuns(ctx, time.UnixMilli(good.LeaseUntil+1), 2)
+		var decode *json.UnmarshalTypeError
+		if !errors.As(err, &decode) || len(stopped) != 0 || len(queued) != want || want == 1 && queued[0].ID != good.ID {
+			t.Fatalf("sweep %d queued=%d interrupted=%d err=%v", sweep, len(queued), len(stopped), err)
+		}
 	}
 }
 
