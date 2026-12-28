@@ -5,7 +5,8 @@ import { AppLink } from '@/components/ui/app-link'
 import { matchesSearch } from '@/lib/search-match'
 import { DisclosureTriangle } from '@/components/ui/disclosure-triangle'
 import { useCurrentTime } from '@/hooks/use-current-time'
-import { Component, useId, useMemo, useState, type DragEvent, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { Component, createContext, memo, useContext, useId, useMemo, useState, type DragEvent, type ErrorInfo, type KeyboardEvent, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ResponsiveLine, type LineCustomSvgLayerProps, type SliceTooltipProps } from '@nivo/line'
@@ -46,6 +47,9 @@ import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { ProjectChatGroupDialog } from './project-chat-group-dialog'
 import { useChatProjectGroups } from '@/components/settings/chat-binding-support'
 
+// Only the chat group dialog needs the full workspace, including live issues.
+const ChatWorkspace = createContext<ProjectDetailProps['issueData']>(undefined)
+
 export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availableIssueLabels, initiatives, integrationConnections, labelGroups, labels, onCreateLabel, onConvertMilestone, onCreateMilestone, onDeleteMilestone, onMoveMilestone, onOpenIssueFilter, onOpenMilestoneIssues, onReorderMilestones, onTabChange, onUpdate, onUpdateProject, onUpdateMilestone, project, projectIssues, projectRelations, projects, projectStatuses, projectUpdates, tab, teams, users, viewer, pickerRequest, onPickerRequestHandled }: {
   pickerRequest?: ProjectPickerRequest
   onPickerRequestHandled?: () => void
@@ -81,6 +85,8 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   users: User[]
   viewer: User
 }) {
+  const updateProperty = useStableCallback(onUpdate)
+  const createLabel = useStableCallback(onCreateLabel!)
   const [propertiesOpen, setPropertiesOpen] = useState(true)
   const [milestonesOpen, setMilestonesOpen] = useState(true)
   const [progressOpen, setProgressOpen] = useState(true)
@@ -143,7 +149,15 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
 
   return <TooltipProvider delayDuration={450} skipDelayDuration={400}><aside aria-label="Project sidebar" className="project-details-sidebar">
     <SidebarSection compact onToggle={() => setPropertiesOpen(value => !value)} open={propertiesOpen} title="Properties" action={<ProjectDependencyMenu onUpdate={onUpdate} onUpdateProject={onUpdateProject} project={project} projectRelations={projectRelations} projects={projects} viewer={viewer}/> }>
-      <SidebarPropertiesBoundary><SidebarProperties data={data} onPickerRequestHandled={onPickerRequestHandled} pickerRequest={pickerRequest} featureFlags={featureFlags} initiatives={initiatives} integrationConnections={integrationConnections} labelGroups={labelGroups} labels={labels} onCreateLabel={onCreateLabel} onUpdate={onUpdate} project={project} projects={projects} projectStatuses={projectStatuses} teams={teams} users={users}/></SidebarPropertiesBoundary>
+      <SidebarPropertiesBoundary>
+        <ChatWorkspace.Provider value={data}>
+          <SidebarProperties canEditInitiatives={viewerCanEditInitiatives()} canInvite={viewerCanInvite()}
+            onPickerRequestHandled={onPickerRequestHandled} pickerRequest={pickerRequest} featureFlags={featureFlags}
+            initiatives={initiatives} integrationConnections={integrationConnections} labelGroups={labelGroups} labels={labels}
+            onCreateLabel={onCreateLabel ? createLabel : undefined} onUpdate={updateProperty} project={project}
+            projects={projectStatuses.length ? undefined : projects} projectStatuses={projectStatuses} teams={teams} users={users}/>
+        </ChatWorkspace.Provider>
+      </SidebarPropertiesBoundary>
       <ProjectDependencyRows blockedBy={blockedByProjects} blocking={blockingProjects} onUpdate={onUpdate} onUpdateProject={onUpdateProject} project={project} projectRelations={projectRelations}/>
     </SidebarSection>
 
@@ -431,9 +445,9 @@ function ReferencePlus({ size = 14 }: { size?: number }) {
   return <svg aria-hidden="true" className="project-overview__mobile-icon" fill="currentColor" height={size} viewBox="0 0 16 16" width={size}><use href="#plus"/></svg>
 }
 
-function SidebarProperties({ data, featureFlags, initiatives, integrationConnections, labelGroups, labels, onCreateLabel, onPickerRequestHandled, onUpdate, pickerRequest, project, projects, projectStatuses, teams, users }: { data?: import('@/types/flow').BootstrapData; onPickerRequestHandled?: () => void; pickerRequest?: ProjectPickerRequest; featureFlags?: Record<string, boolean>; initiatives: Initiative[]; integrationConnections: IntegrationConnection[]; labelGroups: LabelGroup[]; labels: IssueLabel[]; onCreateLabel?: ProjectDetailProps['onCreateLabel']; onUpdate: (input: ProjectMutationInput) => Promise<void>; project: Project; projects: Project[]; projectStatuses: ProjectStatus[]; teams: Team[]; users: User[] }) {
+const SidebarProperties = memo(function SidebarProperties({ canEditInitiatives, canInvite, featureFlags, initiatives, integrationConnections, labelGroups, labels, onCreateLabel, onPickerRequestHandled, onUpdate, pickerRequest, project, projects, projectStatuses, teams, users }: { canEditInitiatives: boolean; canInvite: boolean; onPickerRequestHandled?: () => void; pickerRequest?: ProjectPickerRequest; featureFlags?: Record<string, boolean>; initiatives: Initiative[]; integrationConnections: IntegrationConnection[]; labelGroups: LabelGroup[]; labels: IssueLabel[]; onCreateLabel?: ProjectDetailProps['onCreateLabel']; onUpdate: (input: ProjectMutationInput) => Promise<void>; project: Project; projects?: Project[]; projectStatuses: ProjectStatus[]; teams: Team[]; users: User[] }) {
   const { formatDate, locale, t } = useI18n()
-  const statuses = uniqueById(projectStatuses.length ? projectStatuses : projects.map(item => item.status))
+  const statuses = uniqueById(projectStatuses.length ? projectStatuses : (projects ?? []).map(item => item.status))
   const memberIds = project.memberIds ?? []
   const teamIds = project.teamIds ?? []
   const members = users.filter(user => memberIds.includes(user.id))
@@ -456,26 +470,26 @@ function SidebarProperties({ data, featureFlags, initiatives, integrationConnect
   const initiativeColor = initiatives.find(item => item.id === selectedInitiatives[0])?.color
   const initiativeTrigger = <><ViewGlyph className="project-overview__desktop-icon" color={initiativeColor} icon={initiatives.find(item => item.id === selectedInitiatives[0])?.icon || 'Initiative'}/><svg aria-hidden="true" className="project-overview__mobile-icon" fill="currentColor" height="16" style={initiativeColor ? { color: initiativeColor } : undefined} viewBox="0 0 16 16" width="16"><use href="#Initiative"/></svg><span data-i18n-ignore={selectedInitiatives.length===1||undefined}>{selectedInitiatives.length===1?initiatives.find(item=>item.id===selectedInitiatives[0])?.name??'No initiative':selectedInitiatives.length?`${selectedInitiatives.length} initiatives`:'No initiative'}</span></>
   // Without the permission the property is a value, not a button, like a one-team workspace's Teams.
-  const canEditInitiatives = viewerCanEditInitiatives()
   const initiativeMenu = canEditInitiatives ? <PropertyMenu hideSearch multiple label="Initiatives" emptyLabel="No matching initiatives" value={selectedInitiatives.length===1?initiatives.find(item=>item.id===selectedInitiatives[0])?.name??'No initiative':selectedInitiatives.length?`${selectedInitiatives.length} initiatives`:'No initiative'} valueIsEntityName={selectedInitiatives.length===1} selectedIds={selectedInitiatives} triggerClassName="project-details-sidebar__property-trigger" surfaceClassName="project-details-sidebar__property-menu is-members is-initiatives" side="left" alignOffset={-4} searchPlaceholder="Change initiatives…" searchShortcut="P, then N" open={initiativesOpen} onOpenChange={setInitiativesOpen} trigger={initiativeTrigger} icon={<ViewGlyph color={initiativeColor} icon={initiatives.find(item => item.id === selectedInitiatives[0])?.icon || 'Initiative'} />} options={initiatives.map(item=>({id:item.id,label:item.name,icon:<ViewGlyph color={item.color} icon={item.icon || 'Initiative'}/>,groupLabel:initiativeStatusLabel(item.status),i18nIgnore:true}))} onChange={initiativeId=>void onUpdate({initiatives:toggleId(selectedInitiatives,initiativeId)})}/> : <FlowTooltip label={initiatives.filter(item => selectedInitiatives.includes(item.id)).map(item => item.name).join(', ')}><button aria-disabled="true" className="project-details-sidebar__property-trigger" onClick={event => event.preventDefault()} type="button">{initiativeTrigger}</button></FlowTooltip>
   return <div className="project-details-sidebar__properties">
     <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Status</span><PropertyMenu label="Status" value={project.status.name} selectedId={project.status.id} triggerClassName="project-details-sidebar__property-trigger is-status" surfaceClassName="project-details-sidebar__property-menu is-standard" side="left" alignOffset={-4} searchPlaceholder="Change status…" searchShortcut="P, then S" open={statusOpen} onOpenChange={setStatusOpen} tooltip={t('Change project status')} tooltipShortcut={shortcuts.status} trigger={<><ProjectStatusIcon color={project.status.color} name={project.status.name} size={16} type={project.status.type}/><span>{project.status.name}</span></>} icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} size={14} type={project.status.type}/>} options={statuses.map((status, index) => ({ id: status.id, label: status.name, icon: <ProjectStatusIcon color={projectStatusOptionColor(status, project.status)} name={status.name} size={16} type={status.type}/>, shortcut: String(index + 1) }))} onChange={statusId => void onUpdate({ statusId })}/></div>
     <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Priority</span><PropertyMenu label="Priority" value={project.priorityLabel} selectedId={String(project.priority)} triggerClassName="project-details-sidebar__property-trigger" surfaceClassName="project-details-sidebar__property-menu is-standard" side="left" alignOffset={-4} searchPlaceholder="Change priority…" searchShortcut="P, then P" open={priorityOpen} onOpenChange={setPriorityOpen} tooltip={t('Change project priority')} tooltipShortcut={shortcuts.priority} trigger={<><PriorityIcon priority={project.priority} size={16}/><span>{project.priorityLabel}</span></>} icon={<PriorityIcon priority={project.priority} size={14}/>} options={[0,1,2,3,4].map(priority => ({ id: String(priority), label: PRIORITY_LABELS[priority], icon: <PriorityIcon priority={priority} size={16}/>, shortcut: String(priority) }))} onChange={priority => void onUpdate({ priority: Number(priority) })}/></div>
     <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Lead</span><ProjectLeadPicker emptyTriggerLabel="Add lead" value={project.lead} users={users} teamIds={project.teamIds} onChange={leadId => onUpdate({ leadId })} onInvite={inviteProjectMember} triggerClassName={`project-details-sidebar__property-trigger${project.lead ? '' : ' is-empty'}`} side="left" alignOffset={-4} open={leadOpen} onOpenChange={setLeadOpen} tooltip={t('Set project lead')} tooltipShortcut={shortcuts.lead}/></div>
-    <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Members</span><PropertyMenu multiple label="Members" value={members.length === 1 ? members[0].displayName : members.length ? `${members.length} members` : 'Add members'} valueIsEntityName={members.length === 1} selectedIds={selectedMemberIds} triggerClassName={`project-details-sidebar__property-trigger is-members${members.length ? '' : ' is-empty'}`} surfaceClassName="project-details-sidebar__property-menu is-members" side="left" alignOffset={-4} hideSearch searchPlaceholder="Change members…" searchShortcut="P, then M" open={membersOpen} onOpenChange={setMembersOpen} tooltip={t('Change project members')} tooltipShortcut={shortcuts.members} trigger={<>{members[0] ? <Avatar id={members[0].id} name={members[0].displayName}/> : <MembersIcon size={16}/>}<span data-i18n-ignore={members.length === 1 ? true : undefined}>{members.length === 1 ? members[0].displayName : members.length ? `${members.length} members` : 'Add members'}</span></>} icon={members[0] ? <Avatar id={members[0].id} name={members[0].displayName}/> : <MembersIcon size={14}/>} options={present => present ? [...users.flatMap(memberOption), ...(viewerCanInvite() ? [{ id: '__invite-project-member__', label: 'Invite and add…', icon: <Send size={14}/>, groupLabel: 'New user', action: true }] : [])] : []} onChange={memberId => { if (memberId === '__invite-project-member__') { inviteProjectMember(); return } if (memberId === project.lead?.id) return; void onUpdate({ memberIds: toggleId(memberIds, memberId) }) }}/></div>
+    <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Members</span><PropertyMenu multiple label="Members" value={members.length === 1 ? members[0].displayName : members.length ? `${members.length} members` : 'Add members'} valueIsEntityName={members.length === 1} selectedIds={selectedMemberIds} triggerClassName={`project-details-sidebar__property-trigger is-members${members.length ? '' : ' is-empty'}`} surfaceClassName="project-details-sidebar__property-menu is-members" side="left" alignOffset={-4} hideSearch searchPlaceholder="Change members…" searchShortcut="P, then M" open={membersOpen} onOpenChange={setMembersOpen} tooltip={t('Change project members')} tooltipShortcut={shortcuts.members} trigger={<>{members[0] ? <Avatar id={members[0].id} name={members[0].displayName}/> : <MembersIcon size={16}/>}<span data-i18n-ignore={members.length === 1 ? true : undefined}>{members.length === 1 ? members[0].displayName : members.length ? `${members.length} members` : 'Add members'}</span></>} icon={members[0] ? <Avatar id={members[0].id} name={members[0].displayName}/> : <MembersIcon size={14}/>} options={present => present ? [...users.flatMap(memberOption), ...(canInvite ? [{ id: '__invite-project-member__', label: 'Invite and add…', icon: <Send size={14}/>, groupLabel: 'New user', action: true }] : [])] : []} onChange={memberId => { if (memberId === '__invite-project-member__') { inviteProjectMember(); return } if (memberId === project.lead?.id) return; void onUpdate({ memberIds: toggleId(memberIds, memberId) }) }}/></div>
     {phone ? <>
       <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Start date</span>{startDatePicker}</div>
       <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Target date</span>{targetDatePicker}</div>
     </> : <div className="project-details-sidebar__property-dates"><span>Dates</span><div>{startDatePicker}<span aria-hidden="true"><ArrowRight size={16} strokeWidth={1.5}/></span>{targetDatePicker}</div></div>}
     <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Teams</span>{teams.length===1?<FlowTooltip label={selectedTeams[0]?.name??teams[0].name}><button aria-disabled="true" className="project-details-sidebar__property-trigger" onClick={event => event.preventDefault()} type="button"><TeamIcon team={teams[0]} size={16}/><span data-i18n-ignore>{selectedTeams[0]?.name??teams[0].name}</span></button></FlowTooltip>:<ProjectTeamsPicker teams={teams.map(team => ({ id: team.id, name: team.name, key: team.key, color: team.color, icon: team.icon || 'Team' }))} teamIds={teamIds} onChange={nextTeamIds => void onUpdate({ teamIds: nextTeamIds })} triggerClassName="project-details-sidebar__property-trigger" surfaceClassName="project-details-sidebar__property-menu is-standard" side="left" alignOffset={-4} tooltip={selectedTeams.map(team => team.name).join(', ') || undefined} searchShortcut="P, then T"/>}</div>
-    <ProjectChatPlatformProperty data={data} integrationConnections={integrationConnections} onUpdate={onUpdate} project={project}/>
+    <ProjectChatPlatformProperty integrationConnections={integrationConnections} onUpdate={onUpdate} project={project}/>
     {featureFlags?.initiatives !== false && selectedInitiatives.length > 0 && <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Initiatives</span>{phone && canEditInitiatives ? <span className="project-details-sidebar__property-value-row">{initiativeMenu}<button aria-label="Add initiative" className="project-details-sidebar__property-add" onClick={() => setInitiativesOpen(true)} type="button"><ReferencePlus size={16}/></button></span> : initiativeMenu}</div>}
     <div className="project-details-sidebar__property"><span className="project-details-sidebar__property-label">Labels</span><DetailLabelControl changeLabelAction="changeLabelAction" host="project" isArchived={Boolean(project.archivedAt)} isReadOnly={Boolean(project.archivedAt)}><ProjectLabelControl sidebar addTooltip={t('Add labels')} addTooltipShortcut={shortcuts.labels} open={labelsOpen} onOpenChange={setLabelsOpen} labels={labels} labelGroups={labelGroups} selectedIds={project.labelIds ?? []} onCreateLabel={onCreateLabel} onChange={labelIds => void onUpdate({ labelIds })}/></DetailLabelControl></div>
   </div>
-}
+})
 
 /** The project's chat property: its Slack channel, or its Lark/Feishu groups on those deployments. */
-function ProjectChatPlatformProperty({ data, integrationConnections, onUpdate, project }: { data?: import('@/types/flow').BootstrapData; integrationConnections: IntegrationConnection[]; onUpdate: (input: ProjectMutationInput) => Promise<void>; project: Project }) {
+function ProjectChatPlatformProperty({ integrationConnections, onUpdate, project }: { integrationConnections: IntegrationConnection[]; onUpdate: (input: ProjectMutationInput) => Promise<void>; project: Project }) {
+  const data = useContext(ChatWorkspace)
   const chat = useChatPlatform(data)
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
@@ -493,7 +507,7 @@ function ProjectChatPlatformProperty({ data, integrationConnections, onUpdate, p
   </div>
 }
 
-function ProjectSlackMenu({ integrationConnections, onUpdate, project }: { integrationConnections: IntegrationConnection[]; onUpdate: (input: ProjectMutationInput) => Promise<void>; project: Project }) {
+const ProjectSlackMenu = memo(function ProjectSlackMenu({ integrationConnections, onUpdate, project }: { integrationConnections: IntegrationConnection[]; onUpdate: (input: ProjectMutationInput) => Promise<void>; project: Project }) {
   const channels = [...new Set(integrationConnections.filter(connection => connection.provider.toLowerCase() === 'slack' && connection.status === 'connected').flatMap(connection => connection.channels))]
   const integrationsHref = `/${location.pathname.split('/').filter(Boolean)[0]}/settings/integrations`
   const [open, setOpen] = useState(false)
@@ -503,7 +517,7 @@ function ProjectSlackMenu({ integrationConnections, onUpdate, project }: { integ
     {project.slackChannelId && <DropdownMenu.Item onSelect={() => void onUpdate({ slackChannelId: '', slackChannelName: '' })}><X size={16}/><span>Disconnect channel</span></DropdownMenu.Item>}
     <DropdownMenu.Separator/><DropdownMenu.Item asChild><AppLink href={integrationsHref}><SlackIcon size={16}/><span>Manage Slack settings…</span></AppLink></DropdownMenu.Item>
   </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root></div>
-}
+})
 
 class SidebarPropertiesBoundary extends Component<{ children: ReactNode }, { error?: Error }> {
   state: { error?: Error } = {}
