@@ -16,7 +16,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Saved, project and initiative view names follow teammates’ renames until you start typing. Your edits stay in place until you save or cancel.
 - Person previews open from the keyboard again after a cancelled touch.
 - Project chat groups and settings follow the latest request when you refresh or switch providers.
-- Project details and Overview show renamed statuses and leads, including their accessible names.
+- Project details and Overview show renamed statuses and leads, including their accessible names. Opening the lead picker keeps the same value when the previous lead leaves the directory.
 - Inbox notification times update while the page stays open.
 - Time in status updates each minute on visible rows in Assigned, Cycle and saved lists.
 - Workspace issue lists and Insights keep the latest status name and color while a label change saves.
