@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,6 +77,8 @@ func rolloverShape(q string, args []any) string {
 			return "range"
 		}
 		return "delete"
+	case strings.HasPrefix(q, "INSERT INTO record_journal_commit_v3("):
+		return "small-journal"
 	case strings.Contains(q, "FROM record_journal_dirty d LEFT JOIN"):
 		return "journal"
 	case strings.HasPrefix(q, "INSERT INTO domain_events"):
@@ -144,9 +147,12 @@ func rolloverRows(t *testing.T, f automationCycleScheduleFixture, tx *sql.Tx, n 
 	if dirty := read("SELECT field,record_key FROM record_journal_dirty WHERE workspace_key=?", key); len(dirty) != 0 {
 		t.Fatal("undrained journal keys", len(dirty))
 	}
+	link := "JOIN record_journal_events r ON r.event_id=e.id JOIN record_journal j ON r.journal_id=j.id"
+	if f.reader.config.Driver == "sqlite" {
+		link = "LEFT JOIN record_journal_events r ON r.event_id=e.id JOIN record_journal j ON j.id=COALESCE(r.journal_id,'rje:'||e.id)"
+	}
 	events := read(`SELECT e.id,e.event_type,e.aggregate_id,e.payload,e.previous_values,e.actor_id,e.aggregate_field,e.seq,
-		j.id,j.seq,j.authz_epoch,j.payload FROM domain_events e JOIN record_journal_events r ON r.event_id=e.id
-		JOIN record_journal j ON r.journal_id=j.id WHERE e.workspace_id=? AND e.event_type='cycles.automatically_maintained'`, f.data.Workspace.ID)
+		j.id,j.seq,j.authz_epoch,j.payload FROM domain_events e `+link+` WHERE e.workspace_id=? AND e.event_type='cycles.automatically_maintained'`, f.data.Workspace.ID)
 	if len(events) != 1 || events[0][2].String != "cycles" || !strings.Contains(events[0][11].String, events[0][8].String) {
 		t.Fatal("expected one journaled rollover event")
 	}
@@ -157,6 +163,21 @@ func rolloverRows(t *testing.T, f automationCycleScheduleFixture, tx *sql.Tx, n 
 		WHERE a.workspace_key=? AND a.kind='activity' ORDER BY a.resource_id`, key)
 	if len(activities) != n || len(rows["issue_records"]) != n || len(rows["issue_activity_cycles"]) != 2*n || len(rows["issue_actor_records"]) != n {
 		t.Fatal("unexpected rollover row counts", len(activities), len(rows["issue_activity_cycles"]), len(rows["issue_actor_records"]))
+	}
+	histories := read("SELECT resource_id,id,data FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' ORDER BY resource_id", key)
+	if len(histories) != n {
+		t.Fatalf("history rows=%d want %d", len(histories), n)
+	}
+	for i, row := range histories {
+		var h struct {
+			ID                   string
+			Version, BaseVersion int64
+			Fields               map[string]int64
+		}
+		id := fmt.Sprintf("move-%04d", i)
+		if json.Unmarshal([]byte(row[2].String), &h) != nil || row[0].String != id || row[1].String != id || h.ID != id || h.Version != 3 || h.BaseVersion != 3 || h.Fields["cycleId"] != 3 {
+			t.Fatalf("history for %s: %+v", id, h)
+		}
 	}
 	for i, r := range activities {
 		var a domain.ActivityEvent
@@ -185,6 +206,7 @@ func checkRolloverWrites(t *testing.T, n int) {
 		d.Cycles[1].StartsAt = cycleDay(now).AddDate(0, 0, 1)
 	})
 	s, key := &server{store: f.repository}, f.data.Workspace.URLKey
+	before := readRolloverState(t, f)
 	var reference map[string][][]sql.NullString
 	single := true
 	f.repository.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
@@ -259,7 +281,7 @@ func checkRolloverWrites(t *testing.T, n int) {
 	t.Logf("moves=%d single=%v actual=%v", n, control, got)
 	for shape, want := range map[string]int{
 		"packet": packets, "scan": (n + 499) / 500, "lookup": 0, "activity": pages, "actor": pages, "unlink": pages, "link": pages,
-		"event": 1, "issue": control["issue"], "history": control["history"], "history-read": 0,
+		"event": 1, "issue": (n + 99) / 100, "history": (n + 199) / 200, "history-read": 0,
 	} {
 		if got[shape] != want {
 			t.Errorf("%s statements=%d want %d", shape, got[shape], want)
@@ -268,23 +290,36 @@ func checkRolloverWrites(t *testing.T, n int) {
 	if control["refused"] != control["scan"] || got["refused"] != 0 {
 		t.Errorf("optional page refusals single=%d actual=%d", control["refused"], got["refused"])
 	}
-	if got["journal"] == 0 || got["journal"] != control["journal"] || got["range"]+got["delete"] > got["journal"]+8 || n >= 100 && got["range"] == 0 {
+	if got["history"] != control["history"] || got["issue"] != control["issue"] {
+		t.Error("single and grouped issue or history counts differ")
+	}
+	journal := "journal"
+	if n == 1 && f.reader.config.Driver == "sqlite" {
+		journal = "small-journal"
+	}
+	if got[journal] == 0 || got[journal] != control[journal] || got["range"]+got["delete"] > got["journal"]+8 || n >= 100 && got["range"] == 0 {
 		t.Errorf("journal cleanup %v", got)
 	}
-	if again := run(); again["event"]+again["issue"]+again["activity"]+again["journal"] != 0 {
+	after := before.checkCommit(t, f)
+	if again := run(); again["event"]+again["issue"]+again["activity"]+again["journal"]+again["small-journal"] != 0 || !reflect.DeepEqual(readRolloverState(t, f), after) {
 		t.Fatal("repeat maintenance wrote rows", again)
 	}
 }
 
 func TestCycleRolloverWrites(t *testing.T) {
-	for _, n := range []int{10, 100, 101, 501, 1000} {
+	for _, n := range []int{1, 10, 100, 101, 501, 1000} {
 		t.Run(fmt.Sprint(n), func(t *testing.T) { checkRolloverWrites(t, n) })
 	}
+	for _, keys := range []int{127, 128, 129} {
+		t.Run(fmt.Sprintf("dirty-%d", keys), func(t *testing.T) { rolloverDirtyKeys(t, keys) })
+	}
+	t.Run("flush-retry", rolloverFlushRetry)
 	t.Run("mixed", func(t *testing.T) {
 		f := automationCycleScheduleSetup(t)
 		now := time.Now().UTC()
 		test := automationCycleScheduleCase{minimal: true, bulk: 10}
 		automationCycleScheduleSeed(t, f, test, now, false)
+		before := readRolloverState(t, f)
 		var writes []int
 		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 			if rolloverShape(q, args) == "activity" {
@@ -293,6 +328,12 @@ func TestCycleRolloverWrites(t *testing.T) {
 		})
 		if err := (&server{store: f.repository}).maintainCycleSchedule(ctx, f.data.Workspace.URLKey, now); err != nil {
 			t.Fatal(err)
+		}
+		after := before.checkCommit(t, f)
+		if !slices.ContainsFunc(after.changesSince(before), func(d store.RecordDelta) bool {
+			return d.Deleted && d.Key.Kind == "activities" && strings.Contains(d.Key.ID, f.prefix+"delete-history")
+		}) {
+			t.Fatal("missing cancelled activity tombstone")
 		}
 		automationCycleScheduleHistory(t, f, automationCycleScheduleRun{After: discussionWriteSql(t, f.notificationsFixture)}, test)
 		if !slices.Contains(writes, 1) || !slices.ContainsFunc(writes, func(n int) bool { return n > 1 }) {
@@ -542,5 +583,153 @@ func rolloverPeerEdit(t *testing.T) {
 	issue, readErr := f.repository.IssueRecord(t.Context(), key, "retained")
 	if err != nil || status != 200 || readErr != nil || issue.Priority != 2 || optionalID(issue.CycleID) != "planning-next" {
 		t.Fatal("peer edit", err, status, readErr, issue.Priority, optionalID(issue.CycleID))
+	}
+}
+
+type rolloverState struct {
+	event, journal int64
+	versions       []store.RecordDelta
+}
+
+func readRolloverState(t *testing.T, f automationCycleScheduleFixture) rolloverState {
+	t.Helper()
+	ws := f.data.Workspace
+	head, err := f.repository.WorkspaceChangeHead(t.Context(), ws.URLKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor, err := f.repository.RecordJournalHead(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seq, err := strconv.ParseInt(cursor, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := rolloverState{event: head, journal: seq}
+	rows := f.reader.query(t, "SELECT field,record_key,version,deleted FROM record_versions WHERE workspace_key=? ORDER BY field,record_key", ws.URLKey)
+	defer rows.Close()
+	for rows.Next() {
+		var d store.RecordDelta
+		var deleted int
+		if err := rows.Scan(&d.Key.Kind, &d.Key.ID, &d.Version, &deleted); err != nil {
+			t.Fatal(err)
+		}
+		d.Deleted = deleted != 0
+		state.versions = append(state.versions, d)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+func (after rolloverState) changesSince(before rolloverState) []store.RecordDelta {
+	previous := map[store.RecordKey]store.RecordDelta{}
+	for _, d := range before.versions {
+		previous[d.Key] = d
+	}
+	var changed []store.RecordDelta
+	for _, d := range after.versions {
+		if previous[d.Key] != d {
+			changed = append(changed, d)
+		}
+	}
+	return changed
+}
+
+func (before rolloverState) checkCommit(t *testing.T, f automationCycleScheduleFixture) rolloverState {
+	t.Helper()
+	after := readRolloverState(t, f)
+	if after.event != before.event+1 || after.journal != before.journal+1 {
+		t.Fatalf("heads event %d -> %d, journal %d -> %d", before.event, after.event, before.journal, after.journal)
+	}
+	id := f.data.Workspace.ID
+	events, err := f.repository.WorkspaceChanges(t.Context(), id, before.event, 2)
+	if err != nil || events.Head != after.event || len(events.Records) != 1 || events.Records[0].Seq != after.event || events.Records[0].Event.Type != rolloverEvent {
+		t.Fatal("numbered rollover event", len(events.Records), err)
+	}
+	seq, err := f.repository.RecordJournalEventSeq(t.Context(), events.Records[0].Event.ID)
+	page := recurringOccurrenceJournal(t, f.repository, id, strconv.FormatInt(before.journal, 10))
+	if err != nil || seq != strconv.FormatInt(after.journal, 10) || page.Head != seq || len(page.Transactions) != 1 || page.Transactions[0].Seq != seq {
+		t.Fatal("numbered rollover journal", seq, page.Head, len(page.Transactions), err)
+	}
+	change := page.Transactions[0]
+	want := after.changesSince(before)
+	// Large move sets exceed the journal payload bound and invalidate the workspace.
+	size := 0
+	for _, d := range want {
+		encoded, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size += len(encoded) + 1
+	}
+	if size > (64<<10)-1024 {
+		if len(change.Records) != 0 || !slices.Equal(change.Invalidations, []string{"workspace"}) {
+			t.Fatal("large rollover invalidations", change.Invalidations)
+		}
+	} else if len(want) == 0 || !slices.Equal(change.Records, want) {
+		t.Fatalf("ordered journal differs from stored versions, got %d records want %d", len(change.Records), len(want))
+	}
+	return after
+}
+
+func rolloverDirtyKeys(t *testing.T, keys int) {
+	// Both cycle statuses change. Every issue contributes an issue and history
+	// key, plus an activity unless the creator is still in the initial window.
+	n := keys / 3
+	now := time.Now().UTC()
+	f := seedRollover(t, n, now, func(d *domain.Bootstrap) {
+		for i := range 3*n + 2 - keys {
+			d.Issues[i].CreatedAt = now
+		}
+	})
+	before := readRolloverState(t, f)
+	counts := map[string]int{}
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) { counts[rolloverShape(q, args)]++ })
+	if err := (&server{store: f.repository}).maintainCycleSchedule(ctx, f.data.Workspace.URLKey, now); err != nil {
+		t.Fatal(err)
+	}
+	after := before.checkCommit(t, f)
+	if got := len(after.changesSince(before)); got != keys || counts["journal"] != 1+keys/128 || (counts["range"] > 0) != (keys >= 128) {
+		t.Fatalf("dirty keys=%d want %d, cleanup %v", got, keys, counts)
+	}
+}
+
+func rolloverFlushRetry(t *testing.T) {
+	now := time.Now().UTC()
+	f := seedRollover(t, 101, now)
+	s := &server{store: f.repository}
+	before := readRolloverState(t, f)
+	initial := discussionWriteSql(t, f.notificationsFixture)
+	failure := errors.New("stop after activity flush")
+	fail := true
+	f.repository.SetWriteCommitForTesting(t, true, func() error {
+		if fail {
+			return failure
+		}
+		return nil
+	}, nil, false)
+	pages := 0
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if rolloverShape(q, args) == "activity" {
+			pages++
+		}
+	})
+	run := func() error { return s.maintainCycleSchedule(ctx, f.data.Workspace.URLKey, now) }
+	if err := run(); !errors.Is(err, failure) || pages != 2 {
+		t.Fatal("failed rollover", pages, err)
+	}
+	if !reflect.DeepEqual(initial, discussionWriteSql(t, f.notificationsFixture)) || !reflect.DeepEqual(before, readRolloverState(t, f)) {
+		t.Fatal("rollback changed rollover rows or heads")
+	}
+	fail, pages = false, 0
+	if err := run(); err != nil || pages != 2 {
+		t.Fatal("retried rollover", pages, err)
+	}
+	after := before.checkCommit(t, f)
+	if got := len(after.changesSince(before)); got != 3*101+2 {
+		t.Fatal("retried keys", got)
 	}
 }
