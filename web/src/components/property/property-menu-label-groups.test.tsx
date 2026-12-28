@@ -46,6 +46,15 @@ describe('label group rows', () => {
     expect(search).toHaveValue('c')
   })
 
+  it('closes with one Escape while a label description is showing', async () => {
+    renderMenu()
+    const { user, dialog } = await openMenu()
+    await user.hover(within(dialog).getByRole('option', { name: /新手入门/ }))
+    await waitFor(() => expect(document.querySelector('.label-hover-preview')).toBeInTheDocument())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change Labels' })).not.toBeInTheDocument())
+  })
+
   it('keeps a newer focus choice in the main property menu', async () => {
     const nextFrame = controlAnimationFrames()
     renderMenu()
