@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project and initiative overviews restore unsaved names, summaries and descriptions when you return after a failed save.
 - Project, initiative and milestone editors keep the latest confirmed text when save replies arrive out of order.
 - Project view, initiative view and cycle text fields stay read-only during saves and reopen for editing if a save fails.
 - Cycle names keep your edits until you close the dialog, even when a teammate types the same name.

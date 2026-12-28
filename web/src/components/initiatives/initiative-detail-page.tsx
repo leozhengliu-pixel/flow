@@ -1,6 +1,6 @@
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useServerDraft } from '@/hooks/use-server-draft'
-import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
+import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -392,7 +392,8 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
   const projectColumns = useMemo(() => ['health', 'priority', 'lead', 'target', 'status'].filter(property => projectProperties.has(property)), [projectProperties])
   const projectGrid = useMemo(() => ({ gridTemplateColumns: `minmax(200px,1fr) ${projectColumns.map(property => `var(--li-project-${property}, ${property === 'health' ? '115px' : property === 'priority' ? '90px' : property === 'lead' ? '80px' : '105px'})`).join(' ')}` }), [projectColumns])
   const openProject = useStableCallback(onOpenProject)
-  return <div className={`li-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={overviewShellRef}>
+  const scope = JSON.stringify([props.data.viewer.id, props.data.workspace.id, 'initiative', initiative.id])
+  return <OverviewRecovery key={scope} value={scope}><div className={`li-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={overviewShellRef}>
     <div className="li-overview-title"><ViewIconPicker surface="page" color={initiative.color} icon={initiative.icon || 'Initiative'} onChange={update} triggerClassName="li-overview-icon"/><InitiativeEditableText className="li-title-input" label="Initiative name" value={initiative.name} onCommit={name => update({ name })}/><InitiativeEditableText allowEmpty className="li-summary-input" label="Initiative summary" placeholder="Add a short summary…" value={initiative.summary} onCommit={summary => update({ summary })}/></div>
     <InitiativeContributesTo initiative={initiative} initiatives={props.initiatives} onOpen={props.onOpenInitiative} onUpdate={props.onUpdate}/>
     <section><h3>Properties</h3><div className="li-overview-properties"><InitiativeProperties initiative={initiative} teams={props.teams} users={users} onUpdate={update}/><DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="More properties" className="li-more-properties" type="button"><MoreHorizontal className="li-detail-desktop-icon" size={14}/><FlowOptionsIcon className="li-detail-phone-icon"/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="li-menu"><DropdownMenu.Item onSelect={() => document.querySelector<HTMLElement>('.li-detail-sidebar [aria-label="Add labels"]')?.click()}>Labels</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root></div></section>
@@ -411,7 +412,7 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
     </div>
     <EntityInlineComments state={inlineComments} entity={commentEntity} data={props.data} railOpen={props.sidePanelOpen || props.resolvedCommentsOpen} onReload={reloadComments}/>
     {props.resolvedCommentsOpen && <EntityResolvedCommentsPanel state={inlineComments} entity={commentEntity} data={props.data} onReload={reloadComments} onClose={props.onResolvedCommentsClose}/>}
-  </div>
+  </div></OverviewRecovery>
 }
 
 export function InitiativeActivity(props: Props & { display: { updates: boolean; comments: boolean; activity: boolean } }) {
@@ -799,7 +800,7 @@ function InitiativeEditableText({ value, placeholder, label, className, onCommit
   return <input aria-label={label} className={className} placeholder={placeholder} {...input}/>
 }
 export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => Promise<unknown>; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) {
-  const draft = useBlurDraft(value, onCommit, text => text)
+  const draft = useBlurDraft(value, onCommit, text => text, undefined, 'description')
   return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} {...draft}/>
 }
 /** The initiative description: selecting text offers "Ask agent" and "Create issue from selection", as in an issue description. */
