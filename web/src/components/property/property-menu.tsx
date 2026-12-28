@@ -537,7 +537,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     </Popover.Root>{tooltipContent&&<Tooltip.Portal><Tooltip.Content ref={hoverSurface} data-flow-motion="tooltip" className={plainTooltip ? 'flow-tooltip-content' : hoverClassName ?? 'property-hover-tooltip'} side={hoverPlacement === 'above' ? 'top' : plainTooltip || hoverPlacement === 'below' ? 'bottom' : 'left'} align="center" sideOffset={plainTooltip || personCard || hoverPlacement === 'above' || hoverPlacement === 'below' ? 8 : 6} collisionPadding={8} onClick={event => event.stopPropagation()}>{tooltipContent}</Tooltip.Content></Tooltip.Portal>}</Tooltip.Root></TooltipProviderFallback>
   }
   return !customTrigger && typeof sourceOptions === 'function'
-    ? <DeferredMenu trigger={triggerButton} open={open}>{renderMenu}</DeferredMenu>
+    ? <DeferredMenu trigger={triggerButton} open={open} onFirstClick={kind === 'labels' && !tooltipContent ? () => setOpen(true) : undefined}>{renderMenu}</DeferredMenu>
     : renderMenu(triggerButton)
 }
 
