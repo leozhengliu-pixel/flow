@@ -1139,6 +1139,7 @@ dialect	./cmd/server	TestJoinedAccessRoleChangesHTTP
 dialect	./cmd/server	TestJoinedAccessStatementCounts
 dialect	./cmd/server	TestJoinedReadDenialOrder
 dialect	./cmd/server	TestJoinedReadFailuresHTTP
+dialect	./cmd/server	TestJoinedSessionMissingAccountHTTP
 dialect	./cmd/server	TestJoinedSignInDifferential
 dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange

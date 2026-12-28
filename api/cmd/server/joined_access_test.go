@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,6 +94,81 @@ func TestJoinedAccessStatementCounts(t *testing.T) {
 		mu.Lock()
 		checkAccessReads(t, "get_issue", tool, 6, 0, map[string]int{joinedRunActor: 1, joinedViewerTeams: 3})
 		mu.Unlock()
+	}
+}
+
+// The separate session read checks expiry before looking up the account.
+// Point and polling reads require both rows before checking expiry.
+func TestJoinedSessionMissingAccountHTTP(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	db := (&scaleDatabase{config: config}).sqlDB(t)
+	defer db.Close()
+	// Only this fixture connection inserts sessions without a parent row.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	setting := "PRAGMA foreign_keys=OFF"
+	switch config.Driver {
+	case "mysql":
+		setting = "SET SESSION foreign_key_checks=0"
+	case "postgres", "postgresql":
+		setting = "SET SESSION session_replication_role=replica"
+	}
+	if _, err := conn.ExecContext(t.Context(), setting); err != nil {
+		t.Fatal(err)
+	}
+	missing := idgen.New("missing-")
+	insert := pinnedRequestRebind(config.Driver, "INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) VALUES(?,?,?,?,?)")
+	for _, tc := range []struct {
+		name, path    string
+		deleteExpired bool
+	}{
+		{"ordinary", "/api/issue-records", true},
+		{"point", "/api/projects/example", false},
+		{"polling", "/api/agent-tasks?issueId=example", false},
+	} {
+		for _, state := range []string{"current", "expired"} {
+			t.Run(tc.name+"/"+state, func(t *testing.T) {
+				ctx, token, now := t.Context(), idgen.New("session-"), time.Now().UTC()
+				expires := now.Add(time.Hour)
+				if state == "expired" {
+					expires = now.Add(-time.Hour)
+				}
+				created := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
+				if _, err := conn.ExecContext(ctx, insert, store.SessionHash(token), missing, expires.Format(time.RFC3339Nano), created, created); err != nil {
+					t.Fatal(err)
+				}
+				defer func() {
+					if err := repo.Logout(ctx, token); err != nil {
+						t.Error(err)
+					}
+				}()
+				if _, err := repo.SessionCreatedAt(ctx, token); err != nil {
+					t.Fatal(err)
+				}
+				r := (outageRequest{http.MethodGet, tc.path, "", outageCookie(f.data.Workspace.URLKey, token)}).request(ctx)
+				w := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(w, r)
+				if w.Code != http.StatusUnauthorized || decodeErrorBody(t, w)["error"] != "Your session has expired" {
+					t.Errorf("HTTP %d, want the expired session response", w.Code)
+				}
+				want := &http.Cookie{Name: sessionCookieName, Path: "/", HttpOnly: true, Secure: secureCookie(r), SameSite: http.SameSiteLaxMode, Expires: time.Unix(1, 0), MaxAge: -1}
+				if !slices.Equal(w.Header().Values("Set-Cookie"), []string{want.String()}) {
+					t.Error("expected only the session deletion cookie")
+				}
+				var wantErr error
+				if tc.deleteExpired && state == "expired" {
+					wantErr = sql.ErrNoRows
+				}
+				if _, err := repo.SessionCreatedAt(ctx, token); !errors.Is(err, wantErr) {
+					t.Errorf("session lookup after read: %v, want %v", err, wantErr)
+				}
+			})
+		}
 	}
 }
 
