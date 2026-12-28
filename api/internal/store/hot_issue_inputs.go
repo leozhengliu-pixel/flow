@@ -19,7 +19,6 @@ type issueHotInputs struct {
 	source  *metadataLogicalSource
 	release []func()
 
-	progressTeams map[string]metadataLogicalNode
 	// move is the label closure of an update that moves the target into
 	// moveTeam (issueTeamMove: labels named like the target's), selected
 	// with the referenced labels in one pass.

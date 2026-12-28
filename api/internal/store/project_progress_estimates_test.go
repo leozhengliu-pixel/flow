@@ -45,6 +45,84 @@ func (e *estimateEditStatements) observe(q string) {
 	}
 }
 
+func TestProjectProgressEstimateScopedTeams(t *testing.T) {
+	var baseline int
+	for _, unrelated := range []int{5, 400} {
+		t.Run(fmt.Sprint(unrelated), func(t *testing.T) {
+			f, _, issue, parent := estimateHistoryFixture(t, true, false)
+			ctx, ws := t.Context(), f.data.Workspace.URLKey
+			if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), ws, "progress.seed", "", nil, func(data *domain.Bootstrap) error {
+				for i := range unrelated {
+					id := fmt.Sprintf("other-%d", i)
+					data.Teams = append(data.Teams, domain.Team{ID: id, Key: fmt.Sprintf("T%03d", i), Name: id})
+					data.TeamSettings[id] = domain.TeamSettings{TeamID: id}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := scaleIssuePersistenceView(t, f, true, true)
+			source, err := view.retainMetadataLogicalSource(ctx, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer source.Release()
+			after := issue
+			after.Estimate = new(0.0)
+			// Measure just the batch's progress inputs, excluding the callback's workspace policy.
+			var admitted int
+			stop := view.ObserveMetadataWorkForTesting(func(_, requested int, refused bool) {
+				if !refused {
+					admitted += requested
+				}
+			})
+			plan, err := view.prepareScopedIssueReactionProgress(ctx, source, []domain.Issue{issue}, []domain.Issue{after})
+			stop()
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := plan.inputs.data.TeamSettings
+			if len(settings) != 3 || settings["middle"].ParentTeamID != parent || unestimatedPoints(settings, issue.Team.ID) != 1 {
+				t.Errorf("unexpected estimate chain: %v", sortedKeys(settings))
+			}
+			plan.Close()
+			if admitted == 0 || baseline != 0 && admitted != baseline {
+				t.Errorf("%d unrelated teams: admitted %d bytes, baseline %d", unrelated, admitted, baseline)
+			}
+			baseline = admitted
+			without := issue
+			without.Project = nil
+			empty, err := view.prepareScopedIssueReactionProgress(ctx, source, []domain.Issue{without}, []domain.Issue{without})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(empty.inputs.data.TeamSettings) != 0 {
+				t.Error("loaded settings without a project")
+			}
+			empty.Close()
+
+			update := domain.IssueUpdateInput{Estimate: after.Estimate}
+			if err := runIssueBatchTarget(t, view, ws, issue.ID, update, func(data *domain.Bootstrap) error {
+				data.Issues[0].Estimate = update.Estimate
+				data.Issues[0].Version++
+				event := domain.ActivityEvent{
+					ID: "zero", Type: "issue.updated", CreatedAt: issue.CreatedAt.AddDate(0, 0, 7),
+					Metadata: domain.ActivityMetadata{"estimateBefore": "", "estimate": "0"},
+				}
+				data.Activities = map[string][]domain.ActivityEvent{issue.ID: {event}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			settleWorkflowProgress(t, view, ws, issue.Project.ID)
+			points := storedProgress(t, view, ws, issue.Project.ID)
+			if len(points) < 2 || points[0].ScopeCount != 1 || points[0].ScopeEstimate != 1 || points[1].ScopeCount != 1 || points[1].ScopeEstimate != 0 {
+				t.Fatalf("expected inherited one then explicit zero: %+v", points)
+			}
+		})
+	}
+}
+
 func TestProjectProgressEstimateStatements(t *testing.T) {
 	var before int64
 	for _, inherit := range []bool{false, true} {

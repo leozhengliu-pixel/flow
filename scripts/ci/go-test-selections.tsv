@@ -3973,6 +3973,7 @@ dialect	./internal/store	TestProjectProgressCompactionMaintenance
 dialect	./internal/store	TestProjectProgressEstimateMove
 dialect	./internal/store	TestProjectProgressEstimateRebuilds
 dialect	./internal/store	TestProjectProgressEstimateRecords
+dialect	./internal/store	TestProjectProgressEstimateScopedTeams
 dialect	./internal/store	TestProjectProgressEstimateStatements
 dialect	./internal/store	TestProjectProgressEstimateTeamChanges
 dialect	./internal/store	TestProjectProgressEstimateWarmCheck

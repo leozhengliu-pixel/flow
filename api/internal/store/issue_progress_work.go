@@ -106,6 +106,9 @@ type issueProgressWork struct {
 func (r *issueHotInputs) prepareProgressTeams(ctx context.Context, issues []progressIssue) error {
 	teams := map[string]bool{}
 	for _, issue := range issues {
+		if _, loaded := r.data.TeamSettings[issue.teamID]; loaded {
+			continue
+		}
 		if err := r.addKey(ctx, teams, issue.teamID); err != nil {
 			return err
 		}
@@ -113,23 +116,25 @@ func (r *issueHotInputs) prepareProgressTeams(ctx context.Context, issues []prog
 	return r.selectProgressTeams(ctx, teams)
 }
 
-// Index the frame keys once per input, then project only the selected chains.
+// Select one level at a time from the same frame. Loaded parents are shared
+// across projects and terminate cycles.
 func (r *issueHotInputs) selectProgressTeams(ctx context.Context, teams map[string]bool) error {
-	group := legacyProgressGroup{inputs: r}
-	if len(teams) != 0 && r.progressTeams == nil {
-		r.progressTeams = map[string]metadataLogicalNode{}
-		index, _, _ := metadataLogicalField("teamSettings")
-		if err := r.source.fields[index].MapEntries(ctx, func(key, node metadataLogicalNode) error {
-			id, err := group.scalar(ctx, key)
-			if err == nil {
-				r.progressTeams[id.String()] = node
-			}
-			return err
-		}); err != nil {
+	for len(teams) != 0 {
+		if err := r.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated", "ParentTeamID", "InheritIssueEstimation"); err != nil {
 			return err
 		}
+		parents := map[string]bool{}
+		for id := range teams {
+			row := r.data.TeamSettings[id]
+			if _, loaded := r.data.TeamSettings[row.ParentTeamID]; row.InheritIssueEstimation && row.ParentTeamID != "" && !loaded {
+				if err := r.addKey(ctx, parents, row.ParentTeamID); err != nil {
+					return err
+				}
+			}
+		}
+		teams = parents
 	}
-	return group.teamSettings(ctx, teams)
+	return ctx.Err()
 }
 
 func issueProgressWorkFrom(ctx context.Context) *issueProgressWork {

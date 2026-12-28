@@ -739,19 +739,19 @@ func (p *scopedIssueReactionProgress) Close() {
 }
 
 func scopedIssueReactionTeams(ctx context.Context, inputs *issueHotInputs, before, after []domain.Issue) error {
-	teams, err := inputs.keys(ctx)
-	if err != nil {
-		return err
-	}
+	teams := map[string]bool{}
 	for _, issues := range [][]domain.Issue{before, after} {
 		for _, issue := range issues {
+			if issue.Project == nil || issue.Project.ID == "" {
+				continue
+			}
 			if err := inputs.addKey(ctx, teams, issue.Team.ID); err != nil {
 				return err
 			}
 		}
 	}
-	if inputs.data.TeamSettings == nil {
-		inputs.data.TeamSettings = map[string]domain.TeamSettings{}
+	if len(teams) == 0 {
+		return ctx.Err()
 	}
 	return inputs.selectProgressTeams(ctx, teams)
 }
@@ -855,6 +855,8 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 	} else if err := source.fields[index].visitProjectIDs(ctx, keys, visit); err != nil {
 		return nil, err
 	}
+	// Share settings with the data copy even for a start-date rebuild with no selected issues.
+	inputs.data.TeamSettings = map[string]domain.TeamSettings{}
 	if err := scopedIssueReactionTeams(ctx, inputs, p.before, p.after); err != nil {
 		return nil, err
 	}

@@ -450,11 +450,7 @@ func (g *legacyProgressGroup) teamSettings(ctx context.Context, teams map[string
 		if _, loaded := g.inputs.data.TeamSettings[id]; loaded {
 			continue
 		}
-		node, found := g.inputs.progressTeams[id]
-		var err error
-		if g.index != nil {
-			node, found, err = g.index.lookup(ctx, "teamSettings", id)
-		}
+		node, found, err := g.index.lookup(ctx, "teamSettings", id)
 		if err != nil {
 			return err
 		}
