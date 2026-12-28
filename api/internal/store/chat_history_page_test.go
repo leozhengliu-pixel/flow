@@ -136,7 +136,13 @@ func compareChatPage(t *testing.T, view *SQLiteStore, ws, owner string, after do
 	var calls, reserved int
 	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		calls++
+		if calls == 1 && view.dialect == "sqlite" && q != chatHistoryKeyBaseline(view, after) {
+			t.Error("SQLite key query changed")
+		}
 		if calls == 1 && view.dialect != "sqlite" {
+			if view.dialect == "postgres" && strings.Count(q, "flow_utf8(data)::jsonb") != 1 {
+				t.Error("expected one PostgreSQL session decode")
+			}
 			for _, field := range []string{"userId", "deletedAt", "updatedAt"} {
 				if n := strings.Count(q, field+"'"); n != 1 {
 					t.Errorf("key search reads %s %d times, want once", field, n)

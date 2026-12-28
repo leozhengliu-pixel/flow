@@ -58,11 +58,13 @@ func measureChatHistory(t *testing.T, sessions, owned int, pages []int) {
 		}
 		baseline := chatHistoryKeyBaseline(view, after)
 		read := func(ctx context.Context, old bool) (chatCostPage, error) {
+			replaced := false
 			if old {
 				// Replace just the first statement. Both arms use the same
 				// admission, payload lookup and order restoration.
 				ctx.Value(taskCostKey{}).(*taskCostSample).referenceSQL = func(q string) string {
 					if strings.Contains(q, "AS bytes_used") {
+						replaced = true
 						return baseline
 					}
 					return q
@@ -72,9 +74,16 @@ func measureChatHistory(t *testing.T, sessions, owned int, pages []int) {
 			err := view.ReadAgentHistory(ctx, ws, owner, &after, func(items []domain.AgentSession, more bool, _ func()) {
 				got = chatCostPage{items, more}
 			})
+			if err == nil && old && !replaced {
+				t.Fatal("baseline key query was not executed")
+			}
 			return got, err
 		}
-		compareHistoryCost(t, view, fmt.Sprintf("chat/%d/owned-%d/page-%d", sessions, owned, page), []string{"sizes", "sessions"}, read, func(old, current chatCostPage) {
+		name := fmt.Sprintf("chat/%d/page-%d", sessions, page)
+		if owned != sessions {
+			name += fmt.Sprintf("/owned-%d", owned)
+		}
+		compareHistoryCost(t, view, name, []string{"sizes", "sessions"}, read, func(old, current chatCostPage) {
 			want := min(AgentHistoryPageSize, owned-first)
 			if len(old.items) != want || len(current.items) != want || old.more != current.more || current.more != (first+want < owned) {
 				t.Fatalf("page %d: old %d/%t, new %d/%t", page, len(old.items), old.more, len(current.items), current.more)
