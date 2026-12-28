@@ -38,7 +38,7 @@ const UNKNOWN_CUSTOMER_GROUP = '__unknown__'
 const PAGE_SIZE = 100
 type Group = IssueListGroup
 /** One load of the list (groups and first page) and the page fetches made under it. */
-type ListRequest = { removals: Set<Set<string>>; signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
+type ListRequest = { cleared?: boolean; removals: Set<Set<string>>; signature: string; session: AbortSignal; abort: AbortController; pending: Set<string>; pageParts: Map<string, ReadPart>; retryTimer?: AbortController; pageFailures: number; ready: boolean; settled: boolean; outdated: boolean }
 const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
@@ -136,6 +136,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const [error, setError] = useState<string>()
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
+  const loadingRef = useLatestRef(loading)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
     setGroups(current => {
       const value = typeof next === 'function' ? next(current) : next
@@ -230,12 +231,15 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   }, [cache, updateGroups, setLoading, setError])
   useEffect(() => {
     const request: ListRequest = { removals: new Set(), signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
+    // A forced refresh already cleared the selection, records and groups together.
+    const cleared = active.current?.cleared && loadingRef.current && !groupsRef.current.length &&
+      !cachedState.groups.length && !cache.retainedEntities && !groupSelection.current.records.size
     active.current = request
     reloadQueued.current = false
     pointsPending.current = false
     const changed = renderedSignature.current !== signature
     renderedSignature.current = signature
-    if (changed || !cache.retainedEntities) {
+    if (!cleared && (changed || !cache.retainedEntities)) {
       recordsRef.current?.([])
       updateGroups(current => current.length ? [] : current)
       setLoading(true)
@@ -310,7 +314,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         settle(request)
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
-  }, [readController, signature, retry, cache, updateGroups, workspaceKey, settle, readFailed])
+  }, [readController, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
   const [mounted] = useState(() => new Set<{ id: string }>())
   const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
     const { selectedIds, onSelectIssue } = rowProps
@@ -390,9 +394,17 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (detail.force && detail.eventId && detail.eventId === forcedEventId.current) return
       if (detail.force) forcedEventId.current = detail.eventId
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
-      if (detail.force) { groupSelection.current.records.clear(); cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
-      if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
-      else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
+      if (detail.force) {
+        if (active.current) active.current.cleared = true
+        groupSelection.current.records.clear()
+        cache.clear()
+        setLastContentEpoch(value => value + 1)
+        recordsRef.current?.([])
+        updateGroups([])
+        setLoading(true)
+        clearTimeout(refreshTimer.current)
+        setRetry(value => value + 1)
+      } else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
         // This refresh covers all groups and marks every cached page in this list for revalidation.
         if (detail.issueId && edits.current.pending()) edits.current.cancel()
         requestRefresh()
