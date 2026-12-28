@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
