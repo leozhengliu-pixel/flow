@@ -103,3 +103,11 @@ it('preserves a custom workflow name in the Chinese list', ({ onTestFinished }) 
   renderHeader({ group: { ...group, label: 'Review', state: { id: 'custom', type: 'started', name: 'Review', color: '#555' } } })
   expect(screen.queryByText('Review')).toBeVisible()
 })
+
+it('uses singular labels for one point and one issue on the list toggle', () => {
+  renderHeader({ group: { ...group, totalCount: 1 }, estimateSum: 1 })
+  const points = document.querySelector('[data-my-issues-group-count="points"]')!
+  expect.soft(points).toHaveAccessibleName('1 estimate point')
+  fireEvent.click(points)
+  expect(document.querySelector('[data-my-issues-group-count="issues"]')).toHaveAccessibleName('1 issue')
+})

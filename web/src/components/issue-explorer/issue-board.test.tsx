@@ -360,3 +360,8 @@ it('names two open pull requests in English', () => {
     properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
   expect(screen.queryByTitle('2 pull requests')).toHaveAccessibleName('2 pull requests')
 })
+
+it('uses singular labels for one issue and one point on the board', () => {
+  render(<I18nProvider><IssueBoardGroupHeader group={{ id: 'all', label: 'All issues', issues: [row] }} estimateSum={1}/></I18nProvider>)
+  expect(document.querySelector('[data-board-column-count]')).toHaveAccessibleName('1 issue, 1 estimate point')
+})

@@ -403,7 +403,7 @@ export function IssueBoardGroupHeader({group,titleId,estimateSum,createIssueLabe
   const {t}=useI18n()
   const labelColors=useLabelColors()
   const count=group.totalCount??group.issues.length
-  const pointsLabel=estimateSum === undefined ? undefined : t('{count} estimate points').replace('{count}', () => formatEstimatePoints(estimateSum))
+  const pointsLabel=estimateSum === undefined ? undefined : t(estimateSum === 1 ? '{count} estimate point' : '{count} estimate points').replace('{count}', () => formatEstimatePoints(estimateSum))
   return <div className={styles.columnHeaderWrap} data-board-column-header>
       <header className={styles.columnHeader}>
         {group.stateType && <StatusIcon
@@ -412,7 +412,7 @@ export function IssueBoardGroupHeader({group,titleId,estimateSum,createIssueLabe
         />}
         {group.color && <span className={styles.columnDot} style={{ '--group-label-color': labelColors.dot(group.color) } as CSSProperties} aria-hidden="true"/>}
         {group.labelPrefix && <><span data-i18n-ignore className={styles.columnPrefix}>{group.labelPrefix}</span><GroupPathChevron className={styles.columnPathChevron}/></>}
-        <strong id={titleId} data-board-column-title data-i18n-ignore>{issueGroupLabel(group, t)}</strong><button className={styles.count} data-board-column-count type="button" aria-label={[t(`${count} issues`), pointsLabel].filter(Boolean).join(', ')}>{estimateSum !== undefined && <EstimateIcon className={styles.countEstimate} size={14}/>}<span className={styles.countValue}><span className={styles.issueCount}>{count}</span>{estimateSum !== undefined && <span className={styles.estimateValue} aria-label={pointsLabel}>{formatEstimatePoints(estimateSum)}</span>}</span></button>
+        <strong id={titleId} data-board-column-title data-i18n-ignore>{issueGroupLabel(group, t)}</strong><button className={styles.count} data-board-column-count type="button" aria-label={[t(count === 1 ? '1 issue' : `${count} issues`), pointsLabel].filter(Boolean).join(', ')}>{estimateSum !== undefined && <EstimateIcon className={styles.countEstimate} size={14}/>}<span className={styles.countValue}><span className={styles.issueCount}>{count}</span>{estimateSum !== undefined && <span className={styles.estimateValue} aria-label={pointsLabel}>{formatEstimatePoints(estimateSum)}</span>}</span></button>
         <div className={styles.columnActions}>
         <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={styles.headerButton} type="button" aria-label={t('Open menu')}><BoardEllipsisIcon/></button></DropdownMenu.Trigger><DropdownMenu.Portal><FlowDropdownMenuContent label={t('Open menu')} align="start" sideOffset={4}><FlowMenuItem label={!onSelectAll && count>group.issues.length?'Select loaded issues':'Select all in column'} onSelect={onSelectAll ?? (()=>group.issues.forEach(issue=>onSelectIssue?.(issue.id,true,false)))}/><FlowMenuItem label="Hide column" onSelect={()=>onHideGroup?.(group.id)}/></FlowDropdownMenuContent></DropdownMenu.Portal></DropdownMenu.Root>
         <button className={styles.headerButton} type="button" aria-label={t(createIssueLabel)} onClick={() => onCreateIssue?.(group)}><BoardPlusIcon/></button>
