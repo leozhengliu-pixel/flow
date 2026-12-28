@@ -23,6 +23,7 @@ import (
 type discussionSize struct {
 	recipients, replies int
 	suffix              string
+	deletedReply        bool
 }
 
 func (s discussionSize) issue() string {
@@ -104,6 +105,10 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 			d.Comments[id] = []domain.Comment{{ID: root, Version: 1, Body: "Original", User: f.data.Viewer, CreatedAt: at}}
 			for j := range size.replies {
 				reply := domain.Comment{ID: fmt.Sprintf("%s_%04d", id, j), Version: 1, ParentID: &root, Body: "Reply", User: f.data.Viewer, CreatedAt: at}
+				if size.deletedReply && j == 0 {
+					reply.User = domain.User{ID: id + "_author", Deleted: true}
+					d.Users = append(d.Users, reply.User)
+				}
 				d.Comments[id] = append(d.Comments[id], reply)
 			}
 			for j, user := range issue.SubscriberIDs {
@@ -152,7 +157,7 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 type discussionSample struct {
 	wall, held                                    time.Duration
 	tx, sql, notices, deliveries, children, order int
-	history, references, comments                 int
+	history, references, comments, subscriptions  int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
@@ -231,6 +236,8 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		result.sql++
 		if writer {
 			switch {
+			case strings.HasPrefix(q, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions'"):
+				result.subscriptions++
 			case strings.HasPrefix(q, "SELECT field,record_key,data FROM workspace_metadata_records "):
 				result.references++
 			case strings.HasPrefix(q, "SELECT 0 AS ordinal,") && len(args) >= 5:
@@ -317,15 +324,20 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	if w.Code != status || !writer || acquired.IsZero() || timeLock && !committed.After(acquired) || result.tx == 0 {
 		t.Fatalf("%s %s n=%v HTTP %d discussion writer=%t issue header=%t tx=%d held=%s: %.160s", driver, op, size, w.Code, writer, !acquired.IsZero(), result.tx, result.held, w.Body)
 	}
-	if op != "create" && (result.children == 0 || parents != 1+size.replies) {
-		t.Fatalf("%s %s frontier counts=%d parents=%d want %d", driver, op, result.children, parents, 1+size.replies)
-	}
 	if op == "edit" {
+		if result.children != 0 || result.comments != 1 || result.subscriptions != 0 {
+			t.Fatalf("%s %v plain edit child counts=%d comments=%d subscriptions=%d", driver, size, result.children, result.comments, result.subscriptions)
+		}
 		if result.notices+result.deliveries+result.order+result.history != 0 || result.references != 1 {
 			t.Fatalf("%s %v plain edit history=%d locks=%d order=%d references=%d", driver, size, result.history, result.notices+result.deliveries, result.order, result.references)
 		}
-	} else if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
-		t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
+	} else {
+		if op != "create" && (result.children == 0 || parents != 1+size.replies) {
+			t.Fatalf("%s %s frontier counts=%d parents=%d want %d", driver, op, result.children, parents, 1+size.replies)
+		}
+		if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
+			t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
+		}
 	}
 	// These fixtures fit one key list per kind. Only split lock pages
 	// need a separate ordering read, deliveries before notifications.
@@ -393,6 +405,8 @@ func TestDiscussionPlainEditStatements(t *testing.T) {
 		{discussionSize{recipients: 5}, 6, 2, 68},
 		{discussionSize{recipients: 50}, 10, 2, 72},
 		{discussionSize{recipients: 799}, 85, 5, 162},
+		{discussionSize{replies: 5}, 0, 1, 62},
+		{discussionSize{replies: 998}, 0, 1, 101},
 	}
 	var sizes []discussionSize
 	for _, c := range cases {
@@ -406,7 +420,22 @@ func TestDiscussionPlainEditStatements(t *testing.T) {
 		if old.history != c.history || old.references != c.references || old.notices != (n+199)/200 || old.deliveries != (2*n+199)/200 {
 			t.Fatalf("%v full inputs history=%d references=%d locks=%d/%d", c.size, old.history, old.references, old.notices, old.deliveries)
 		}
-		saved := c.history + c.references - 1 + old.notices + old.deliveries + old.order
+		// The full control counts and reads one header page per frontier.
+		// SQLite can omit a header when the snapshot count is zero.
+		replies := c.size.replies
+		batches := 1 + (replies+199)/200
+		if old.children != batches || old.comments != 1+replies || old.subscriptions != 1 {
+			t.Fatalf("%v full inputs child counts=%d comments=%d subscriptions=%d", c.size, old.children, old.comments, old.subscriptions)
+		}
+		headers := batches
+		if db.driver == "sqlite" {
+			headers = 0
+			if replies > 0 {
+				headers = 1
+			}
+		}
+		walk := batches + headers + (replies+31)/32
+		saved := c.history + c.references - 1 + old.notices + old.deliveries + old.order + walk + old.subscriptions
 		t.Logf("%s %v statements %d -> %d", db.driver, c.size, old.sql, edit.sql)
 		if old.sql-edit.sql != saved || db.driver == "mysql" && (old.sql > c.mysqlBefore || edit.sql > 59) {
 			t.Errorf("%s %v statements %d -> %d, want %d fewer", db.driver, c.size, old.sql, edit.sql, saved)
@@ -420,8 +449,12 @@ func TestDiscussionFrontierStatements(t *testing.T) {
 	for _, size := range sizes {
 		for _, op := range []string{"edit", "reaction", "delete"} {
 			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
-			if want := 1 + (size.replies+199)/200; s.children != want {
-				t.Errorf("%s replies=%d child counts=%d want %d", op, size.replies, s.children, want)
+			wantChildren := 1 + (size.replies+199)/200
+			if op == "edit" {
+				wantChildren = 0
+			}
+			if s.children != wantChildren {
+				t.Errorf("%s replies=%d child counts=%d want %d", op, size.replies, s.children, wantChildren)
 			}
 			var count int
 			want := 1 + size.replies

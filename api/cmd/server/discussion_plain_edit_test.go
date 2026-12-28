@@ -101,7 +101,7 @@ func TestDiscussionPlainEditDifferential(t *testing.T) {
 }
 
 func TestDiscussionPlainEditBoundaries(t *testing.T) {
-	size := discussionSize{recipients: 1, replies: 1}
+	size := discussionSize{recipients: 1, replies: 1, deletedReply: true}
 	f, db := discussionFixture(t, []discussionSize{size}, false)
 	ws, id := f.data.Workspace, size.issue()
 	team := f.data.Teams[0].ID
@@ -134,6 +134,9 @@ func TestDiscussionPlainEditBoundaries(t *testing.T) {
 			t.Fatalf("%s: status=%d writer=%t history=%t want %t", body, w.Code, writer, history, full)
 		}
 		var comment domain.Comment
+		if status == http.StatusForbidden {
+			return comment
+		}
 		if status == http.StatusConflict {
 			var conflict struct{ Current domain.Comment }
 			if err := json.Unmarshal(w.Body.Bytes(), &conflict); err != nil {
@@ -204,5 +207,11 @@ func TestDiscussionPlainEditBoundaries(t *testing.T) {
 	c = patch(`{"body":"Final","resolved":true,"threadSummary":{"content":"Explicit"}}`, 200, true)
 	if !c.Resolved || c.ThreadSummary == nil || c.ThreadSummary.Content != "Explicit" {
 		t.Fatal("mixed edit lost explicit summary")
+	}
+	path = "/api/issues/" + id + "/comments/" + id + "_0000"
+	before = head()
+	patch(`{"body":"Replacement"}`, http.StatusForbidden, false)
+	if head() != before {
+		t.Fatal("edit of a deleted author's reply changed the journal")
 	}
 }

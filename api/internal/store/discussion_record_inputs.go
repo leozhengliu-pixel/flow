@@ -224,12 +224,13 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			return err
 		}
 	}
+	r.rows.targetOnly = r.plainEdit
 	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
 	if err != nil {
 		return err
 	}
 	data.Comments = comments
-	if r.event == "comment.reaction_toggled" {
+	if r.plainEdit || r.event == "comment.reaction_toggled" {
 		return nil
 	}
 	if data.ThreadSubscriptions, err = r.subscriptions(ctx, target, ""); err != nil {
