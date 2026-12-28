@@ -350,6 +350,24 @@ describe('ProjectActivity', () => {
       expect(field()).toHaveTextContent(replaced ? 'Another edit' : /^$/)
     })
 
+    it.for(['Undo', 'Retype'])('saves text entered immediately after clearing a device draft (%s)', (action, { onTestFinished }) => {
+      vi.useFakeTimers()
+      announceSessionChange(viewer.id)
+      onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+      const data = makeBootstrap()
+      writeComposerDraft({ ...draft, id: undefined, updatedAt: new Date().toISOString() }, data.workspace.id)
+      const page = render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      vi.clearAllMocks()
+      write('')
+      if (action === 'Undo') act(() => { field().editor.commands.undo() })
+      else write('Typed again')
+      const body = action === 'Undo' ? draft.body : 'Typed again'
+      expect(field()).toHaveTextContent(body)
+      page.unmount()
+      expect(apiMocks.createDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type, body }), expect.any(String))
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+    })
+
     it('leaves an untouched whitespace draft alone on mount', () => {
       apiMocks.deleteDraft.mockClear()
       open([{ ...draft, body: '   ' }]).unmount()
@@ -411,7 +429,7 @@ describe('ProjectActivity', () => {
 
     it.for([false, true])('saves a refused edit separately when the reopened composer has text (saved first %s)', async (savedFirst, { onTestFinished }) => {
       vi.useFakeTimers()
-      onTestFinished(() => vi.useRealTimers())
+      onTestFinished(() => { vi.useRealTimers() })
       const first = open()
       first.submit()
       first.unmount()
