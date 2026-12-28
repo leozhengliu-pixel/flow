@@ -50,6 +50,42 @@ it.each([false, true])('shows Teams even for a single team and drills into it (p
   expect(select).toHaveBeenCalledWith('team', issue.team.id, issue.team.name, undefined)
 })
 
+function summaryWithEstimates(epoch = '1', role: BootstrapData['viewerRole'] = 'member', revision = 0) {
+  const team = data.teams[0]
+  const withEstimates = { ...data, viewerRole: role, teamSettings: { ...data.teamSettings, [team.id]: { teamId: team.id, estimateType: 'fibonacci' } } } as BootstrapData
+  return <I18nProvider><IssueRowActionContext.Provider value={{ data: withEstimates, onUpdateIssue: vi.fn() }}>
+    <SavedViewDetailsPanel inline viewerId={data.viewer.id} viewerRole={role} authzEpoch={epoch} favorite={false}
+      menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} teams={data.teams}
+      users={data.users} view={view} workspace={data.workspace} summaryRevision={revision} summaryQuery={{}}/>
+  </IssueRowActionContext.Provider></I18nProvider>
+}
+
+it.each(['epoch rollback', 'role', 'removal'])('retires saved summary groups and points on %s', async reason => {
+  const groups = { groups: [{ value: '', count: 7 }] }
+  const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValueOnce(groups)
+    .mockResolvedValueOnce({ groups: [{ value: '5', count: 7 }] })
+  const { rerender } = render(summaryWithEstimates())
+  const button = await screen.findByRole('button', { name: 'No assignee 7' })
+  await waitFor(() => expect(button.querySelector('b')).toHaveTextContent('35'))
+  if (reason === 'epoch rollback') {
+    read.mockImplementationOnce(() => new Promise(() => {}))
+    rerender(summaryWithEstimates('2'))
+    expect(button).not.toBeInTheDocument()
+  }
+  let finish!: (value: typeof groups) => void
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce({ groups: [{ value: '3', count: 7 }] })
+  if (reason === 'removal') act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+    detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: ['gone'] },
+  })) })
+  else rerender(summaryWithEstimates('1', reason === 'role' ? 'guest' : 'member'))
+  expect(screen.queryByRole('button', { name: 'No assignee 7' })).toBeNull()
+  expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
+  await act(async () => finish(groups))
+  expect(screen.getByRole('button', { name: 'No assignee 7' }).querySelector('b')).toHaveTextContent('21')
+  expect(read).toHaveBeenCalledTimes(reason === 'epoch rollback' ? 5 : 4)
+})
+
 it('uses complete server estimate buckets, including unestimated issues, for breakdown totals', async () => {
   const team = data.teams[0]
   const withEstimates = { ...data, teamSettings: { ...data.teamSettings, [team.id]: { teamId: team.id, estimateType: 'fibonacci', estimateCountUnestimated: true } } } as BootstrapData

@@ -799,7 +799,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         aside={detailsOpen && editorMode !== 'create' && !previewIssue && !split && !insightsOpen && !detailsPanel && !savedView
           ? summaryLoading ? <MyIssuesDetailsPane open loading summary={summary} width={detailsWidth} onWidthChange={setDetailsWidth} onClose={() => changeDetails(false)}/>
             : <MyIssuesSummaryCard summary={summary} onItemSelect={summaryFilter}/>
-          : savedView && detailsOpen && !previewIssue && !split && !insightsOpen ? <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
+          : savedView && detailsOpen && !previewIssue && !split && !insightsOpen ? <SavedViewDetailsPanel viewerId={data.viewer.id} viewerRole={data.viewerRole} authzEpoch={data.sync?.authzEpoch}
           inline
           belowFilterBar={Boolean((bandActive && extraFilters.length > 0) || viewEditor)}
           favorite={savedViewFavorite}
@@ -901,7 +901,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               onClose={() => setPreviewIssueId(undefined)}
             />
           ) : savedView ? (
-            <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
+            <SavedViewDetailsPanel viewerId={data.viewer.id} viewerRole={data.viewerRole} authzEpoch={data.sync?.authzEpoch}
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}
@@ -941,7 +941,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               onSummaryItemSelect={summaryFilter}
             />}
             {detailsPanel && detailsOpen && !previewIssue && !insightsOpen && detailsPanel}
-            {savedView && detailsOpen && !previewIssue && <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
+            {savedView && detailsOpen && !previewIssue && <SavedViewDetailsPanel viewerId={data.viewer.id} viewerRole={data.viewerRole} authzEpoch={data.sync?.authzEpoch}
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}

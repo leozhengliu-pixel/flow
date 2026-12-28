@@ -1,10 +1,11 @@
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from '@/lib/read-retry'
-import { useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useReducer, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
 import type { MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
-import type { SavedView, Team, User, Workspace } from '@/types/flow'
+import type { SavedView, Team, User, Workspace, WorkspaceRole } from '@/types/flow'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import styles from './saved-view-panels.module.css'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -23,8 +24,9 @@ type SummaryItem = { id: string; label: string; color?: string; avatarUrl?: stri
 export type { SavedViewInsightDimension, SavedViewInsightMeasure, SavedViewInsightsConfig } from './insight-config'
 export { InsightHiddenNotice, SavedViewInsightsPanel, type InsightFilterControl } from './insights-panel'
 
-export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryOptions, team, teams, users, view, workspace }: {
+export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryOptions, team, teams, users, view, workspace }: {
   viewerId?: string
+  viewerRole?: WorkspaceRole
   authzEpoch?: string
   favorite: boolean
   /** The reference app's desktop layout: a column of cards beside the list instead of an overlay. */
@@ -53,10 +55,11 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
   const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab, groupCases: undefined, labelGroupId: undefined }) : undefined
   const workspaceKey = workspace.urlKey
   const [retry, setRetry] = useState(0)
-  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey)) + retry
+  const [removal, invalidate] = useReducer((value: number) => value + 1, 0)
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, invalidate) + retry
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
-  const scope = JSON.stringify([viewerId, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
+  const scope = JSON.stringify([viewerId, viewerRole, workspace.id, workspaceKey, authzEpoch, generation, removal, view.id, view.teamId, view.projectId, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = readController()
@@ -78,6 +81,7 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
   const estimatesKey = queryKey && enabledTeams.length && remote.key === scope && remote.groups
     ? JSON.stringify({ scope, query: JSON.parse(queryKey), groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
   const [remotePoints, setRemotePoints] = useState<{ key?: string; values?: Record<string, number> }>({})
+  useResetOnChange([scope], () => { setRemote({}); setRemotePoints({}) })
   useEffect(() => {
     if (!estimatesKey || remote.refresh !== refresh || remote.revision !== summaryRevision) return
     const abort = new AbortController()
