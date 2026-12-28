@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { announceSessionChange } from './local-store-db'
 import { readComposerDraft, writeComposerDraft, clearComposerDraft } from './composer-drafts'
-import { composerDraftAutosave, draftAutosaveFor, DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves } from './draft-autosave'
+import { composerDraftAutosave, draftAutosaveFor, DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves, wasDiscardedDraft } from './draft-autosave'
 
 const input = (body: string) => ({ type: 'comment', resourceId: 'issue', body })
 const hide = () => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
@@ -86,6 +86,49 @@ it.each([false, true])('retires only the cleared mirror before unload (other tab
     clearComposerDraft('comment', 'issue', 'viewer', 'workspace')
     announceSessionChange()
   }
+})
+
+it.each(['server', 'mirror'])('checks the opened %s revision for a delayed clear', async source => {
+  announceSessionChange('viewer')
+  try {
+    const row = { id: 'saved', type: 'project_update' as const, resourceId: 'project', body: 'Shown', userId: 'viewer', updatedAt: '2026-12-01T00:00:00.123456789Z' }
+    writeComposerDraft(row, 'workspace')
+    const opened = source === 'server' ? row : readComposerDraft(row.type, row.resourceId, 'workspace')
+    const draft = composerDraftAutosave(row.type, 'project', row.resourceId, 'workspace', opened)
+    draft.schedule(null)
+    writeComposerDraft({ ...row, body: 'Other tab', updatedAt: '2026-12-02' }, 'workspace')
+    await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY)
+    expect.soft(readComposerDraft(row.type, row.resourceId, 'workspace')?.body).toBe('Other tab')
+    expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/saved?updatedAt=' + encodeURIComponent(row.updatedAt), expect.objectContaining({ method: 'DELETE' }))
+  } finally {
+    clearComposerDraft('project_update', 'project', 'viewer', 'workspace')
+    announceSessionChange()
+  }
+})
+
+it('keeps a newer server revision available when a clear conflicts', async () => {
+  const row = { ...input('previous'), id: 'saved', updatedAt: '2026-12-01' }
+  const draft = composerDraftAutosave('comment', 'initiative', row.resourceId, undefined, row)
+  request.mockResolvedValueOnce(Response.json({ error: 'conflict' }, { status: 409 }))
+  draft.schedule(null)
+  hide()
+  await vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY)
+  expect.soft(wasDiscardedDraft(row.id)).toBe(false)
+  expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/saved?updatedAt=2026-12-01', expect.objectContaining({ method: 'DELETE', keepalive: true }))
+})
+
+it('flushes a clear on pagehide as soon as the running create answers', async () => {
+  let finish!: (response: Response) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const draft = draftAutosaveFor('comment')
+  draft.schedule(input('first'))
+  draft.flush()
+  draft.schedule(null)
+  hide()
+  expect(request).toHaveBeenCalledOnce()
+  finish(saved())
+  await vi.advanceTimersByTimeAsync(0)
+  expect(request).toHaveBeenLastCalledWith('/api/drafts/saved?updatedAt=2026-12-01', expect.objectContaining({ method: 'DELETE', keepalive: true }))
 })
 
 it('shares 64 KiB across outstanding UTF-8 request bodies and releases it on completion', async () => {
