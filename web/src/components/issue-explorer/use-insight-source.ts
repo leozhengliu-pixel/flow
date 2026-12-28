@@ -39,7 +39,7 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
 // Keep the parent list scoped to the drill until its last page arrives.
 export const loadingDrillRows: MyIssuesRowData[] = []
 export type InsightQuery = IssueQueryInput | ((now: number) => IssueQueryInput)
-type InsightRead = { page?: Awaited<ReturnType<typeof readInsightPages>>; answer?: InsightCounts }
+type InsightRead = { cutoff?: string; page?: Awaited<ReturnType<typeof readInsightPages>>; answer?: InsightCounts }
 
 async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfig, data: BootstrapData, signal: AbortSignal) {
   const { slice, segment, hideEmptySlice, hideEmptySegment } = config
@@ -68,6 +68,7 @@ async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfi
 
 export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false) {
   const [state, setState] = useState<InsightRead & { key: string; error?: string }>()
+  const [cutoff, setCutoff] = useState<string>()
   const [pending, setPending] = useState(false)
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const [scope, moving] = useMemo(() => {
@@ -116,7 +117,8 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       const abort = () => controller.abort()
       lifetime.signal.addEventListener('abort', abort)
       const query = resolve()
-      if (moving) { lastQuery = JSON.stringify(query); readDay = localDay() }
+      const resolved = moving ? JSON.stringify(query) : undefined
+      if (moving) { lastQuery = resolved; readDay = localDay(); setCutoff(resolved) }
       const { data: snapshot, config, drilled } = queryRef.current
       const count = config && !drilled && !moving ? readCounts.bind(null, query, config, snapshot, controller.signal) : undefined
       void retryRead<InsightRead>(controller.signal, async part => {
@@ -127,7 +129,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
       }).then(result => {
         if (active !== controller || removalQueued) return
-        setState({ key, ...result })
+        setState({ key, ...result, cutoff: resolved })
       }).catch(error => {
         if (active === controller) setState({ key, error: String(error.message ?? error) })
       }).finally(() => {
@@ -174,7 +176,10 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     }, { signal: lifetime.signal })
     const tick = () => {
       // The next minute after completion covers elapsed ticks. Midnight changes the calendar scope.
-      if (document.visibilityState === 'hidden' || active && readDay === localDay() || lastQuery === JSON.stringify(resolve())) return
+      if (document.visibilityState === 'hidden' || active && readDay === localDay()) return
+      const next = JSON.stringify(resolve())
+      if (lastQuery === next) return
+      setCutoff(next)
       request.current?.('clock')
     }
     let clock: ReturnType<typeof setTimeout>
@@ -227,5 +232,6 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
     }
   }, [ready, state, data, countsOnly])
-  return { rows, detail, pending: Boolean(query) && pending, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  const stale = Boolean(moving && ready && state.page && state.cutoff !== cutoff)
+  return { rows, detail, stale, pending: Boolean(query) && pending, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && (!ready || stale), error: ready ? state.error : undefined }
 }

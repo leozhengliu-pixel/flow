@@ -493,3 +493,50 @@ it('withholds a removed drill row during a trailing walk and still aborts on los
   expect(screen.getByRole('alert')).toBeVisible()
   expect(drill.mock.lastCall?.[0]).toEqual([])
 })
+
+const today = (now: number) => ({ filter: { field: 'dueDate', operator: 'is', values: [new Date(now).toDateString()] } })
+
+it('shows Loading at midnight and blocks yesterday’s cells until the new cutoff settles', async () => {
+  vi.setSystemTime(new Date(2026, 0, 2, 23, 59, 59, 500))
+  render(panel(data, today))
+  await advance()
+  const table = screen.getByRole('table')
+  pages.mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 5000))
+    return { items: [{ ...item, id: 'today' }] }
+  })
+  await advance(1500)
+  selectPriority()
+  expect(drill.mock.lastCall?.[0]).toBeUndefined()
+  expect(screen.getByRole('status')).toHaveTextContent('Loading')
+  expect(screen.getByRole('table')).toBe(table)
+  await advance(2000)
+  expect(pages.mock.lastCall?.[0].filter).toEqual(today(Date.now()).filter)
+  selectPriority()
+  expect(drill.mock.lastCall?.[0]).toBeUndefined()
+  await advance(4500)
+  expect(screen.queryByRole('status')).toBeNull()
+  selectPriority()
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: 'today' }])
+})
+
+it('clears a selected drill on wake until the new day arrives', async () => {
+  vi.setSystemTime(new Date(2026, 0, 2, 23, 59))
+  render(panel(data, today))
+  await advance()
+  selectPriority()
+  expect(drill.mock.lastCall?.[0]).toHaveLength(1)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(61000)
+  pages.mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 2000))
+    return { items: [{ ...item, id: 'new' }] }
+  })
+  visibility.mockReturnValue('visible')
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  expect(drill.mock.lastCall?.[0]).toEqual([])
+  expect(screen.getByRole('status')).toHaveTextContent('Loading')
+  await advance(2000)
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: 'new' }])
+})
