@@ -41,6 +41,8 @@ describe('display options: nested sub-issues', () => {
       expect(screen.getByRole('tab', { name: 'Board' })).toBeEnabled()
       const grouping = screen.getByRole('combobox', { name: 'Grouping' })
       expect(grouping).toHaveTextContent('Status')
+      expect.soft(grouping).toHaveAttribute('dir', 'ltr')
+      expect.soft(grouping.firstElementChild).toHaveStyle({ pointerEvents: 'none' })
       expect(attributes.mock.calls.filter(([key, value]) => key === 'role' && value === 'option')).toHaveLength(0)
       await userEvent.click(grouping)
       await userEvent.click(screen.getByRole('option', { name: 'Priority' }))
