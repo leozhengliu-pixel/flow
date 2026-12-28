@@ -195,7 +195,9 @@ func compareDeletionPages(t *testing.T, workflow bool, page int, check func(*tes
 						t.Fatal("invalid history", id)
 					}
 					if strings.HasPrefix(id, "move-") {
-						if workflow && (h.Version != 4 || h.BaseVersion != 3 || h.Fields["stateId"] != 4) || !workflow && (h.Version != 3 || h.BaseVersion != 3 || h.Fields["projectId"] != 3) {
+						if !h.CreatedAt.Equal(result.Issues[id].UpdatedAt) || h.Fields["title"] != 3 ||
+							workflow && (h.Version != 4 || h.BaseVersion != 2 || h.Fields["stateId"] != 4) ||
+							!workflow && (h.Version != 3 || h.BaseVersion != 3 || h.Fields["projectId"] != 3) {
 							t.Fatalf("checkpoint for %s: %+v", id, h)
 						}
 					}
@@ -289,6 +291,13 @@ func TestProjectDeletionPagesDifferential(t *testing.T) {
 			want := domain.TrashProjectIssue{IssueID: old.ID, MilestoneID: optionalID(old.ProjectMilestoneID), Archived: old.ArchivedAt == nil}
 			if r.Links[i] != want {
 				t.Fatalf("link %d: %+v want %+v", i, r.Links[i], want)
+			}
+			var history struct{ Fields map[string]int64 }
+			if json.Unmarshal([]byte(r.History[old.ID]), &history) != nil ||
+				old.ProjectMilestoneID != nil && history.Fields["projectMilestoneId"] != 3 ||
+				old.ArchivedAt == nil && history.Fields["archived"] != 3 ||
+				old.ArchivedAt != nil && history.Fields["archived"] != 2 {
+				t.Fatal("archive or milestone history", old.ID)
 			}
 			activity, found := r.Activities[old.ID]
 			if old.ArchivedAt != nil {

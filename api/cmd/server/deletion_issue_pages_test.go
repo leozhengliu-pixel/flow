@@ -98,6 +98,16 @@ func deletionSeed(t *testing.T, workflow bool, n int, measure bool, customize fu
 		}
 	}
 	if customize != nil {
+		// Start the comparison with a checkpoint older than the current
+		// version. Only an unversioned field change should reset its base.
+		previous := slices.Clone(issues)
+		for i := range previous {
+			previous[i].Version--
+			previous[i].Title += " before"
+		}
+		if err := repo.ImportIssues(ctx, ws.URLKey, previous); err != nil {
+			t.Fatal(err)
+		}
 		issues = customize(issues)
 	}
 	for part := range slices.Chunk(issues, 1000) {
