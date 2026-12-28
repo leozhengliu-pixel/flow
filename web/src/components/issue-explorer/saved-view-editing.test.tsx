@@ -99,6 +99,26 @@ describe('editing a saved view', () => {
     })
   })
 
+  it.each(['icon', 'color'])('keeps a chosen %s when a teammate changes the other setting', async choice => {
+    const user = userEvent.setup()
+    const { data, savedView } = setup({ icon: 'Star', color: '#95a2b3' })
+    const update = vi.fn().mockResolvedValue(savedView)
+    const view = (savedView: SavedView) => page(data, { savedView, editingView: true, onUpdateSavedView: update })
+    const { rerender } = render(view(savedView))
+    await user.click(screen.getByLabelText('Choose icon'))
+    if (choice === 'icon') await user.click(screen.getByRole('button', { name: 'Rocket' }))
+    else {
+      await user.click(screen.getByRole('radio', { name: 'Yellow' }))
+      await user.keyboard('{Escape}')
+    }
+    const remote = { ...savedView, ...(choice === 'icon' ? { color: '#654321' } : { icon: 'Automation' }) }
+    rerender(view(remote))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledOnce()
+    expect({ ...remote, ...update.mock.calls[0][1] }).toMatchObject(choice === 'icon'
+      ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
+  })
+
   it('hides the page toolbar, keeps the count row, and saves without resetting scope or owner', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ filters: [urgent] })

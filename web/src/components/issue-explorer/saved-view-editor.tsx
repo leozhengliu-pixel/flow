@@ -54,20 +54,15 @@ export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New vie
   const { t } = useI18n()
   const [name, setName] = useServerDraft(initialName, 'until-close'), [description, setDescription] = useServerDraft(initialDescription, 'until-close')
   const [descriptionTouched, setDescriptionTouched] = useState(Boolean(initialDescription))
-  const [visual, setVisual] = useState<ViewVisual>({ icon: initialIcon, color: initialColor })
-  const [iconTouched, setIconTouched] = useState(initialIcon !== DEFAULT_VIEW_ICON)
+  const [icon, setIcon] = useServerDraft(initialIcon, 'until-close')
+  const [color, setColor] = useServerDraft(initialColor, 'until-close')
+  const [iconTouched, setIconTouched] = useState(false)
   const [destination, setDestination] = useState<string>()
   const selected = saveTargets.find(option => targetKey(option) === destination)
   if (destination && !selected) setDestination(undefined)
   const target = selected ?? initialTarget ?? saveTargets[0]
-  const initialKey = JSON.stringify([initialColor, initialIcon])
-  const [seenInitialKey, setSeenInitialKey] = useState(initialKey)
-  if (seenInitialKey !== initialKey) {
-    setSeenInitialKey(initialKey)
-    setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
-  }
   const shownDescription = descriptionTouched ? description : (description || suggestedDescription || '')
-  const shownIcon = iconTouched || !suggestedIcon ? visual.icon : suggestedIcon, shownColor = visual.color
+  const shownIcon = iconTouched || icon !== DEFAULT_VIEW_ICON || !suggestedIcon ? icon : suggestedIcon, shownColor = color
   const shownVisual = { icon: shownIcon, color: shownColor }
   const draftRef = useRef(onDraftChange)
   useInsertionEffect(() => { draftRef.current = onDraftChange })
@@ -77,7 +72,7 @@ export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New vie
   const save = () => {
     if (saving) return
     if (mode === 'edit' && !settingsChanged?.() && (!selected || destination === (initialTarget && targetKey(initialTarget))) &&
-      resolvedName.trim() === initialName.trim() && description.trim() === initialDescription.trim() && visual.icon === initialIcon && visual.color.toLowerCase() === initialColor.toLowerCase()) return onCancel()
+      resolvedName.trim() === initialName.trim() && description.trim() === initialDescription.trim() && icon === initialIcon && color.toLowerCase() === initialColor.toLowerCase()) return onCancel()
     onSave(resolvedName, shownDescription.trim(), target, shownVisual)
   }
   // Escape (with no popover open) leaves the editor and discards the draft.
@@ -96,7 +91,10 @@ export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New vie
   const targetLabel = (option: SavedViewTarget) => option.scope === 'team' || option.labelIsEntityName || !['Personal', 'Workspace'].includes(option.label) ? option.label : t(option.label)
   return <div className={styles.card}><section className={styles.editor} data-mode={mode} aria-label={t(ariaLabel)}>
     <div className={styles.header}>
-      <ViewIconPicker disabled={saving} ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} onChange={next => { setIconTouched(true); setVisual(next) }} triggerClassName={styles.icon}/>
+      <ViewIconPicker disabled={saving} ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} triggerClassName={styles.icon} onChange={next => {
+        if (next.icon !== shownIcon) { setIconTouched(true); setIcon(next.icon) }
+        if (next.color.toLowerCase() !== color.toLowerCase()) setColor(next.color)
+      }}/>
       <div className={styles.fields}>
         <input readOnly={saving} className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
         <input readOnly={saving} className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>

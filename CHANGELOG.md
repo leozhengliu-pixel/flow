@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved views keep your chosen icon when a teammate changes the color, and vice versa.
 - If an overview save fails after you return, the untouched field offers your edit for retry.
 - Overview fields follow newer revisions even when a teammate restores the original text.
 - Live project and initiative updates keep the latest edit even within the same millisecond.
