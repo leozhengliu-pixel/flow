@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -159,4 +160,16 @@ describe('team timezones', () => {
     expect(defaultTeamTimezone('UTC')).toBe('Etc/UTC')
     expect(defaultTeamTimezone('Nowhere/Land')).toBe(browserTimezone())
   })
+})
+
+testLocalizedStyle('team access and parent controls', async t => {
+  const data = makeBootstrap({ teams, viewerRole: 'admin' })
+  render(<EditorShell data={data}><div className="settings-app"><main className="settings-main">
+    <TeamCreateSettings data={data} onBack={vi.fn()} onCreate={vi.fn()} onCreated={vi.fn()}/>
+  </main></div></EditorShell>)
+  await userEvent.click(screen.getByLabelText(t('Set parent team')))
+  loadStyleRules('components/settings/team-create-settings', '.team-create-settings button')
+  const access = screen.getByLabelText(t('Team access')).querySelector('.settings-select-value > span')!
+  expect(getComputedStyle(access).color).toBe('var(--set-label)')
+  expect(getComputedStyle(document.querySelector('.property-command-surface')!).marginTop).toBe('1px')
 })

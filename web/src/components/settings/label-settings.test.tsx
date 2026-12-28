@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { simulateMenuExit } from '@/test/menu-exit'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -330,4 +331,16 @@ it('returns to the filter if the label disappears during the rename handoff', as
     view.rerender(menu(true))
     await waitFor(() => expect(screen.getByLabelText('Filter by name…')).toHaveFocus())
   } finally { styles.mockRestore() }
+})
+
+testLocalizedStyle('team label sorting and filter visibility', t => {
+  const data = makeBootstrap()
+  render(<I18nProvider><div className="settings-app"><main className="settings-main" data-settings-page="team">
+    <DomainLabelsSettings resourceType="issue" data={data} team={data.teams[0]} onReload={vi.fn()}/>
+  </main></div></I18nProvider>)
+  loadStyleRules('components/settings/team-subpages', '[data-settings-page="team"]')
+  const filter = screen.getByLabelText('Add filter')
+  expect(getComputedStyle(filter).display).toBe('none')
+  const name = screen.getByLabelText(t('Order by Name, sorted ascending'))
+  expect(getComputedStyle(name.querySelector('span')!).color).toBe('var(--set-group-desc)')
 })

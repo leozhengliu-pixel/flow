@@ -143,7 +143,7 @@ html:root .settings-app .settings-main .team-project-statuses-page [data-disable
 html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-search > svg { width: 16px; height: 16px; }
 
 /* Team label lists: header words and the empty line use the quiet description colour. */
-html:root .settings-app .settings-main[data-settings-page="team"] button[aria-label^="Order by"] > span,
+html:root .settings-app .settings-main[data-settings-page="team"] button[data-sort] > span,
 html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-empty.is-team { color: var(--set-group-desc); }
 /* A select with an icon in its trigger sets the value 1.125px lower than one without. */
 html:root .settings-app .settings-main .settings-select .settings-select-value:has(> svg) > span { position: relative; top: 1.125px; }
@@ -300,7 +300,7 @@ html:root .settings-app .settings-main .team-description-block + .team-descripti
   html:root .settings-app .settings-main .team-statuses-page .ip-status-section > header > button { width: 28px; height: 28px; padding: 0 2px; border: .5px solid transparent; color: var(--set-control-text); font: 500 12px/normal var(--font); }
   html:root .settings-app .settings-main .team-inherit-chip { border: 0 solid transparent; }
   html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-empty.is-team { font: 450 13px/normal var(--font); }
-  html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-grid button[aria-label^="Order by"] > span { color: var(--set-group-desc); }
+  html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-grid button[data-sort] > span { color: var(--set-group-desc); }
   html:root .settings-app .settings-main .team-empty-row.is-strong { min-height: 57.33px; }
   html:root .settings-app .settings-main .team-link-row-inner { gap: 8px; padding-inline: 10.6667px; }
   html:root .settings-app .settings-main .team-empty-row.is-strong > span { position: relative; top: -1px; }
