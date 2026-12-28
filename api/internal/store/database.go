@@ -181,8 +181,6 @@ type sqlTx struct {
 	rolloverAdded       []domain.Cycle
 	rolloverWorkspace   string
 	rolloverField       []string // Sorted keys from the full field lock before an epoch check.
-	cycleLockWorkspace  string
-	cycleSettingsLocks  map[RecordKey]bool
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).

@@ -79,44 +79,6 @@ func settingsRepairRequest(ctx context.Context, f scalePlatformFixture, h http.H
 	return w.Code
 }
 
-func TestCycleCapacityAndInheritanceLockOrder(t *testing.T) {
-	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	f := settingsRepairFixture(t, cfg, true, true)
-	h := f.host.Config.Handler
-	const path = "/api/teams/planning/"
-	if code := settingsRepairRequest(t.Context(), f, h, http.MethodPatch, path+"cycle-settings", `{"upcomingCount":2}`); code != 200 {
-		t.Fatal("prepare cycle settings", code)
-	}
-	for _, edit := range []struct{ route, body string }{
-		{"cycle-settings", `{"capacity":12}`},
-		{"settings", `{"inheritCycles":true}`},
-	} {
-		var mu sync.Mutex
-		var locks []string
-		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-			if !strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") || !strings.HasSuffix(q, " FOR UPDATE") || len(args) < 3 {
-				return
-			}
-			field, _ := args[1].(string)
-			if field == "cycleSettings" && slices.Contains(args[2:], any("planning")) ||
-				field == "cycles" && slices.Contains(args[2:], any("planning-next")) {
-				mu.Lock()
-				locks = append(locks, field)
-				mu.Unlock()
-			}
-		})
-		if code := settingsRepairRequest(ctx, f, h, http.MethodPatch, path+edit.route, edit.body); code != 200 {
-			t.Fatal(edit.route, code)
-		}
-		mu.Lock()
-		got := slices.Clone(locks)
-		mu.Unlock()
-		if cfg.Driver != "sqlite" && (len(got) < 2 || got[0] != "cycleSettings" || got[1] != "cycles" || edit.route == "cycle-settings" && len(got) != 2) {
-			t.Errorf("%s key locks %v, want settings before cycles", edit.route, got)
-		}
-	}
-}
-
 func TestSettingsRepairCycleLocks(t *testing.T) {
 	for _, cycles := range []bool{false, true} {
 		t.Run(fmt.Sprintf("cycles=%t", cycles), func(t *testing.T) {
