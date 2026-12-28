@@ -1659,6 +1659,7 @@ dialect	./cmd/server	TestRouteReadModeVariants
 dialect	./cmd/server	TestRouteWriteModes
 dialect	./cmd/server	TestRoutesDifferential
 dialect	./cmd/server	TestRowAuthorizationCost
+dialect	./cmd/server	TestRowAuthorizationDifferential
 dialect	./cmd/server	TestRuntimeTypedSourceHold
 dialect	./cmd/server	TestSCIMAuditChangedMapping
 dialect	./cmd/server	TestSCIMAuditCommittedGroup
@@ -4349,6 +4350,7 @@ dialect	./internal/store	TestRetiredLabelRechecksExistingIssue
 dialect	./internal/store	TestRetryAndMergedInstallOutcomes
 dialect	./internal/store	TestRetryPrivateOriginalCarry
 dialect	./internal/store	TestReviewSourceTrustedMutationHold
+dialect	./internal/store	TestRowAuthorizationStatements
 dialect	./internal/store	TestRowWritesRecoverLostPublication
 dialect	./internal/store	TestSCIMAdministratorAfterProvisioningEnds
 dialect	./internal/store	TestSCIMAdministratorAfterWorkspaceChange
