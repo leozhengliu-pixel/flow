@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved views refresh counts and estimates once when a list refresh also covers removed issues.
 - An open cycle date picker checks the current day when the page updates.
 - Cycle navigation follows renames and loads the latest filter choices on first open.
 - Triage keeps its header in place while unrelated issues change.

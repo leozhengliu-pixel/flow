@@ -123,6 +123,30 @@ it.each([true, false])('reads the summary again when a refresh is announced arou
   expect(read).toHaveBeenCalledTimes(removal ? 2 : 1)
 })
 
+it.each(['revision', 'new force'])('reads groups and estimates once when a %s covers a removal', async mode => {
+  vi.useFakeTimers()
+  const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  try {
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockResolvedValue({ groups: [{ value: '', count: 7 }] })
+    const { rerender } = render(summaryWithEstimates())
+    const announce = (detail: object) => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: data.workspace.urlKey, ...detail },
+    })) })
+    await advance()
+    announce({ force: true, eventId: '12' })
+    await advance()
+    read.mockClear()
+    announce({ removedIssueIds: ['gone'] })
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-busy', 'true')
+    if (mode === 'revision') rerender(summaryWithEstimates('1', 'member', 1))
+    else announce({ force: true, eventId: '13' })
+    await advance()
+    expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true')
+    await advance(1000)
+    expect(read.mock.calls.map(([query]) => query.groupBy)).toEqual(['assignee', 'estimate'])
+  } finally { vi.useRealTimers() }
+})
+
 it('reads the summary soon after a removal while other edits keep arriving', async () => {
   vi.useFakeTimers()
   const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })

@@ -8,7 +8,8 @@ import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInp
 import type { BootstrapData } from '@/types/flow'
 
 /** Refresh open counts and scoped lists even when the changed issue was outside the cache. */
-export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, onRemoval?: React.RefObject<(() => void) | undefined>) {
+export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, summary?: { onRemoval: React.RefObject<(() => void) | undefined>; scope: string; revision?: number }) {
+  const onRemoval = summary?.onRemoval
   const [refresh, setRefresh] = useState(0)
   const queueCounts = useRef<() => void>(undefined)
   // A full issue patch changes the list without a separate invalidation event.
@@ -53,7 +54,8 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval])
+  // A new summary scope or revision starts a read that covers the pending timer.
+  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval, summary?.scope, summary?.revision])
   return refresh
 }
 
