@@ -361,6 +361,7 @@ dialect	./cmd/server	TestBulkLoopsSelectedCascade
 dialect	./cmd/server	TestBulkLoopsSkipHistory
 dialect	./cmd/server	TestBulkLoopsTrashed
 dialect	./cmd/server	TestBulkStatusReadCost
+dialect	./cmd/server	TestBulkStatusReadDifferential
 dialect	./cmd/server	TestCascadeDeleteCost
 dialect	./cmd/server	TestCascadeDeleteDifferential
 dialect	./cmd/server	TestCascadeDeleteMixedProjectRollback

@@ -1179,7 +1179,24 @@ func (s *SQLiteStore) loadIssueBatchRows(ctx context.Context, tx *sqlTx, workspa
 			}
 		}
 		slices.Sort(parentIDs)
-		for _, id := range slices.Compact(parentIDs) {
+		parentIDs = slices.Compact(parentIDs)
+		// Recheck the family together only after the ordered lock pass.
+		// Keep individual checks for ambiguous keys and scope overflows.
+		if len(parentIDs) > 1 && inherited != nil && inherited.locked != nil && !slices.ContainsFunc(parentIDs, func(id string) bool {
+			return !coldPublishPlainID(id) || strings.TrimSpace(id) != id || loaded[id].ID != id || !inherited.locked[id]
+		}) {
+			found, err := issueDeleteChildren(ctx, tx, workspace, parentIDs, 1001, false)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			if len(found) <= 1000 && inherited.covers(found) == nil {
+				if err := asStored(found); err != nil {
+					return nil, nil, nil, err
+				}
+				parentIDs = nil
+			}
+		}
+		for _, id := range parentIDs {
 			query, args := issueChildrenQuery(tx, workspace, id, "id", lock)
 			found, err := selectIDs(query, args...)
 			if err != nil {
