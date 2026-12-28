@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"slices"
 	"time"
 
@@ -61,6 +62,12 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 			groups[key] = append(groups[key], team.ID)
 		}
 	}
+	deferred := 0
+	defer func() {
+		if deferred > 0 {
+			log.Printf("Scheduled issue conflicts workspace=%s deferred=%d", key, deferred)
+		}
+	}()
 	for _, group := range order {
 		mode, teamIDs := group.mode, groups[group]
 		status := store.IssueFilter{Field: "statusType", Values: []string{"completed", "canceled"}}
@@ -79,8 +86,7 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 				Version  int64
 				updated  time.Time
 			}
-			var candidates []candidateKey
-			seen := map[string]bool{}
+			candidates, seen := []candidateKey{}, map[string]bool{}
 			collect := func(teams []string) (bool, error) {
 				query := store.IssueRecordQuery{Workspace: key, TeamIDs: teams, Limit: 100 * len(teams), Summary: true, Sort: "updatedAt", Direction: "asc", Filter: store.IssueFilter{And: []store.IssueFilter{status, {Field: "updatedAt", Operator: "before", Values: []string{cutoff.Format(time.RFC3339)}}}}}
 				for {
@@ -187,7 +193,12 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 					appendIssueNotifications(data, *issue, activity, nil)
 					return nil
 				})
-				if err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, store.ErrIssueVersion) && !errors.Is(err, sql.ErrNoRows) {
+				switch {
+				case ctx.Err() != nil, store.MayHaveCommitted(err), errors.Is(err, store.ErrRecordJournalCoverage), errors.Is(err, store.ErrBoundedMetadataCoverage):
+					return errors.Join(err, ctx.Err())
+				case errors.Is(err, store.ErrConcurrentWrite), store.DatabaseWriteContended(err):
+					deferred++
+				case err != nil && !errors.Is(err, store.ErrNoMutation) && !errors.Is(err, store.ErrIssueVersion) && !errors.Is(err, sql.ErrNoRows):
 					return err
 				}
 			}
