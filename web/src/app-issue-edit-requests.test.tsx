@@ -1223,8 +1223,13 @@ it('counts twenty foreign edits outside My issues', async () => {
     await advance(80)
     await advance(120)
   }
-  await advance(3500)
-  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 2 })
+  // Five seconds from the first apply, 80 ms after arrival.
+  await advance(1079)
+  expect(counts()['/api/notifications?limit=1']).toBeUndefined()
+  await advance(1)
+  expect(counts()['/api/notifications?limit=1']).toBe(1)
+  await advance(2420)
+  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 1 })
   expect(document.body.textContent).not.toContain('Task 1')
 })
 
