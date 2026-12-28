@@ -580,7 +580,7 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 	if streaming && result != nil && result.Status == store.AgentRunDone {
 		// A final post normally closes the reply. Check any pending posts before
 		// accepting an older worker's completion of a still-open reply.
-		draft, err := reply.draft(owned, message)
+		draft, err := reply.draft(owned, message, true)
 		if err != nil {
 			return nil, err
 		}
@@ -680,7 +680,7 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 	if !streaming {
 		return true, errAgentLiveSkip
 	}
-	draft, err := c.draft(ctx, stored)
+	draft, err := c.draft(ctx, stored, false)
 	if err != nil {
 		return false, err
 	}
@@ -705,10 +705,12 @@ func (c *workerChatReply) updateOnce(ctx context.Context, final bool, change fun
 }
 
 // draft is the saved reply with its offloaded text and results loaded, to change and save whole.
-func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage) (*workerChatDraft, error) {
+func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage, checkingCompletion bool) (*workerChatDraft, error) {
 	one := domain.AgentSession{ID: c.run.SessionID, UserID: c.owner.ID, Messages: []domain.AgentMessage{stored}}
 	one, err := c.s.store.LoadAgentSessionBodies(ctx, c.run.WorkspaceKey, one)
-	if retryAgentRead(err, c.run.Attempts) {
+	// Completion must see the read error even on the last attempt. Recovery
+	// can still close a reply whose saved parts are permanently unavailable.
+	if err != nil && (checkingCompletion || retryAgentRead(err, c.run.Attempts)) {
 		return nil, err
 	}
 	message, err := cloneAgentMessage(one.Messages[0])

@@ -185,31 +185,26 @@ func TestWorkerCompletionRetriesShortReply(t *testing.T) {
 }
 
 func TestWorkerCompletionUnreadableLastAttempt(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
-		h, data := workerRunFixture(t, repo)
-		for _, status := range []string{store.AgentRunFailed, store.AgentRunCanceled} {
-			first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
-			expiry := time.UnixMilli(first.LeaseUntil + 1)
-			if _, _, err := repo.ReleaseExpiredAgentRuns(t.Context(), expiry, agentRuntimeMaxAttempts); err != nil {
-				t.Fatal(err)
-			}
-			runs, err := repo.ClaimAgentRuns(t.Context(), store.AgentRunClaim{Owner: "retry", Free: map[int]int{first.Priority: 1}, Now: expiry})
-			if err != nil || len(runs) != 1 || runs[0].ID != first.ID || runs[0].Attempts != agentRuntimeMaxAttempts {
-				t.Fatal("reclaim", err)
-			}
-			run, err := repo.AgentRun(t.Context(), first.ID)
-			if err != nil {
-				t.Fatal(err)
-			}
-			run.Principal = nil
-			postWorkerAnswer(t, h.s, run, workerChatRunInfo{}, true, 500)
-			w := httptest.NewRecorder()
-			r := httptest.NewRequest("POST", "/complete", strings.NewReader(`{"status":"`+status+`"}`))
-			h.s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
-			current, err := repo.AgentRun(t.Context(), run.ID)
-			if w.Code != 200 || err != nil || current.Status != status {
-				t.Fatalf("end as %s: HTTP %d, status %s, %v", status, w.Code, current.Status, err)
-			}
+	repo, objects := workerReplyBodyStore(t)
+	h, data := workerRunFixture(t, repo)
+	for _, status := range []string{store.AgentRunFailed, store.AgentRunCanceled} {
+		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		reclaimWorkerLoop(t, repo, first)
+		run, err := repo.AgentRun(t.Context(), first.ID)
+		if err != nil || run.Attempts != agentRuntimeMaxAttempts {
+			t.Fatal("expected the final attempt", err)
+		}
+		objects.unknown.Store(true)
+		postWorkerAnswer(t, h.s, run, workerChatRunInfo{}, true, 500)
+		objects.unknown.Store(false)
+		run.Principal = nil
+		postWorkerAnswer(t, h.s, run, workerChatRunInfo{}, true, 500)
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/complete", strings.NewReader(`{"status":"`+status+`"}`))
+		h.s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		current, err := repo.AgentRun(t.Context(), run.ID)
+		if w.Code != 200 || err != nil || current.Status != status {
+			t.Fatalf("end as %s: HTTP %d, status %s, %v", status, w.Code, current.Status, err)
 		}
 	}
 }

@@ -23,9 +23,13 @@ type workerReplyObjects struct {
 	missing atomic.Bool
 	corrupt atomic.Bool
 	short   atomic.Bool
+	unknown atomic.Bool
 }
 
 func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadCloser, string, int64, error) {
+	if o.unknown.Load() {
+		return nil, "", 0, io.ErrUnexpectedEOF
+	}
 	if o.short.Load() {
 		return io.NopCloser(strings.NewReader("part")), "", 8, nil
 	}
