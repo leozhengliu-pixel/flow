@@ -428,7 +428,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// A single issue may take its team and absence of grants from its own SQL row. No borrowed data or transaction escapes.
 		// Grouped issue bodies and display references are owned values from the same request reader. The snapshot and live version checks still follow hydration.
 		"event_access.go":          "6afab5dddb0147d05750be66e9a8f67cf7f0c51424fb91f790bdff449c6fa9c1",
-		"record_journal.go":        "8bb4034218a99fa3c203077313ed9852751befecb232662fe3a6b9722a3bb0c2",
+		"record_journal.go":        "8bdd8630cba7df5c16db65f91339c915c845222f59b77406d8821fae156528d3",
 		"sync_changes_snapshot.go": "7fe635fff0e7008ff236b99aab7eed76184c0f83527f54a1fe489c836ca82ac8",
 		// Search reuses only the same policy, transaction and workspace binding.
 		// Membership entries use the epoch read by the owner of that transaction.
