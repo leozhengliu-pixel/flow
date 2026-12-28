@@ -663,8 +663,9 @@ func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
 				var retry store.AgentRun
 				cancelWrites := 0
 				delayed := observeWorkerTool(h, func(q string) {
-					cancel := strings.HasPrefix(q, "UPDATE agent_runs SET") && strings.Contains(q, "cancel_requested")
-					if cancel {
+					// The write marker also reads cancel_requested in its predicate.
+					cancel := strings.HasPrefix(q, "UPDATE agent_runs SET cancel_requested=1,")
+					if strings.HasPrefix(q, "UPDATE agent_runs SET") && strings.Contains(q, "cancel_requested") {
 						cancelWrites++
 					}
 					if retry.ID == "" && (stage == "before count" && strings.Contains(q, " FROM loop_run_records ") || stage == "before cancel" && cancel) {
@@ -680,6 +681,9 @@ func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
 				}
 				if stage == "before count" && (cancelWrites != 0 || !strings.Contains(runToolText(result), "not executed")) {
 					t.Fatal("refused count continued to cancellation")
+				}
+				if stage == "before cancel" && cancelWrites != 1 {
+					t.Fatalf("expected one attempt cancellation, got %d run updates", cancelWrites)
 				}
 				token = h.call(t, retry, "/token", nil, http.StatusCreated)["token"].(string)
 				callRunTool(t, h.handler, token, "list_issues", map[string]any{}, nil)
