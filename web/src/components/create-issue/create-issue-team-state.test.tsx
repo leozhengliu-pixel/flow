@@ -109,6 +109,22 @@ it('keeps focus on the status field chosen while Create Issue opens', async () =
   expect(status).toHaveFocus()
 })
 
+it.each(['title', 'status'])('returns focus to the issue %s after Escape twice', async field => {
+  const user = userEvent.setup()
+  mount()
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  await user.keyboard('Unfinished issue')
+  const previous = field === 'title' ? title : statusTrigger()
+  act(() => previous.focus())
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(screen.queryByText('Save to drafts?')).toBeNull()
+  await waitFor(() => expect(previous).toHaveFocus())
+  expect(title).toHaveTextContent('Unfinished issue')
+})
+
 it('checks the viewer before suggestions', async () => {
   const data = workspace()
   data.workspaceSettings.featureFlags = { 'triage-intelligence': true }

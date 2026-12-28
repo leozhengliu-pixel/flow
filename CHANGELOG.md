@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Dismissing the Save to drafts prompt with Escape returns focus to the previous issue control.
 - Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.

@@ -892,7 +892,27 @@ function DraftConfirmDialog({ onCancel, onDiscard, onSave, open, saving }: { onC
 }
 
 function DraftDialogFrame({ children, description, descriptionId, escapeLocked = false, focusRef, onCancel, open, title }: { children: ReactNode; description: string; descriptionId: string; escapeLocked?: boolean; focusRef: RefObject<HTMLButtonElement | null>; onCancel: () => void; open: boolean; title: string }) {
-  return <Dialog.Root open={open} onOpenChange={next => { if (!next) onCancel() }}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className={styles.confirmOverlay}/><Dialog.Content data-flow-motion="dialog" className={styles.confirmDialog} aria-describedby={descriptionId} onOpenAutoFocus={event => { event.preventDefault(); focusRef.current?.focus() }} onEscapeKeyDown={escapeLocked ? event => { event.preventDefault(); onCancel() } : undefined} onPointerDownOutside={event => event.preventDefault()}><Dialog.Title>{title}</Dialog.Title><Dialog.Description id={descriptionId}>{description}</Dialog.Description>{children}</Dialog.Content></Dialog.Portal></Dialog.Root>
+  const previousFocus = useRef<HTMLElement | null>(null)
+  return <Dialog.Root open={open} onOpenChange={next => { if (!next) onCancel() }}>
+    <Dialog.Portal>
+      <Dialog.Overlay data-flow-motion="backdrop" className={styles.confirmOverlay}/>
+      <Dialog.Content data-flow-motion="dialog" className={styles.confirmDialog} aria-describedby={descriptionId}
+        onOpenAutoFocus={event => {
+          event.preventDefault()
+          previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+          focusRef.current?.focus()
+        }}
+        onCloseAutoFocus={() => {
+          if (document.activeElement === document.body) previousFocus.current?.focus({ preventScroll: true })
+        }}
+        onEscapeKeyDown={escapeLocked ? event => { event.preventDefault(); onCancel() } : undefined}
+        onPointerDownOutside={event => event.preventDefault()}>
+        <Dialog.Title>{title}</Dialog.Title>
+        <Dialog.Description id={descriptionId}>{description}</Dialog.Description>
+        {children}
+      </Dialog.Content>
+    </Dialog.Portal>
+  </Dialog.Root>
 }
 
 function writeStoredDraft(key: string, draft: StoredIssueDraft, retire?: () => void) {
