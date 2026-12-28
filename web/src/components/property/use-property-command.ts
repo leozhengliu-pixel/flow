@@ -48,7 +48,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ transfer, 
   }, [directory.users, personOptions, t])
   const [query, setQuery] = useState(transfer?.query ?? '')
   // A transferred menu with no valid highlight must wait for an explicit choice.
-  const [activeId, setActiveId] = useState<string | null>(transfer?.activeId)
+  const [activeId, setActiveId] = useState<string | null | undefined>(transfer?.activeId)
   const inputRef = useRef<HTMLInputElement>(null)
   // A change to the active ID or its position alone is not a request to scroll.
   const [navigation, navigate] = useReducer((step: number) => step + 1, 0)
