@@ -25,14 +25,37 @@ func portfolioRequest(f policyDifferentialFixture, user domain.User, key *domain
 	return r
 }
 
-func portfolioHandler(repo *store.SQLiteStore) http.Handler {
+type portfolioRoutes struct {
+	http.Handler
+	repo *store.SQLiteStore
+}
+
+func portfolioHandler(repo *store.SQLiteStore) portfolioRoutes {
 	s := &server{store: repo, realtime: newRealtimeHub()}
 	mux := http.NewServeMux()
 	s.registerSyncRoutes(mux)
-	return mux
+	return portfolioRoutes{mux, repo}
 }
 
-func portfolioRead(t *testing.T, h http.Handler, r *http.Request) map[string]any {
+func (h portfolioRoutes) work() string {
+	return fmt.Sprintf("held=%d limit=%d writeReserve=%d readRoom=%d pageLimit=%d",
+		h.repo.MetadataWorkUsedForTesting(), h.repo.MetadataWorkLimitForTesting(), h.repo.MetadataWriteReserveForTesting(),
+		h.repo.MetadataWorkReadRoomForTesting(), store.MetadataRecordPageMaxBytes)
+}
+
+func portfolioCompare(t *testing.T, path string, want, got map[string]any, who string) {
+	t.Helper()
+	if !reflect.DeepEqual(want, got) {
+		var diff []string
+		rtJSONDiff("response", want, got, "want", "got", &diff)
+		t.Fatalf("%s differs for %s: %s", path, who, strings.Join(diff, "\n"))
+	}
+	if path == portfolioManifest && !strings.Contains(fmt.Sprint(got["capabilities"]), scaleCapability) {
+		t.Fatalf("%s for %s missing %s: capabilities=%v", path, who, scaleCapability, got["capabilities"])
+	}
+}
+
+func portfolioRead(t *testing.T, h portfolioRoutes, r *http.Request) map[string]any {
 	t.Helper()
 	r, closeOutput := beginRequestResourceReads(r)
 	defer closeOutput()
@@ -40,7 +63,7 @@ func portfolioRead(t *testing.T, h http.Handler, r *http.Request) map[string]any
 	h.ServeHTTP(w, r)
 	var body map[string]any
 	if w.Code != http.StatusOK || w.Body.Len() > store.MetadataRecordPageMaxBytes || json.Unmarshal(w.Body.Bytes(), &body) != nil {
-		t.Fatalf("%s %s returned %d (%d bytes)", r.URL.Path, r.URL.Query().Get("kind"), w.Code, w.Body.Len())
+		t.Fatalf("%s %s returned %d (%d bytes) %s body=%s", r.URL.Path, r.URL.Query().Get("kind"), w.Code, w.Body.Len(), h.work(), w.Body)
 	}
 	return body
 }
@@ -119,9 +142,7 @@ func TestPortfolioRoomParity(t *testing.T) {
 			for _, path := range []string{portfolioManifest, scalePath("projects", grouped, "", 100), scalePath("initiatives", scaleProjectQuery(), "", 100)} {
 				want := portfolioRead(t, old, portfolioRequest(f, user, p.key, path))
 				got := portfolioRead(t, current, portfolioRequest(f, user, p.key, path))
-				if !reflect.DeepEqual(want, got) || path == portfolioManifest && !strings.Contains(fmt.Sprint(got["capabilities"]), scaleCapability) {
-					t.Fatalf("response differs for %s, team key=%t, %s", f.principals[p.index].name, p.key != nil, path)
-				}
+				portfolioCompare(t, path, want, got, fmt.Sprintf("%s, team key=%t", f.principals[p.index].name, p.key != nil))
 			}
 		}
 	}
@@ -137,9 +158,7 @@ func TestPortfolioRoomBehind(t *testing.T) {
 		for _, path := range []string{portfolioManifest, scalePath("projects", scaleProjectQuery(), "", 100), scalePath("initiatives", scaleProjectQuery(), "", 100)} {
 			want := portfolioRead(t, current, portfolioRequest(f, user, nil, path))
 			got := portfolioRead(t, behind, portfolioRequest(f, user, nil, path))
-			if !reflect.DeepEqual(want, got) {
-				t.Fatalf("peer response differs for %s", path)
-			}
+			portfolioCompare(t, path, want, got, "peer")
 		}
 	}
 }
@@ -190,9 +209,29 @@ func TestPortfolioRoomLarge(t *testing.T) {
 			}
 		}
 		h := portfolioHandler(repo)
-		t.Run("parallel", func(t *testing.T) {
+		logs := captureServerLogs(t)
+		peak, denied := 0, 0
+		stop := repo.ObserveMetadataWorkForTesting(func(held, requested int, refused bool) {
+			if refused {
+				denied = max(denied, held+requested)
+			} else {
+				peak = max(peak, held+requested)
+			}
+		})
+		defer func() {
+			stop()
+			t.Logf("portfolio peak=%d refusedTotal=%d %s", peak, denied, h.work())
+			if t.Failed() {
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, `msg="sync `) {
+						t.Log(line)
+					}
+				}
+			}
+		}()
+		parallelOK := t.Run("parallel", func(t *testing.T) {
 			// Hold both outputs through the second response even if the database serializes reads.
-			start, done := make(chan struct{}), make(chan int, 2)
+			start, done := make(chan struct{}), make(chan string, 2)
 			for i, kind := range []string{"projects", "initiatives"} {
 				r, release := beginRequestResourceReads(portfolioRequest(f, f.principals[i+1].user, nil, scalePath(kind, scaleProjectQuery(), "", 1)))
 				t.Cleanup(release)
@@ -200,18 +239,29 @@ func TestPortfolioRoomLarge(t *testing.T) {
 					<-start
 					w := httptest.NewRecorder()
 					h.ServeHTTP(w, r)
-					done <- w.Code
+					if w.Code != http.StatusOK {
+						done <- fmt.Sprintf("%s status=%d %s body=%s", kind, w.Code, h.work(), w.Body)
+						return
+					}
+					done <- ""
 				}()
 			}
 			close(start)
 			for range 2 {
-				if status := <-done; status != http.StatusOK {
-					t.Errorf("parallel window status %d", status)
+				if failure := <-done; failure != "" {
+					t.Error(failure)
 				}
 			}
 		})
 		if f.routeWork(t, repo, nil) != 0 {
 			t.Fatal("window work still held after both outputs closed")
+		}
+		if !parallelOK {
+			// Report the store error separately from the HTTP error and any
+			// contention between the two outputs.
+			read, err := repo.BeginSnapshotRead(t.Context(), ws.URLKey, f.principals[1].user.ID, false)
+			t.Logf("single admin snapshot: err=%v %s", err, h.work())
+			read.Close()
 		}
 		for _, p := range f.principals[1:4] {
 			t.Run(p.name, func(t *testing.T) {
