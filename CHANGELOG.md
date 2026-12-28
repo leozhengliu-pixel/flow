@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project summaries keep the latest saved text when a lead change finishes later.
 - Editing a saved issue or project list updates only your changes. A teammate’s filter change leaves an empty description alone.
 - Saved views keep your chosen icon when a teammate changes the color, and vice versa.
 - If an overview save fails after you return, the untouched field offers your edit for retry.
