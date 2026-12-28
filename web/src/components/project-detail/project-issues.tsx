@@ -1,7 +1,7 @@
 import { useServerDraft } from "@/hooks/use-server-draft";
 import { agentsAvailable } from "@/lib/agent-members";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useLatestRef } from "@/hooks/use-latest-ref";
+import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { useBulkChoices } from "@/lib/issue-label-choices";
 import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
 import * as Dialog from "@radix-ui/react-dialog";
@@ -95,33 +95,39 @@ export function ProjectIssueFilterMenu({
     () => (open && issueData ? explorerPropertyOptions(issueData, issues) : undefined),
     [open, issueData, issues],
   );
-  const toggle = (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
+  const t = useOptionalTranslate();
+  const count = filters.length;
+  const activeFilters = open ? filters : undefined;
+  const scope = useMemo(() => open && issueData && projectId ? { data: issueData, query: { projectId } } : undefined,
+    [open, issueData, projectId]);
+  const toggle = useStableCallback((field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
     const label = ISSUE_FILTER_LABELS[field];
     if (label) onChange(toggleFilterOption(filters, field, label, option));
-  };
-  return (
+  });
+  const advanced = useStableCallback(() => onChange([...filters, createAdvancedFilter()]));
+  return useMemo(() => (
     <MyIssuesFilterMenu
       scope="project"
-      filters={filters}
+      filters={activeFilters}
       onOpenChange={setOpen}
       onToggle={toggle}
-      onAdvanced={() => onChange([...filters, createAdvancedFilter()])}
+      onAdvanced={advanced}
       open={open}
       options={(field) => (options ? explorerFilterOptions(field, options) : undefined)}
-      issueCountScope={issueData && projectId ? { data: issueData, query: { projectId } } : undefined}
+      issueCountScope={scope}
       trigger={
         <button
-          aria-label="Add filter"
+          aria-label={t("Add filter")}
           className="project-detail-page__toolbar-button ui-pill"
-          data-active={filters.length > 0}
+          data-active={count > 0}
           type="button"
         >
           <Filter size={14} />
-          {filters.length > 0 && <i>{filters.length}</i>}
+          {count > 0 && <i>{count}</i>}
         </button>
       }
     />
-  );
+  ), [activeFilters, advanced, count, open, options, scope, t, toggle]);
 }
 
 export function ProjectIssueDisplayMenu({

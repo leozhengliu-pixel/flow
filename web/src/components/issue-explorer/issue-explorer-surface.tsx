@@ -122,6 +122,16 @@ export function IssueExplorerSurface({
     return () => removeEventListener('keydown', onKey)
   })
   const filterMenu = (trigger: ReactElement, align: 'center' | 'end' = 'center') => <MyIssuesFilterMenu open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} optionsPending={refreshing} issueCountScope={issueCountScope} onToggle={onFilterToggle} onAdvanced={onAdvancedFilter} align={align} trigger={trigger} />
+  const toggleFilter = useStableCallback(changeFilterOpen)
+  const toggleOption = useStableCallback(onFilterToggle)
+  const filterTrigger = useMemo(() => <ToolbarButton label={t(filterActive ? 'Add another filter' : 'Add filter')}
+    tooltip={t('Add Filter')} shortcut="F" pressed={filterActive || undefined} data-filter-active={filterActive || undefined}>
+    <FilterIcon />
+  </ToolbarButton>, [filterActive, t])
+  // A text condition can still be applied after the popover closes.
+  const closedFilter = useMemo(() => <MyIssuesFilterMenu open={false} trigger={filterTrigger}
+    onOpenChange={toggleFilter} optionsPending={refreshing} onToggle={toggleOption}/>,
+  [filterTrigger, toggleFilter, refreshing, toggleOption])
   const toggleDisplay = useStableCallback(changeDisplayOpen)
   const toggleInsights = useStableCallback((value: boolean) => onInsightsOpenChange?.(value))
   const displayMenu = useMemo(() => <MyIssuesDisplayMenu {...displayMenuProps}
@@ -277,7 +287,7 @@ export function IssueExplorerSurface({
       }
       end={
         <ToolbarButtonsNavigation className={styles.actions}>
-          {filterMenu(<ToolbarButton label={t(filterActive ? 'Add another filter' : 'Add filter')} tooltip={t('Add Filter')} shortcut="F" pressed={filterActive || undefined} data-filter-active={filterActive || undefined}><FilterIcon /></ToolbarButton>)}
+          {filterOpen ? filterMenu(filterTrigger) : closedFilter}
           {displayMenu}
           {!phone && <ToolbarButton className={styles.insightsButton} label={`${insightsOpen ? 'Close' : 'Open'} ${insightsLabel}`} tooltip={`${insightsOpen ? 'Close' : 'Open'} ${insightsLabel}`} pressed={insightsOpen} onClick={() => onInsightsOpenChange?.(!insightsOpen)}>
             <InsightsIcon />
