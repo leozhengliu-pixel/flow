@@ -847,18 +847,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	for resource, items := range metadata.Activities {
-		for _, item := range items {
-			if head, exists := metadata.ActivityHistoryHeads[resource]; exists && item.ID == head.ID {
-				delete(metadata.ActivityHistoryHeads, resource)
-				if reflect.DeepEqual(head, item) {
-					continue
-				}
-			}
-			if err := writeContentRecord(writeCtx, tx, w.workspace, "activity", resource, item); err != nil {
-				return err
-			}
-		}
+	if err := writeIssueActivities(writeCtx, tx, w.workspace, metadata.Activities, metadata.ActivityHistoryHeads); err != nil {
+		return err
 	}
 	for resource, head := range metadata.ActivityHistoryHeads {
 		if head.Type != "issue.updated" || !hasIssueActivityChanges(head.Metadata) {
