@@ -182,3 +182,36 @@ it('prints all Trash entries, then restores the window, position and focused act
   expect(list.scrollTop).toBe(1800)
   expect(action(2)).toHaveFocus()
 })
+
+it.each([[100, 2, 3], [100, 99, 98], [3, 1, 2], [1, 0, undefined]] as const)(
+  'returns focus in a list of %i Trash entries after removing index %i', async (count, index, next) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const rows = issueTrash(count)
+    const { rerender } = render(issueArchive(rows))
+    act(() => action(index).focus())
+    await act(async () => rerender(issueArchive(rows.filter((_, i) => i !== index))))
+    expect(next === undefined ? screen.getByRole('link', { current: 'page' }) : action(next)).toHaveFocus()
+  },
+)
+
+it('leaves focus on a different control when a Trash entry goes away', () => {
+  const rows = issueTrash(3)
+  const { rerender } = render(issueArchive(rows))
+  act(() => action(1).focus())
+  const link = screen.getByRole('link', { name: 'Projects' })
+  act(() => link.focus())
+  rerender(issueArchive(rows.slice(2)))
+  expect(link).toHaveFocus()
+})
+
+it('moves to the next action after the focused entry moved outside the visible window', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const rows = issueTrash(100)
+  const { rerender } = render(issueArchive(rows))
+  act(() => action(2).focus())
+  const remaining = rows.filter((_, index) => index !== 2)
+  rerender(issueArchive(remaining.toSpliced(60, 0, rows[2])))
+  expect(action(2)).toHaveFocus()
+  await act(async () => rerender(issueArchive(remaining)))
+  expect(action(61)).toHaveFocus()
+})

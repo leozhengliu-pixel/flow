@@ -62,6 +62,22 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
   const count = trash.length + archivedIssues.length + archivedProjects.length + archivedCycles.length
   const { loadMore } = archivedLoader
   const list = useRef<HTMLDivElement>(null)
+  const page = useRef<HTMLElement>(null)
+  const [focused, setFocused] = useState<{ id: string; index: number }>()
+  const index = focused ? trash.findIndex(item => item.id === focused.id) : -1
+  if (focused && index >= 0 && index !== focused.index) setFocused({ ...focused, index })
+  const removed = focused && index < 0
+  const target = removed ? trash[Math.min(focused.index, trash.length - 1)]?.id : undefined
+  useLayoutEffect(() => {
+    // The window commits its new range after the parent layout effect.
+    if (removed) queueMicrotask(() => {
+      if (document.activeElement !== document.body) return
+      const row = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-trash-id]') ?? [])
+        .find(item => item.dataset.trashId === target)
+      const control = row?.querySelector('button') ?? page.current?.querySelector<HTMLElement>('[aria-current="page"]')
+      control?.focus()
+    })
+  }, [removed, target])
   const printing = useEditorPrinting()
   useLayoutEffect(() => {
     const node = list.current
@@ -81,7 +97,11 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
   const restoreTrash=async(item:TrashEntry)=>{await restoreTrashEntry(item.id);refreshAfterConfirmedWrite(async () => onReload(item.resourceType==='issue'?[item.resourceId]:undefined))}
   const date=(value:string)=>formatDate(value,{month:'short',day:'numeric',year:'numeric'})
 
-  return <main className="main-panel operations-page archive-page" aria-label={`${team.name} archive`}>
+  return <main ref={page} onFocusCapture={event => {
+    const id = event.target.closest<HTMLElement>('[data-trash-id]')?.dataset.trashId
+    setFocused(id ? { id, index: trash.findIndex(item => item.id === id) } : undefined)
+  }} onBlurCapture={event => { if (event.relatedTarget) setFocused(undefined) }}
+    className="main-panel operations-page archive-page" aria-label={`${team.name} archive`}>
     <header className="operations-header operations-special-header archive-header">
       <button className="operations-mobile-menu" aria-label={t('Open sidebar')} data-sidebar-trigger onClick={onOpenSidebar}><Menu/></button>
       <div className="operations-heading"><h2>{t(tab.title)}</h2><span className="archive-count">{tab.id==='issues' && archivedLoader.totalCount != null ? archivedLoader.totalCount : count}</span></div>
@@ -108,7 +128,7 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
       {archivedIssues.map(item=><ArchiveRow icon={<CircleDashed/>} key={item.id} title={<span data-i18n-ignore>{item.identifier} {item.title}</span>} meta={<>{t('Issue')} · {t('archived')} {date(item.archivedAt!)}</>} onRestore={async()=>{await updateIssue(item.id,{archived:false});refreshAfterConfirmedWrite(async () => onReload([item.id]))}}/>)}
       {archivedProjects.map(item=><ArchiveRow icon={<Rocket/>} key={item.id} title={<span data-i18n-ignore>{item.name}</span>} meta={<>{t('Project')} · {t('archived')} {date(item.archivedAt!)}</>} onRestore={async()=>{await updateProject(item.id,{archived:false});refreshAfterConfirmedWrite(onReload)}}/>)}
       {archivedCycles.map(item=><ArchiveRow icon={<Archive/>} key={item.id} title={<span data-i18n-ignore>{item.name}</span>} meta={<>{t('Cycle')} · {t('ended')} {date(item.endsAt)}</>} onRestore={async()=>{await updateCycle(item.id,{status:'upcoming'});refreshAfterConfirmedWrite(onReload)}}/>)}
-      {tab.resource && <WindowedRows printing={printing} items={trash} itemKey={item => item.id} height={tab.resource === 'document' ? 48 : 45} scrollParent=".archive-list" fillViewport>
+      {tab.resource && <WindowedRows target={target} printing={printing} items={trash} itemKey={item => item.id} height={tab.resource === 'document' ? 48 : 45} scrollParent=".archive-list" fillViewport>
         {item => item.resourceType === 'document'
           ? <DeletedDocumentRow data={data} entry={item} key={item.id} onNavigate={onNavigate} onReload={onReload}/>
           : <TrashRow data={data} entry={item} key={item.id} icon={archiveIcon(item.resourceType)} meta={<>{t(typeLabel(item.resourceType))} · {t('deleted by')} <span data-i18n-ignore>{item.deletedBy.displayName}</span> · {date(item.deletedAt)} · {withTrashRetention(t('deleted permanently after {days} days'),data)}</>} onRestore={()=>restoreTrash(item)}/>}
