@@ -960,7 +960,8 @@ func (s *SQLiteStore) finishIssueUpdate(ctx context.Context, workspace, id strin
 
 func issueUpdateEventFields(ctx context.Context, owner *ResourceRead, original, updated domain.Issue, input any, previous bool) (payload, before []byte, err error) {
 	if edit, ok := input.(domain.IssueUpdateInput); ok && edit.EditsLabels() {
-		input = domain.IssueUpdateInput{LabelIDs: new(labelIDs(updated.Labels)), ExpectedVersion: edit.ExpectedVersion}
+		edit.LabelIDs, edit.AddedLabelsRaw, edit.RemovedLabelsRaw, edit.ClearLabels = new(labelIDs(updated.Labels)), nil, nil, nil
+		input = edit
 	}
 	if input != nil {
 		payload, err = encodeOwnedMetadataValue(ctx, owner, input)

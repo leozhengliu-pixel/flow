@@ -3509,7 +3509,8 @@ func (u IssueUpdateInput) EditsLabels() bool {
 // LabelReferences supplies the metadata keys for locks and reads, never the replacement list.
 func (u IssueUpdateInput) LabelReferences() IssueUpdateInput {
 	if u.EditsLabels() {
-		return IssueUpdateInput{LabelIDs: new(slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs)), ExpectedVersion: u.ExpectedVersion}
+		u.LabelIDs = new(slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs))
+		u.AddedLabelIDs, u.RemovedLabelIDs, u.AddedLabelsRaw, u.RemovedLabelsRaw, u.ClearLabels = nil, nil, nil, nil, nil
 	}
 	return u
 }

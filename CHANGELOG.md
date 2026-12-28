@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Issue edits can add or remove individual labels while keeping concurrent choices, or explicitly clear all labels.
+- Agent Undo and Restore keep later issue labels and report deleted labels and changed single-choice groups.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.

@@ -414,22 +414,13 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 		return known, ok
 	case domain.Issue:
 		issue := item
-		labels := []string{}
-		for _, label := range issue.Labels {
-			labels = append(labels, label.ID)
-		}
-		slices.Sort(labels)
-		projectID := ""
-		if issue.Project != nil {
-			projectID = issue.Project.ID
-		}
 		var estimate any
 		if issue.Estimate != nil {
 			estimate = *issue.Estimate
 		}
 		snapshot = agentEntitySnapshot{ID: issue.ID, teamID: issue.Team.ID, Label: issue.Identifier, Fields: map[string]any{
 			"title": issue.Title, "description": issue.Description, "state": issue.State.ID, "priority": issue.Priority,
-			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
+			"assignee": userIDOf(issue.Assignee), "project": issueProjectID(&issue), "cycle": derefString(issue.CycleID), "labels": sortedStrings(issueLabelIDs(issue.Labels)),
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
 		}}
 	case domain.Project:
@@ -503,6 +494,35 @@ type agentChangeActionInput struct {
 type agentChangeConflict struct{ message string }
 
 func (e agentChangeConflict) Error() string { return e.message }
+
+type agentLabelReplayKey struct{}
+type agentLabelReplay struct{ add, remove, skipped []string }
+
+// Check each single-choice group against the locked issue before applying either side of a swap.
+func (r *agentLabelReplay) filter(data *domain.Bootstrap, issue *domain.Issue, input *domain.IssueUpdateInput) {
+	live := issueLabelIDs(issue.Labels)
+	changed := map[string]bool{}
+	for _, label := range data.Labels {
+		if label.GroupID != "" && slices.Contains(live, label.ID) != slices.Contains(input.RemovedLabelIDs, label.ID) && !labelGroupMultiSelect(data, label.GroupID) {
+			changed[label.GroupID] = true
+		}
+	}
+	r.skipped = nil
+	skip := func(id string) bool {
+		label := labelByID(data, id)
+		switch {
+		case label == nil:
+			r.skipped = append(r.skipped, "label "+id+" (deleted)")
+		case changed[label.GroupID]:
+			r.skipped = append(r.skipped, "label "+id+" (group differs)")
+		default:
+			return slices.Contains(input.RemovedLabelIDs, id) != slices.Contains(live, id)
+		}
+		return true
+	}
+	r.add, r.remove = slices.DeleteFunc(slices.Clone(input.AddedLabelIDs), skip), slices.DeleteFunc(slices.Clone(input.RemovedLabelIDs), skip)
+	input.AddedLabelIDs, input.RemovedLabelIDs = r.add, r.remove
+}
 
 // agentChangeLocks serializes Undo and Restore of one reply's change cards
 // within this server; withAgentChangeLock adds the cross-server lock.
@@ -852,9 +872,14 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		args["project"] = change.ParentID
 	}
 	written, conflicts := []string{}, slices.Clone(change.Skipped)
+	var labels agentLabelReplay
 	for _, field := range change.Fields {
 		switch {
 		case slices.Contains(change.Skipped, field):
+		case change.EntityType == "issue" && field == "labels":
+			labels.add, labels.remove = diffStrings(stringsArg(expected, field), stringsArg(target, field))
+			ctx = context.WithValue(ctx, agentLabelReplayKey{}, &labels)
+			written = append(written, field)
 		case agentValuesEqual(current.Fields[field], expected[field]):
 			args[field] = target[field]
 			written = append(written, field)
@@ -877,6 +902,16 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), replay.conflict)}
 		}
 		return change, err
+	}
+	if labels.add != nil {
+		if len(written) == 1 && len(labels.add)+len(labels.remove) == 0 {
+			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), cmp.Or(strings.Join(labels.skipped, ", "), "labels"))}
+		}
+		// The opposite action may replay only the labels this step actually changed.
+		expected["labels"], target["labels"] = labels.remove, labels.add
+		change.Before, _ = json.Marshal(before)
+		change.After, _ = json.Marshal(after)
+		conflicts = append(conflicts, labels.skipped...)
 	}
 	change.Fields = written
 	if len(conflicts) > 0 {

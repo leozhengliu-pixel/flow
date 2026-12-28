@@ -5371,8 +5371,9 @@ func checkLabelEdit(w http.ResponseWriter, r *http.Request, u *domain.IssueUpdat
 		err = json.Unmarshal(raw, &fields)
 	}
 	bad := err != nil || fields == nil
+	_, replay := r.Context().Value(agentLabelReplayKey{}).(*agentLabelReplay)
 	for name, value := range fields {
-		bad = bad || string(value) == "null" || !slices.Contains([]string{"addedlabelids", "removedlabelids", "clearlabels", "expectedversion"}, strings.ToLower(name))
+		bad = bad || string(value) == "null" || !replay && !slices.Contains([]string{"addedlabelids", "removedlabelids", "clearlabels", "expectedversion"}, strings.ToLower(name))
 	}
 	bad = bad || u.AddedLabelsRaw != nil && json.Unmarshal(u.AddedLabelsRaw, &u.AddedLabelIDs) != nil || u.RemovedLabelsRaw != nil && json.Unmarshal(u.RemovedLabelsRaw, &u.RemovedLabelIDs) != nil
 	bad = bad || u.ClearLabels != nil && (string(u.ClearLabels) != "true" || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil)
