@@ -106,6 +106,12 @@ func testFormerMembersAreNotNewlyAssignedOrNotified(t *testing.T, repo *store.SQ
 		}
 	}
 
+	removed := authRequest[domain.Issue](t, admin, http.MethodPatch, api("/api/issues/"+issue.ID), map[string]any{"removedSubscriberIds": []string{gone.ID}}, "test-workspace", http.StatusOK)
+	if !slices.Equal(removed.SubscriberIDs, []string{paused.ID, stays.ID}) {
+		t.Fatalf("remaining subscribers %v", removed.SubscriberIDs)
+	}
+	refused(http.MethodPatch, "/api/issues/"+issue.ID, map[string]any{"addedSubscriberIds": []string{gone.ID}})
+
 	// Resumed, the suspended member can be assigned again.
 	authRequest[map[string]any](t, admin, http.MethodPost, api("/api/workspaces/test-workspace/members/"+paused.ID+"/resume"), nil, "", http.StatusNoContent)
 	if resumed := authRequest[domain.Issue](t, admin, http.MethodPatch, api("/api/issues/"+other.ID), map[string]any{"assigneeId": paused.ID}, "test-workspace", http.StatusOK); resumed.Assignee == nil || resumed.Assignee.ID != paused.ID {

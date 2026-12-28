@@ -126,6 +126,14 @@ func (d *metadataWorkDemand) refuseSnapshot(bytes int, class metadataWorkClass) 
 	d.mu.Unlock()
 }
 
+// needsReserve reports whether the refused attempt alone needs part of the room
+// held back for other writes. It can only run while the server is almost idle.
+func (b *metadataWorkBudget) needsReserve(d *metadataWorkDemand) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.need > b.limit-b.reserve()
+}
+
 // awaitMetadataWork waits until the budget has room for the failed attempt
 // again (everything it held at refusal plus the refused allowance) and
 // reports whether it may run once more. It answers false at once when the

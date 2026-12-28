@@ -1,3 +1,5 @@
+import { useBulkChoices } from '@/lib/issue-label-choices'
+import { isIssueChoice } from '@/lib/labels'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from './issue-row-actions'
@@ -20,7 +22,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { createExplorerRowCache, explorerUpdateForProperty, explorerBulkOptions, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -143,7 +145,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     if (!fieldLabel || !option) return
     controller.addFilter({ id: `${field}-${option.id}-${Date.now()}`, field, fieldLabel, operator: 'is', value: option.id, valueLabel: option.label, color: option.color })
   }
+  const bulkChoices = useBulkChoices()
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
+    if (isIssueChoice(input)) return onUpdateIssue(row.id, input)
     const sequence = (mutationSequence.current.get(row.id) ?? 0) + 1
     mutationSequence.current.set(row.id, sequence)
     retryUpdates.current.set(row.id, input)
@@ -171,7 +175,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     }
   }
   const changeProperty = (row: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => {
-    const update = updateForProperty(property, value)
+    const update = explorerUpdateForProperty(property, value)
     if (update) void updateOne(row, update).catch(() => undefined)
   }
   const contextAction = async (row: MyIssuesRowData, action: MyIssuesContextAction, value?: string) => {
@@ -197,9 +201,10 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         ? (after.sortOrder ?? 0) + 1
         : (row.sortOrder ?? 0)
     const grouping = controller.display.grouping
-    const groupUpdate = explorerBoardGroupUpdate(row, grouping, targetGroupId, data, controller.display.labelGroupId)
+    const groupUpdate = sourceGroupId === targetGroupId ? {} : explorerBoardGroupUpdate(row, grouping, targetGroupId, data, controller.display.labelGroupId)
     if (!Object.keys(groupUpdate).length && sourceGroupId !== targetGroupId) return
     const update: IssueUpdateInput = { ...groupUpdate, sortOrder }
+    if (isIssueChoice(update)) return void onUpdateIssue(row.id, update).catch(() => {})
     const snapshot = controller.groups
     const optimistic = optimisticRow(row, update, data)
     controller.replaceGroups(current => reorderMyIssuesGroups(current, optimistic, grouping, targetGroupId, targetIndex))
@@ -416,7 +421,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         }}
       />}
     </MyIssuesSurface>
-    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
+    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'labels' ? explorerBulkOptions(action, rowOptions(), { data, teamIds: controller.selectedIssues.map(row => row.teamId) }) : action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { if (bulkChoices(action, rows, value, controller.finishBulk)) return; void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
   </IssueRowActionsProvider>
 }
 
@@ -481,17 +486,6 @@ function updateForAction(action: MyIssuesBulkAction | MyIssuesContextAction, val
   if (action === 'project') return { projectId: value }
   if (action === 'cycle') return { cycleId: value }
   if (action === 'dueDate') return { dueDate: value }
-}
-
-function updateForProperty(property: MyIssuesEditableProperty, value: string | string[]): IssueUpdateInput | undefined {
-  if (property === 'labels' && Array.isArray(value)) return { labelIds: value }
-  if (Array.isArray(value)) return
-  if (property === 'status') return { stateId: value }
-  if (property === 'priority') return { priority: Number(value) }
-  if (property === 'assignee') return assigneeUpdate(value)
-  if (property === 'project') return { projectId: value }
-  if (property === 'cycle') return { cycleId: value }
-  if (property === 'dueDate') return { dueDate: value }
 }
 
 function optimisticRow(row: MyIssuesRowData, input: IssueUpdateInput, data: BootstrapData): MyIssuesRowData {

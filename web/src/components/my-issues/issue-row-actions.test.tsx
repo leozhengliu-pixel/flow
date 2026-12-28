@@ -85,7 +85,7 @@ describe('row context menu', () => {
     const labels = screen.getAllByRole('menuitem').map(item => item.querySelector('span:not([aria-hidden])')?.textContent)
     expect(labels.slice(labels.indexOf('Mark as'))).toEqual(['Mark as', 'Remove', 'Copy', 'Convert to', 'Make a copy…', 'Move', 'Open in', 'Favorite', 'Subscribe', 'Remind me', 'Delete'])
     fireEvent.click(screen.getByText(/^(Subscribe|Unsubscribe)$/))
-    expect(onUpdateIssue).toHaveBeenCalledWith(row.id, expect.objectContaining({ subscriberIds: expect.any(Array) }))
+    expect(onUpdateIssue).toHaveBeenCalledWith(row.id, { addedSubscriberIds: [data.viewer.id] })
   })
 
   it('does not offer to remove a sub-issue that the viewer cannot edit, and says why a removal is refused', async () => {

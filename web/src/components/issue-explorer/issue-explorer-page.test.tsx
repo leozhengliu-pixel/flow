@@ -43,7 +43,7 @@ describe('complete issue grouping', () => {
     const item = makeIssue({ labels })
     const data = makeBootstrap({ labels, issues: [item], teamSettings: {} })
     const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
-    const update = vi.fn().mockResolvedValue(item)
+    const update = vi.fn().mockResolvedValue([item])
     const writeText = vi.fn().mockResolvedValue(undefined)
     const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
@@ -52,7 +52,7 @@ describe('complete issue grouping', () => {
       if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
       else Reflect.deleteProperty(navigator, 'clipboard')
     })
-    render(page(data, { defaultDisplayOverrides: { grouping: 'label' }, onUpdateIssue: update }))
+    render(page(data, { defaultDisplayOverrides: { grouping: 'label' }, onUpdateIssues: update }))
     const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
     expect(boxes).toHaveLength(2)
     const props = () => bar.mock.lastCall![0]
@@ -61,7 +61,7 @@ describe('complete issue grouping', () => {
     expect.soft(writeText).toHaveBeenCalledExactlyOnceWith(item.identifier)
     fireEvent.click(boxes[1])
     await act(async () => { props().onAction('labels', props().selectedIssues, label.id) })
-    expect(update).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledExactlyOnceWith([item.id], { removedLabelIds: [label.id] })
   })
 
   it('renders incoming row fields and elapsed time from loaded records', async () => {
