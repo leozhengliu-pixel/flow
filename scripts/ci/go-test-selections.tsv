@@ -1566,6 +1566,10 @@ dialect	./cmd/server	TestReferenceAuthorizationOutcomes
 dialect	./cmd/server	TestReferenceAuthorizationOutcomesPart2
 dialect	./cmd/server	TestReferenceLastOwnerCanLeaveAndWorkspaceAdminCanManageTeam
 dialect	./cmd/server	TestReferencePrivateTeamDisappearsFromDirectoriesWhenAdminLeaves
+dialect	./cmd/server	TestReferenceTextCost
+dialect	./cmd/server	TestReferenceTextDifferential
+dialect	./cmd/server	TestReferenceTextPointReadOrder
+dialect	./cmd/server	TestReferenceTextStatements
 dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMembership
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded
 dialect	./cmd/server	TestRefusedEventReachesNoWebhookTwice
@@ -2565,6 +2569,7 @@ dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentClaimReadbackLease
 dialect	./internal/store	TestAgentClaimRechecksCandidate
 dialect	./internal/store	TestAgentConversationPointDifferential
+dialect	./internal/store	TestAgentPromptMemberColumnCollation
 dialect	./internal/store	TestAgentPromptReadsStoredDocumentBodies
 dialect	./internal/store	TestAgentResumeSaveLocksRunBeforeBackup
 dialect	./internal/store	TestAgentRunStateSwapLocksRunFirstMySQL

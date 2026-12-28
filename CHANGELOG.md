@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleting a project or initiative removes related drafts, favorites, subscriptions and relations in groups.
 - Clearing many drafts avoids repeated writes to an existing catalog revision.
 - Automatic cleanup now reads less data when closing or archiving small issues.
+- Loops look up the issues named in their instructions together when preparing a run.
+- Saving loop instructions with several issue references takes fewer database reads.
+- Agent chats load mentioned people and projects in groups.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.
 - Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.

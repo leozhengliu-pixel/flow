@@ -1903,10 +1903,12 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	return data, true, nil
 }
 
-const workspaceMembersSQL = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,m.joined_at,m.last_seen_at,
+const workspaceMembersSQL = workspaceMemberJoin + ` WHERE m.workspace_id=?`
+
+const workspaceMemberJoin = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,m.joined_at,m.last_seen_at,
 		COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),''),
 		CASE WHEN ` + scimManagedMemberSQL + ` THEN 1 ELSE 0 END
-		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`
+		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id`
 
 func (s *SQLiteStore) WorkspaceMember(ctx context.Context, workspaceID, userID string) (domain.WorkspaceMember, error) {
 	member, err := scanWorkspaceMember(s.db.QueryRowContext(ctx, workspaceMembersSQL+` AND m.user_id=?`, workspaceID, userID))
