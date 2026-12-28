@@ -308,9 +308,9 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		(read.reader.repeatableRead || read.reader.dialect == "sqlite") {
 		pageSize = 64
 		fetchSize = (limit + 63) / 64 * 64
-		// Up to 512 shells, including space for the title sort value. Reuse
-		// the same allowance for at most 4096 pairs plus one ordinary page.
-		room = fetchSize * (2*metadataSummaryMaxBytes + 2048)
+		// Ordinary shells and 4096 key pairs fit well inside this allowance.
+		// Pages beyond 64 count their bytes and larger ones take the old walk.
+		room = 4 << 20
 		if _, release, err := s.tryMetadataWork(ctx, room, true); err == nil {
 			defer release()
 		} else {
