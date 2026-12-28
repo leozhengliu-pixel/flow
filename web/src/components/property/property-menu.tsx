@@ -444,7 +444,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const labelTrigger = useRef<HTMLButtonElement>(null)
   const restoreRow = () => {
     const trigger = labelTrigger.current
-    const row = trigger?.closest<HTMLElement>('[data-issue-row-id], [data-board-card]')
+    if (!trigger) return
+    const row = trigger.closest<HTMLElement>('[data-issue-row-id], [data-board-card]')
     if (row) requestAnimationFrame(() => {
       if (!trigger.isConnected && document.activeElement === document.body) row.focus({ preventScroll: true })
     })
