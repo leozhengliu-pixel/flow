@@ -115,6 +115,24 @@ describe('a chat read whole and a refreshed list', () => {
     expect(screen.getByRole('textbox', { name: /Send a message/ })).toHaveTextContent('Add the owners')
   })
 
+  it('copies the current sentence on first click after a remote edit replaces formatted text', async () => {
+    const user = userEvent.setup()
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const saved = chat()
+    saved.messages[1] = message('a1', 'assistant', '**Draft**', 1)
+    api.getAgentSession.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const view = render(page(data))
+    await screen.findByText('Draft', { selector: 'strong' })
+    const updated = chat({ updatedAt: at(9) })
+    const text = 'Reviewed, ready to ship.'
+    updated.messages[1] = message('a1', 'assistant', text, 1)
+    view.rerender(page({ ...data, agentSessions: [updated] }))
+    const row = (await screen.findByText(text)).closest('article')!
+    await user.click(within(row).getByRole('button', { name: 'Copy message' }))
+    expect(write).toHaveBeenCalledWith(text)
+  })
+
   it('uses the latest callback on the first feedback click without redrawing a linked reply', async () => {
     const saved = chat()
     saved.messages[1] = message('a1', 'assistant', 'See TST-1', 1)
