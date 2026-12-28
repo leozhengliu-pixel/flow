@@ -496,6 +496,9 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			return err
 		}
 		defer tx.Rollback()
+		if err := tx.checkAgentChatClose(ctx); err != nil {
+			return err
+		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err

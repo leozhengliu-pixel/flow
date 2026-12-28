@@ -12,7 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.
 - Agent chat honors Stop during worker startup, approval saving and the final turn check, and checks it before starting another write.
 - Thread progress and replies stay with the current worker attempt after a run is reassigned.
-- Stop keeps an open chat canceled even when the worker finishes with a delayed response or error.
+- Stop keeps partial chat text and completed changes when a delayed worker response arrives out of order.
 - Agent chat reports a missing answer while keeping completed tool results and answered connector questions successful.
 - Agent runs retry temporary token storage errors and report a startup error if the worker cannot open the session.
 - Triage keeps suggestions for issues and active projects restored before deletion cleanup runs.

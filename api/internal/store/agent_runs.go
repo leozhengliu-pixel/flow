@@ -62,6 +62,7 @@ const (
 var (
 	ErrAgentRunNotFound     = errors.New("agent run not found")
 	ErrAgentRunLeaseLost    = errors.New("agent run lease lost")
+	ErrAgentChatStopped     = errors.New("agent chat stopped before reply close")
 	ErrAgentRunTokenInvalid = errors.New("agent run token is invalid or expired")
 	ErrAgentRunInput        = errors.New("invalid agent run")
 )
@@ -617,6 +618,30 @@ func (s *SQLiteStore) ReturnUncheckedChatClaim(ctx context.Context, run AgentRun
 	_, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE agent_runs SET status='queued',lease_owner='',next_attempt_at=lease_until,
 		lease_until=0,attempts=attempts-1 WHERE id=? AND kind='chat' AND status='leased' AND lease_owner=? AND lease_until=?
 		AND attempts=? AND wrote=0 AND cancel_requested=0`, run.ID, run.LeaseOwner, run.LeaseUntil, run.Attempts)
+	return err
+}
+
+type agentChatCloseKey struct{}
+
+// WithAgentChatClose holds the attempt through the reply commit. A failed enqueue has no attempt.
+func WithAgentChatClose(ctx context.Context, run AgentRun) context.Context {
+	return context.WithValue(ctx, agentChatCloseKey{}, run)
+}
+
+func (tx *sqlTx) checkAgentChatClose(ctx context.Context) error {
+	run, ok := ctx.Value(agentChatCloseKey{}).(AgentRun)
+	if !ok || run.Attempts == 0 {
+		return nil
+	}
+	var stopped bool
+	err := tx.QueryRowContext(ctx, `SELECT cancel_requested<>0 OR status='canceled' FROM agent_runs
+		WHERE id=? AND attempts=? AND status<>'queued'`+fenceLock(tx, false), run.ID, run.Attempts).Scan(&stopped)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAgentRunLeaseLost
+	}
+	if err == nil && stopped && !run.CancelRequested && run.Status != AgentRunCanceled {
+		return ErrAgentChatStopped
+	}
 	return err
 }
 
