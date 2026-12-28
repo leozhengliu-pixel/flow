@@ -3030,6 +3030,7 @@ dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerCatalogRemoval
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerRename
 dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
+dialect	./internal/store	TestDiscussionCreateDifferential
 dialect	./internal/store	TestDiscussionCreateStoredVersion
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared

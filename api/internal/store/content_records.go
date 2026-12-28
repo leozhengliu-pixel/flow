@@ -692,6 +692,7 @@ func insertPulseSummaryRows(ctx context.Context, tx *sqlTx, workspace string, no
 type issueContentBatch struct {
 	rows               []contentRecordRow
 	size, links, limit int
+	commentInbox       bool
 }
 
 func issueContentPage(ctx context.Context, enabled bool) (*issueContentBatch, func()) {
@@ -728,7 +729,13 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 	if b == nil || len(b.rows) == 0 {
 		return nil
 	}
-	if ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
+	if b.commentInbox {
+		// Each comma replaces the suffix and prefix of two point writes.
+		extra := (len(b.rows) - 1) * (len(contentRecordUpsertPrefix) + len(contentRecordUpsertSuffix) - 1)
+		if err := tx.admitStatementWriteBytes(extra); err != nil {
+			return err
+		}
+	} else if ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
 		// Each resource appears once. Charge the single-row upserts and
 		// cycle statements, less the text and bindings sent by this page.
 		n, actors := len(b.rows), 0
@@ -752,14 +759,20 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 		}
 	}
 	err := writeContentRecordRows(ctx, tx, b.rows)
-	*b = issueContentBatch{limit: b.limit}
+	*b = issueContentBatch{limit: b.limit, commentInbox: b.commentInbox}
 	return err
 }
 
 func (b *issueContentBatch) add(ctx context.Context, tx *sqlTx, row contentRecordRow) error {
 	size := len(contentRecordTuple) + 1 + len(row.workspace) + len(row.kind) + len(row.resource) + len(row.id) +
 		len(row.created) + len(row.raw) + len(row.owner) + len(row.parent) + len(row.status) + len(row.nextAttempt)
-	if len(b.rows) > 0 && (b.size+size+len(contentRecordUpsertPrefix)+len(contentRecordUpsertSuffix) > 1<<20 ||
+	// Allow for escaped values, parameter framing and the rewritten suffix.
+	full := false
+	if b.commentInbox && tx.dialect == "mysql" && len(b.rows) > 0 {
+		packet := 1024 + 2*(b.size+size) + 64*(len(b.rows)+1)
+		full = tx.readImportPacket(ctx) != nil || packet > tx.importPacket
+	}
+	if len(b.rows) > 0 && (full || b.size+size+len(contentRecordUpsertPrefix)+len(contentRecordUpsertSuffix) > 1<<20 ||
 		b.links+len(row.cycleRefs) > contentRecordWriteBatchSize || b.rows[0].insertOnly != row.insertOnly) {
 		if err := b.flush(ctx, tx); err != nil {
 			return err

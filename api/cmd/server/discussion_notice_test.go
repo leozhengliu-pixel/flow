@@ -159,6 +159,7 @@ type discussionSample struct {
 	tx, sql, notices, deliveries, children, order int
 	history, references, comments, subscriptions  int
 	probes, points, ranges, tails                 int
+	inboxWrites, inboxRows                        int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
@@ -235,6 +236,10 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		finish()
 		result.sql++
+		if strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && len(args) >= 10 && (args[1] == "notification" || args[1] == "delivery") {
+			result.inboxWrites++
+			result.inboxRows += len(args) / 10
+		}
 		if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") &&
 			len(args) >= 4 && (args[len(args)-3] == "notification" || args[len(args)-3] == "delivery") {
 			result.probes++
@@ -419,6 +424,16 @@ func TestDiscussionCreateStatements(t *testing.T) {
 		n := size.recipients
 		s := discussionRequest(t, f, nil, db.driver, size, "create", 0)
 		t.Logf("%s n=%d statements=%d points=%d ranges=%d tails=%d", db.driver, n, s.sql, s.points, s.ranges, s.tails)
+		limit := 200
+		if db.driver == "sqlite" {
+			limit = 90
+		}
+		if s.inboxRows != 3*n || s.inboxWrites != (n+limit-1)/limit+(2*n+limit-1)/limit {
+			t.Errorf("n=%d inbox rows=%d statements=%d", n, s.inboxRows, s.inboxWrites)
+		}
+		if db.driver == "mysql" && (n == 5 && s.sql > 107 || n == 799 && s.sql > 220) {
+			t.Errorf("n=%d observed %d statements", n, s.sql)
+		}
 		if s.probes != 0 {
 			t.Errorf("n=%d repeated inbox reads=%d", n, s.probes)
 		}

@@ -354,7 +354,7 @@ func (r *discussionWriteInputs) persist(ctx context.Context, before domain.Boots
 	}
 	tx.commentCreateJournal = r.creation != nil
 	var verified [][]byte
-	if r.reuseInbox {
+	if r.reuseInbox && issueRecordWriteAdmission(ctx) == r.owner.store && tx.database == r.owner.store.db {
 		verified = r.notificationRows
 	}
 	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries, verified)
