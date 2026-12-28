@@ -10,6 +10,7 @@ import { toast } from '@/lib/toast'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
+import { issueDraftPrefix } from '@/lib/composer-drafts'
 import { createIssueInline } from '@/components/editor/selection-issue'
 import { I18nProvider } from '@/i18n/i18n'
 import { projectsPath } from '@/lib/app-routes'
@@ -61,7 +62,9 @@ vi.mock('@/lib/route-pages', () => {
     }, { preload: page.preload }),
     AgentChatPanel: (props: React.ComponentProps<ChatPanel>) => RealChat ? <RealChat {...props}/> : props.open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    WorkspaceSearchPage: page, ProjectsPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
+    WorkspaceSearchPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
+    ProjectsPage: Object.assign(({ createOnMount, onCloseCreate }: { createOnMount: boolean; onCloseCreate: () => void }) =>
+      createOnMount ? <button onClick={onCloseCreate}>Close New project</button> : null, { preload: page.preload }),
     CommandMenu: (props: MenuProps) => DeferredMenu ? <DeferredMenu {...props}/> : customerCommands ? <>
       <button onClick={() => { props.onOpenChange(false); props.onNavigateCustomers() }}>Customer command</button>
       <button onClick={() => { props.onOpenChange(false); props.onCreateIssue() }}>Issue command</button>
@@ -294,6 +297,26 @@ function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member') {
   })
 }
 
+it.each(['metaKey', 'ctrlKey'])('closes the Settings menu on Back and accepts a fresh %s shortcut', async modifier => {
+  settingsWorkspace()
+  const router = createMemoryRouter([{ path: '*', element: <I18nProvider><App/></I18nProvider> }], {
+    initialEntries: ['/workspace/my-issues', '/workspace/settings/account/preferences'],
+  })
+  await act(async () => { render(<RouterProvider router={router}/>) })
+  const shortcut = () => fireEvent.keyDown(document.body, { [modifier]: true, key: 'k' })
+  const menu = () => screen.queryByLabelText('Command menu', { selector: 'input' })
+  shortcut()
+  expect(menu()).toHaveFocus()
+  expect(screen.queryByLabelText('Command context')).toBeNull()
+  await act(async () => { await router.navigate(-1) })
+  expect(router.state.location.pathname).toBe('/workspace/my-issues')
+  expect(menu()).toBeNull()
+  shortcut()
+  await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Go to Inbox/ })) })
+  expect(screen.getByRole('status')).toHaveTextContent('/workspace/inbox')
+  expect(menu()).toBeNull()
+})
+
 it('opens an issue only after the Settings navigation succeeds', async () => {
   settingsWorkspace()
   guardSettings = true
@@ -378,22 +401,27 @@ it.each([401, 403, 404])('drops the composer on a %i Projects refusal', async st
     </MemoryRouter>) })
     fireEvent.keyDown(document.body, { key: 'c' })
     expect(screen.getByLabelText('Issue title')).toBeVisible()
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.setContent('Workspace note') })
     refused = true
     await act(async () => { fireEvent.click(screen.getByText('Projects')) })
     expect(screen.queryByLabelText('Issue title')).toBeNull()
+    expect(screen.queryByText('Workspace note')).toBeNull()
     expect(screen.queryByTestId('records')).toBeNull()
     expect(fireEvent.keyDown(document.body, { key: 'k', metaKey: true })).toBe(true)
   } finally { realComposer = false }
 })
 
-it('keeps the edited issue and attachment through a failed Projects load and retry', async () => {
+it.each(['Projects', 'New project'])('keeps the edited issue and attachment through a failed %s load and retry', async route => {
   const data = makeBootstrap({ favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
   stubEditorDom()
   let offline = false
-  vi.stubGlobal('fetch', async (url: string) => {
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url === '/api/issue-records/bootstrap') return offline ? Response.json({}, { status: 500 }) : Response.json(data)
+    if (url === '/api/issue-records' && init.method === 'POST') return Response.json(makeIssue({ id: 'created', identifier: 'TST-2' }))
+    if (url === '/api/issue-records/created/attachments') return Response.json({ id: 'uploaded' })
     return Response.json([])
   })
   realComposer = true
@@ -402,7 +430,8 @@ it('keeps the edited issue and attachment through a failed Projects load and ret
     await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}>
       <Link to={projectsPath(data.workspace.urlKey)}>Projects</Link><I18nProvider><App/></I18nProvider>
     </MemoryRouter>) })
-    await act(async () => {
+    if (route === 'New project') fireEvent.keyDown(document.body, { key: 'c' })
+    else await act(async () => {
       window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
     })
     const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
@@ -414,15 +443,20 @@ it('keeps the edited issue and attachment through a failed Projects load and ret
     act(() => { description.editor.commands.setContent('Edited description') })
     const requests = vi.spyOn(globalThis, 'fetch')
     offline = true
-    await act(async () => { fireEvent.click(screen.getByText('Projects')) })
+    if (route === 'New project') {
+      fireEvent.keyDown(screen.getByRole('combobox', { name: /^Change priority/ }), { key: 'k', metaKey: true })
+      await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Create new project…/ })) })
+    } else await act(async () => { fireEvent.click(screen.getByText('Projects')) })
     for (let attempt = 0; attempt < 2; attempt++) await act(async () => { await vi.advanceTimersByTimeAsync(400) })
     expect(screen.getByText('Unable to load workspace')).toBeVisible()
     const retry = screen.getByRole('button', { name: 'Retry' })
     retry.focus()
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.queryByLabelText('Issue title')).toBeNull()
-    expect.soft(fireEvent.keyDown(retry, { key: 'k', metaKey: true })).toBe(true)
-    fireEvent.keyDown(retry, { key: 'Enter', metaKey: true })
+    if (route === 'Projects') {
+      expect.soft(fireEvent.keyDown(retry, { key: 'k', metaKey: true })).toBe(true)
+      fireEvent.keyDown(retry, { key: 'Enter', metaKey: true })
+    }
     await act(async () => { await vi.advanceTimersByTimeAsync(300) })
     expect(retry).toHaveFocus()
     offline = false
@@ -430,9 +464,23 @@ it('keeps the edited issue and attachment through a failed Projects load and ret
     expect(screen.queryByText('Unable to load workspace')).toBeNull()
     expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
     expect(requests.mock.calls.filter(([url]) => url === '/api/issue-records/bootstrap')).toHaveLength(4)
+    if (route === 'New project') {
+      expect(screen.queryByLabelText('Issue title')).toBeNull()
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Close New project' })) })
+    }
     expect(screen.getByLabelText('Issue description')).toHaveTextContent('Edited description')
     expect.soft(screen.getByLabelText('Issue title')).toHaveTextContent('Edited note')
     expect(screen.queryByText(file.name)).toBeVisible()
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create issue' })) })
+    const creates = requests.mock.calls.filter(([url, init]) => url === '/api/issue-records' && init?.method === 'POST')
+    expect(creates).toHaveLength(1)
+    expect(JSON.parse(String(creates[0][1]?.body))).toMatchObject({ title: 'Edited note', description: 'Edited description' })
+    const uploads = requests.mock.calls.filter(([url]) => url === '/api/issue-records/created/attachments')
+    expect(uploads).toHaveLength(1)
+    const body = uploads[0][1]?.body
+    expect(body).toBeInstanceOf(FormData)
+    expect((body as FormData).get('file')).toBe(file)
+    expect(Object.keys(localStorage).filter(key => key.startsWith(issueDraftPrefix(viewer.id, data.workspace.id)))).toEqual([])
   } finally { realComposer = false; vi.useRealTimers() }
 })
 

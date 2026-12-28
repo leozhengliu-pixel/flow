@@ -126,6 +126,38 @@ it.each(['title', 'status'])('returns focus to the issue %s after Escape twice',
   await waitFor(() => expect(previous).toHaveFocus())
   expect(writes()).toEqual(before)
   expect(title).toHaveTextContent('Unfinished issue')
+  if (field === 'title') {
+    await user.keyboard(' continued')
+    expect(title).toHaveTextContent('Unfinished issue continued')
+  }
+})
+
+it('continues typing after clicking outside Save to drafts', async () => {
+  const user = userEvent.setup()
+  const onOpenChange = vi.fn()
+  mount({ onOpenChange })
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  await user.keyboard('First part{Escape}')
+  const confirmation = screen.getByRole('dialog', { name: 'Save to drafts?' })
+  await user.click(confirmation.previousElementSibling!)
+  expect(confirmation).not.toBeInTheDocument()
+  await waitFor(() => expect(title).toHaveFocus())
+  await user.keyboard(' continued')
+  expect(title).toHaveTextContent('First part continued')
+  expect(onOpenChange).not.toHaveBeenCalled()
+})
+
+it('leaves the title alone when discarding closes the composer', async () => {
+  const user = userEvent.setup()
+  const view = mount({ onOpenChange: open => { if (!open) view.unmount() } })
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  await user.keyboard('Unfinished{Escape}')
+  const focus = vi.spyOn(title, 'focus')
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(title).not.toBeInTheDocument()
+  expect(focus).not.toHaveBeenCalled()
 })
 
 it('pauses pending suggestions while the composer is suspended', async () => {

@@ -182,6 +182,17 @@ describe('bounded issue page cache', () => {
     expect(cache.hasCursor('a', 2)).toBe(false)
     expect(cache.start('a', 2)).toBe(0)
   })
+  it('recognises an issue that already stands on an earlier page of the same group', () => {
+    const cache = new PagedIssueCache()
+    const moved = makeIssue({ id: 'moved' })
+    cache.put('a', 1, { items: [moved], hasMore: false })
+    cache.put('b', 0, { items: [moved], hasMore: false })
+    expect(cache.repeated('a', 1, 'moved')).toBe(false)
+    cache.put('a', 0, { items: [moved, makeIssue({ id: 'other' })], hasMore: true })
+    expect(cache.repeated('a', 1, 'moved')).toBe(true)
+    expect(cache.repeated('a', 0, 'moved')).toBe(false)
+    expect(cache.repeated('b', 0, 'moved')).toBe(false)
+  })
   it('drops everything cached for groups that disappeared', () => {
     const cache = new PagedIssueCache()
     cache.put('a', 0, { items: [makeIssue({ id: 'a0' })], hasMore: false })

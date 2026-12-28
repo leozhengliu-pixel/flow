@@ -79,6 +79,16 @@ export class PagedIssueCache {
   }
   start(group: string, page: number) { return this.starts.get(group)?.[page] ?? 0 }
   pageAt(group: string, index: number) { return offsetIndex(this.starts.get(group) ?? [0], index) }
+  /** An issue that moved between two reads can stand on an earlier page of its group too. */
+  repeated(group: string, page: number, id: string) {
+    const owners = this.owners.get(id)
+    if (!owners || owners.size < 2) return false
+    for (const key of owners) {
+      const [other, index] = JSON.parse(key) as [string, number]
+      if (other === group && index < page && this.pages.get(key)!.items.some(issue => issue.id === id)) return true
+    }
+    return false
+  }
   get(group: string, page: number) {
     const key = this.key(group, page), value = this.pages.get(key)
     if (value) { this.pages.delete(key); this.pages.set(key, value) }

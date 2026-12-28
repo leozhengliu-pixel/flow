@@ -10,6 +10,7 @@ import { loadChineseDictionary } from '@/i18n/translate'
 import { PeopleProvider } from '@/components/property/people-provider'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { label, makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
@@ -170,6 +171,26 @@ it('builds no project options for 30 closed issue badges', async () => {
 })
 
 describe('MyIssuesList label preview', () => {
+  it('follows description edits and removal while the same row preview is open', async () => {
+    const user = userEvent.setup()
+    const label = { id: 'bug', name: 'Bug', color: '#eb5757', description: 'Original' }
+    const issue = makeIssue({ labels: [label] })
+    const data = makeBootstrap({ issues: [issue], labels: [label] })
+    const list = <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [issueToExplorerRow(issue, 'flow')] }]} propertyOptions={explorerPropertyOptions(data)}/>
+    const page = (description?: string) => <WorkspaceStoreProvider data={{ ...data, labels: [{ ...label, description }] }} account={null} session={null}>
+      <I18nProvider>{list}</I18nProvider>
+    </WorkspaceStoreProvider>
+    const view = render(page(label.description))
+    await user.hover(screen.getByText('Bug'))
+    const preview = await screen.findByRole('tooltip')
+    expect(preview).toHaveTextContent('Original')
+    view.rerender(page('Edited elsewhere'))
+    expect(preview).toHaveTextContent('Edited elsewhere')
+    view.rerender(page())
+    expect(preview).toHaveTextContent('No description')
+    expect(preview).not.toHaveTextContent('Original')
+  })
+
   it('follows the directory count by ID while the issue stays the same', async () => {
     const user = userEvent.setup()
     const label = { id: 'bug', name: 'Bug', color: '#eb5757' }
@@ -178,7 +199,7 @@ describe('MyIssuesList label preview', () => {
     const list = (count?: number) => {
       const data = makeBootstrap({ issues: [issue], labels: [
         { ...label, id: 'other', issueCount: 9 },
-        ...(count === undefined ? [] : [{ ...label, name: 'Defect', issueCount: count }]),
+        ...(count === undefined ? [] : [{ ...label, name: 'Defect', issueCount: count, description: 'Current description' }]),
       ] })
       return <I18nProvider><MyIssuesList groups={groups} propertyOptions={explorerPropertyOptions(data)}/></I18nProvider>
     }
@@ -186,6 +207,7 @@ describe('MyIssuesList label preview', () => {
     await user.hover(screen.getByText('Bug'))
     const preview = await screen.findByRole('tooltip')
     expect(preview).toHaveTextContent('4 labeled issues')
+    expect(preview).toHaveTextContent('Current description')
     view.rerender(list(1))
     expect(preview).toHaveTextContent('1 labeled issue')
     view.rerender(list())

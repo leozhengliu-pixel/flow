@@ -101,16 +101,17 @@ describe('issue explorer workflow model', () => {
 
   it('uses an edit response only over unchanged directory entries and keeps its version and label ids', () => {
     const data = makeBootstrap({ issueCollectionPaged: true })
-    const reply = makeIssue({ version: 4, labels: [{ ...label, name: 'Berry' }], state: { ...started, type: 'completed' },
+    const reply = makeIssue({ version: 4, team: { ...data.teams[0], name: 'Cloud' }, labels: [{ ...label, name: 'Berry' }], state: { ...started, type: 'completed' },
       project: { ...project, name: 'Winter' }, assignee: { ...viewer, displayName: 'Ari' } })
     noteIssueReply(reply, data)
     const row = (snapshot: typeof data) => issueToExplorerRow(reply, 'workspace', [], snapshot)
     expect(currentIssueDisplay(reply, data)).toBe(reply)
-    expect(row(data)).toMatchObject({ version: 4, project: { name: 'Winter' }, labels: [{ name: 'Berry' }], state: { type: 'completed' }, assignee: { name: 'Ari' } })
-    const next = row({ ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Spring' }] })
-    expect(next).toMatchObject({ version: 4, labels: [{ name: 'Blueberry' }], state: { type: 'completed' }, project: { name: 'Spring' } })
+    expect(row(data)).toMatchObject({ version: 4, teamName: 'Cloud', project: { name: 'Winter' }, labels: [{ name: 'Berry' }], state: { type: 'completed' }, assignee: { name: 'Ari' } })
+    const next = row({ ...data, teams: [{ ...reply.team, name: 'Apps' }], labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Spring' }] })
+    expect(next).toMatchObject({ version: 4, teamName: 'Apps', labels: [{ name: 'Blueberry' }], state: { type: 'completed' }, project: { name: 'Spring' } })
     expect(explorerUpdateForProperty('labels', next.labels!.map(item => item.id))).toEqual({ labelIds: [label.id] })
     expect(reply.labels[0].name).toBe('Berry')
+    expect(row({ ...data, users: [{ ...viewer, deleted: true }], projects: [{ ...project, name: '' }] })).toMatchObject({ assignee: { name: 'Ari' }, project: { name: 'Winter' } })
   })
 
   it('projects hierarchy, release, project, and status-history data into rows', () => {

@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
+- Hovering over an issue label shows its current description, including edits made while the preview is open.
 - My issues shows the current Insights row if its updated preview cannot load.
 - Page Up follows the visible rows in short label menus.
 - Cycle charts refresh promptly when you change the dates during live edits.
@@ -28,6 +29,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project totals combine updates from other people and catch up when the tab becomes visible.
 - Issue property tooltips follow quick focus changes and open promptly when you move between controls.
 - Sidebar triage badges update when a loaded snooze ends and keep teammate updates grouped after your own edits.
+- Time in status updates on visible board cards and catches up when you return to the tab.
+- Issue boards and lists keep names, avatars and colours current when a teammate makes changes while a page loads.
 - Issue boards show the first card sooner and keep existing card properties and the Display menu from redrawing when another column loads.
 - Issue lists load and scroll with less work by preparing property menus when you first use them.
 - Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
@@ -55,6 +58,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
 - Cleared project and initiative comments and updates stay empty after reload, including drafts saved only on this device.
+- Dismissing the Save to drafts prompt with Escape or a click outside returns focus to the previous issue control.
+- Cmd+K and Ctrl+K open the workspace command menu in Settings. The menu closes when you navigate away.
+- New issue keeps your edits and attachments through a page retry, even when New project opens over it.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.
 - Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
