@@ -252,3 +252,17 @@ func TestIssueIndexDeleteCost(t *testing.T) {
 		t.Logf("issues=%d drop=%d n=%d p50=%s writeLockP50=%s issueLockP50=%s rows=%d tx=%d statements=%v driverSQL=%v admissionWait=%s server=%s", s.issues, s.subscribers, s.calls, m.wall, holds[(s.calls-1)/2], rowHolds[(s.calls-1)/2], m.rows, m.tx, m.count, m.sql, m.wait, m.server)
 	}
 }
+
+func TestIssueIndexDeleteStatements(t *testing.T) {
+	sizes := []indexDeleteSize{{1, 1, 1}, {10, 1, 1}, {1000, 1, 1}, {1, 5, 1}, {1, 799, 1}}
+	f := seedIndexDeletes(t, sizes, 1013, 5)
+	offset := 0
+	for _, s := range sizes {
+		m := f.measure(t, offset, s)
+		offset += s.issues
+		t.Logf("issues=%d drop=%d rows=%d tx=%d statements=%v", s.issues, s.subscribers, m.rows, m.tx, m.count)
+		if want := (m.rows + 199) / 200; m.count["delete"] != want {
+			t.Errorf("issues=%d drop=%d: got %d subscriber deletes, want %d", s.issues, s.subscribers, m.count["delete"], want)
+		}
+	}
+}

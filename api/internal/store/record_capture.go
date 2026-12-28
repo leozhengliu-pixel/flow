@@ -202,6 +202,7 @@ type captureMember struct{ workspaceID, workspaceKey, user string }
 
 // captureEffects collects the journal inputs one statement produces.
 type captureEffects struct {
+	permissionRows  int
 	versions        [][4]any
 	fieldBumps      map[[2]string]int
 	dirty           [][4]string
@@ -564,6 +565,11 @@ func (tx *sqlTx) captureAfter(ctx context.Context, plan *capturePlan, result sql
 				effects.authz(member.workspaceID, member.workspaceKey, member.user, table.name)
 			}
 			break
+		}
+		// A grouped issue index delete covers one workspace. Preserve the
+		// epoch increment of each point delete in application capture.
+		if table.name == "issue_permission_records" && strings.HasPrefix(plan.st.where, "(workspace_key,issue_id,subject_type,subject_id) IN (") {
+			effects.permissionRows = int(affected)
 		}
 		if err := tx.captureDeleted(ctx, plan, effects); err != nil {
 			return err
@@ -1042,6 +1048,9 @@ func (tx *sqlTx) applyCaptureEffects(ctx context.Context, effects *captureEffect
 		}
 	}
 	slices.Sort(epochs)
+	if len(epochs) == 1 && effects.permissionRows > 1 {
+		epochs = slices.Repeat(epochs, effects.permissionRows)
+	}
 	if len(epochs) > 0 {
 		args := make([]any, len(epochs))
 		for i, id := range epochs {

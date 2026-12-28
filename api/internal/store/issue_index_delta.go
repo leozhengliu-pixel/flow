@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"testing"
 
 	"flow/api/internal/domain"
 )
@@ -95,6 +96,13 @@ func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string,
 	return syncIssueIndexRowsGuarded(ctx, tx, workspace, table, columns, keyColumns, ids, desired, issueIndexGuard{})
 }
 
+type singleIndexDeleteKey struct{}
+
+// WithSingleIssueIndexDeletesForTesting runs the point statements for comparison.
+func WithSingleIssueIndexDeletesForTesting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, singleIndexDeleteKey{}, true)
+}
+
 type issueIndexGuard struct {
 	labelID       func(string) string
 	sourceWritten bool
@@ -122,7 +130,14 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	preimage, _ := ctx.Value(emptyIssueIndexesKey{}).(emptyIssueIndexes)
 	empty := len(ids) == 1 && preimage.tx == tx && preimage.workspace == workspace && preimage.id == ids[0] && slices.Contains(issueIndexTables[:], table)
 	for start := 0; !empty && start < len(ids); start += 250 {
-		where, args := bindList("issue_id", ids[start:min(start+250, len(ids))])
+		batch := ids[start:min(start+250, len(ids))]
+		where, args := bindList("issue_id", batch)
+		if tx.dialect == "mysql" {
+			// Retain the indexed lookup and restrict the diff to byte-identical owners.
+			exact, values := bindList("CAST(issue_id AS BINARY)", batch)
+			where += " AND workspace_key=CAST(? AS BINARY) AND " + exact
+			args = append(append(args, workspace), values...)
+		}
 		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+from+" WHERE workspace_key=? AND "+where+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
@@ -184,13 +199,49 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	for i, c := range columns[:keyColumns] {
 		predicates[i] = c + "=?"
 	}
-	for _, row := range previous {
-		args := []any{workspace}
-		for _, v := range row[:keyColumns] {
-			args = append(args, v)
+	if len(previous) > 0 {
+		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(predicates, " AND ")
+		keys := make([][]string, 0, len(previous))
+		for _, row := range previous {
+			keys = append(keys, row[:keyColumns])
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE workspace_key=? AND "+strings.Join(predicates, " AND "), args...); err != nil {
-			return err
+		slices.SortFunc(keys, slices.Compare[[]string])
+		limit := 200
+		if testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil {
+			limit = 1
+		}
+		for len(keys) > 0 {
+			args := make([]any, 0, min(limit, len(keys))*(keyColumns+1))
+			n, size := 0, 0
+			for _, row := range keys[:min(limit, len(keys))] {
+				cost := len(single) + len(workspace)
+				for _, v := range row {
+					cost += len(v)
+				}
+				if n > 0 && size+cost > 64<<10 {
+					break
+				}
+				size += cost
+				n++
+				args = append(args, workspace)
+				for _, v := range row {
+					args = append(args, v)
+				}
+			}
+			query := single
+			if n > 1 {
+				tuple := "(?" + strings.Repeat(",?", keyColumns) + ")"
+				query = "DELETE FROM " + table + " WHERE (workspace_key," + strings.Join(columns[:keyColumns], ",") +
+					") IN (" + strings.Repeat(tuple+",", n-1) + tuple + ")"
+				// Exec charges all key bytes. Keep the original statement text allowance too.
+				if err := tx.admitStatementWriteBytes(n*len(single) - len(query)); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
+				return err
+			}
+			keys = keys[n:]
 		}
 	}
 	conflict := " ON CONFLICT DO NOTHING"
