@@ -677,6 +677,7 @@ dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionCreateStatements
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
+dialect	./cmd/server	TestDiscussionFreshInboxStatements
 dialect	./cmd/server	TestDiscussionFrontierCost
 dialect	./cmd/server	TestDiscussionFrontierStatements
 dialect	./cmd/server	TestDiscussionHTTPOnReplicaBehind
@@ -3037,6 +3038,7 @@ dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
 dialect	./internal/store	TestDiscussionDeletionFindsTheFirstSubscription
 dialect	./internal/store	TestDiscussionFirstSubscriptionLocksRootBeforeIssue
+dialect	./internal/store	TestDiscussionFreshInboxDifferential
 dialect	./internal/store	TestDiscussionFrontierMySQLCollations
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound

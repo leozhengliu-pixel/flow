@@ -205,7 +205,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		// Comment recovery clears the request snapshot before checking the event ID.
-		"bounded_discussion_write.go": "8e3d0cba4b5475b8572fb1c181fe8f3b8d66ca05afbbe5a591f2d8f4dd72c9e9",
+		"bounded_discussion_write.go": "a57b7b90735ecb60cd10dad02faed30e107027c0f33e817e4df2d16be8e6f0f5",
 		// Only a size comparison survives the scoped workflow read.
 		"workflow_state_deletion.go": "37e824b8e6ed56836e3b28e8b4216cf38f4f904d593c6b50ef699f84abbc1c58",
 		"issue_records.go":           "84eb27f34d46fc7ce932df203077e038ed20c3acab89b86aaf6c353dba822a15",
@@ -289,7 +289,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "7a6b060a5afe46f2c0d34406c72a650c151c33dc01338da2592e2de734b9bf35",
+		"content_records.go":                                  "6154151e9f8fada0d1dbadbeab8ec723af5aa3247824bd61ea36e97156a7a840",
 		"database.go":                                         "0f7dba9c19887bcc3f5d8489eb358fc93874b059e79498cb8ab8335add9183b5",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",

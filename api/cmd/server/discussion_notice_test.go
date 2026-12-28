@@ -24,6 +24,7 @@ type discussionSize struct {
 	recipients, replies int
 	suffix              string
 	deletedReply        bool
+	fresh               bool
 }
 
 func (s discussionSize) issue() string {
@@ -110,6 +111,9 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 					d.Users = append(d.Users, reply.User)
 				}
 				d.Comments[id] = append(d.Comments[id], reply)
+			}
+			if size.fresh {
+				continue
 			}
 			for j, user := range issue.SubscriberIDs {
 				n := fmt.Sprintf("notice_%s_%04d", id, j)
@@ -355,7 +359,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		if op != "create" && (result.children == 0 || parents != 1+size.replies) {
 			t.Fatalf("%s %s frontier counts=%d parents=%d want %d", driver, op, result.children, parents, 1+size.replies)
 		}
-		if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
+		if !size.fresh && size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
 			t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
 		}
 	}
@@ -381,7 +385,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 	}
 	var want []string
-	if op == "create" || op == "resolve" || op == "structured" {
+	if !size.fresh && (op == "create" || op == "resolve" || op == "structured") {
 		for i := range size.recipients {
 			n := fmt.Sprintf("notice_%s_%04d", id, i)
 			want = append(want, "notification/"+n, "delivery/delivery_"+n+"_desktop", "delivery/delivery_"+n+"_chat")
@@ -413,6 +417,29 @@ func TestDiscussionNoticeStatements(t *testing.T) {
 		var count int
 		if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND resource_id=? AND kind='notification' AND status='unread'", f.data.Workspace.URLKey, size.issue()).Scan(&count); err != nil || count != n {
 			t.Fatalf("active notices=%d want %d: %v", count, n, err)
+		}
+	}
+}
+
+func TestDiscussionFreshInboxStatements(t *testing.T) {
+	sizes := []discussionSize{{recipients: 5, fresh: true}, {recipients: 50, fresh: true}, {recipients: 799, fresh: true}}
+	f, db := discussionFixture(t, sizes, false)
+	rec, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	defer rec.Close(context.Background())
+	limit := 200
+	if db.driver == "sqlite" {
+		limit = 90
+	}
+	for _, size := range sizes {
+		n := size.recipients
+		s := discussionRequest(t, f, rec, db.driver, size, "create", 0)
+		t.Logf("%s n=%d sql=%d inserts=%d wall=%s held=%s stages=%v", db.driver, n, s.sql, s.inboxWrites, s.wall, s.held, s.times)
+		if s.inboxRows != 3*n || s.inboxWrites != (n+limit-1)/limit+(2*n+limit-1)/limit || s.probes != 0 || s.notices+s.deliveries != 0 {
+			t.Errorf("n=%d inbox rows=%d statements=%d probes=%d locks=%d", n, s.inboxRows, s.inboxWrites, s.probes, s.notices+s.deliveries)
 		}
 	}
 }

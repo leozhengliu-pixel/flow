@@ -16,6 +16,14 @@ import (
 // Compare the same callback and storage versions. Refuse commit after
 // the journal has been drained so the next attempt sees the same rows.
 func TestDiscussionCreateDifferential(t *testing.T) {
+	discussionCreateDifferential(t, false)
+}
+
+func TestDiscussionFreshInboxDifferential(t *testing.T) {
+	discussionCreateDifferential(t, true)
+}
+
+func discussionCreateDifferential(t *testing.T, fresh bool) {
 	useProductionAggregateLookups(t)
 	f := newDiscussionWriteFixture(t)
 	issue := f.issues[0].ID
@@ -33,7 +41,11 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 		rows = append(rows, row)
 	}
 	var recipients []string
-	for i := range 799 {
+	seeded := 799
+	if fresh {
+		seeded = 2
+	}
+	for i := range seeded {
 		user := fmt.Sprintf("recipient_%03d", i)
 		recipients = append(recipients, user)
 		n := domain.Notification{ID: "notice_" + user, RecipientID: user, IssueID: issue, Actor: f.actor, Type: "comment", Category: "comments",
@@ -79,8 +91,12 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 	}
 	run := func(t *testing.T, count int, mode string) result {
 		t.Helper()
-		var writes, probes int
+		var writes, probes, inserts, inserted int
 		ctx := WithSQLStatementArgsObserverForTesting(withIssueRecordWriteAdmission(WithRetryableEpochRead(ContextWithActor(t.Context(), f.actor)), f.view), func(q string, args []any) {
+			if strings.HasPrefix(q, contentRecordUpsertPrefix) && !strings.HasSuffix(q, contentRecordUpsertSuffix) && (args[1] == "notification" || args[1] == "delivery") {
+				inserts++
+				inserted += len(args) / 10
+			}
 			if strings.HasPrefix(q, contentRecordUpsertPrefix) && (args[1] == "notification" || args[1] == "delivery") && strings.HasSuffix(q, contentRecordUpsertSuffix) {
 				writes++
 			}
@@ -107,13 +123,23 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 			write: &DiscussionWrite{IssueID: issue}, creation: &domain.CommentCreateInput{Body: "New"}, event: "comment.created"}
 		defer r.Close()
 		audience := map[string]bool{}
-		for _, user := range recipients[:count] {
+		existing := count
+		if fresh {
+			existing = 0
+			if count == 7 {
+				existing = seeded
+			}
+			for i := range count - existing {
+				audience[fmt.Sprintf("new_%04d", count-i)] = true
+			}
+		}
+		for _, user := range recipients[:existing] {
 			audience[user] = true
 		}
 		if err := r.loadNotifications(ctx, audience); err != nil {
 			t.Fatal(err)
 		}
-		if r.notifications != count || r.deliveries != 2*count {
+		if r.notifications != existing || r.deliveries != 2*existing {
 			t.Fatalf("loaded %d notices and %d deliveries", r.notifications, r.deliveries)
 		}
 		if mode == "duplicate" {
@@ -133,13 +159,34 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 		for i := range data.NotificationDeliveries {
 			RequeueIssueDelivery(&data.NotificationDeliveries[i], "pending", at)
 		}
-		if count == 5 {
+		if fresh {
+			for i := range count - existing {
+				id := fmt.Sprintf("new_%04d", count-i)
+				data.Notifications = append(data.Notifications, domain.Notification{ID: id, IssueID: issue, RecipientID: id, Category: "comments", Actor: f.actor, OccurrenceCount: 1, CreatedAt: at, UpdatedAt: at})
+				for _, channel := range []string{"desktop", "chat"} {
+					data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: id + "_" + channel, NotificationID: id, RecipientID: id, Channel: channel, Status: "pending", CreatedAt: at, UpdatedAt: at})
+				}
+			}
+		} else if count == 5 {
 			data.Notifications = append(data.Notifications, domain.Notification{ID: "added_notice", IssueID: issue, RecipientID: "new", OccurrenceCount: 1, CreatedAt: at, UpdatedAt: at})
 			data.NotificationDeliveries = append(data.NotificationDeliveries, domain.NotificationDelivery{ID: "added_delivery", NotificationID: "added_notice", RecipientID: "new", Channel: "chat", Status: "pending", CreatedAt: at})
 		}
 		switch mode {
 		case "scalar":
 			r.reuseInbox = false
+		case "repeated", "occupied":
+			last := &data.Notifications[len(data.Notifications)-1]
+			last.ID = data.Notifications[0].ID
+			if mode == "occupied" {
+				last.ID = "notice_" + recipients[0]
+			}
+			if err := r.persist(ctx, domain.Bootstrap{}); !errors.Is(err, ErrConcurrentWrite) || len(tx.signals) != 0 {
+				t.Fatalf("%s: signals=%d err=%v", mode, len(tx.signals), err)
+			}
+			if err := tx.Rollback(); err != nil || !reflect.DeepEqual(initial, committed(t)) || scaleHead(t, f.scaleFixture) != head {
+				t.Fatal("insert conflict changed committed rows", err)
+			}
+			return result{}
 		case "budget":
 			defer f.view.SetMetadataWorkLimitForTesting(f.view.MetadataWorkUsedForTesting() + (4 << 20))()
 		case "peer":
@@ -181,13 +228,19 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 		if probes != wantProbes {
 			t.Fatalf("%s: %d repeated reads", mode, probes)
 		}
-		wantWrites := 3 * count
+		wantWrites := 3 * existing
+		pages := func(n, limit int) int { return (n+limit-1)/limit + (2*n+limit-1)/limit }
+		wantInserts := 3 * (count - existing)
 		if mode == "grouped" {
 			limit := contentRecordWriteBatchSize
 			if f.dialect == "sqlite" {
 				limit = 90
 			}
-			wantWrites = (count+limit-1)/limit + (2*count+limit-1)/limit
+			wantWrites = pages(existing, limit)
+			wantInserts = pages(count-existing, limit)
+		}
+		if fresh && (inserted != 3*(count-existing) || inserts != wantInserts) {
+			t.Fatalf("%s: %d rows in %d inserts, want %d inserts", mode, inserted, inserts, wantInserts)
 		}
 		if writes != wantWrites {
 			t.Fatalf("%s: %d upserts", mode, writes)
@@ -226,12 +279,19 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 		}
 		return got
 	}
-	for _, count := range []int{5, 50, 799} {
+	counts := []int{5, 50, 799}
+	if fresh {
+		counts = append(counts, 7) // Two active groups and five new ones.
+	}
+	for _, count := range counts {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			want := run(t, count, "scalar")
 			modes := []string{"grouped"}
 			if count == 5 {
-				modes = append(modes, "budget", "duplicate")
+				modes = append(modes, "budget")
+				if !fresh {
+					modes = append(modes, "duplicate")
+				}
 			}
 			if f.dialect == "mysql" && count == 5 {
 				modes = append(modes, "packet")
@@ -243,6 +303,12 @@ func TestDiscussionCreateDifferential(t *testing.T) {
 				}
 			}
 		})
+	}
+	if fresh {
+		for _, mode := range []string{"repeated", "occupied"} {
+			t.Run(mode, func(t *testing.T) { run(t, 5, mode) })
+		}
+		return
 	}
 	t.Run("peer", func(t *testing.T) { run(t, 50, "peer") })
 }

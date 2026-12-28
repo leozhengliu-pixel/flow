@@ -634,7 +634,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 				return err
 			}
 		} else if fallback {
-			if err := attempt.persistNativeNotifications(ctx, tx, workspace, ids[0], groups, channels, nil); err != nil {
+			if err := attempt.persistNativeNotifications(ctx, tx, workspace, ids[0], groups, channels, nil, true); err != nil {
 				return err
 			}
 		} else {
