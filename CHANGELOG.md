@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Chat replies beginning with lettered or Roman numeral list markers display as ordered lists.
 - Opening the agent panel on the same diff keeps your comment without a discard prompt.
 - If a file leaves a review, you can copy or discard your unsent comment beside its original path.
 - Chat time headers switch from Today to the date at local midnight without redrawing message bodies.
