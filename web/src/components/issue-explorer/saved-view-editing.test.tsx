@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import * as dialogs from '@/components/ui/action-dialog-service'
+import { toast } from '@/lib/toast'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
@@ -281,6 +283,49 @@ describe('editing a saved view', () => {
     expect(update).toHaveBeenCalledOnce()
     expect({ ...remote, ...update.mock.calls[0][1] }).toMatchObject(choice === 'icon'
       ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
+  })
+
+  it.each(['pending', 'confirming'])('keeps a personal insight until Create succeeds (%s)', async mode => {
+    const user = userEvent.setup()
+    const { data, savedView } = setup()
+    const key = 'flow:saved-view:__new-view:insights'
+    localStorage.setItem(key + '-intro', 'dismissed')
+    let refuse!: () => void, complete!: (view: SavedView) => void, confirm!: (value: boolean) => void
+    const create = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockReturnValueOnce(new Promise<SavedView>(resolve => { complete = resolve }))
+    const ask = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+    const success = vi.spyOn(toast, 'success').mockReturnValue('success')
+    onTestFinished(() => { ask.mockRestore(); success.mockRestore() })
+    render(<MemoryRouter>{page(data, { creatingView: true, onCreateSavedView: create })}</MemoryRouter>)
+    const submit = () => user.click(screen.getByRole('button', { name: 'Create view' }))
+    const publish = () => screen.getByRole('button', { name: 'Save current insight' })
+    if (mode === 'pending') await submit()
+    await user.click(screen.getByRole('button', { name: /^Open insights$/i }))
+    await user.click(screen.getByRole('button', { name: 'Slice' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Assignee' }))
+    const personal = localStorage.getItem(key)
+    expect(JSON.parse(personal!)).toMatchObject({ slice: 'assignee' })
+    if (mode === 'confirming') {
+      ask.mockReturnValueOnce(new Promise<boolean>(resolve => { confirm = resolve }))
+      await user.click(publish())
+      await submit()
+      await act(async () => confirm(true))
+    } else {
+      expect.soft(publish()).toBeDisabled()
+      await user.click(publish())
+      expect.soft(ask).not.toHaveBeenCalled()
+    }
+    expect.soft(success).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(personal)
+    await act(async () => refuse())
+    expect(publish()).toBeEnabled()
+    await user.click(publish())
+    expect(localStorage.getItem(key)).toBe(personal)
+    expect(success).not.toHaveBeenCalled()
+    await submit()
+    expect(create.mock.calls[1][0].insights).toMatchObject({ slice: 'assignee' })
+    await act(async () => complete({ ...savedView, ...create.mock.calls[1][0] }))
+    expect(localStorage.getItem(key)).toBeNull()
   })
 
   it.each(['bucket', 'bucket wide', 'clear', 'F', 'Shift+V'])('locks %s outside the draft until a refused save releases it', async action => {
