@@ -410,7 +410,7 @@ describe('mounted sidebar updates', () => {
   const data = {
     ...base, favorites: [favorite], teams: [...base.teams, second],
     teamMembers: [...base.teamMembers, { ...base.teamMembers[0], teamId: second.id }],
-    teamSettings: { 'team-1': { triageEnabled: true } } as BootstrapData['teamSettings'],
+    teamSettings: { 'team-1': { ...base.teamSettings['team-1'], triageEnabled: true } },
   }
   function Language() {
     const { setLocale } = useI18n()

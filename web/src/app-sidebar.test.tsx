@@ -37,9 +37,11 @@ it('keeps the sidebar still through a heartbeat, a teammate edit, unread metadat
     return () => {}
   })
   const issue = makeIssue({ version: 1 })
-  const data = makeBootstrap({ issueCollectionPaged: true, issues: [issue], comments: {}, userSettings: {},
+  const data = makeBootstrap({
+    issueCollectionPaged: true, issues: [issue], comments: {}, userSettings: {},
     teamMembers: [], teamSettings: {}, cycleSettings: {}, favorites: [], favoriteFolders: [],
-    reviews: [], drafts: [], notifications: [], members: [], documents: [], savedViews: [], loops: [], })
+    reviews: [], drafts: [], notifications: [], members: [], documents: [], savedViews: [], loops: [],
+  })
   let heartbeat!: () => void
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
@@ -63,7 +65,7 @@ it('keeps the sidebar still through a heartbeat, a teammate edit, unread metadat
   await act(async () => {
     const event = { id: '43', type: 'issue.updated', actorId: teammate.id, aggregateId: issue.id,
       payload: { issue: { ...issue, title: 'Revised title', version: 2 } } }
-    stream.onMessage({ lastEventId: event.id, data: JSON.stringify(event) }, vi.fn())
+    stream.onMessage({ lastEventId: event.id, data: JSON.stringify(event) }, vi.fn<realtime.RealtimeAcknowledge>())
   })
   expect(await screen.findByText('Revised title')).toBeVisible()
   expect.soft(renders, 'teammate edit').toHaveBeenCalledTimes(0)
