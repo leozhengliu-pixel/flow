@@ -11,10 +11,14 @@ export function savedViewEdits(view: SavedView, opened: SavedViewMutationInput, 
   return patch
 }
 
-function displayEdits(opened: SavedView['display'] = {}, draft: SavedView['display'] = {}, direction: string) {
+export function displayEdits(opened: SavedView['display'] = {}, draft: SavedView['display'] = {}, direction: string) {
   const changes: SavedView['display'] = {}
   const pairs = [['ordering', direction], ['grouping', 'labelGroupId'], ['subGrouping', 'subLabelGroupId']]
   for (const key of Object.keys({ ...opened, ...draft })) {
+    if (key === 'properties' && Array.isArray(opened.properties) && Array.isArray(draft.properties)) {
+      const before = new Set(opened.properties)
+      if (before.size === new Set(draft.properties).size && draft.properties.every(property => before.has(property))) continue
+    }
     if (JSON.stringify(opened[key]) === JSON.stringify(draft[key])) continue
     const level = key === 'labelGroupId' ? 'grouping' : key === 'subLabelGroupId' ? 'subGrouping' : undefined
     if (level && draft[level] !== 'labelGroup' && draft[level] !== 'Label group') continue

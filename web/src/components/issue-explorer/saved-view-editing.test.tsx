@@ -95,7 +95,7 @@ describe('editing a saved view', () => {
       expect(screen.getByText('Type').closest('[role="combobox"]')).toBeVisible()
     })
 
-    it.each(['grouping', 'subGrouping'])('keeps a personal %s private after discarding a label group', async level => {
+    it.each([['grouping', true], ['grouping', false], ['subGrouping', true], ['subGrouping', false]] as const)('keeps a personal %s private after discarding a label group, rename %s', async (level, rename) => {
       const user = userEvent.setup()
       const issues = resource === 'issues'
       const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
@@ -114,6 +114,12 @@ describe('editing a saved view', () => {
         await user.click(screen.getByRole('option', { name: option }))
       }
       await user.keyboard('{Escape}')
+      if (!rename) {
+        await user.click(screen.getByRole('button', { name: 'Save' }))
+        expect(update).not.toHaveBeenCalled()
+        expect(name).not.toBeInTheDocument()
+        return
+      }
       fireEvent.change(name, { target: { value: 'Renamed' } })
       await user.click(screen.getByRole('button', { name: 'Save' }))
       expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: 'Renamed' })
@@ -121,6 +127,25 @@ describe('editing a saved view', () => {
       localStorage.removeItem(key)
       await open(update.mock.calls[0][1])
       expect(control()).toHaveTextContent('Status')
+    })
+
+    it.each(['Renamed', ''])('keeps restored personal columns when saving "%s" after a shared change', async value => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const properties = issues ? ['priority', 'assignee'] : ['Priority', 'Lead']
+      localStorage.setItem(key, JSON.stringify({ properties }))
+      const { name, update, receive } = editor({ display: { properties: [issues ? 'status' : 'Status'] } })
+      await user.click(within(name.closest('section')!).getByRole('button', { name: 'Display options' }))
+      for (const pressed of [true, false]) await user.click(screen.getByRole('button', { name: 'Priority', pressed }))
+      await user.keyboard('{Escape}')
+      fireEvent.change(name, { target: { value } })
+      receive({ display: { properties: [issues ? 'labels' : 'Labels'] } })
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      if (value) expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: value })
+      else expect(update).not.toHaveBeenCalled()
+      expect(name).not.toBeInTheDocument()
+      expect(new Set(JSON.parse(localStorage.getItem(key)!).properties)).toEqual(new Set(properties))
     })
 
     it('saves the personal sort field when reversing its direction', async () => {

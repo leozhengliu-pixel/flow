@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Renaming an issue or project view keeps your personal columns private when you undo a column change.
 - Project summaries keep the latest saved text when a lead change finishes later.
 - When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.
 - Saving display changes in an issue view keeps your other personal display settings.
