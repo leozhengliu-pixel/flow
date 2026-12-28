@@ -314,6 +314,28 @@ const area = [
   { id: 'blue', label: 'Blue', groupId: 'area', groupLabel: 'Area' },
 ]
 
+it('keeps a clicked group closed after Escape until the next hover', () => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  const search = screen.getByRole('textbox')
+  const group = screen.getByRole('option', { name: 'Area' })
+  fireEvent.pointerEnter(group)
+  fireEvent.click(group)
+  const child = screen.getByRole('textbox', { name: 'Area' })
+  act(() => child.focus())
+  fireEvent.keyDown(child, { key: 'Escape' })
+  expect(search).toHaveFocus()
+  act(() => vi.advanceTimersByTime(350))
+  expect(group).toHaveAttribute('aria-expanded', 'false')
+  expect(search).toHaveFocus()
+  fireEvent.pointerLeave(group)
+  fireEvent.pointerEnter(group)
+  act(() => vi.advanceTimersByTime(300))
+  expect(screen.getByRole('textbox', { name: 'Area' })).toBeVisible()
+})
+
 it.each(['focus', 'Escape'])('handles Escape in the parent while the group exits after %s', action => {
   const styles = simulateMenuExit()
   onTestFinished(() => { styles.mockRestore() })

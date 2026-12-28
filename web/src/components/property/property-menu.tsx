@@ -557,7 +557,7 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
     // During exit the group still receives document events before the parent search.
     if (!open) return
     event.stopPropagation()
-    onOpenChange(false)
+    changeOpen(false)
     returnToSearch()
   }
   const [query, setQuery] = useState('')
@@ -578,6 +578,7 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
   if (open && enabled.length && !enabled.some(option => option.id === activeId)) setActiveId(enabled[0].id)
   useEffect(() => () => { if (openTimer.current) clearTimeout(openTimer.current) }, [])
   const changeOpen = (next: boolean) => {
+    cancelHoverOpen()
     onOpenChange(next)
     if (!next) return
     setQuery('')
