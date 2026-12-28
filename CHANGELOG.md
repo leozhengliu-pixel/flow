@@ -13,6 +13,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
+- Dismissing the Save to drafts prompt with Escape returns focus to the previous issue control.
+- Cmd+K opens the workspace command menu in Settings.
+- New issue keeps your edits and attachments when you retry a failed page load.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.

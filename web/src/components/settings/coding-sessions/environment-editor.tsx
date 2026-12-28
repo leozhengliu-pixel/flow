@@ -1,4 +1,4 @@
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useUnsavedNavigation } from '@/hooks/use-unsaved-navigation'
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Info, Sparkles } from "lucide-react";
 import { confirmAction } from "@/components/ui/action-dialog-service";
@@ -153,20 +153,7 @@ export function EnvironmentEditorPage({ data, environmentId, disabled, onBack, o
   const canManageOwners = data.viewerRole === "admin" || data.viewerRole === "owner";
 
   // Leaving with unsaved changes asks first, in the app and when the tab closes.
-  const dirtyRef = useLatestRef(dirty && !saving);
-  useEffect(() => {
-    const warn = (event: BeforeUnloadEvent) => {
-      if (!dirtyRef.current) return;
-      event.preventDefault();
-      event.returnValue = "";
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirtyRef]);
-  const leave = async () => {
-    if (dirtyRef.current && !(await confirmAction(t("Discard changes?"), { confirmLabel: t("Confirm"), danger: true }))) return;
-    onBack();
-  };
+  const allowNavigation = useUnsavedNavigation(dirty && !saving, () => confirmAction(t("Discard changes?"), { confirmLabel: t("Confirm"), danger: true }));
 
   const hostsOfKind = useMemo(() => (status?.codeHosts ?? []).filter((host) => host.codeHost === draft.codeHost), [status, draft.codeHost]);
   const connectedKinds = useMemo(() => [...new Set((status?.codeHosts ?? []).filter((host) => host.connected).map((host) => host.codeHost))], [status]);
@@ -183,7 +170,7 @@ export function EnvironmentEditorPage({ data, environmentId, disabled, onBack, o
       if (isNew) {
         const created = await createCodingEnvironment({ ...draftToInput(draft), ...owners, ...(secrets.length ? { secrets } : {}) });
         setEnvRows([]);
-        dirtyRef.current = false;
+        allowNavigation();
         toast.success(t("Environment created"));
         onOpen(created.id);
         return;
@@ -213,6 +200,7 @@ export function EnvironmentEditorPage({ data, environmentId, disabled, onBack, o
     try {
       await archiveCodingEnvironment(environment.id);
       toast.success(t("Environment archived"));
+      allowNavigation();
       onBack();
     } catch (reason) {
       toast.error(errorMessage(reason, "Could not archive the environment"));
@@ -249,7 +237,7 @@ export function EnvironmentEditorPage({ data, environmentId, disabled, onBack, o
 
   return (
     <div className="feature-settings cs-settings cs-editor" data-testid="coding-environment-editor">
-      <SettingsCrumb pinned onClick={() => void leave()}>{t("Coding sessions")}</SettingsCrumb>
+      <SettingsCrumb pinned onClick={onBack}>{t("Coding sessions")}</SettingsCrumb>
       <header className="feature-header cs-editor-header">
         <div className="cs-editor-title">
           <h1>{t(isNew ? "New environment" : "Edit environment")}</h1>

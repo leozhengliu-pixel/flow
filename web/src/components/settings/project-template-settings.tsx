@@ -1,3 +1,4 @@
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
@@ -412,18 +413,10 @@ function ProjectTemplateEditor({
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
 
-  const close = async () => {
-    if (
-      dirty &&
-      !(await confirmAction(t("Discard changes?"), {
-        description: t("Confirm that you want to discard your changes."),
-        confirmLabel: t("Discard"),
-        danger: true,
-      }))
-    )
-      return;
-    onClose();
-  };
+  const confirmDiscard = () => confirmAction(t("Discard changes?"), { description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), danger: true });
+  const allowNavigation = useUnsavedNavigation(dirty, confirmDiscard);
+  const finish = () => { allowNavigation(); onClose(); };
+  const close = async () => { if (!dirty || await confirmDiscard()) finish(); };
 
   const save = async () => {
     if (saving) return;
@@ -458,7 +451,7 @@ function ProjectTemplateEditor({
       if (template) await updateProjectTemplate(template.id, input);
       else await createProjectTemplate(input);
       refreshAfterConfirmedWrite(onReload);
-      onClose();
+      finish();
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -471,7 +464,7 @@ function ProjectTemplateEditor({
     try {
       await deleteProjectTemplate(template.id);
       refreshAfterConfirmedWrite(onReload);
-      onClose();
+      finish();
     } catch (error) {
       toast.error(errorMessage(error));
     }

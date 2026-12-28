@@ -8,7 +8,7 @@ import { toast } from "@/lib/toast";
 import { useI18n } from "@/i18n/i18n";
 import type { BootstrapData, Team } from "@/types/flow";
 import { inheritedTeamAgentGuidance, TEAM_AGENT_GUIDANCE_LIMIT } from "./team-agent-guidance-model";
-import { SettingsSection } from "./settings-primitives";
+import { SettingsSection, UnsavedSettings } from "./settings-primitives";
 import "./team-agent-guidance.css";
 
 /** Team settings › Team agents › Additional guidance (the reference app's team-level agent guidance). */
@@ -39,6 +39,7 @@ export function TeamAgentGuidanceSettings({ data, team, onReload }: { data: Boot
       headerClassName="team-settings-section-title"
     >
       <div className="team-agent-guidance">
+        {canEdit && dirty && <UnsavedSettings />}
         <p className="team-agent-guidance-note">
           {t("This team inherits workspace guidance and parent team guidance. Its own guidance is applied last and wins when they conflict.")}
         </p>

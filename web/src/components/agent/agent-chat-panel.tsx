@@ -65,6 +65,7 @@ export function AgentChatPanel({
   focusComposer,
   pageContext,
   autoSubmit = false,
+  onAutoSubmit,
   draftFence = 'update',
   onDraft,
   draftCard,
@@ -97,6 +98,7 @@ export function AgentChatPanel({
   pageContext?: AgentPageContext | AgentPageContext[]
   /** Send `initialPrompt` as soon as the panel opens (the reference app's "Write with Agent"). */
   autoSubmit?: boolean
+  onAutoSubmit?: () => void
   /** Fence tag (e.g. `update`) whose block is taken out of the reply and handed to `onDraft`. */
   draftFence?: string
   onDraft?: (draft: string) => void
@@ -495,6 +497,7 @@ export function AgentChatPanel({
   useEffect(() => {
     if (!open || !autoSubmit || autoSubmitted.current || !status?.enabled || session || messages.length || !input.trim()) return
     autoSubmitted.current = true
+    onAutoSubmit?.()
     void submit()
   })
 
