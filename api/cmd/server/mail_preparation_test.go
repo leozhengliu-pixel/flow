@@ -198,3 +198,32 @@ func TestMailPreparationCost(t *testing.T) {
 		}
 	}
 }
+
+func TestMailPreparationStatements(t *testing.T) {
+	useProductionAggregateLookups(t)
+	f := seedReferenceLists(t, 1000, 2, 4)
+	for _, n := range []int{10, 1000} {
+		for _, issues := range []int{1, n} {
+			seedMailPreparation(t, f, n, issues)
+			ctx, report := observeMailPreparation(t, t.Context(), func(telemetry.Stage) time.Duration { return 0 }, n, issues, true)
+			selection := store.NotificationDeliverySelection{Statuses: []string{"digest"}, Channel: "email", ScheduleMail: true}
+			start := time.Now()
+			read, err := f.repository.BeginNotificationDeliveryContextRead(ctx, f.data.Workspace.URLKey, selection, start.UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			report(time.Since(start))
+			data := &read.Data
+			if len(data.NotificationDeliveries) != n || len(data.Notifications) != n || len(data.Issues) != issues || len(read.Unread) != 0 {
+				t.Fatalf("got %d deliveries, %d notifications, %d issues, %d unread", len(data.NotificationDeliveries), len(data.Notifications), len(data.Issues), len(read.Unread))
+			}
+			for i, d := range data.NotificationDeliveries {
+				notice, issue := data.Notifications[i], data.Issues[i%issues]
+				if d.ID != fmt.Sprintf("mail-%04d", i) || d.NotificationID != fmt.Sprintf("notice-%04d", i) || notice.ID != d.NotificationID || notice.IssueID != referenceIssue(i%issues) || issue.ID != notice.IssueID || issue.Title != issue.ID {
+					t.Fatalf("wrong rendering inputs at delivery %d", i)
+				}
+			}
+			read.Close()
+		}
+	}
+}
