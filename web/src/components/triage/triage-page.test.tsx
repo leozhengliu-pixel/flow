@@ -81,6 +81,21 @@ describe('TriagePage', () => {
     expect(screen.getAllByRole('listitem')[0]).toHaveFocus()
   })
 
+  it('redraws only the renamed creator’s row in a queue of 500', () => {
+    const draws = vi.spyOn(avatars, 'UserAvatar')
+    const { viewer } = makeBootstrap()
+    const data = setup(Array.from({ length: 500 }, (_, i) => triageIssue(i + 1, { creator: i ? viewer : teammate })))
+    const { rerender, container } = renderPage({ data })
+    expect(draws).toHaveBeenCalledTimes(500)
+    draws.mockClear()
+    const users = [viewer, { ...teammate, displayName: 'Fresh name', avatarUrl: '/fresh.png' }]
+    rerender(<MemoryRouter><I18nProvider><TooltipProvider><TriagePage data={{ ...data, users }} team={data.teams[0]}/></TooltipProvider></I18nProvider></MemoryRouter>)
+    const row = container.querySelector('.flow-triage-row__avatar-slot')!.closest('a')!
+    expect.soft(draws).toHaveBeenCalledTimes(1)
+    expect.soft(row).toHaveTextContent('Fresh name')
+    expect(row.querySelector('img')).toHaveAttribute('src', '/fresh.png')
+  })
+
   it('uses a remote edit and the latest selection order on first interaction', async () => {
     const first = triageIssue(1), second = triageIssue(2)
     const data = setup([first, second])

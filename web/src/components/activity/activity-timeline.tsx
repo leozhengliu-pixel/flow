@@ -1,3 +1,4 @@
+import { useBylineUsers } from '@/hooks/use-byline-users'
 import { format } from 'date-fns'
 import { Archive, ArrowUp, Bell, BellOff, CheckCircle2, ChevronRight, Copy, Edit3, Ellipsis, Info, Link2, Paperclip, RotateCcw, SmilePlus, Trash2 } from 'lucide-react'
 import type { ActivityEvent, BootstrapData, Comment, ThreadSubscription, ThreadSubscriptionState, WorkflowState } from '@/types/flow'
@@ -5,10 +6,10 @@ import { Avatar } from '@/components/issue/issue-row'
 import { PersonCardHover } from '@/components/property/assignee-hover-card'
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
 import { AttributedAction, ViaApp } from '@/components/ui/via-app'
-import { activityActor, attributedActorAvatar, attributedActorName, sameActivityActor } from '@/lib/actor-attribution'
+import { activityActor, attributedActorAvatar, attributedActorName, liveBotActor, sameActivityActor } from '@/lib/actor-attribution'
 import { useEditorPrinting } from '@/components/editor/editor-viewport'
 import { Composer } from '@/components/editor/composer'
-import { Fragment, memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { useActivityPage, hasAgentThread, useAgentCommentThreadIds, useStandaloneAgentSessions, type AgentThreadControls } from '@/components/agent/issue-agent-task-context'
 import { toast } from '@/lib/toast'
@@ -42,9 +43,11 @@ import { useStableCallback } from '@/hooks/use-latest-ref'
 import { sameJsonValue } from '@/lib/same-json-value'
 import { asIs } from '@/lib/as-is'
 
+const ReplyUser = createContext<Comment['user'] | undefined>(undefined)
+
 export function ActivityTimeline({
   events,
-  comments,
+  comments: records,
   viewerId,
   canModerate = false,
   context,
@@ -88,6 +91,11 @@ export function ActivityTimeline({
   renderAgentSession?: (taskId: string) => ReactNode
 }) {
   const { t } = useI18n()
+  const author = useBylineUsers(records, context?.users, comment => comment.user)
+  const comments = records.map(comment => {
+    const user = author(comment), botActor = liveBotActor(comment.botActor)
+    return user === comment.user && botActor === comment.botActor ? comment : { ...comment, user, botActor }
+  })
   const printing = useEditorPrinting()
   const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
   const now = useCurrentTimeMs(30_000)
@@ -163,7 +171,7 @@ export function ActivityTimeline({
   const withActions = new Set(commentActions.actions.map(action => action.commentId))
 
   return (
-    <>
+    <ReplyUser value={replyUser}>
       <div
         ref={timelineRef}
         className="timeline issue-activity-timeline"
@@ -185,7 +193,7 @@ export function ActivityTimeline({
           const hasActions = ids.some(id => withActions.has(id))
           const editId = editing && ids.includes(editing) ? editing : null
           return <CommentThread key={`comment-${item.id}`} item={item} replies={thread} now={now} printing={printing}
-            viewerId={viewerId} canModerate={canModerate} replyUser={replyUser} threadSummariesEnabled={threadSummariesEnabled}
+            viewerId={viewerId} canModerate={canModerate} replyUser={!!replyUser} threadSummariesEnabled={threadSummariesEnabled}
             revealKey={targetComment && (targetComment.id === item.id || targetComment.parentId === item.id) ? target?.key : undefined}
             busy={!!item.resolved && busy === item.id} editing={editId} replying={replying === item.id}
             setEditing={setEditing} setReplying={setReplying} setDeleting={setDeleting}
@@ -194,8 +202,7 @@ export function ActivityTimeline({
             state={explicitThreadState(item.id)} changeThread={onThreadSubscription ? changeThread : undefined}
             parentIssueId={parentType === 'issue' ? parentId : undefined}
             renderAgentThread={renderAgentThread && hasAgentThread(agentCommentIds, ids) ? renderAgentThread : undefined}
-            commentActions={hasActions ? commentActions : undefined} context={hasActions ? context : undefined}
-            users={context?.users}/>
+            commentActions={hasActions ? commentActions : undefined} context={hasActions ? context : undefined}/>
         })}
       </div>
       <DeleteCommentDialog
@@ -207,7 +214,7 @@ export function ActivityTimeline({
           setDeleting(null)
         })}
       />
-    </>
+    </ReplyUser>
   )
 }
 
@@ -215,9 +222,7 @@ type ThreadProps = Pick<ComponentProps<typeof ActivityTimeline>, 'viewerId' | 'c
   'onReply' | 'onEdit' | 'onReaction' | 'onResolve' | 'onUpload' | 'renderAgentThread' | 'context'> & {
   item: Comment
   replies: Comment[]
-  // Application names and avatars also follow directory updates outside the comment record.
-  users?: ActivityContext['users']
-  replyUser?: Comment['user']
+  replyUser: boolean
   now: number
   printing: boolean
   revealKey?: string
@@ -386,7 +391,7 @@ const CommentThread = memo(function CommentThread({
         ) : replyUser ? (
           // The idle desktop reply is a one-line composer: the placeholder, the attach button and a send button that waits for text.
           <form className="comment-thread__reply" data-reply-idle="" onSubmit={event => event.preventDefault()} onClick={() => setReplying(item.id)}>
-            <Avatar id={replyUser.id} name={replyUser.displayName} avatarUrl={replyUser.avatarUrl}/>
+            <ReplyUser.Consumer>{user => user && <Avatar id={user.id} name={user.displayName} avatarUrl={user.avatarUrl}/>}</ReplyUser.Consumer>
             <button type="button" className="comment-thread__reply-open" aria-label={t('Reply')}><span>{t('Leave a reply…')}</span></button>
             <button type="button" className="comment-thread__reply-tool" aria-label={t('Attach images, files, or videos')}><Paperclip size={14}/></button>
             <button type="submit" className="comment-thread__reply-send" aria-label={t('Submit comment')} disabled><ArrowUp size={14}/></button>
@@ -399,7 +404,7 @@ const CommentThread = memo(function CommentThread({
       </div>
     </ResolvedComment>
   </div>
-}, (a, b) => a.users === b.users && a.context === b.context && a.commentActions === b.commentActions &&
+}, (a, b) => a.context === b.context && a.commentActions === b.commentActions &&
   sameJsonValue(a, b) && sameReactionOrder(a.item, b.item) && a.replies.every((reply, i) => sameReactionOrder(reply, b.replies[i])))
 
 // The pills follow insertion order, while JSON object equality ignores it.

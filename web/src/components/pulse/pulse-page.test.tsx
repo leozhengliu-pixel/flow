@@ -151,6 +151,44 @@ describe('Pulse page', () => {
     expect(links.mock.calls.filter(([item]) => item.id !== fresh.id)).toHaveLength(0)
   })
 
+  it('redraws only the renamed author’s posts across two full feeds of 100', async () => {
+    const links = vi.spyOn(cardModel, 'pulseUpdateLink')
+    onTestFinished(() => { links.mockRestore() })
+    const feeds = []
+    for (const view of ['following', 'all'] as const) {
+      const scroll = observePaging()
+      const items = updates(100)
+      for (const item of items.slice(1)) item.update.user = viewer
+      vi.mocked(fetchPulseFeed).mockResolvedValue(page(items))
+      const feed = renderPage({ view })
+      await within(feed.container).findByText('Body of 1')
+      for (let i = 0; i < 10; i++) await scroll()
+      feeds.push(feed)
+    }
+    expect(links).toHaveBeenCalledTimes(200)
+    links.mockClear()
+    const users = [viewer, { ...teammate, displayName: 'Fresh name', avatarUrl: '/fresh.png' }]
+    for (const { rerender, handlers } of feeds) {
+      rerender(<TooltipProvider><I18nProvider><PulsePage view="following" {...handlers} data={data({ users })}/></I18nProvider></TooltipProvider>)
+    }
+    expect.soft(links.mock.calls.map(([item]) => item.id)).toEqual(['1', '1'])
+    for (const { container } of feeds) {
+      expect.soft(container.querySelector('.pulse-post-author')).toHaveTextContent('Fresh name')
+      expect.soft(container.querySelector('.pulse-byline-avatar img')).toHaveAttribute('src', '/fresh.png')
+    }
+  })
+
+  it('shows current bylines when opening replies to a subscribed update', async () => {
+    const [item] = updates(1)
+    item.update.comments = [{ id: 'reply', version: 1, body: 'Reply', user: teammate, createdAt: item.update.createdAt, reactions: {} }]
+    vi.mocked(fetchPulseFeed).mockResolvedValue(page([item]))
+    const member = { ...teammate, displayName: 'Fresh name', avatarUrl: '/fresh.png' }
+    const { container } = renderPage({ data: data({ users: [viewer, member] }) })
+    fireEvent.click(await screen.findByRole('button', { name: 'Open comments' }))
+    expect(container.querySelector('.pulse-post-comment strong')).toHaveTextContent('Fresh name')
+    expect(container.querySelector('.pulse-post-comment img')).toHaveAttribute('src', '/fresh.png')
+  })
+
   it('keeps an unsent reply through a remote edit and uses the latest post menu', async () => {
     const [item] = updates(1)
     const edited = structuredClone(item)

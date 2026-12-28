@@ -1,3 +1,4 @@
+import { useBylineUsers } from '@/hooks/use-byline-users'
 import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -324,6 +325,7 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
   // Groups are positional over the (bounded, ≤100) loaded list — computed once per list.
   const now = useCurrentTime()
   const groups = useMemo(() => tab === 'popular' ? new Map<number, PulseGroupKey>() : pulseGroupStarts(feed.items, now, weekStartsOn), [feed.items, now, tab, weekStartsOn])
+  const author = useBylineUsers(feed.items, data.users, item => item.update.user)
   const visible = feed.items.slice(0, renderLimit)
   const canGrow = renderLimit < feed.items.length || feed.hasMore
   const { hasMore, loadMore, loadingMore } = feed
@@ -350,7 +352,7 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
         {item.id === feed.lastSeenFeedItemId && <PulseLastSeenSeparator containerRef={containerRef} firstOfGroup={Boolean(group)} onReached={onCaughtUp}/>}
         {group && <li className="pulse-group-header" role="presentation"><span>{t(pulseGroupLabels[group])}</span><i/></li>}
         <li className="pulse-feed-item">
-          <PulseUpdateCard {...handlers} setHeld={feed.setHeld} clock={now} item={item} onActivate={onActivate} onHoverChange={onHoverChange} replyRequest={activeReply?.itemId === item.id ? activeReply.nonce : undefined} unsubscribed={tab === 'following' && item.unsubscribedHere} view={tab} viewerId={data.viewer.id}/>
+          <PulseUpdateCard {...handlers} author={author(item)} setHeld={feed.setHeld} clock={now} item={item} onActivate={onActivate} onHoverChange={onHoverChange} replyRequest={activeReply?.itemId === item.id ? activeReply.nonce : undefined} unsubscribed={tab === 'following' && item.unsubscribedHere} view={tab} viewerId={data.viewer.id}/>
         </li>
       </Fragment>
     })}
