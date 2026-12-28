@@ -27,6 +27,7 @@ export function AgentChatMenu({ align = 'start', className, unsaved = false, onC
 }) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
+  const phoneTrigger = useRef<HTMLButtonElement>(null)
   const [phoneOpen, setPhoneOpen] = useState(false)
   const feedbackEnabled = useUsageFeedbackEnabled()
   const choosePhone = (action: () => void) => {
@@ -36,6 +37,7 @@ export function AgentChatMenu({ align = 'start', className, unsaved = false, onC
   if (phone) {
     return <>
       <button
+        ref={phoneTrigger}
         aria-expanded={phoneOpen}
         aria-haspopup="dialog"
         data-chat-options=""
@@ -50,7 +52,7 @@ export function AgentChatMenu({ align = 'start', className, unsaved = false, onC
         label={t('Chat options')}
         onCloseAutoFocus={event => {
           event.preventDefault()
-          document.querySelector<HTMLButtonElement>('button[aria-label="Chat options"]')?.focus({ preventScroll: true })
+          phoneTrigger.current?.focus({ preventScroll: true })
         }}
         onOpenChange={setPhoneOpen}
         open={phoneOpen}

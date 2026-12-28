@@ -1,6 +1,6 @@
 import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import pageStyles from './agent-page.module.css'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -45,4 +45,7 @@ testLocalizedStyle('open chat options', async t => {
   loadStyleRules('components/agent/agent-page.module', '[class*="headerIcon"]', pageStyles)
   expect(getComputedStyle(button).color).toBe('var(--cs-agent-toggle-on-fg)')
   expect(getComputedStyle(button.querySelector('svg')!).color).toBe('var(--cs-agent-toggle-on-fg)')
+  await userEvent.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+  expect(button).toHaveAttribute('aria-expanded', 'false')
 })
