@@ -404,7 +404,7 @@ import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
-import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
+import { discardLocalIssueHistory, loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { keepTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
@@ -2583,8 +2583,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // issues, or (only for overflow, an expired cursor and unknown event types) a full resync. See realtime-dispatch.
       const action = classifyRealtimeEvent(event, Boolean(data.issueCollectionPaged));
       const openHistoryId = historyRequests.reader?.id;
-      if (!historyIssueId && openHistoryId && event.aggregateId === openHistoryId && event.type.startsWith('comment.') && action.kind !== 'patch') {
-        window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: openHistoryId }));
+      if (event.aggregateId && event.type.startsWith('comment.') && action.kind !== 'patch' &&
+          (localIssueRoute && localBaselineCursor !== undefined || !historyIssueId && event.aggregateId === openHistoryId)) {
+        window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: event.aggregateId }));
         return;
       }
       if (event.type === 'issue.updated' && openHistoryId && event.aggregateId === openHistoryId && action.kind === 'patch') {
@@ -9028,6 +9029,7 @@ function IssuePreview({ requests, setData, enabled, checkpoint, ...props }: Issu
   const lost = useStableCallback(() => {
     if (!access.current || access.current.signal.aborted) return;
     access.current.abort();
+    discardLocalIssueHistory(issueId, localSliceScope(data));
     onIssueAccessLost?.(issueId);
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
   });

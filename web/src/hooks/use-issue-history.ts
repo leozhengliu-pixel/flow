@@ -5,7 +5,7 @@ import { useI18n } from '@/i18n/i18n'
 import { fetchIssueHistory, fetchVisibleIssueIds, type IssueHistoryPage } from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
 import { accessReadWindow } from '@/lib/inbox-unread'
-import { loadLocalIssueHistory, localSliceScope, type IssueVisit } from '@/lib/local-store-slices'
+import { discardLocalIssueHistory, loadLocalIssueHistory, localSliceScope, type IssueVisit } from '@/lib/local-store-slices'
 import { syncClientFor, syncScopeMatches } from '@/lib/sync-client'
 import type { BootstrapData, Comment, Issue } from '@/types/flow'
 import { useStableCallback } from './use-latest-ref'
@@ -24,9 +24,14 @@ export class IssueHistoryRequests {
   reader?: { id: string; signal?: AbortSignal; lost?: () => void; finish: (success: boolean) => void }
   private latest = new Map<string, { stale: boolean }>()
 
-  begin(id: string) {
+  invalidate(id: string) {
     const previous = this.latest.get(id)
     if (previous) previous.stale = true
+    this.latest.delete(id)
+  }
+
+  begin(id: string) {
+    this.invalidate(id)
     const request = { stale: false, done: () => { if (!request.stale) this.latest.delete(id) } }
     this.latest.set(id, request)
     return request
@@ -111,6 +116,38 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
     return () => controller?.abort()
   }, [enabled, accessPending, id, workspace, workspaceId, viewerId, historyLocation, needed, version, client, read])
 
+  // The workspace stays subscribed while the preview is closed or waiting for selection to settle.
+  const expire = useStableCallback((changed?: string, owner = requests) => {
+    if (owner !== requests) return
+    const reader = requests.reader?.id
+    const ids = (changed ? [changed] : Object.keys(data?.issueHistoryCursors ?? {})).filter(id => id !== reader)
+    if (!ids.length) return
+    for (const id of ids) {
+      requests.invalidate(id)
+      discardLocalIssueHistory(id, localSliceScope(data))
+    }
+    setData(current => {
+      if (!current || !ids.some(id => Object.hasOwn(current.issueHistoryCursors ?? {}, id))) return current
+      const issueHistoryCursors = { ...current.issueHistoryCursors }
+      for (const id of ids) delete issueHistoryCursors[id]
+      return { ...current, issueHistoryCursors }
+    })
+  })
+  useEffect(() => {
+    if (onAccessLost || !workspace) return
+    const changed = (event: Event) => expire((event as CustomEvent<string>).detail)
+    const forced = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail.workspaceKey === workspace && detail.force) expire()
+    }
+    window.addEventListener('flow-issue-history-changed', changed)
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, forced)
+    return () => {
+      window.removeEventListener('flow-issue-history-changed', changed)
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, forced)
+    }
+  }, [expire, onAccessLost, workspace])
+
   useEffect(() => {
     if (!id || !enabled) return
     requests.reader = { id, signal: access?.current?.signal, lost: onAccessLost, finish(success) {
@@ -137,17 +174,12 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
     window.addEventListener('flow-issue-history-changed', listener)
     return () => {
       requests.reader = undefined
-      if (active.current || edits.pending()) setData(current => {
-        if (!current || current.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current
-        const issueHistoryCursors = { ...current.issueHistoryCursors }
-        delete issueHistoryCursors[id]
-        return { ...current, issueHistoryCursors }
-      })
+      if (active.current || edits.pending()) expire(id, requests)
       edits.cancel(); active.current?.abort(); active.current = undefined
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       window.removeEventListener('flow-issue-history-changed', listener)
     }
-  }, [enabled, id, historyLocation, workspace, workspaceId, viewerId, client, setData, read, requests, key, navigationKey, access, onAccessLost])
+  }, [enabled, id, historyLocation, workspace, workspaceId, viewerId, client, expire, read, requests, key, navigationKey, access, onAccessLost])
 
   const error = state?.key === key && state.error
   const props = {

@@ -86,6 +86,7 @@ function stubLocalStore(data: BootstrapData, authority: LocalStoreAuthority, loc
   const shadowWrites: unknown[] = []
   const db = {
     readSlice: async (_kind: string, key: string) => ({ meta, slice: slice?.key === key ? slice : undefined }),
+    removeSlice: async (_kind: string, key: string) => { if (slice?.key === key) slice = undefined },
     writeSlice: async (value: LocalSlice<unknown>) => { slice = value },
     valid: true, close() {}, shareSliceReads() {}, rememberHead() {},
     pendingEdits: async () => [], appendEdit: async () => true,

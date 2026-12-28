@@ -85,6 +85,10 @@ async function loadSlice<T>(scope: LocalSliceScope, kind: LocalSliceKind, key: s
   return value ?? load()
 }
 
+export function discardLocalIssueHistory(id: string, scope?: LocalSliceScope) {
+  if (scope) void LocalStoreDB.withRetained(scope, db => db.removeSlice('activity', localHistorySliceKey(id))).catch(() => undefined)
+}
+
 export function loadLocalIssueHistory(id: string, scope?: LocalSliceScope, signal?: AbortSignal, cursors?: HistoryCursor, refresh?: boolean) {
   return readIssueHistory(id, scope, signal, cursors, refresh)
 }

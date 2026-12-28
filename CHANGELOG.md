@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reopening a preview refreshes comments that changed while it was closed or opening.
 - A delayed issue update keeps newer comments and activity visible in the preview.
 - Issue previews close and clear cached comments and activity when access is refused.
 - Issue previews show comments and activity on the first visit, with a loading message and a retry button if the read fails.
