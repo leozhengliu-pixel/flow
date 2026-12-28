@@ -2034,6 +2034,35 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const chatHistoryOpen = !!historyRemoved;
   const [floatingAgentSession, setFloatingAgentSession] = useState<AgentSession>();
   const chatHistoryButtonRef = useRef<HTMLButtonElement>(null);
+  const agentButtons = useMemo(() => (
+    <div className="bottom-agent">
+      {/* Minimized floating chats park here as pills's bottom bar. */}
+      <div className="bottom-agent__chats" data-agent-dock-slot="" />
+      <FlowTooltip disabled={floatingAgentOpen} label="New chat" shortcut="⌘ J" side="top">
+        <button
+          aria-label="Agent"
+          aria-expanded={Boolean(floatingAgentOpen)}
+          onClick={() => setFloatingAgentOpen((value) => !value)}
+          type="button"
+        >
+          <AgentCursorGlyph size={14} />
+          <span>Agent</span>
+        </button>
+      </FlowTooltip>
+      <FlowTooltip align="end" alignOffset={2} disabled={chatHistoryOpen} label="Chat history…" side="top">
+        <button
+          aria-expanded={chatHistoryOpen}
+          aria-haspopup="dialog"
+          aria-label="Chat history"
+          onClick={() => setHistoryRemoved(ids => ids ? undefined : new Set())}
+          ref={chatHistoryButtonRef}
+          type="button"
+        >
+          <AgentHistoryGlyph size={14} />
+        </button>
+      </FlowTooltip>
+    </div>
+  ), [chatHistoryOpen, floatingAgentOpen]);
   useEffect(() => { if (!floatingAgentOpen) setFloatingAgentSession(undefined); }, [floatingAgentOpen]);
   // A chat deleted from a floating chat leaves the lists; Undo on the toast lists it again and reopens it there.
   const removeAgentSession = (id: string) => {
@@ -8920,33 +8949,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         />
       )}
       </Suspense>
-      <div className="bottom-agent">
-        {/* Minimized floating chats park here as pills's bottom bar. */}
-        <div className="bottom-agent__chats" data-agent-dock-slot="" />
-        <FlowTooltip disabled={floatingAgentOpen} label="New chat" shortcut="⌘ J" side="top">
-          <button
-            aria-label="Agent"
-            aria-expanded={Boolean(floatingAgentOpen)}
-            onClick={() => setFloatingAgentOpen((value) => !value)}
-            type="button"
-          >
-            <AgentCursorGlyph size={14} />
-            <span>Agent</span>
-          </button>
-        </FlowTooltip>
-        <FlowTooltip align="end" alignOffset={2} disabled={chatHistoryOpen} label="Chat history…" side="top">
-          <button
-            aria-expanded={chatHistoryOpen}
-            aria-haspopup="dialog"
-            aria-label="Chat history"
-            onClick={() => setHistoryRemoved(ids => ids ? undefined : new Set())}
-            ref={chatHistoryButtonRef}
-            type="button"
-          >
-            <AgentHistoryGlyph size={14} />
-          </button>
-        </FlowTooltip>
-      </div>
+      {agentButtons}
       <AgentChatHistoryPopover
         key={data.workspace.id + "/" + data.viewer.id}
         removed={historyRemoved}
