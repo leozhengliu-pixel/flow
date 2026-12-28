@@ -17,6 +17,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you edit several issues at once, Flow groups permission checks to save database queries and can finish them individually when memory is tight.
 - Preparing notification emails and digests takes fewer database reads when many messages are due together.
 - Moving an issue between teams takes fewer database requests when it has many linked documents.
+- Triage checks for stalled suggestions with fewer database requests in workspaces with many teams.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.
 - Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.
