@@ -181,6 +181,19 @@ describe('DocumentShare', () => {
     expect(await screen.findByText('Everyone already has access')).toBeVisible()
   })
 
+  it('shows a recipient’s current name both before and after sharing', async () => {
+    const ctx = context()
+    const { rerender } = mount(ctx)
+    const user = await open()
+    await user.type(screen.getByRole('combobox', { name: 'Add people' }), 'maya{Enter}')
+    const data = { ...ctx.data, users: ctx.data.users.map(user => user.id === maya.id ? { ...maya, displayName: 'New name' } : user) }
+    rerender(<I18nProvider><Harness ctx={{ ...ctx, data }}/></I18nProvider>)
+    expect(screen.getByRole('button', { name: /Remove / })).toHaveAccessibleName('Remove New name')
+    api.changeDocumentAccess.mockResolvedValue(access())
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Share' }))
+    expect(toasts.success).toHaveBeenCalledWith('Shared with New name')
+  })
+
   it.each(['suspended', 'removed', 'guest', 'granted', 'inactive'])('keeps the search and other picks when a recipient becomes %s', async change => {
     const ctx = context()
     const { rerender } = mount(ctx)

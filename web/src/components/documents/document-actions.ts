@@ -67,7 +67,7 @@ export function documentAbsoluteUrl(workspaceSlug: string, document: Pick<FlowDo
  */
 export function documentOwner(document: Pick<FlowDocument, 'permissions' | 'creator'>, users: User[]): User | undefined {
   const permissions = document.permissions ?? []
-  if (!permissions.length) return document.creator
+  if (!permissions.length) return users.find(user => user.id === document.creator.id) ?? document.creator
   const owner = permissions.find(permission => permission.role === 'owner' && permission.subjectType === 'user')
   if (!owner) return undefined
   return users.find(user => user.id === owner.subjectId) ?? (owner.subjectId === document.creator.id ? document.creator : {

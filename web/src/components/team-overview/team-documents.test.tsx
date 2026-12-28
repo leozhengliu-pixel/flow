@@ -105,6 +105,18 @@ describe('team documents list', () => {
     expect(api.replaceDocumentPermissions).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the renamed creator as owner before and after reopening the picker', async () => {
+    const { refresh } = setup([makeDocument()])
+    refresh({ users: [{ ...viewer, displayName: 'New owner name' }, teammate] })
+    const user = userEvent.setup()
+    const open = () => user.click(screen.getByRole('button', { name: 'Change owner: New owner name' }))
+    await open()
+    expect(await screen.findByRole('option', { name: 'New owner name' })).toHaveAttribute('aria-checked', 'true')
+    await user.keyboard('{Escape}')
+    await open()
+    expect(await screen.findByRole('option', { name: 'New owner name' })).toHaveAttribute('aria-checked', 'true')
+  })
+
   it('shows a teammate’s new ownership and date and removes their latest pin on first menu use', async () => {
     const doc = makeDocument()
     const { data, refresh, container } = setup([doc])

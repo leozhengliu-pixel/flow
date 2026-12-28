@@ -2341,6 +2341,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Selected recipients in Share now show their current directory names.
+- Team Documents shows the creator’s current name on documents without an explicit permissions list.
 - Team Documents updates owner choices as soon as workspace membership changes, even with the menu open.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.

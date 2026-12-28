@@ -104,7 +104,7 @@ function SharePanel({ access, ctx, document, status, onChange, onRetry }: Panel)
     const grants = (access?.permissions ?? []).filter(permission => permission.subjectType === 'user')
     const owner = grants.find(permission => permission.role === 'owner')
     return {
-      eligible, candidates: new Map(eligible.map(user => [user.id, user])),
+      byId, eligible, candidates: new Map(eligible.map(user => [user.id, user])),
       owner: owner ? byId.get(String(owner.subjectId)) ?? (String(owner.subjectId) === document.creator.id ? document.creator : undefined) : undefined,
       others: grants.filter(permission => permission.role !== 'owner').flatMap(permission => { const user = byId.get(String(permission.subjectId)); return user ? [{ permission, user }] : [] }),
     }
@@ -200,7 +200,7 @@ function SharePanel({ access, ctx, document, status, onChange, onRetry }: Panel)
     {canManage || !access ? <div className="document-share-add">
       <div className={`document-share-field${picked.length ? ' has-chips' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); (event.currentTarget.querySelector('input') as HTMLInputElement | null)?.focus() } }}>
         <div className="document-share-entries">
-          {picked.map(user => <span className="document-share-chip" key={user.id} title={`${personName(user)} (${user.email})`}>
+          {picked.map(user => people.byId.get(user.id) ?? user).map(user => <span className="document-share-chip" key={user.id} title={`${personName(user)} (${user.email})`}>
             <UserAvatar avatarUrl={user.avatarUrl} className="document-share-avatar" color={avatarColor(user.id)} name={personName(user)}/>
             <span>{personName(user)}</span>
             {invalid.has(user.id) && <strong role="alert">{t('Can’t add')}</strong>}
