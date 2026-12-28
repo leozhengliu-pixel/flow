@@ -7,6 +7,7 @@ import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSet
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
+import * as titleEditor from '@/components/issue/issue-title-editor'
 import { issueTemplateCreateUrl } from '@/lib/issue-templates'
 import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
@@ -1309,4 +1310,20 @@ it.each([true, false])('clears the original issue only when resumed (resume %s)'
   await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Work')
   await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ title: resume ? 'Original issueWork' : 'Work' })))
   expect(localStorage.getItem(key)).toBe(resume ? null : original)
+})
+
+it('renders the title only once per edit with suggestions disabled', async () => {
+  const data = workspace()
+  data.workspaceSettings.featureFlags = { 'triage-intelligence': false }
+  const titleRender = vi.spyOn(titleEditor, 'IssueTitleEditor')
+  try {
+    mount({}, data)
+    await settle()
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    titleRender.mockClear()
+    for (const letter of 'abcd') act(() => { title.editor.commands.insertContent(letter) })
+    expect(title).toHaveTextContent('abcd')
+    expect(titleRender).toHaveBeenCalledTimes(4)
+    expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
+  } finally { titleRender.mockRestore() }
 })

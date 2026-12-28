@@ -358,6 +358,7 @@ it.each([true, false])('requires new typing after losing a match and blocks exit
 })
 
 it('highlights the surviving group match and waits for Enter before choosing it', () => {
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
   const choose = vi.fn()
   const menu = (rows: PropertyOption[]) => <I18nProvider><PropertyMenu label="Labels" multiple options={rows} onChange={choose}/></I18nProvider>
   const view = render(menu(area))

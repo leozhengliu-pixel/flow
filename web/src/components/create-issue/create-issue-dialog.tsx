@@ -390,7 +390,7 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
   useEffect(() => {
     const query = title.trim()
     if (!open || suspended || !(data.workspaceSettings.featureFlags?.['triage-intelligence'] ?? false) || query.length < 3 || !teamId) {
-      setQuickSuggestions([])
+      setQuickSuggestions(current => current.length ? [] : current)
       setQuickSuggestionsLoading(false)
       return
     }
@@ -404,7 +404,7 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
           if (!controller.signal.aborted) setQuickSuggestions(result.suggestions)
         })
         .catch(() => {
-          if (!controller.signal.aborted) setQuickSuggestions([])
+          if (!controller.signal.aborted) setQuickSuggestions(current => current.length ? [] : current)
         })
         .finally(() => {
           if (!controller.signal.aborted) setQuickSuggestionsLoading(false)
