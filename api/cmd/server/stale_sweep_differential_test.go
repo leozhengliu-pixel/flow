@@ -299,7 +299,7 @@ func checkSweepIssue(t *testing.T, got scaleIssueUpdateOutcome, c sweepCandidate
 	}
 	if skipped {
 		if row.Version != 1 || row.ArchivedAt != nil || len(activities) != 0 || len(notifications) != 0 {
-			t.Fatalf("%s changed after archive was disabled", id)
+			t.Fatalf("%s changed after becoming ineligible", id)
 		}
 		return
 	}
