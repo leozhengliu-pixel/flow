@@ -237,6 +237,48 @@ it.each([
   expect(screen.queryByRole("button", { name: action })).toBeEnabled();
 });
 
+it("names every missing CSV column by field and blocks queueing until all are corrected", async () => {
+  openImports([{ ...saved, mapping: { title: "Old summary", description: "Old notes" } }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  const queue = screen.getByText("Import 1 issue");
+  expect(queue).toBeDisabled();
+  expect(screen.getByText("Missing column for Title")).toBeVisible();
+  expect(screen.getByText("Missing column for Description")).toBeVisible();
+  chooseColumn("Title", "Summary");
+  expect(screen.queryByText("Missing column for Title")).toBeNull();
+  expect(screen.getByText("Missing column for Description")).toBeVisible();
+  expect(queue).toBeDisabled();
+  fireEvent.click(queue);
+  expect(request).not.toHaveBeenCalled();
+  chooseColumn("Description", "Do not import");
+  expect(screen.queryByText("Missing column for Description")).toBeNull();
+  expect(queue).toBeEnabled();
+  await act(async () => { fireEvent.click(queue); });
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).mapping).toEqual({ title: "Summary", description: "" });
+});
+
+it("lets a missing CSV column be cleared even for a field outside the current list", () => {
+  openImports([{ ...saved, mapping: { ...saved.mapping, custom: "Old column" } }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  expect(screen.getByText("Missing column for custom")).toBeVisible();
+  chooseColumn("custom", "Do not import");
+  expect(screen.getByText("Import 1 issue")).toBeEnabled();
+});
+
+it("checks a CSV draft against the headers offered after reopening", () => {
+  const view = openImports([saved]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  chooseColumn("Title", "Title");
+  view.unmount();
+  openImports([{ ...saved, headers: ["Summary", "Notes"] }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  expect(screen.getByText("Missing column for Title")).toBeVisible();
+  chooseColumn("Title", "Summary");
+  expect(screen.getByText("Import 1 issue")).toBeEnabled();
+});
+
 it("reopens a refused CSV mapping after remount and queues the same job without uploading", async () => {
   const error = vi.spyOn(toast, "error").mockReturnValue("error");
   const view = openImports([saved]);

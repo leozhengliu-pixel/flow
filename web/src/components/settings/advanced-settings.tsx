@@ -115,6 +115,10 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
   );
   const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
   const rowCount = job?.rowsTotal ?? job?.rows?.length ?? 0;
+  const missingFields = Object.keys(mapping).filter(field => mapping[field] && !job?.headers.includes(mapping[field]));
+  const withMissingFields = (fields: string[][]) => fields.concat(
+    missingFields.filter(field => !fields.some(([key]) => key === field)).map(field => [field, field]),
+  );
   const teamId = replacementTeamId || job?.teamId || "";
   const team = teamId ? data.teams.find(item => item.id === teamId) : data.teams[0];
   const updateDraft = (next: MappingDraft) => {
@@ -271,7 +275,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   {t(`${rowCount} ${rowCount === 1 ? "row" : "rows"}`)} · {job.format.toUpperCase()}
                 </small>
               </div>
-              {(
+              {withMissingFields(
                 [
                   ["sourceId", t("Source ID")],
                   ["title", t("Title")],
@@ -291,11 +295,13 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   ["canceledAt", t("Canceled date")],
                   ["archivedAt", t("Archived date")],
                   ["parentId", t("Parent issue")],
-                ] as const
+                ]
               ).map(([field, label]) => (
                 <label key={field}>
                   <span>
-                    {label}
+                    {missingFields.includes(field)
+                      ? <strong role="alert">{t("Missing column for {field}").replace("{field}", () => label)}</strong>
+                      : label}
                     {field === "title" && " *"}
                   </span>
                   <SettingsSelect
@@ -337,7 +343,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
               )}
               <button
                 className="settings-action primary"
-                disabled={!mapping.title || !team}
+                disabled={!mapping.title || !team || missingFields.length > 0}
                 onClick={() =>
                   team && void commitImport(job.id, mapping, team.id)
                     .then(finishMapping).catch(error => toast.error(t(error.message)))
