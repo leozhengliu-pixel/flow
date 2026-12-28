@@ -16,12 +16,7 @@ import (
 
 func sessionPointFixture(t *testing.T, count int, duplicate bool) scaleFixture {
 	t.Helper()
-	return sessionPointFixtureWithConfig(t, journalScaleDatabaseConfig(t), count, duplicate)
-}
-
-func sessionPointFixtureWithConfig(t *testing.T, config DatabaseConfig, count int, duplicate bool) scaleFixture {
-	t.Helper()
-	f := openJournalScaleDatabase(t, config)
+	f := journalScaleDatabase(t)
 	at := time.Unix(500, 0).UTC()
 	err := f.MutateWorkspace(WithColdWork(t.Context(), "reply fixture"), f.data.Workspace.URLKey, "test.seed", "", nil, func(d *domain.Bootstrap) error {
 		d.Webhooks = []domain.Webhook{{ID: "hook", Enabled: true, URL: "https://example.test/"}}

@@ -433,16 +433,6 @@ func (s *SQLiteStore) moveWorkspaceKeyRows(ctx context.Context, tx *sqlTx, plans
 				return moved, err
 			}
 		}
-		if !adopt && plan.table == "agent_runs" && tx.dialect != "sqlite" {
-			// Terminal replies lock the run first. Retry the whole move if it is busy.
-			table := plan.table
-			if tx.dialect == "mysql" {
-				table += " FORCE INDEX (agent_run_workspace)"
-			}
-			if err := lockRows(ctx, tx, "SELECT id FROM "+table+" WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "id")+" FOR UPDATE NOWAIT", oldKey); err != nil {
-				return moved, workflowLockError(tx, err)
-			}
-		}
 		result, err := tx.ExecContext(ctx, query, args...)
 		if err != nil {
 			return moved, fmt.Errorf("%s: %w", plan.table, err)
