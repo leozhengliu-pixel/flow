@@ -62,7 +62,7 @@ describe('TriagePage', () => {
     api.updateIssue.mockImplementation(async (id: string, input: object) => makeIssue({ id, ...input }))
     api.createRelation.mockResolvedValue({})
     api.createComment.mockResolvedValue({})
-    api.listIssueRecords.mockResolvedValue({ items: [], hasMore: false, total: 0 })
+    api.listIssueRecords.mockReset().mockResolvedValue({ items: [], hasMore: false, total: 0 })
   })
   afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
 
@@ -289,6 +289,43 @@ describe('TriagePage', () => {
     rerender(page(third.identifier, { ...data, viewer: teammate }))
     await screen.findByText(first.title)
     expect(screen.queryByText('Current detail')).toBeNull()
+  })
+
+  it('shows the queue alert and retry in the phone layout without dropping the route', async () => {
+    const first = triageIssue(1)
+    const select = vi.fn()
+    const data = setup([], { issueCollectionPaged: true })
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first] })
+      .mockRejectedValueOnce(new ApiError('Read failed', 500))
+      .mockResolvedValueOnce({ items: [first] })
+    renderPage({ data, selectedIdentifier: first.identifier, onSelectIssue: select, detail: <div>Issue details</div> })
+    const detail = await screen.findByText('Issue details')
+    const page = detail.closest('[data-triage-selected]')!
+    expect(page).toHaveAttribute('data-triage-selected', 'true')
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    const alert = await screen.findByRole('alert')
+    expect(alert.closest('[data-split-view-list]')).toBeInTheDocument()
+    expect(page).toHaveAttribute('data-triage-selected', 'false')
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await screen.findByText(first.title)
+    expect(page).toHaveAttribute('data-triage-selected', 'true')
+    expect(detail).toBeInTheDocument()
+    expect(select).not.toHaveBeenCalled()
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['absent', 'refused'])('replaces an initially %s triage route only after the answer', async reason => {
+    const data = setup([], { issueCollectionPaged: true })
+    const select = vi.fn()
+    const other = triageIssue(2)
+    if (reason === 'refused') api.listIssueRecords.mockRejectedValueOnce(new ApiError('Denied', 403))
+    else api.listIssueRecords.mockResolvedValueOnce({ items: [other] })
+    renderPage({ data, selectedIdentifier: 'TST-1', onSelectIssue: select, detail: <div>Missing detail</div> })
+    expect(select).not.toHaveBeenCalled()
+    await screen.findByText(reason === 'refused' ? 'Try again' : other.title)
+    expect(screen.queryByText('Missing detail')).toBeNull()
+    expect(select).toHaveBeenCalledExactlyOnceWith(null, { replace: true, sequence: reason === 'refused' ? [] : [other.id] })
   })
 
   it('offers a retry instead of an empty queue after a failed read', async () => {

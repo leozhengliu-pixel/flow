@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- On phones, Triage shows Try again when the queue fails to load and returns to the list when a linked issue is unavailable.
 - Saved view summaries hide counts while reconnecting and offer Retry if the read keeps failing.
 - Insights keeps the panel open and waits for updated data before allowing drill-down or export after reconnecting.
 - Customer requests you collapse after following a link stay closed when another request arrives.

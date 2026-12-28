@@ -110,14 +110,17 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   // The reference app moves on to the next issue once the selected one leaves triage (accepted, declined, snoozed…).
   const focusedRow = useRef<string | undefined>(undefined)
-  const previous = useRef<Issue[]>(visible)
+  const previous = useRef({ displayKey, visible })
+  const replaced = useRef<string>(undefined)
   useEffect(() => {
     if (pending) return
-    const before = previous.current
-    previous.current = visible
-    if (!selectedKey || visible.some(issue => issue.identifier.toUpperCase() === selectedKey)) return
+    const before = previous.current.displayKey === displayKey ? previous.current.visible : []
+    previous.current = { displayKey, visible }
+    if (!selectedKey || selected) { replaced.current = undefined; return }
+    if (replaced.current === scope) return
+    replaced.current = scope
     const index = before.findIndex(issue => issue.identifier.toUpperCase() === selectedKey)
-    if (index < 0) return
+    if (index < 0) return select(null, true)
     const remaining = new Map(visible.map(issue => [issue.id, issue]))
     const neighbor = before.slice(index + 1).find(issue => remaining.has(issue.id)) ?? before.slice(0, index).reverse().find(issue => remaining.has(issue.id))
     const next = neighbor && remaining.get(neighbor.id)
@@ -126,7 +129,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
     }
     select(next ?? null, true)
-  }, [select, selectedKey, visible, pending])
+  }, [select, selectedKey, selected, visible, pending, scope, displayKey])
 
   // Document title carries the count "Team › Triage (3)".
   useEffect(() => {
@@ -256,7 +259,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     ? <div className="flow-triage-not-selected" aria-busy={loading || undefined}/>
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)
 
-  return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(selectedKey)}>
+  return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(shown && !error)}>
     <IssuesSplitViewPage surface="triage" list={list} detail={rightPane} aria-label={t('Triage split view')}/>
     {menuAction ? <TriageActionDialogs issue={menuAction.issue} data={data} open={menuAction.kind} onOpenChange={kind => setMenuAction(kind ? { ...menuAction, kind } : undefined)} onDone={settle}/> : null}
     {responsibilityOpen ? <TriageResponsibilityDialog data={data} team={team} open onOpenChange={setResponsibilityOpen} onSaved={() => onReload?.()}/> : null}
