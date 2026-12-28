@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { Fragment, type ReactNode } from 'react'
-import { Link, MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import * as api from '@/lib/api'
@@ -148,6 +148,12 @@ type Probe = {
   holdClosed?: Promise<number>
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
+function RouterBack() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  return <button data-testid="router-back" onClick={() => void navigate(-1)}>{location.pathname}</button>
+}
+
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -340,6 +346,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   })
   await act(async () => {
     render(<MemoryRouter initialEntries={[probe.triage ? { pathname: route, state: { returnTo: teamTriagePath(workspaceKey, team) } } : route]}>
+      <RouterBack/>
       <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
@@ -1387,12 +1394,37 @@ it('retries split history, receives live comments and reactions and opens older 
   expect(document.querySelector('.issue-view')).toHaveTextContent('Older discussion')
 })
 
+it.each(['forced', 'manual'])('keeps the correct Back destination after a %s issue exit', async mode => {
+  const { probe, send } = await openPage(previewList)
+  const back = screen.getByTestId('router-back')
+  fireEvent.click(screen.getByText('Local list'))
+  await advance(500)
+  const list = back.textContent
+  expect(list).toContain('my-issues')
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  const issue = back.textContent
+  expect(issue).toContain('/issue/TST-1')
+  if (mode === 'forced') {
+    probe.historyStatus = 403
+    send('comment.updated', { entity: makeIssue(), commentId: firstComment.id })
+  } else fireEvent.keyDown(document.body, { key: 'Escape' })
+  await advance(1500)
+  expect(back.textContent).not.toBe(issue)
+  probe.historyStatus = undefined
+  fireEvent.click(back)
+  await advance(500)
+  expect(back.textContent).toBe(mode === 'forced' ? list : issue)
+})
+
 it.each([403, 404])('closes the preview when its history returns %s', async historyStatus => {
   await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, historyStatus })
+  const path = screen.getByTestId('router-back').textContent
   fireEvent.click(document.querySelector('[data-issue-row-id="issue-1"]')!)
   expect(document.querySelector('.issue-view')).toBeVisible()
   await advance(500)
   expect(document.querySelector('.issue-view')).toBeNull()
+  expect(screen.getByTestId('router-back').textContent).toBe(path)
 })
 
 it('closes the preview when access changes on an older history page', async () => {

@@ -5424,7 +5424,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         // A preview sits beside the list it was opened from: that list is its breadcrumb context.
         returnPath={`${location.pathname}${location.search}`}
         workspacePresence={realtime.presence}
-        onClose={onClose}
+        onClose={() => onClose()}
         onNavigateIssue={(issue) => openIssue(issue)}
         onUpdate={async (input) => {
           await updateIssueById(issue, input);
@@ -6882,9 +6882,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   item.issueId === selectedIssue.id &&
                   item.clientId !== realtime.clientId,
               )}
-              onClose={() =>
+              onClose={reason =>
                 navigateTo(
                   issueReturnPath(location.state, data.workspace.urlKey, selectedIssue),
+                  { replace: reason === "removed" },
                 )
               }
               onNavigateRoot={() =>
@@ -9038,7 +9039,7 @@ function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; 
   return <CycleProgressContext.Provider value={progress}>{children}</CycleProgressContext.Provider>;
 }
 
-type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities"> & { historyUnverified?: boolean };
+type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities" | "onClose"> & { historyUnverified?: boolean; onClose: (reason?: "removed") => void };
 
 function useIssueAccess(data: BootstrapData | null, issueId?: string, onIssueAccessLost?: (id: string) => void) {
   const workspaceKey = data?.workspace.urlKey;
@@ -9096,7 +9097,7 @@ function IssueDetails(props: IssueDetailsProps) {
   const issueId = issue.id;
   const workspaceKey = data.workspace.urlKey;
   useEffect(() => {
-    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose(); };
+    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose("removed"); };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
   }, [issueId, workspaceKey, props]);
