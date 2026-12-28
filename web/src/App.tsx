@@ -177,6 +177,7 @@ import { issueDetailPane } from "@/lib/issue-detail-boot";
 import {
   carryNavigationHydration,
   clearNavigationCache,
+  clearStoredNavigation,
   hydrateWorkspaceNavigation,
   navigationCacheGeneration,
   readNavigationCache,
@@ -2029,8 +2030,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     window.addEventListener(OPEN_FLOATING_AGENT_EVENT, listener);
     return () => window.removeEventListener(OPEN_FLOATING_AGENT_EVENT, listener);
   }, []);
+  const [refusedVisit, setRefusedVisit] = useState<{ location: typeof location; viewerId: string; id: string }>();
+  const refusedId = refusedVisit?.location === location && refusedVisit.viewerId === session?.user.id ? refusedVisit.id : undefined;
   const selectedIssue =
-    route.kind === "issue"
+    !refusedId && route.kind === "issue"
       ? data?.issues.find(
           (i) => i.identifier.toUpperCase() === route.identifier.toUpperCase(),
         ) ||
@@ -2062,7 +2065,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const previewIssue = initialRecord && deletedPreviewLabels ? stripDeletedIssueLabels(initialRecord, deletedPreviewLabels) : initialRecord;
   const detailVersion = selectedIssue?.version;
   const detailSyncVersion = syncClient?.get({ kind: 'issue', id: detailLookupId })?.version;
-  const missingIssueRecord = Boolean(recordIdentifier && (!selectedIssue || selectedIssue.isSummary || selectedIssue.needsDetailRefresh));
+  const missingIssueRecord = Boolean(!refusedId && recordIdentifier && (!selectedIssue || selectedIssue.isSummary || selectedIssue.needsDetailRefresh));
   useEffect(() => {
     if (!authReady || !detailViewerId || !detailWorkspaceKey || !recordIdentifier || !missingIssueRecord || detailAccessPending===detailWorkspaceKey) return;
     const viewerId=detailViewerId;
@@ -2527,7 +2530,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     onStoreOwner: localStoreShadow.owner,
     onReplayError: error => toast.error(translateTitle(error.status === 409 ? 'Issue changed in another session' : 'Could not update issue')),
     onPendingEdits: setPendingEdits,
-    issueId: selectedIssue?.id,
+    // Keep the stopped presence subscription until navigation so a refusal starts no new read.
+    issueId: refusedId ?? selectedIssue?.id,
+    onIssueRefused: id => {
+      if (!data || selectedIssue?.id !== id) return;
+      setRefusedVisit({ location, viewerId: data.viewer.id, id });
+      initialIssueRef.current = null;
+      setInitialIssue(null);
+      clearStoredNavigation(data.viewer.id, data.workspace.urlKey);
+      dropInaccessibleIssue(id);
+    },
     route: location.pathname,
     remoteRoute: Boolean(selectedIssue && foreignIssueUpdates.has(selectedIssue)),
     onJournalActivity: localStoreShadow.schedule,
@@ -6853,7 +6865,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   const routeScopeValid = workspaceValid && teamValid;
   const page = routeScopeValid ? pageForRoute(route) : "not-found";
-  const issuePane = page === "issue-detail" ? issueDetailPane({
+  const issuePane = refusedId ? "not-found" : page === "issue-detail" ? issueDetailPane({
     selectedIssue,
     previewIssue,
     accessPending: detailAccessPending === data.workspace.urlKey,

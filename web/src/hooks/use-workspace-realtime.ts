@@ -18,7 +18,7 @@ import { retainOpenIssueDetail } from '@/lib/issue-detail-cache'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { connectLocalOutbox, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { localStoreOwnerName } from '@/lib/local-store-notice'
-import type { ApiError } from '@/lib/api-client'
+import { ApiError } from '@/lib/api-client'
 import type { BootstrapData, Presence, RealtimeEvent } from '@/types/flow'
 import { announceProjectProgress, expireProjectProgress } from '@/components/project-detail/use-project-progress-history'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -26,11 +26,12 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, remoteRoute = false, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, localBaseline, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, onIssueRefused, route, remoteRoute = false, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, localBaseline, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
   issueId?: string
+  onIssueRefused?: (id: string) => void
   route: string
   remoteRoute?: boolean
   snapshot?: BootstrapData | null
@@ -55,6 +56,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
   const detailRef = useLatestRef(issueId)
+  const refusedRef = useLatestRef(onIssueRefused)
   const ownerRef = useLatestRef(onStoreOwner)
   const errorRef = useLatestRef(onReplayError)
   const pendingRef = useLatestRef(onPendingEdits)
@@ -321,10 +323,16 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     const clientId = realtimeClientId()
     let requested = path.current, active = true
     const heartbeat = (signal?: AbortSignal) => {
+      if (!active) return Promise.resolve()
       const run = ++presenceVersion.current
       return updatePresence(clientId, issueId, requested).then(rows => {
         if (active && run === presenceVersion.current && !signal?.aborted && Array.isArray(rows)) setPresence(rows)
-      }).catch(() => undefined)
+      }).catch(error => {
+        if (active && issueId && !signal?.aborted && error instanceof ApiError && error.status === 403) {
+          active = false
+          refusedRef.current?.(issueId)
+        }
+      })
     }
     const routes = liveReads(heartbeat)
     publish.current = remote => {
@@ -342,7 +350,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       const body = new Blob([JSON.stringify({ clientId, issueId, route: requested, active: false })], { type: 'application/json' })
       navigator.sendBeacon(`/api/realtime/presence?workspace=${encodeURIComponent(workspaceKey)}&issues=paged`, body)
     }
-  }, [issueId, page, path, workspaceKey, viewerId])
+  }, [issueId, page, path, refusedRef, workspaceKey, viewerId])
   useEffect(() => publish.current?.(remoteRoute), [route, remoteRoute])
 
   return { connected, presence, localIssues, clientId: realtimeClientId() }

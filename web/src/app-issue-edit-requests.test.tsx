@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { Fragment, type ReactNode } from 'react'
-import { Link, MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter, useNavigate } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import * as dialogs from '@/components/ui/action-dialog-service'
@@ -122,9 +122,15 @@ type Probe = {
   switched?: boolean
   versionReadStatus?: number
   refreshSignal?: AbortSignal | null
+  refusePresence?: boolean
   preview?: boolean
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
+function TestHistory() {
+  const navigate = useNavigate()
+  return <><button onClick={() => navigate(-1)}>History back</button><button onClick={() => navigate(1)}>History forward</button></>
+}
+
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -248,6 +254,8 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
+    if (path === '/api/realtime/presence' && probe.refusePresence && JSON.parse(String(init.body)).issueId === issue.id)
+      return Response.json({ error: 'Issue is outside your teams' }, { status: 403 })
     if (path === history) {
       if (probe.failHistory) return Response.json({}, { status: 404 })
       probe.historySignal = init.signal
@@ -291,6 +299,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   })
   await act(async () => {
     render(<MemoryRouter initialEntries={[route]}>
+      {probe.refusePresence !== undefined && <TestHistory />}
       <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
@@ -424,6 +433,33 @@ it.each([false, true])('reuses the paged fallback on issue navigation only with 
   await advance(500)
   expect(reads('/api/issue-records/bootstrap')).toBe(live ? 0 : 1)
   expect(document.body).toHaveTextContent(live ? 'Test team' : 'Renamed team')
+})
+
+it.each([true, false])('checks a cached issue on Forward (allowed=%s)', async allowed => {
+  const { connected, probe } = await openPage({ page: 'list', local: false, inbox: 'none' }, { refusePresence: false })
+  connected(true)
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(1000)
+  expect(screen.getByLabelText('Issue title')).toHaveTextContent('Task 1')
+  const requests = vi.spyOn(globalThis, 'fetch')
+  const apiPaths = () => requests.mock.calls.map(([url]) => String(url).split('?')[0]).filter(path => path.startsWith('/api/')).sort()
+  fireEvent.click(screen.getByText('History back'))
+  await advance(1000)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
+  expect(apiPaths()).toEqual(['/api/issue-records', '/api/issue-records', '/api/issue-records/groups', '/api/issue-records/groups', '/api/realtime/presence'])
+  requests.mockClear()
+  probe.refusePresence = !allowed
+  fireEvent.click(screen.getByText('History forward'))
+  await advance(1000)
+  expect(apiPaths()).toEqual(['/api/realtime/presence'])
+  const presence = requests.mock.calls.find(([url]) => String(url).startsWith('/api/realtime/presence'))!
+  expect(JSON.parse(String(presence[1]?.body))).toMatchObject({ issueId: 'issue-1', active: true })
+  if (allowed) expect(screen.getByLabelText('Issue title')).toHaveTextContent('Task 1')
+  else {
+    expect(screen.queryByLabelText('Issue title')).toBeNull()
+    expect(document.body).not.toHaveTextContent('Task 1')
+    expect(document.body).toHaveTextContent('Issue not found')
+  }
 })
 
 it.each(['link', 'row'])('keeps fresh issue names on a %s visit until a live rename arrives', async source => {
