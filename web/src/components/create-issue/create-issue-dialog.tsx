@@ -891,10 +891,10 @@ function AddLinkDialog({ issueLabel, onAdd, onOpenChange, open }: { issueLabel: 
 
 function DraftConfirmDialog({ onCancel, onDiscard, onSave, open, saving }: { onCancel: () => void; onDiscard: () => void; onSave: () => void; open: boolean; saving: boolean }) {
   const saveRef = useRef<HTMLButtonElement>(null)
-  return <DraftDialogFrame description="You can finish this issue later from your drafts." descriptionId="draft-confirm-description" escapeLocked focusRef={saveRef} onCancel={onCancel} open={open} title="Save to drafts?"><div className={styles.confirmActions}><button type="button" disabled={saving} onClick={onDiscard}>Discard</button><span/><button type="button" disabled={saving} onClick={onCancel}>Cancel</button><button ref={saveRef} type="button" className={styles.confirmSave} disabled={saving} onClick={onSave}>{saving ? 'Saving...' : 'Save'}</button></div></DraftDialogFrame>
+  return <DraftDialogFrame description="You can finish this issue later from your drafts." descriptionId="draft-confirm-description" savePrompt focusRef={saveRef} onCancel={onCancel} open={open} title="Save to drafts?"><div className={styles.confirmActions}><button type="button" disabled={saving} onClick={onDiscard}>Discard</button><span/><button type="button" disabled={saving} onClick={onCancel}>Cancel</button><button ref={saveRef} type="button" className={styles.confirmSave} disabled={saving} onClick={onSave}>{saving ? 'Saving...' : 'Save'}</button></div></DraftDialogFrame>
 }
 
-function DraftDialogFrame({ children, description, descriptionId, escapeLocked = false, focusRef, onCancel, open, title }: { children: ReactNode; description: string; descriptionId: string; escapeLocked?: boolean; focusRef: RefObject<HTMLButtonElement | null>; onCancel: () => void; open: boolean; title: string }) {
+function DraftDialogFrame({ children, description, descriptionId, savePrompt = false, focusRef, onCancel, open, title }: { children: ReactNode; description: string; descriptionId: string; savePrompt?: boolean; focusRef: RefObject<HTMLButtonElement | null>; onCancel: () => void; open: boolean; title: string }) {
   const previousFocus = useRef<HTMLElement | null>(null)
   return <Dialog.Root open={open} onOpenChange={next => { if (!next) onCancel() }}>
     <Dialog.Portal>
@@ -906,10 +906,13 @@ function DraftDialogFrame({ children, description, descriptionId, escapeLocked =
           focusRef.current?.focus()
         }}
         onCloseAutoFocus={() => {
-          if (document.activeElement === document.body) previousFocus.current?.focus({ preventScroll: true })
+          const previous = previousFocus.current
+          if (document.activeElement === document.body && previous?.isConnected && !previous.closest('[role="dialog"][data-state="closed"]')) {
+            previous.focus({ preventScroll: true })
+          }
         }}
-        onEscapeKeyDown={escapeLocked ? event => { event.preventDefault(); onCancel() } : undefined}
-        onPointerDownOutside={event => event.preventDefault()}>
+        onEscapeKeyDown={savePrompt ? event => { event.preventDefault(); onCancel() } : undefined}
+        onPointerDownOutside={savePrompt ? undefined : event => event.preventDefault()}>
         <Dialog.Title>{title}</Dialog.Title>
         <Dialog.Description id={descriptionId}>{description}</Dialog.Description>
         {children}

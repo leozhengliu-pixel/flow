@@ -54,6 +54,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
 - Cleared project and initiative comments and updates stay empty after reload, including drafts saved only on this device.
+- Dismissing the Save to drafts prompt with Escape or a click outside returns focus to the previous issue control.
+- Cmd+K and Ctrl+K open the workspace command menu in Settings. The menu closes when you navigate away.
+- New issue keeps your edits and attachments through a page retry, even when New project opens over it.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.
 - Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
