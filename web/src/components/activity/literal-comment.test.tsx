@@ -37,8 +37,9 @@ function doc(...paragraphs: string[]) {
 it.each(['body', 'data'])('matches the full mounted RichComment DOM for %s and skips only literal editors', source => {
   for (const text of [...literal, ...rich]) {
     const props = source === 'body' ? { body: text } : { body: 'Ignored projection', data: doc(...text.split('\n\n')) }
-    // The timeline wraps a mounted RichComment in one div (NearEditor or the immediate host).
-    const view = render(<><section><ActivityComment {...props}/></section><section><div><RichComment {...props} immediate/></div></section></>)
+    // Only a mounted editor needs the additional timeline host.
+    const editor = <RichComment {...props} immediate/>
+    const view = render(<><section><ActivityComment {...props}/></section><section>{rich.includes(text) ? <div>{editor}</div> : editor}</section></>)
     const [actual, reference] = view.container.children
     expect.soft(actual.isEqualNode(reference), JSON.stringify(text)).toBe(true)
     expect.soft('editor' in actual.querySelector('.ProseMirror')!, JSON.stringify(text)).toBe(rich.includes(text))
@@ -130,4 +131,9 @@ it('checks joined text and every paragraph before using the literal view', () =>
     expect(view.container.querySelector('.ProseMirror')).toHaveProperty('editor')
     view.rerender(show('Plain.'))
   }
+})
+
+it('uses one host around the plain document for both text and saved paragraphs', () => {
+  const { container } = render(<><ActivityComment body="Plain"/><ActivityComment body="" data={doc('Update')}/></>)
+  expect(container.querySelectorAll(':scope > div > [role=document] > p')).toHaveLength(2)
 })

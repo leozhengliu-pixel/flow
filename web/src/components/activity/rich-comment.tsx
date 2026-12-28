@@ -94,9 +94,9 @@ export function ActivityComment(props: CommentProps) {
   const { body, data } = props
   const lines = paragraphs(props)
   if (lines?.every(literalText)) {
-    return <div><div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror" onCopy={copyParagraphs}>
+    return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror" onCopy={copyParagraphs}>
       {lines.map((line, i) => <p key={i}>{line || <br className="ProseMirror-trailingBreak"/>}</p>)}
-    </div></div></div>
+    </div></div>
   }
   const structured = validDocument(data)
   const comment = <RichComment {...props} immediate/>
