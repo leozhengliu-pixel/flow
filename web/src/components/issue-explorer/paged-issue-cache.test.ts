@@ -1,8 +1,36 @@
 import { describe, expect, it, vi } from 'vitest'
-import { makeIssue } from '@/test/fixtures'
+import { currentIssueDisplay, noteIssueReply } from './issue-explorer-model'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { PagedIssueCache } from './paged-issue-cache'
 
 describe('bounded issue page cache', () => {
+  it('keeps equal summaries on a page refresh and accepts same-version directory edits', () => {
+    const cache = new PagedIssueCache()
+    const items = Array.from({ length: 100 }, (_, i) => makeIssue({ id: String(i), version: 1 }))
+    const first = cache.put('a', 0, { items, hasMore: false })
+    const incoming = structuredClone(items)
+    incoming[0].labels[0] = { ...incoming[0].labels[0], name: 'Renamed' }
+    const mounted = new Set(items.map(issue => issue.id))
+    const next = cache.put('a', 0, { items: incoming, hasMore: false }, undefined, undefined, [], undefined, mounted)
+    expect(next.items[0].labels[0].name).toBe('Renamed')
+    expect(next.items.filter((issue, i) => issue !== first.items[i])).toHaveLength(1)
+  })
+
+  it('respects the directory snapshot of a new reply even for identical issue data', () => {
+    const cache = new PagedIssueCache()
+    const data = makeBootstrap()
+    const reply = () => structuredClone(makeIssue())
+    const first = reply()
+    noteIssueReply(first, data)
+    const previous = cache.put('a', 0, { items: [first], hasMore: false }).items[0]
+    const renamed = { ...data, users: data.users.map(user => ({ ...user, displayName: 'Renamed' })) }
+    expect(currentIssueDisplay(previous, renamed).creator.displayName).toBe('Renamed')
+    const second = reply()
+    noteIssueReply(second, renamed)
+    const refreshed = cache.put('a', 0, { items: [second], hasMore: false }, undefined, undefined, [], undefined, new Set([second.id])).items[0]
+    expect(currentIssueDisplay(refreshed, renamed).creator.displayName).toBe(second.creator.displayName)
+  })
+
   it.each([[0, 0, 0], [40, 2000, 0], [40, 2000, 1]])('bounds page insertion with %i pages, %i details and %i overlaps', (pages, count, overlaps) => {
     const cache = new PagedIssueCache()
     const reads = { cached: 0, detail: 0, incoming: 0 }

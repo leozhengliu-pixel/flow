@@ -488,7 +488,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       }
       cache.truncateAfter(group, index - 2)
     } else {
-      page = cache.put(group, index, page, cursor, removed, dataRef.current.issues, staleKeys.current)
+      page = cache.put(group, index, page, cursor, removed, dataRef.current.issues, staleKeys.current,
+        refreshed ? new Set([...mounted].map(row => row.id)) : undefined)
       const end = start + page.items.length
       if (count && end >= count) rebuilt.current.delete(group)
       recordsRef.current?.(cache.records(), refreshed)
@@ -497,7 +498,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       }))
     }
     setRevision(value => value + 1)
-  }, [cache, updateGroups])
+  }, [cache, mounted, updateGroups])
   const load = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.readKey(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return

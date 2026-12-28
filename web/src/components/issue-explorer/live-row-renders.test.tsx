@@ -11,6 +11,8 @@ import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { completed, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
+import { IssueExplorerPage } from './issue-explorer-page'
+import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
 
 vi.mock('@/components/cycles/use-cycle-graph', () => ({ useCycleGraph: () => ({}) }))
@@ -21,7 +23,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const pages = ['Assigned', 'Cycle'] as const
+const pages = ['Assigned', 'Cycle', 'Saved view'] as const
 
 async function liveRows(surface: typeof pages[number]) {
   const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
@@ -37,9 +39,12 @@ async function liveRows(surface: typeof pages[number]) {
   const display = { layout: 'list', grouping: 'none', nestedSubIssues: false, properties: ['priority', 'status'] }
   localStorage.setItem('workspace:my-issues:assigned:display', JSON.stringify({ ...display, orderCompletedByRecency: true }))
   localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const savedView = { ...data.savedViews[0], display }
   const content = (data: BootstrapData) => {
     if (surface === 'Cycle') return <CycleDetailPage data={data} cycle={data.cycles[0]} team={data.teams[0]} onUpdateIssue={onUpdateIssue}
       onBack={vi.fn()} onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={vi.fn()}/>
+    if (surface === 'Saved view') return <IssueExplorerPage {...props} data={data} scope={{ kind: 'workspace' }} savedView={savedView}
+      view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()}/>
     return <MyIssuesPage {...props} data={data} initialView="assigned"/>
   }
   const page = (data: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
@@ -50,7 +55,10 @@ async function liveRows(surface: typeof pages[number]) {
   expect(priorityCalls()).toBeGreaterThanOrEqual(2)
   menus.mockClear()
   const edited = { ...first, title: 'Edited by teammate', version: 2 }
-  view.rerender(page({ ...data, issues: [edited] }))
+  if (surface === 'Saved view') {
+    vi.mocked(api.listIssueRecords).mockResolvedValue({ items: [edited, structuredClone(second)], total: 2, hasMore: false })
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', issue: edited } }))
+  } else view.rerender(page({ ...data, issues: [edited] }))
   await screen.findByText(edited.title)
   return { priorityCalls, onUpdateIssue }
 }

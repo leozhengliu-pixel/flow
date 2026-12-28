@@ -1,3 +1,4 @@
+import { sameJsonValue } from '@/lib/same-json-value'
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
 import { abortableDelay, ApiError, currentReadSession } from '@/lib/api-client'
@@ -50,6 +51,16 @@ export function noteIssueReply(issue: Issue, data: BootstrapData) {
   for (const person of [issue.creator, issue.assignee, issue.delegate]) if (person) beforeRequest.set(person, users.get(person.id))
   for (const label of issue.labels ?? []) beforeRequest.set(label, labels.get(label.id))
 }
+
+// The same reply can supersede a different directory entry after a rename.
+export function sameIssueReply(a: Issue, b: Issue) {
+  const sameOrigin = (left?: object, right?: object) => left === right || Boolean(left && right && beforeRequest.get(left) === beforeRequest.get(right))
+  return a.id === b.id && a.version === b.version && sameJsonValue(a, b)
+    && sameOrigin(a.team, b.team) && sameOrigin(a.state, b.state) && sameOrigin(a.project, b.project)
+    && sameOrigin(a.creator, b.creator) && sameOrigin(a.assignee, b.assignee) && sameOrigin(a.delegate, b.delegate)
+    && !a.labels?.some((label, index) => !sameOrigin(label, b.labels[index]))
+}
+
 const displays = new WeakMap<Issue, Issue>()
 function displayEntry<T extends { id: string; name: string; deleted?: boolean; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
   const next = directory.get(item.id)
