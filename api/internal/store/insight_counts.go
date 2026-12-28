@@ -29,7 +29,7 @@ func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery
 	if _, _, err := issueRecordWhere(s.dialect, q); err != nil {
 		return nil, err
 	}
-	if q.Access == nil || !s.pinnedIssueViewer(ctx, q.Workspace, q.Access.WorkspaceID) || len(q.ReleaseIDs) > 0 {
+	if len(q.ReleaseIDs) > 0 {
 		return nil, nil
 	}
 	ctx, release, err := s.tryMetadataWork(ctx, 8<<20, true)
@@ -37,6 +37,28 @@ func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery
 		return nil, ctx.Err()
 	}
 	defer release()
+	// Share the same reader for the label probe, counts and state names.
+	// The request owns a pinned reader. Otherwise this call owns the snapshot.
+	if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
+		id := binding.stamp.workspaceID
+		if q.Access != nil && q.Access.WorkspaceID != "" {
+			id = q.Access.WorkspaceID
+		}
+		if !s.pinnedIssueViewer(ctx, q.Workspace, id) {
+			return nil, nil
+		}
+	} else if tx, held := heldWorkspaceReader(ctx, s, q.Workspace); held {
+		if tx.dialect != "sqlite" && !tx.repeatableRead {
+			return nil, nil
+		}
+	} else {
+		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		ctx = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: q.Workspace, reader: tx})
+	}
 	if err := s.applyIssueRecordScope(ctx, &q); err != nil {
 		return nil, err
 	}

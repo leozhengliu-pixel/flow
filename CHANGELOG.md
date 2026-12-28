@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Insights reads chart counts and workflow names together on current servers.
+
 - Insights can count issues by status, status type or priority in one request and load matching issues when you select a bar.
 - Insights clears results when access is lost and refreshes after changes to related records.
 - Rolling Insights filters update on wake and let long reads finish across minute boundaries.
