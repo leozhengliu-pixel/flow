@@ -42,6 +42,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project and status deletions that exceed the transaction limit return HTTP 413 and explain how to move issues before retrying.
 - Deleting a project now archives and unlinks its issues in batches while preserving their milestone links for restore.
 - Deleting a workflow status now moves issues to its replacement in batches, including issues on teams that inherit the workflow.
+- Automatic cycle rollover groups new activity records and journal cleanup into fewer database writes.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.

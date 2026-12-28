@@ -434,70 +434,74 @@ func TestSettingsRepairRollover(t *testing.T) {
 	for _, full := range []bool{false, true} {
 		for _, remove := range []bool{true, false} {
 			t.Run(fmt.Sprintf("full=%t/remove=%t", full, remove), func(t *testing.T) {
-				cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-				f := settingsRepairFixture(t, cfg, true, false)
-				ws := f.data.Workspace.URLKey
-				now := cycleDay(time.Now().UTC())
-				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.rollover", "", nil, func(d *domain.Bootstrap) error {
-					parent := d.TeamSettings["planning"].ParentTeamID
-					settings := domain.CycleSettings{Enabled: true, AutoCreate: true, AutoMigrate: true, DurationWeeks: 1, CooldownWeeks: 1, UpcomingCount: 1}
-					d.CycleSettings[parent], d.CycleSettings["planning"] = settings, settings
-					a := domain.Cycle{TeamID: "planning", ID: "planning-now", Status: "current", Number: 1,
-						StartsAt: now.AddDate(0, 0, -7), EndsAt: now.AddDate(0, 0, -1), CreatedAt: now, UpdatedAt: now}
-					match := a
-					match.ID, match.TeamID = "parent-now", parent
-					d.Cycles = []domain.Cycle{{ID: "first", TeamID: parent, Status: "completed"}, match, a}
-					if remove {
-						d.Cycles = append(d.Cycles, domain.Cycle{TeamID: "planning", ID: "planning-next", Status: "upcoming", Number: 2,
-							StartsAt: now.AddDate(0, 0, 7), EndsAt: now.AddDate(0, 0, 13), CreatedAt: now, UpdatedAt: now})
-					}
-					d.Cycles = append(d.Cycles, domain.Cycle{ID: "last", TeamID: parent, Status: "completed"})
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				ticker := &server{store: openScaleServerTestStore(t, cfg)}
-				inherit := func() {
-					if code := settingsRepairRequest(t.Context(), f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`); code != 200 {
-						t.Fatal("inherit", code)
-					}
-				}
-				if remove && cfg.Driver == "sqlite" {
-					inherit()
-					if err := ticker.store.ReloadWorkspace(t.Context(), ws); err != nil {
-						t.Fatal(err)
-					}
-				}
-				var interleaved atomic.Bool
-				var transactions, missing atomic.Int64
-				ctx := store.WithSQLTransactionCountForTesting(t.Context(), &transactions)
-				ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-					lock := settingsRepairCycleBatch(q, args) && slices.Contains(args, any("planning-next"))
-					if full && interleaved.Load() && transactions.Load() == missing.Load() && strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "FOR UPDATE") {
-						t.Error("missing target attempt reached issue locks")
-					}
-					if remove && cfg.Driver != "sqlite" && lock && interleaved.CompareAndSwap(false, true) {
-						missing.Store(transactions.Load())
-						inherit()
-					}
-				})
-				if full {
-					settingsRepairFullRollover(t, ctx, ticker, ws, now)
-				} else if err := ticker.maintainCycleSchedule(ctx, ws, now); err != nil {
-					t.Fatal(err)
-				}
-				if remove && cfg.Driver != "sqlite" && !interleaved.Load() {
-					t.Fatal("rollover did not reach the lock barrier")
-				}
-				reopened := openScaleServerTestStore(t, cfg)
-				data, ok := reopened.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
-				issue, err := reopened.IssueRecord(t.Context(), ws, "retained")
-				next := earliestUpcomingCycle(&data, "planning")
-				if !ok || err != nil || next == nil || next.ID == "" || next.ID == "planning-next" || optionalID(issue.CycleID) != next.ID || next.Number != 2 {
-					t.Fatalf("rollover found=%t issue cycle=%q next=%v err=%v", ok, optionalID(issue.CycleID), next, err)
-				}
+				checkSettingsRepairRollover(t, full, remove)
 			})
 		}
+	}
+}
+
+func checkSettingsRepairRollover(t *testing.T, full, remove bool) {
+	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := settingsRepairFixture(t, cfg, true, false)
+	ws := f.data.Workspace.URLKey
+	now := cycleDay(time.Now().UTC())
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.rollover", "", nil, func(d *domain.Bootstrap) error {
+		parent := d.TeamSettings["planning"].ParentTeamID
+		settings := domain.CycleSettings{Enabled: true, AutoCreate: true, AutoMigrate: true, DurationWeeks: 1, CooldownWeeks: 1, UpcomingCount: 1}
+		d.CycleSettings[parent], d.CycleSettings["planning"] = settings, settings
+		a := domain.Cycle{TeamID: "planning", ID: "planning-now", Status: "current", Number: 1,
+			StartsAt: now.AddDate(0, 0, -7), EndsAt: now.AddDate(0, 0, -1), CreatedAt: now, UpdatedAt: now}
+		match := a
+		match.ID, match.TeamID = "parent-now", parent
+		d.Cycles = []domain.Cycle{{ID: "first", TeamID: parent, Status: "completed"}, match, a}
+		if remove {
+			d.Cycles = append(d.Cycles, domain.Cycle{TeamID: "planning", ID: "planning-next", Status: "upcoming", Number: 2,
+				StartsAt: now.AddDate(0, 0, 7), EndsAt: now.AddDate(0, 0, 13), CreatedAt: now, UpdatedAt: now})
+		}
+		d.Cycles = append(d.Cycles, domain.Cycle{ID: "last", TeamID: parent, Status: "completed"})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ticker := &server{store: openScaleServerTestStore(t, cfg)}
+	inherit := func() {
+		if code := settingsRepairRequest(t.Context(), f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`); code != 200 {
+			t.Fatal("inherit", code)
+		}
+	}
+	if remove && cfg.Driver == "sqlite" {
+		inherit()
+		if err := ticker.store.ReloadWorkspace(t.Context(), ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var interleaved atomic.Bool
+	var transactions, missing atomic.Int64
+	ctx := store.WithSQLTransactionCountForTesting(t.Context(), &transactions)
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		lock := settingsRepairCycleBatch(q, args) && slices.Contains(args, any("planning-next"))
+		if full && interleaved.Load() && transactions.Load() == missing.Load() && strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "FOR UPDATE") {
+			t.Error("missing target attempt reached issue locks")
+		}
+		if remove && cfg.Driver != "sqlite" && lock && interleaved.CompareAndSwap(false, true) {
+			missing.Store(transactions.Load())
+			inherit()
+		}
+	})
+	if full {
+		settingsRepairFullRollover(t, ctx, ticker, ws, now)
+	} else if err := ticker.maintainCycleSchedule(ctx, ws, now); err != nil {
+		t.Fatal(err)
+	}
+	if remove && cfg.Driver != "sqlite" && !interleaved.Load() {
+		t.Fatal("rollover did not reach the lock barrier")
+	}
+	reopened := openScaleServerTestStore(t, cfg)
+	data, ok := reopened.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+	issue, err := reopened.IssueRecord(t.Context(), ws, "retained")
+	next := earliestUpcomingCycle(&data, "planning")
+	if !ok || err != nil || next == nil || next.ID == "" || next.ID == "planning-next" || optionalID(issue.CycleID) != next.ID || next.Number != 2 {
+		t.Fatalf("rollover found=%t issue cycle=%q next=%v err=%v", ok, optionalID(issue.CycleID), next, err)
 	}
 }
 

@@ -151,7 +151,7 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 		return err
 	}
 	deletePage := tx.batchIssueJournal && !slices.ContainsFunc(part, func(k contentRecordKey) bool { return changes[k] >= 0 })
-	batch, release := issueContentPage(ctx, tx, !deletePage)
+	batch, release := issueContentPage(ctx, tx.batchIssueJournal && !deletePage)
 	defer release()
 	ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 	for _, key := range part {

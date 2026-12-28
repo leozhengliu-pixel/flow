@@ -595,6 +595,8 @@ dialect	./cmd/server	TestCycleGraphFormerIssueLimit
 dialect	./cmd/server	TestCycleGraphStatusEntryType
 dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
+dialect	./cmd/server	TestCycleRolloverCost
+dialect	./cmd/server	TestCycleRolloverWrites
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFirstWeekday
 dialect	./cmd/server	TestCycleScheduleFullScopeFallback
@@ -2896,6 +2898,8 @@ dialect	./internal/store	TestCycleHistoryBackfillSkipsMissingMarker
 dialect	./internal/store	TestCycleHistoryConcurrentCreation
 dialect	./internal/store	TestCycleHistoryFreshWorkspace
 dialect	./internal/store	TestCycleHistoryKeyReuse
+dialect	./internal/store	TestCycleRolloverSingleWork
+dialect	./internal/store	TestCycleRolloverWork
 dialect	./internal/store	TestCycleScheduleIssueLockOrder
 dialect	./internal/store	TestDefaultViewerConcurrentReplacement
 dialect	./internal/store	TestDefaultViewerLiteralOracle

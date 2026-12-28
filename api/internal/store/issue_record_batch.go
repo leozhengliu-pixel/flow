@@ -182,8 +182,12 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return nil, err
 	}
-	// Team cascades already hold every selected issue row in this transaction.
-	if teamIssueCascadeFromContext(ctx) != nil && len(missing) == 0 {
+	// Team cascades and scoped cycle rollover lock the selected issue rows
+	// before the callback. Reuse only exact, complete physical preimages.
+	rollover := tx.indexRollover != nil && !slices.ContainsFunc(changed, func(issue domain.Issue) bool {
+		return len(previous[issue.ID]) == 0 || !plainContentKey.MatchString(issue.ID)
+	})
+	if (teamIssueCascadeFromContext(ctx) != nil || rollover) && len(missing) == 0 {
 		if err := s.recordIssueFieldHistory(ctx, tx, workspace, changed, previous); err != nil {
 			return nil, err
 		}
