@@ -160,3 +160,25 @@ it('falls back to 30 days when the server does not say', () => {
   const { container } = renderArchive([entry('trash-1', documentPayload({ id: 'doc-1' }), minutesAgo(5))])
   expect(container.querySelector('time.archive-doc-date')?.getAttribute('title')).toMatch(/deleted permanently after 30 days$/)
 })
+
+function action(index: number) {
+  return within(screen.getByText(`Issue ${index}`).closest('[data-trash-id]')!).getByRole('button')
+}
+
+it('prints all Trash entries, then restores the window, position and focused action', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const { container } = render(issueArchive(issueTrash(100)))
+  const list = container.querySelector('.archive-list')!
+  act(() => action(2).focus())
+  fireEvent.scroll(list, { target: { scrollTop: 1800 } })
+  const ids = () => [...list.querySelectorAll<HTMLElement>('[data-trash-id]')].map(row => row.dataset.trashId)
+  expect(ids().length).toBeLessThan(40)
+  act(() => { window.dispatchEvent(new Event('beforeprint')) })
+  const printed = ids()
+  list.scrollTop = 0
+  act(() => { window.dispatchEvent(new Event('afterprint')) })
+  expect(printed).toEqual(issueTrash(100).map(row => row.id))
+  expect(ids().length).toBeLessThan(40)
+  expect(list.scrollTop).toBe(1800)
+  expect(action(2)).toHaveFocus()
+})

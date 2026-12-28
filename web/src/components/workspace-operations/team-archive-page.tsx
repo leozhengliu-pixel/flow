@@ -1,6 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Archive, ArchiveRestore, CircleDashed, FilePenLine, Menu, MoreHorizontal, Rocket } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEditorPrinting } from '@/components/editor/editor-viewport'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import type { BootstrapData, FlowDocument, Team, TrashEntry } from '@/types/flow'
 import { restoreTrashEntry, updateCycle, updateIssue, updateProject } from '@/lib/api'
@@ -60,6 +61,14 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
   const trash=tab.resource?data.trash.filter(item=>item.resourceType===tab.resource&&item.teamIds?.includes(team.id)):[]
   const count = trash.length + archivedIssues.length + archivedProjects.length + archivedCycles.length
   const { loadMore } = archivedLoader
+  const list = useRef<HTMLDivElement>(null)
+  const printing = useEditorPrinting()
+  useLayoutEffect(() => {
+    const node = list.current
+    if (!printing || !node) return
+    const top = node.scrollTop
+    return () => { node.scrollTop = top }
+  }, [printing])
 
   // Each archive tab starts without filters.
   const[filtersTab,setFiltersTab]=useState(tab.id)
@@ -92,14 +101,14 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
       />}
     </div>
     {tab.id==='issues'&&filters.length>0&&<div className="archive-applied-filters"><MyIssuesFilterBar filters={filters} filterOptions={filter=>explorerFilterOptions(filter.field,issueOptions)} onAdd={()=>setFilterOpen(true)} onClear={()=>setFilters([])} onOperatorChange={(id,operator)=>setFilters(current=>updateFilterOperator(current,id,operator))} onRemove={id=>setFilters(current=>current.filter(filter=>filter.id!==id))} onValuesChange={(id,options)=>setFilters(current=>updateFilterValues(current,id,options))}/></div>}
-    {count>0&&<div className="archive-list" onScroll={event => {
+    {count>0&&<div ref={list} className="archive-list" onScroll={event => {
       const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
       if (tab.id === 'issues') loadMore(scrollHeight - scrollTop - clientHeight)
     }}>
       {archivedIssues.map(item=><ArchiveRow icon={<CircleDashed/>} key={item.id} title={<span data-i18n-ignore>{item.identifier} {item.title}</span>} meta={<>{t('Issue')} · {t('archived')} {date(item.archivedAt!)}</>} onRestore={async()=>{await updateIssue(item.id,{archived:false});refreshAfterConfirmedWrite(async () => onReload([item.id]))}}/>)}
       {archivedProjects.map(item=><ArchiveRow icon={<Rocket/>} key={item.id} title={<span data-i18n-ignore>{item.name}</span>} meta={<>{t('Project')} · {t('archived')} {date(item.archivedAt!)}</>} onRestore={async()=>{await updateProject(item.id,{archived:false});refreshAfterConfirmedWrite(onReload)}}/>)}
       {archivedCycles.map(item=><ArchiveRow icon={<Archive/>} key={item.id} title={<span data-i18n-ignore>{item.name}</span>} meta={<>{t('Cycle')} · {t('ended')} {date(item.endsAt)}</>} onRestore={async()=>{await updateCycle(item.id,{status:'upcoming'});refreshAfterConfirmedWrite(onReload)}}/>)}
-      {tab.resource && <WindowedRows items={trash} itemKey={item => item.id} height={tab.resource === 'document' ? 48 : 45} scrollParent=".archive-list" fillViewport>
+      {tab.resource && <WindowedRows printing={printing} items={trash} itemKey={item => item.id} height={tab.resource === 'document' ? 48 : 45} scrollParent=".archive-list" fillViewport>
         {item => item.resourceType === 'document'
           ? <DeletedDocumentRow data={data} entry={item} key={item.id} onNavigate={onNavigate} onReload={onReload}/>
           : <TrashRow data={data} entry={item} key={item.id} icon={archiveIcon(item.resourceType)} meta={<>{t(typeLabel(item.resourceType))} · {t('deleted by')} <span data-i18n-ignore>{item.deletedBy.displayName}</span> · {date(item.deletedAt)} · {withTrashRetention(t('deleted permanently after {days} days'),data)}</>} onRestore={()=>restoreTrash(item)}/>}

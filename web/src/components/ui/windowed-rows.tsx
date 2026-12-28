@@ -2,18 +2,18 @@ import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { Children, isValidElement, useState, type ReactNode, type SyntheticEvent } from "react";
 import { Virtuoso, type ListProps } from "react-virtuoso";
 
-type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode; fillViewport?: boolean; target?: string };
+type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode; fillViewport?: boolean; target?: string; printing?: boolean };
 
 export type WindowedRowsProps<T> = {
   items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode; fillViewport?: boolean; target?: string;
 };
 
-export function WindowedRows<T>({ items, itemKey, height, children, fillViewport, target, scrollParent, className, windowClassName }: WindowedRowsProps<T> & {
-  scrollParent: string; className?: string; windowClassName?: string;
+export function WindowedRows<T>({ items, itemKey, height, children, fillViewport, target, printing, scrollParent, className, windowClassName }: WindowedRowsProps<T> & {
+  scrollParent: string; printing?: boolean; className?: string; windowClassName?: string;
 }) {
   const { windowed, focus } = useWindowedRows(items.length > 80);
   return <div className={className} style={{ display: "contents" }} {...focus}>{windowed
-    ? <RowWindow scrollParent={scrollParent} windowClassName={windowClassName} items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />
+    ? <RowWindow printing={printing} scrollParent={scrollParent} windowClassName={windowClassName} items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />
     : items.map(children)}</div>;
 }
 
@@ -31,7 +31,8 @@ function RowList({ context, children, style, ...props }: ListProps & { context: 
     if (isValidElement<{ "data-index": number }>(child)) rows.set(child.props["data-index"], child);
   });
   const index = anchor ? items.indexOf(anchor) : -1;
-  for (const i of [0, items.length - 1, index - 1, index, index + 1, context.target ? items.indexOf(context.target) : -1]) {
+  const retained = [0, items.length - 1, index - 1, index, index + 1, context.target ? items.indexOf(context.target) : -1];
+  for (const i of context.printing ? items.keys() : retained) {
     const item = items[i];
     if (!item || rows.has(i)) continue;
     rows.set(i, (
