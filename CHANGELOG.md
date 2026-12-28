@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative rows show current owners, project leads and statuses. ArrowDown opens a focused roadmap status menu.
 - Rating an earlier chat reply keeps newer turns visible.
 - Chat replies beginning with lettered or Roman numeral list markers display as ordered lists.
 - Opening the agent panel on the same diff keeps your comment without a discard prompt.

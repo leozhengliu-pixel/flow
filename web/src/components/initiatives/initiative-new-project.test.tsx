@@ -42,6 +42,46 @@ describe('a new project of an initiative', () => {
     return (changes: Partial<Detail> = {}) => <MemoryRouter><I18nProvider><InitiativeDetailPage {...props} {...changes}/></I18nProvider></MemoryRouter>
   }
 
+  it.each(['projects', 'overview'] as const)('%s follows the user directory for the project lead', tab => {
+    const detail = linkedDetail(tab)
+    const view = render(detail())
+    const data = makeBootstrap({ users: [{ ...viewer, displayName: 'New lead', avatarUrl: '/new.png' }] })
+    view.rerender(detail({ data, users: data.users }))
+    const avatar = view.container.querySelector('.li-roadmap-metadata .avatar, .li-detail-project-row .avatar')!
+    expect(avatar).toHaveAttribute('aria-label', 'New lead')
+    expect(avatar.querySelector('img')).toHaveAttribute('src', '/new.png')
+    view.rerender(detail({ users: [] }))
+    expect(avatar).toHaveAttribute('aria-label', viewer.displayName)
+  })
+
+  it('shows the current status in the overview and falls back to the project status', () => {
+    const detail = linkedDetail('overview')
+    const view = render(detail({ projectStatuses: [{ ...project.status, name: 'Ongoing' }] }))
+    const row = () => view.container.querySelector('.li-detail-project-row')
+    expect(row()).toHaveTextContent('Ongoing')
+    view.rerender(detail({ projectStatuses: [] }))
+    expect(row()).toHaveTextContent(project.status.name)
+  })
+
+  it('keeps roadmap status selected after a directory rename', async () => {
+    const detail = linkedDetail('projects')
+    const view = render(detail())
+    const projectStatuses = [{ ...project.status, name: 'Ongoing', color: '#abc123' }]
+    view.rerender(detail({ data: makeBootstrap({ projectStatuses }), projectStatuses }))
+    await userEvent.click(screen.getByRole('combobox', { name: 'Change Project one status' }))
+    expect(screen.getByRole('option', { name: /Ongoing/ })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it.each(['{Enter}', ' ', '{ArrowDown}'])('first status combobox %s opens, Escape returns focus', async key => {
+    render(linkedDetail('projects')())
+    const trigger = screen.getByRole('combobox', { name: 'Change Project one status' })
+    trigger.focus()
+    await userEvent.keyboard(key)
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
   it('does not repeat fixed project pickers on viewport, focus or callback changes', () => {
     const renders = vi.spyOn(pickers, 'ProjectPropertyPicker')
     try {
@@ -102,7 +142,7 @@ describe('a new project of an initiative', () => {
       expect(rows()).toHaveLength(0)
       const renamed = { ...project, name: 'New name', lead: { ...viewer, displayName: 'New lead' } }
       const child = { ...other, parentInitiativeIds: [initiative.id], projectIds: [project.id] }
-      const changes = { projects: [renamed], initiative, initiatives: [initiative, child] }
+      const changes = { projects: [renamed], users: [renamed.lead], initiative, initiatives: [initiative, child] }
       view.rerender(detail(changes))
       const onOpenProject = vi.fn()
       view.rerender(detail({ ...changes, onOpenProject }))
