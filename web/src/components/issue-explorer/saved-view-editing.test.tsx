@@ -577,6 +577,35 @@ describe('editing a saved view', () => {
       }
     })
 
+  it.each([false, true])('keeps a reopened draft during a column save, another tab changed the display %s', async replaced => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { properties: [] } })
+    localStorage.setItem(key, JSON.stringify({ properties: ['assignee'] }))
+    let release!: (view: SavedView) => void
+    const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+    const finish = vi.fn()
+    const edit = () => render(page(data, { savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: finish }))
+    const first = edit()
+    await user.click(screen.getByRole('button', { name: 'Display options' }))
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const display = { properties: ['priority'] }
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { display })
+    first.unmount()
+    edit()
+    const name = screen.getByLabelText('View name')
+    await user.type(name, ' draft')
+    const replacement = JSON.stringify({ grouping: 'team', properties: ['status'] })
+    if (replaced) localStorage.setItem(key, replacement)
+    await act(async () => release({ ...savedView, display }))
+    expect(finish).not.toHaveBeenCalled()
+    expect(name).toHaveValue('Mine draft')
+    expect(name).toHaveFocus()
+    expect(localStorage.getItem(key)).toBe(replaced ? replacement : JSON.stringify({ properties: ['priority', 'assignee'] }))
+  })
+
   it.each([false, true])('reconciles the personal display after leaving during Save, replaced %s', async replaced => {
     const user = userEvent.setup()
     const key = 'workspace:issue-explorer:view:view-1:display'
