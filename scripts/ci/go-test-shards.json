@@ -1,5 +1,6 @@
 {
   "race": { "./cmd/server": 47, "./internal/store": 20 },
   "plain": { "./cmd/server": 10, "./internal/store": 5 },
+  "mysql": { "./cmd/server": 36 },
   "dialect": { "./cmd/server": 12, "./internal/store": 6 }
 }

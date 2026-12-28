@@ -178,7 +178,7 @@ load_weights() {
   local package=$1 key scope=${SHARD_SCOPE:-}
   first_shard_ms=0
   : > "$work/alone"
-  if [ -n "$scope" ] && [ -z "${GO_TEST_SHARD_SELECTION:-}" ]; then
+  if [ -n "$scope" ]; then
     selected_tests "$scope-alone" "$package" > "$work/reserved"
     LC_ALL=C comm -12 "$work/reserved" "$work/all" > "$work/alone"
   fi
