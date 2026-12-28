@@ -1,4 +1,5 @@
 import { ApiError, currentWriteSession, isConnectivityError, sessionWrite } from '@/lib/api-client'
+import { readRefused } from '@/lib/read-retry'
 import { scheduleSessionSave } from '@/lib/serial-save'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -118,11 +119,13 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
   const { t } = useI18n()
   const [loaded, setLoaded] = useState<Issue[]>([])
   const [loading, setLoading] = useState(() => release.issueIds.length > 0)
-  const key = release.issueIds.join(',')
-  // Another release (or issue set) clears the list at once; any change restarts the load.
-  useResetOnChange([release.id, key], () => setLoaded([]))
-  useResetOnChange([key, data.issueCollectionRevision, release.id, t], () => {
-    if (!key) { setLoaded([]); setLoading(false) } else setLoading(true)
+  const key = [...release.issueIds].sort().join(',')
+  const scope = JSON.stringify([release.id, data.workspace.id, data.workspace.urlKey, data.viewer.id, data.viewerRole, data.sync?.authzEpoch])
+  useResetOnChange([scope], () => setLoaded([]))
+  useResetOnChange([key, data.issueCollectionRevision, scope, t], () => {
+    const ids = new Set(release.issueIds)
+    setLoaded(rows => rows.filter(row => ids.has(row.id)))
+    setLoading(ids.size > 0)
   })
   useEffect(() => {
     if (!key) return
@@ -139,11 +142,12 @@ function useReleaseIssues(data: BootstrapData, release: Release): IssuesState {
         } while (cursor && !cancelled)
         if (!cancelled) setLoaded(collected)
       } catch (error) {
+        if (!cancelled && readRefused(error)) setLoaded([])
         if (!cancelled && !(error instanceof DOMException && error.name === 'AbortError')) toast.error(error instanceof Error ? error.message : t('Could not load issues'))
       } finally { if (!cancelled) setLoading(false) }
     })()
     return () => { cancelled = true; controller.abort() }
-  }, [key, data.issueCollectionRevision, release.id, t])
+  }, [key, data.issueCollectionRevision, release.id, scope, t])
   const issues = useMemo(() => {
     if (!loaded.length) return loaded
     const current = new Map(data.issues.map(issue => [issue.id, issue]))

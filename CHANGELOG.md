@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Release Issues keeps your open picker and search text when issues are added or reordered.
 - Review updates keep your reading position after you follow a comment link. Opening the link again returns to the comment.
 - Editing the selected issue in Triage no longer scrolls the list back to it.
 - Triage keeps your place during a refresh and hides issue details until the queue confirms the selection.

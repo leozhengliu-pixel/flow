@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { ApiError } from '@/lib/api-client'
 import { listIssueRecords } from '@/lib/api'
 import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
@@ -20,6 +21,54 @@ function page(data: BootstrapData) {
 }
 
 beforeEach(() => localStorage.setItem('flow:locale', 'en'))
+
+it('keeps the open issue picker on release additions and reordering and drops removed rows immediately', async () => {
+  const data = makeBootstrap({ favorites: [], issues: [], releasePipelines: [pipeline], releases: [release] })
+  const rows = [1, 2, 3].map(number => makeIssue({ id: 'i' + number, identifier: 'TST-' + number, title: 'Row ' + number, number }))
+  const view = (issueIds: string[], next = data, id = release.id) => <MemoryRouter><I18nProvider>
+    <ReleaseDetailPage data={next} pipeline={pipeline} release={{ ...release, id, issueIds }} tab="issues" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={vi.fn(async () => {})}/>
+  </I18nProvider></MemoryRouter>
+  const reply = (items: typeof rows) => ({ items, hasMore: false, total: items.length })
+  const read = vi.mocked(listIssueRecords).mockClear().mockResolvedValueOnce(reply(rows.slice(0, 2)))
+  const { rerender } = render(view(['i1', 'i2']))
+  await screen.findByText('Row 1')
+  fireEvent.click(screen.getAllByLabelText(/Change labels/)[0])
+  const input = await screen.findByRole('textbox')
+  fireEvent.change(input, { target: { value: 'bug' } })
+  expect(input).toHaveFocus()
+  rerender(view(['i2', 'i1']))
+  expect.soft(input).toHaveFocus()
+  expect.soft(read).toHaveBeenCalledOnce()
+  let finish!: (result: ReturnType<typeof reply>) => void
+  read.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  rerender(view(['i1', 'i2', 'i3']))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('bug')
+  finish(reply(rows))
+  await screen.findByText('Row 3')
+  expect(input).toHaveFocus()
+  fireEvent.keyDown(input, { key: 'Escape' })
+  read.mockResolvedValueOnce(reply([{ ...rows[0], title: 'New title' }, rows[2]]))
+  rerender(view(['i1', 'i3']))
+  expect(screen.queryByText('Row 2')).toBeNull()
+  expect(screen.getByText('Row 1')).toBeVisible()
+  await screen.findByText('New title')
+  read.mockResolvedValueOnce(reply([rows[0]]))
+  rerender(view(['i1'], data, 'another'))
+  expect(screen.queryByText('New title')).toBeNull()
+  await screen.findByText('Row 1')
+  const changed = { ...data, sync: { ...data.sync, authzEpoch: 'next' } } as BootstrapData
+  read.mockResolvedValueOnce(reply([rows[0]]))
+  rerender(view(['i1'], changed, 'another'))
+  expect(screen.queryByText('Row 1')).toBeNull()
+  await screen.findByText('Row 1')
+  read.mockRejectedValueOnce(new ApiError('Forbidden', 403))
+  rerender(view(['i1', 'i2'], changed, 'another'))
+  expect(screen.getByText('Row 1')).toBeVisible()
+  await screen.findByText('No issues in this release yet.')
+  expect(screen.queryByText('Row 1')).toBeNull()
+  expect(read).toHaveBeenCalledTimes(6)
+})
 
 it('removes a confirmed release label without another issue page', async () => {
   const alpha = { ...label, id: 'alpha', name: 'Alpha', groupId: undefined }
