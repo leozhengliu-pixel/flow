@@ -1143,7 +1143,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 						return err
 					}
 				}
-				changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys)
+				changed, err = s.persistScopedRecords(writeContext, tx, workspace, eventType, persistData, loaded, rawBefore, createIssues, keys)
 				if err != nil {
 					return err
 				}

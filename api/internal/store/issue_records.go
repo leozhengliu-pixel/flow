@@ -135,12 +135,17 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 				}
 			}
 			if !equalIssueRecordData(payloads[issue.ID], raw) && !refs.equalOwned(payloads[issue.ID], issue) {
+				var previousIssue domain.Issue
 				if old := payloads[issue.ID]; len(old) > 0 {
-					var previousIssue domain.Issue
 					if err := json.Unmarshal(old, &previousIssue); err != nil {
 						return err
 					}
 					addIssueStats(deltas, issueStatsOf(previousIssue), -1)
+				}
+				if snapshot != nil && snapshot.checkCycles {
+					if err := lockReplacedIssueCycle(ctx, tx, workspace, previousIssue.CycleID, issue.CycleID); err != nil {
+						return err
+					}
 				}
 				addIssueStats(deltas, issueStatsOf(issue), 1)
 				changed = append(changed, issue)

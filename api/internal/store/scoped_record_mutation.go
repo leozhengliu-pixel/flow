@@ -156,7 +156,7 @@ func (s *SQLiteStore) mutateProjectRecordSelection(ctx context.Context, workspac
 		}
 		event.CreatedAt = time.Now().UTC()
 		if scopedContent && eventType != "project.deleted" {
-			if _, err := s.persistScopedRecords(ctx, tx, workspace, next, nil, nil, false, resourceKeys); err != nil {
+			if _, err := s.persistScopedRecords(ctx, tx, workspace, eventType, next, nil, nil, false, resourceKeys); err != nil {
 				return err
 			}
 		}

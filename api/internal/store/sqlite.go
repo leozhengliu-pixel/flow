@@ -2041,6 +2041,8 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 		var base *recordBase
 		if !metadataOnly {
 			base = newRecordBase()
+			_, scoped := mutationScopeFromContext(ctx)
+			base.checkCycles = scoped && eventType != "cycles.automatically_maintained"
 		}
 		if current.Issues == nil && !metadataOnly {
 			issues, err := s.readIssueRecordsWithBase(ctx, workspaceKey, base)

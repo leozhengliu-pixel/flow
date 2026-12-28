@@ -428,6 +428,12 @@ func (s *SQLiteStore) mutateBoundedScopedIssuePoint(ctx context.Context, workspa
 				return err
 			}
 		}
+		if attachment && eventType == "attachment.created" && !issueAttachmentUpsertMutation(ctx) {
+			before := map[string]domain.Issue{target.ID: target}
+			if err := lockCallbackCycles(ctx, tx, workspace, nil, before, data.Issues); err != nil {
+				return err
+			}
+		}
 		written, err := s.writeIssueRecordBatch(ctx, tx, workspace, data.Issues, data, rawBefore)
 		if err != nil {
 			return err

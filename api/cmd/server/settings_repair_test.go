@@ -157,12 +157,16 @@ func TestSettingsRepairCycleLocks(t *testing.T) {
 }
 
 func TestSettingsRepairConcurrentCycleAssignment(t *testing.T) {
-	for _, order := range []string{"edit-first", "settings-first"} {
+	for _, order := range []string{"edit-first", "settings-first", "embed", "recurring"} {
 		t.Run(order, func(t *testing.T) {
 			cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 			f := settingsRepairFixture(t, cfg, true, false)
 			editor := f
 			editor.admin, _ = resourceAccessScaleJoin(t, f, "Planner", fmt.Sprintf("planner-%d@example.test", time.Now().UnixNano()), "member", "planning")
+			if order == "embed" || order == "recurring" {
+				settingsRepairAutomatic(t, cfg, f, editor, order == "recurring")
+				return
+			}
 			peer := &server{store: openScaleServerTestStore(t, cfg), uploadPath: t.TempDir()}
 			h := newTestHandler(t, peer)
 			if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
@@ -285,4 +289,143 @@ func TestSettingsRepairInlineCycles(t *testing.T) {
 			}
 		})
 	}
+}
+
+func settingsRepairAutomatic(t *testing.T, cfg store.DatabaseConfig, f, editor scalePlatformFixture, recurring bool) {
+	t.Helper()
+	ws := f.data.Workspace.URLKey
+	now := time.Now().UTC()
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.automatic_cycles", "", nil, func(d *domain.Bootstrap) error {
+		parent := d.TeamSettings["planning"].ParentTeamID
+		d.CycleSettings["planning"] = domain.CycleSettings{Enabled: true, AutoAddStarted: !recurring, AutoAddDueDate: recurring, DurationWeeks: 1}
+		d.CycleSettings[parent] = domain.CycleSettings{Enabled: true, DurationWeeks: 2}
+		d.Cycles = append(d.Cycles, domain.Cycle{ID: "parent-now", TeamID: parent, Status: "current", Number: 1,
+			StartsAt: now.AddDate(0, 0, -2), EndsAt: now.AddDate(0, 0, 12), CreatedAt: now, UpdatedAt: now})
+		state := domain.WorkflowState{ID: "planning-active", TeamID: "planning", Name: "Active", Type: "started"}
+		d.States = append(d.States, state)
+		for i := range d.Issues {
+			switch d.Issues[i].ID {
+			case "retained":
+				d.Issues[i].CycleID = nil
+			case "unplanned":
+				d.Issues[i].State = state
+				if recurring {
+					past := now.AddDate(0, 0, -2)
+					due := past.Format("2006-01-02")
+					d.Issues[i].DueDate, d.Issues[i].Recurrence, d.Issues[i].NextOccurrenceAt = &due, "FREQ=DAILY", &past
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer := &server{store: openScaleServerTestStore(t, cfg), uploadPath: t.TempDir()}
+	h := newTestHandler(t, peer)
+	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !peer.store.BoundedMetadataEnabled() || !f.repository.BoundedMetadataEnabled() {
+		t.Fatal("expected two bounded stores")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var occurrence *domain.Issue
+	var tickErr error
+	w := httptest.NewRecorder()
+	assign := func(ctx context.Context) {
+		occurrence, tickErr = peer.createRecurringOccurrence(ctx, ws, "unplanned", now)
+	}
+	if !recurring {
+		const path = "/api/issue-records/unplanned/attachments"
+		r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+		r.Header = scaleSmallReadRequest(editor, path).Header
+		issueAttachmentRoutesMultipart(t, r, false)
+		assign = func(ctx context.Context) { h.ServeHTTP(w, r.WithContext(ctx)) }
+	}
+	inherit := func(ctx context.Context) int {
+		return settingsRepairRequest(ctx, f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`)
+	}
+	id := "unplanned"
+	var code int
+	if cfg.Driver == "sqlite" {
+		assign(ctx)
+		if recurring {
+			if tickErr != nil || occurrence == nil {
+				t.Fatalf("occurrence not created: %v", tickErr)
+			}
+			id = occurrence.ID
+		} else if w.Code != http.StatusCreated {
+			t.Fatal("embed", w.Code)
+		}
+		issue, err := peer.store.IssueRecord(ctx, ws, id)
+		if err != nil || optionalID(issue.CycleID) != "planning-now" {
+			t.Fatalf("assigned cycle=%q err=%v", optionalID(issue.CycleID), err)
+		}
+		if err := f.repository.ReloadWorkspace(ctx, ws); err != nil {
+			t.Fatal(err)
+		}
+		code = inherit(ctx)
+	} else {
+		code = settingsRepairAfterProbe(t, ctx, assign, inherit)
+		if recurring {
+			if !errors.Is(tickErr, store.ErrConcurrentWrite) || occurrence != nil {
+				t.Fatalf("occurrence refused: %v", tickErr)
+			}
+		} else if w.Code != http.StatusConflict {
+			t.Fatal("embed", w.Code)
+		}
+	}
+	issue, err := f.repository.IssueRecord(ctx, ws, id)
+	if code != 200 || err != nil || issue.CycleID != nil {
+		t.Fatalf("inherit=%d cycle=%q err=%v", code, optionalID(issue.CycleID), err)
+	}
+	if cfg.Driver != "sqlite" && (len(issue.Attachments) != 0 || issue.Description != "" || issue.Version != 3 || recurring && issue.Recurrence == "") {
+		t.Fatalf("refused write changed source: attachments=%d version=%d", len(issue.Attachments), issue.Version)
+	}
+}
+
+func settingsRepairAfterProbe(t *testing.T, ctx context.Context, assign func(context.Context), inherit func(context.Context) int) int {
+	t.Helper()
+	held, proceed, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	var paused, checked, probe, resumed atomic.Bool
+	writer := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		check := strings.Contains(q, "field='cycles' AND record_key=? FOR SHARE NOWAIT") && len(args) == 2 && args[1] == "planning-now"
+		if check {
+			checked.Store(true)
+		}
+		if (check || strings.HasPrefix(q, "INSERT INTO issue_records(")) && paused.CompareAndSwap(false, true) {
+			close(held)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+			}
+		}
+	})
+	go func() { defer close(done); assign(writer) }()
+	defer func() { release(); <-done }()
+	select {
+	case <-held:
+	case <-done:
+		t.Fatal("assignment returned before the issue write")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Observers run before execution. Let the assignment finish on the
+	// statement following the empty probe, before inheritance commits.
+	settings := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if probe.Load() && resumed.CompareAndSwap(false, true) {
+			release()
+			<-done
+		}
+		if settingsRepairProbe(q) && slices.Contains(args, any("planning-now")) {
+			probe.Store(true)
+		}
+	})
+	code := inherit(settings)
+	if !resumed.Load() || !checked.Load() {
+		t.Errorf("probe followed by assignment=%t NOWAIT=%t", resumed.Load(), checked.Load())
+	}
+	return code
 }

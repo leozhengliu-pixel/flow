@@ -148,6 +148,14 @@ func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader met
 	return versions, rows.Err()
 }
 
+// Full replacements compare one issue at a time against its locked row.
+func lockReplacedIssueCycle(ctx context.Context, tx *sqlTx, workspace string, before, after *string) error {
+	if id := optionalString(after); tx.dialect != "sqlite" && id != "" && id != optionalString(before) {
+		return lockWorkflowTarget(ctx, tx, workspace, "cycles", id)
+	}
+	return nil
+}
+
 // Explicit targets were checked before the callback. Use NOWAIT for
 // automatic assignments because the issue rows can already be locked.
 func lockCallbackCycles(ctx context.Context, tx *sqlTx, workspace string, explicit *string, before map[string]domain.Issue, after []domain.Issue) error {
