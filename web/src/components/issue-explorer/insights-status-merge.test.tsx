@@ -10,7 +10,7 @@ import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { SavedViewInsightsPanel } from './saved-view-panels'
 
-vi.mock('@/lib/api', () => ({ listIssueRecords: vi.fn() }))
+vi.mock('@/lib/api', () => ({ listIssueRecords: vi.fn(), listInsightCounts: vi.fn(async () => ({ groups: [] })) }))
 
 const parentTeam = { id: 'team-parent', key: 'PAR', name: 'Parent', color: '#5e6ad2' } as Team
 const subTeam = { id: 'team-sub', key: 'SUB', name: 'Sub', color: '#26b5ce' } as Team

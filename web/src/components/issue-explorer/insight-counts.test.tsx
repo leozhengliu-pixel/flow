@@ -1,0 +1,200 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { I18nProvider } from '@/i18n/i18n'
+import { ApiError } from '@/lib/api-client'
+import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
+import type { BootstrapData, SavedView } from '@/types/flow'
+import type { IssueQueryInput } from '@/lib/api'
+import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
+import { SavedViewInsightsPanel } from './insights-panel'
+
+const { counts, pages } = vi.hoisted(() => ({ counts: vi.fn(), pages: vi.fn() }))
+vi.mock('@/lib/api', () => ({ listInsightCounts: counts, listIssueRecords: pages }))
+const state = makeIssue().state
+const item = makeIssue({ state, priority: 2 })
+const reply = (count = 1) => ({
+  kind: 'insightCountsV1', complete: true, slice: 'status', segment: 'priority', issueCount: count,
+  rows: [{ key: state.id, count }], segments: [{ key: '2', count }],
+  cells: [{ row: state.id, segment: '2', count }], states: [state],
+})
+const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+const invalidate = (detail: object) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, ...detail } }))
+const data = makeBootstrap({ issueCollectionPaged: true, issues: [item] })
+const drill = vi.fn()
+const panel = (snapshot = data, query: IssueQueryInput | ((now: number) => IssueQueryInput) = {}, insights = {}) =>
+  <MemoryRouter><I18nProvider><SavedViewInsightsPanel data={snapshot} allRows={[]} rows={[]} query={query}
+    view={{ id: 'counts', name: 'Counts', insights } as SavedView} onSave={vi.fn()} onClose={vi.fn()} onDrillChange={drill}/></I18nProvider></MemoryRouter>
+const cells = () => within(screen.getByRole('table')).getAllByRole('cell').map(cell => cell.textContent)
+beforeEach(() => {
+  vi.useFakeTimers()
+  localStorage.clear()
+  drill.mockReset()
+  counts.mockReset().mockResolvedValue(reply())
+  pages.mockReset().mockResolvedValue({ items: [item], total: -1, hasMore: false })
+})
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+it('counts 20,000 matches once on open and once per edit burst without list pages', async () => {
+  counts.mockResolvedValue(reply(20000))
+  pages.mockImplementation(async ({ cursor = '0' }) => ({
+    items: Array.from({ length: 500 }, (_, i) => ({ ...item, id: cursor + '-' + i })),
+    hasMore: Number(cursor) < 39, nextCursor: String(Number(cursor) + 1),
+  }))
+  const view = render(panel())
+  await advance()
+  expect(cells()).toEqual([state.name, '20000', '20000'])
+  expect.soft([counts.mock.calls.length, pages.mock.calls.length]).toEqual([1, 0])
+  view.rerender(panel({ ...data, issues: [{ ...item, title: 'Changed' }] }))
+  invalidate({ issueIds: Array.from({ length: 51 }, (_, i) => String(i)) })
+  invalidate({ issueId: 'child' })
+  await advance(6000)
+  expect([counts.mock.calls.length, pages.mock.calls.length]).toEqual([2, 0])
+})
+
+it('replaces counts and selection together from every page including byte splits', async () => {
+  counts.mockResolvedValue(reply(9))
+  pages.mockResolvedValueOnce({ items: [item], hasMore: true, nextCursor: 'split' })
+    .mockResolvedValueOnce({ items: [{ ...item, version: 9 }, { ...item, id: 'other' }], hasMore: false })
+  render(panel(data, { includeViewerActivity: true }))
+  await advance()
+  expect(pages).not.toHaveBeenCalled()
+  fireEvent.click(within(screen.getAllByRole('row')[1]).getAllByRole('button')[0])
+  await advance()
+  expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'split', includeViewerActivity: true }), expect.anything(), data.workspace.urlKey)
+  expect(cells()).toEqual([state.name, '2', '2'])
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: item.id, version: 9 }, { id: 'other' }])
+  act(() => invalidate({ removedIssueIds: ['blocker'] }))
+  await advance(5000)
+  expect(cells()).toEqual([state.name, '1', '1'])
+  expect(drill.mock.lastCall?.[0]).toHaveLength(1)
+  expect(counts).toHaveBeenCalledTimes(1)
+})
+
+it.each([400, 413, 414])('reads the original query on a %i capability or size refusal', async status => {
+  counts.mockRejectedValue(new ApiError('Unsupported aggregate', status))
+  render(panel(data, { teamId: 't' }))
+  await advance()
+  expect(counts).toHaveBeenCalledTimes(1)
+  expect(pages).toHaveBeenCalledTimes(1)
+  expect(pages.mock.calls[0][0].teamId).toBe('t')
+})
+it.each([400, 401, 403, 404])('never downgrades a %i query or access error', async status => {
+  counts.mockRejectedValue(new ApiError('Denied', status))
+  render(panel())
+  await advance()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(pages).not.toHaveBeenCalled()
+})
+it.each([{ groups: [] }, { kind: 'insightCountsV1', complete: false, fallback: 'pages' },
+  { ...reply(), issueCount: 3 }, { ...reply(), states: [] }, { ...reply(), cells: [] },
+  { ...reply(), segments: [{ key: '2', count: 7 }] }, { ...reply(), slice: 'priority' },
+])('uses pages for incomplete or inconsistent counts %#', async value => {
+  counts.mockResolvedValue(value)
+  render(panel())
+  await advance()
+  expect(counts).toHaveBeenCalledTimes(1)
+  expect(pages).toHaveBeenCalledTimes(1)
+  expect(cells()).toEqual([state.name, '1', '1'])
+})
+
+it('uses encounter order from pages when the workflow comparator ties', async () => {
+  const states = [{ ...state, name: 'é', id: 'first' }, { ...state, name: 'e\u0301', id: 'second' }]
+  counts.mockResolvedValue({ ...reply(2), states, rows: states.map(s => ({ key: s.id, count: 1 })), cells: states.map(s => ({ row: s.id, segment: '2', count: 1 })) })
+  pages.mockResolvedValue({ items: states.toReversed().map(s => ({ ...item, id: s.id, state: s })) })
+  render(panel({ ...data, states }))
+  await advance()
+  expect(pages).toHaveBeenCalledTimes(1)
+  expect(cells()[0]).toBe(states[1].name)
+})
+
+it('clears on access reset, ignores a late reply and clears again on refusal', async () => {
+  let finish!: (result: unknown) => void
+  counts.mockResolvedValueOnce(reply()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const view = render(panel())
+  await advance()
+  expect(cells()).toContain('1')
+  act(() => invalidate({ force: true, reconnect: true }))
+  expect(screen.queryByRole('table')).toBeNull()
+  await advance(3000)
+  view.rerender(panel({ ...data, viewer: teammate }))
+  await advance()
+  finish(reply(8))
+  await advance()
+  expect(cells()).toContain('1')
+  counts.mockRejectedValueOnce(new ApiError('Denied', 403))
+  act(() => invalidate({ issueId: 'child' }))
+  await advance(5000)
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(pages).not.toHaveBeenCalled()
+})
+
+it('recounts survivors after removal, revision, relation and title edits, even with a backward clock', async () => {
+  counts.mockResolvedValueOnce(reply(2)).mockResolvedValueOnce(reply(3))
+  const view = render(panel())
+  await advance()
+  act(() => invalidate({ removedIssueIds: ['blocker'] }))
+  expect(screen.queryByRole('table')).toBeNull()
+  const next = { ...data, issueCollectionRevision: 1 }
+  view.rerender(panel(next))
+  await advance()
+  expect(cells()).toContain('3')
+  vi.setSystemTime(Date.now() - 3600000)
+  invalidate({ issueId: 'other-team' })
+  view.rerender(panel({ ...next, issues: [{ ...item, title: 'Edited', archivedAt: new Date().toISOString() }] }))
+  await advance(5000)
+  expect(cells()).toContain('1')
+  expect(counts).toHaveBeenCalledTimes(3)
+})
+
+it.each(['projects', 'releases', 'customerRequests', 'cycles'] as const)('refreshes after %s change without an issue echo', async field => {
+  const view = render(panel())
+  await advance()
+  view.rerender(panel({ ...data, [field]: [] } as BootstrapData))
+  await advance(5000)
+  expect(counts).toHaveBeenCalledTimes(2)
+})
+
+it.each([{ releaseId: 'r' }, { nested: true }, { filter: { field: 'createdAt', operator: 'after', values: ['2026-01-01T00:00:00Z'] } }])('keeps unsupported scopes on pages %#', async query => {
+  render(panel(data, query))
+  await advance()
+  expect(counts).not.toHaveBeenCalled()
+  expect(pages).toHaveBeenCalledTimes(1)
+})
+
+it('finishes a slow rolling walk across a clock tick and renews the cutoff on wake', async () => {
+  const rolling = (now: number) => ({ filter: { field: 'createdAt', operator: 'after', values: [new Date(now - 604800000).toISOString()] } })
+  pages.mockImplementation(async ({ cursor = '0' }) => {
+    await new Promise(resolve => setTimeout(resolve, 1600))
+    return { items: [{ ...item, id: cursor }], hasMore: Number(cursor) < 39, nextCursor: String(Number(cursor) + 1) }
+  })
+  render(panel(data, rolling))
+  await advance(65000)
+  expect(cells()).toEqual([state.name, '40', '40'])
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(3600000)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance()
+  expect(pages.mock.lastCall?.[0].filter).toEqual(rolling(Date.now()).filter)
+  expect(counts).not.toHaveBeenCalled()
+})
+
+it('restarts a hidden split read on wake with a fresh first page', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  pages.mockImplementationOnce(async () => {
+    visibility.mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    return { items: [{ ...item, id: 'gone' }], hasMore: true, nextCursor: 'more' }
+  })
+  render(panel(data, { releaseId: 'r' }))
+  await advance()
+  invalidate({ issueId: 'gone' })
+  await advance(3600000)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance()
+  expect(pages.mock.lastCall?.[0].cursor).toBeUndefined()
+  expect(cells()).toEqual([state.name, '1', '1'])
+})
