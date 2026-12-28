@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved view menus follow permission changes while skipping unrelated issue edits.
 - Project dependency menus stay ready while progress updates.
 - Project tabs and panel buttons skip redraws during unrelated issue changes.
 - Paged issue lists keep unchanged rows in place during page refreshes.
