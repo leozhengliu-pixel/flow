@@ -8,7 +8,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
-- Large workspaces open issue lists with one fewer request when the account already reports more than 512 issues.
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
