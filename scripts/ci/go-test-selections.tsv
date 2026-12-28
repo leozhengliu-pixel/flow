@@ -2142,7 +2142,10 @@ dialect	./cmd/server	TestSnapshotReadWhenEpochMovesTwice
 dialect	./cmd/server	TestSnapshotReservationDifferential
 dialect	./cmd/server	TestSnapshotReservationHotBoundaries
 dialect	./cmd/server	TestStaleSweepCost
+dialect	./cmd/server	TestStaleSweepDeferredConflict
 dialect	./cmd/server	TestStaleSweepDifferential
+dialect	./cmd/server	TestStaleSweepFamilyOrder
+dialect	./cmd/server	TestStaleSweepFillOrder
 dialect	./cmd/server	TestStaleSweepPeerSettings
 dialect	./cmd/server	TestStaleSweepSettingsDifferential
 dialect	./cmd/server	TestStaleSweepStatements
