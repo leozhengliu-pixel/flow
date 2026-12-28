@@ -775,8 +775,15 @@ func (p accessProfile) user() domain.User {
 func (s *SQLiteStore) readSessionIdentity(ctx context.Context, hash string, expiry *time.Time) (domain.User, string, error) {
 	var profile accessProfile
 	var expires, seen string
-	err := s.db.scanCredentialRow(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,s.expires_at,s.last_seen_at
-		FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?`, []any{hash}, append(profile.columns(), &expires, &seen)...)
+	const query = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,s.expires_at,s.last_seen_at
+		FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?`
+	dest := append(profile.columns(), &expires, &seen)
+	var err error
+	if expiry == nil {
+		err = s.db.scanCredentialRow(ctx, query, []any{hash}, dest...)
+	} else {
+		err = scanPresenceRow(ctx, s.db, telemetry.PresenceSession, query, []any{hash}, dest...)
+	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && expiry == nil && !profile.id.Valid {
 		return domain.User{}, "", ErrAuthInvalid
 	}

@@ -30,7 +30,7 @@ func TestPinnedRequestStateChanges(t *testing.T) {
 		memberSign, _ := (documentSaves{admin: f.admin, host: f.host, workspace: ws}).session(memberClient)
 		var suspended atomic.Bool
 		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") && !suspended.Swap(true) {
+			if strings.Contains(q, "FROM workspace_memberships ") && strings.Contains(q, "JOIN auth_users ") && strings.Contains(q, "FROM team_memberships ") && !suspended.Swap(true) {
 				if err := f.repository.SuspendMember(t.Context(), wsID, member.ID); err != nil {
 					t.Errorf("suspend member: %v", err)
 				}
@@ -50,7 +50,7 @@ func TestPinnedRequestStateChanges(t *testing.T) {
 		listSign, _ := (documentSaves{admin: f.admin, host: f.host, workspace: ws}).session(listClient)
 		suspended.Store(false)
 		ctx = store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM workspace_memberships m JOIN auth_users") && !suspended.Swap(true) {
+			if strings.Contains(q, "FROM workspace_memberships ") && strings.Contains(q, "JOIN auth_users ") && strings.Contains(q, "FROM team_memberships ") && !suspended.Swap(true) {
 				if err := f.repository.SuspendMember(t.Context(), wsID, listMember.ID); err != nil {
 					t.Errorf("suspend list member: %v", err)
 				}

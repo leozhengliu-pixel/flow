@@ -244,7 +244,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "6f0b0f788d7fc1e87fc5b8e834de51211c150eff148284f74cbfefe2d069aae5",
+		"auth.go":                               "c67d49e5f5d71279bddcb087aee480e23b4a76a7e1310c5732f0973cf3fa481f",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -463,11 +463,11 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Document detail pins a matching generation only for this transaction.
 		// Cancellation and transaction teardown share one release. An unmatched
 		// source stays private until the connection has been returned.
-		"issue_read_snapshot.go": "37b3bd55ee1dea9933ade993b1308f92f788a85a32e84faf1d1e4d8e7835cbd8",
+		"issue_read_snapshot.go": "adb5488d41a52bf08a8824b7952e0e91f048c5c8324dcb95905762997285de98",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
-		// The viewer join requires the same database, workspace and repeatable snapshot.
-		"issue_query_viewer.go": "d1494e48725bd7518d6bbaa73251fa126bc3587efe06d419c3b4aeba4ec1cd33",
+		// Only a matching database, workspace and repeatable snapshot can supply the viewer again.
+		"issue_query_viewer.go": "528df2b06251e128c0310f2ebd65dbc4bc123b285e136f8c605ecc37ff2b6e08",
 		// The review list binds its own SQL reader and owns the policy memo.
 		// The shared query copies the team scope. Only decoded reviews outlive the request.
 		// Edit preflight filters owned fields and rechecks the live policy.

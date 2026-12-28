@@ -69,8 +69,7 @@ func (s *SQLiteStore) EnforceReadSession(ctx context.Context, token string, days
 	join := ""
 	if readRole {
 		query += ",m.role,m.status"
-		join = " LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?"
-		args = append(args, workspaceID, userID)
+		join, args = streamWorkspaceQuery(ctx, " LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?", workspaceID, userID)
 		dest = append(dest, &role, &status)
 	}
 	query += " FROM auth_sessions s LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash" + join + " WHERE s.token_hash=?"

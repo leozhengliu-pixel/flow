@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Access checks use fewer database queries when you open a document, issue or issue list, or look up an issue in chat.
 - CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.
 - Agent chat honors Stop during worker startup, approval saving and the final turn check, and checks it before starting another write.
 - Thread progress and replies stay with the current worker attempt after a run is reassigned.

@@ -3,12 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strconv"
 	"strings"
 
 	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
+	"flow/api/internal/telemetry"
 )
 
 type issueQueryMembership struct {
@@ -51,47 +51,80 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 			}
 		}
 	}
-	if workspace != "" && workspaceID != "" && userID != "" && !strings.HasPrefix(userID, "app_") && s.pinnedIssueViewer(ctx, workspace, workspaceID) {
-		state := s.pinnedSnapshotState(ctx, workspace, workspaceID)
+	var state *issueSnapshotState
+	pinned := workspace != "" && workspaceID != "" && userID != "" && !isApplicationUserID(userID) && s.pinnedIssueViewer(ctx, workspace, workspaceID)
+	if pinned {
+		state = s.pinnedSnapshotState(ctx, workspace, workspaceID)
 		if user, role, teams, ok := state.principalFor(userID); ok {
 			return user, issueQueryMembership{Role: role, Teams: teams}, nil
 		}
-		if state != nil && state.matchesBrowserActor(userID) {
-			user, role, teams, err := s.resourceAccessPrincipal(ctx, workspaceID, userID)
-			if err == nil {
-				state.rememberPrincipal(user, role, teams)
-				return user, issueQueryMembership{Role: role, Teams: teams}, nil
-			}
-			if !errors.Is(err, ErrAuthForbidden) {
-				return domain.User{}, issueQueryMembership{}, err
-			}
-		} else {
-			// Keep team rows separate so large memberships never repeat the profile.
-			user, role, _, err := s.readResourcePrincipal(ctx, workspaceID, userID, false)
-			if err == nil {
-				membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
-				return user, membership, err
-			}
-			if !errors.Is(err, ErrAuthForbidden) {
-				return domain.User{}, issueQueryMembership{}, err
-			}
-		}
-		// An inner join cannot distinguish a missing account from an
-		// inactive or missing membership. Preserve the original error.
 	}
-	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+
+	// Return one profile followed by narrow team rows. Bind the original
+	// IDs independently, including the spelling used for TeamMember.UserID.
+	member, args := streamWorkspaceQuery(ctx, "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, userID)
+	query := `SELECT 0 AS kind,u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,NULL AS team_id
+		FROM (` + member + `) m LEFT JOIN auth_users u ON u.id=?
+		UNION ALL SELECT 1,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,role,NULL,team_id
+		FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY kind,team_id`
+	var user domain.User
+	var membership issueQueryMembership
+	var found bool
+	var profile accessProfile
+	var kind int
+	var role string
+	var status, team sql.NullString
+	dest := append([]any{&kind}, profile.columns()...)
+	dest = append(dest, &role, &status, &team)
+	err := s.db.visitAuthorizationRows(ctx, telemetry.AuthorizationPrincipal, telemetry.PresenceMembership, query, append(args, userID, workspaceID, userID), func(rows *sql.Rows) error {
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		if kind == 0 {
+			if status.String != "active" {
+				return ErrAuthForbidden
+			}
+			if !profile.id.Valid {
+				return sql.ErrNoRows
+			}
+			user, membership.Role, found = profile.user(), role, true
+		} else if found {
+			membership.Teams = append(membership.Teams, domain.TeamMember{UserID: userID, TeamID: team.String, Role: role})
+		}
+		return nil
+	})
 	if err != nil {
 		return domain.User{}, issueQueryMembership{}, err
 	}
-	if status != "active" {
+	if !found {
 		return domain.User{}, issueQueryMembership{}, ErrAuthForbidden
 	}
-	user, err := s.authUserByID(applicationPolicyContext(ctx, userID, workspaceID), userID)
-	if err != nil {
+	policyID := userID
+	if pinned {
+		policyID = user.ID
+	}
+	if err := s.decorateAppUser(applicationPolicyContext(ctx, policyID, workspaceID), &user); err != nil {
 		return user, issueQueryMembership{}, err
 	}
-	membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
-	return user, membership, err
+	if state != nil && state.matchesBrowserActor(userID) {
+		state.rememberPrincipal(user, membership.Role, membership.Teams)
+	}
+	return user, membership, nil
+}
+
+// AgentRunActor looks up the account first and binds the role to its stored
+// ID. The caller checks account eligibility before workspace policy.
+func (s *SQLiteStore) AgentRunActor(ctx context.Context, workspaceID, userID string) (domain.User, string, string, error) {
+	var profile accessProfile
+	var role, status sql.NullString
+	query, args := streamWorkspaceQuery(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status
+		FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id`, workspaceID)
+	err := s.db.scanAuthorizationRow(ctx, s.db, telemetry.AuthorizationPrincipal, telemetry.PresenceUser, query+" WHERE u.id=?", append(args, userID), append(profile.columns(), &role, &status)...)
+	user := profile.user()
+	if err == nil {
+		err = s.decorateAppUser(ctx, &user)
+	}
+	return user, role.String, status.String, err
 }
 
 func (s *SQLiteStore) cachedIssueMembership(ctx context.Context, cache sharedResultCache, key, workspaceID, userID string, current func(context.Context) bool) (issueQueryMembership, error) {

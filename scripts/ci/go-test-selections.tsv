@@ -1074,6 +1074,7 @@ dialect	./cmd/server	TestIssueWritesKeepPolicyEpoch
 dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
 dialect	./cmd/server	TestJoinedAccessStatementCounts
+dialect	./cmd/server	TestJoinedReadDenialOrder
 dialect	./cmd/server	TestJoinedSignInDifferential
 dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
@@ -3400,6 +3401,8 @@ dialect	./internal/store	TestJSONStringRandomDifferential
 dialect	./internal/store	TestJSONStringScopeConcurrentDrainAndRelease
 dialect	./internal/store	TestJSONStringScopeRetainsOnlyActiveViews
 dialect	./internal/store	TestJSONStringSourceExactBytesAndSeeks
+dialect	./internal/store	TestJoinedAccessDifferential
+dialect	./internal/store	TestJoinedViewerRoleChange
 dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
