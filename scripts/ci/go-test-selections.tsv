@@ -1014,6 +1014,7 @@ dialect	./cmd/server	TestIssueMoveUnicodeLabel
 dialect	./cmd/server	TestIssueNotificationsReachOnlyItsReaders
 dialect	./cmd/server	TestIssueParentChangeLocksOnce
 dialect	./cmd/server	TestIssuePatchQueuesCommittedMail
+dialect	./cmd/server	TestIssuePatchSharedBackoffDeadline
 dialect	./cmd/server	TestIssuePatchTargetPointLookup
 dialect	./cmd/server	TestIssuePermissionGETMiddlewareDifferential
 dialect	./cmd/server	TestIssuePermissionListHeadAndGetDifferential
@@ -1080,6 +1081,7 @@ dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestKeptDocumentDelivery
 dialect	./cmd/server	TestKeyUseDuringWritePersistentLag
 dialect	./cmd/server	TestKeyUseDuringWritePublication
+dialect	./cmd/server	TestKeyUseDuringWriteRefreshDeadline
 dialect	./cmd/server	TestKeyUseDuringWriteRevoked
 dialect	./cmd/server	TestKeyUseDuringWriteSQLiteLock
 dialect	./cmd/server	TestLabelCreationMeasurement
@@ -3325,6 +3327,7 @@ dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueReferenceListBytes
 dialect	./internal/store	TestIssueReferenceMetadataPages
 dialect	./internal/store	TestIssueReferenceStatementCounts
+dialect	./internal/store	TestIssueReferenceWindowBytes
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer

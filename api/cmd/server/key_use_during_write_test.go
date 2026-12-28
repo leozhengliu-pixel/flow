@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"flow/api/internal/domain"
@@ -51,6 +52,51 @@ func TestKeyUseDuringWritePersistentLag(t *testing.T) {
 	checkKeyUseDuringWrite(t, http.StatusServiceUnavailable, 6)
 }
 
+type heldKeyUseRefresh struct {
+	context.Context
+	hold func()
+}
+
+func (c heldKeyUseRefresh) Value(key any) any {
+	// The leader has registered its flight before entering reloadPublication.
+	if calledFrom(".reloadPublication") {
+		c.hold()
+	}
+	return c.Context.Value(key)
+}
+
+func TestKeyUseDuringWriteRefreshDeadline(t *testing.T) {
+	t.Run("deadline", func(t *testing.T) { checkKeyUseDuringWrite(t, http.StatusServiceUnavailable, 2) })
+	t.Run("cancel", func(t *testing.T) { checkKeyUseDuringWrite(t, http.StatusRequestTimeout, 2) })
+}
+
+func TestIssuePatchSharedBackoffDeadline(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	service := &server{store: repo}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		attempts := 0
+		handler := service.retryInstalledAuthorization(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			attempts++
+			if attempts == 2 {
+				// Simulate a rolled-back write asking for another admission.
+				time.Sleep(1960 * time.Millisecond)
+				writeRestartFrom(r).requested = true
+				return
+			}
+			if !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+				t.Fatal("expected authorization retry")
+			}
+		}))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/issue-records/lag", strings.NewReader(`{"priority":2}`))
+		w := httptest.NewRecorder()
+		retryWriteAdmission(w, r, handler)
+		if attempts != 3 || time.Since(start) != 2*time.Second || w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "authorization_busy") {
+			t.Fatalf("attempts=%d elapsed=%s status=%d", attempts, time.Since(start), w.Code)
+		}
+	})
+}
+
 func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	t.Helper()
 	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
@@ -64,6 +110,12 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys",
 		map[string]any{"name": "Issue editor", "scopes": []string{"read", "write"}}, ws, http.StatusCreated)
 
+	blocked := wantAttempts == 2 && (wantStatus == http.StatusServiceUnavailable || wantStatus == http.StatusRequestTimeout)
+	var second string
+	if blocked {
+		second = authRequest[struct{ Key domain.APIKey }](t, f.admin, http.MethodPost, f.host.URL+"/api/api-keys",
+			map[string]any{"name": "Second editor", "scopes": []string{"read", "write"}}, ws, http.StatusCreated).Key.ID
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	if err := f.service.stopDeliveryScheduler(ctx); err != nil {
@@ -114,7 +166,17 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}
 	attempts, waits := 0, 0
 	policyRead := false
-	request := store.WithSQLStatementObserver(ctx, func(query string) {
+	client, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	var waitStart time.Time
+	request := store.WithSQLStatementObserver(client, func(query string) {
+		if blocked && calledFrom(".RefreshInstalledMetadataSource") {
+			if waitStart.IsZero() {
+				waitStart = time.Now()
+			} else if waits == 1 && wantStatus == http.StatusRequestTimeout {
+				time.AfterFunc(50*time.Millisecond, disconnect)
+			}
+		}
 		if strings.Contains(query, credential) {
 			attempts++
 		}
@@ -122,6 +184,8 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 			policyRead = true
 		}
 	})
+	resumeRefresh := make(chan struct{})
+	defer close(resumeRefresh)
 	request = &keyUseBackoffContext{Context: request, onBackoff: func() {
 		waits++
 		if !policyRead {
@@ -132,6 +196,38 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 			release()
 			if err := view.DrainCredentialActivity(ctx); err != nil {
 				t.Fatal(err)
+			}
+			if blocked {
+				if err := repo.RecordAPIKeyUse(ctx, ws, second, ""); err != nil {
+					t.Fatal(err)
+				}
+				if err := repo.DrainCredentialActivity(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if next, err := view.WorkspacePeerState(ctx, ws); err != nil || next.Current || next.MetadataRevision != lag.MetadataRevision+1 {
+					t.Fatalf("second key publication: %v", err)
+				}
+				started := make(chan struct{})
+				leader := heldKeyUseRefresh{ctx, sync.OnceFunc(func() {
+					close(started)
+					select {
+					case <-resumeRefresh:
+					case <-ctx.Done():
+					}
+				})}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					_ = view.RefreshInstalledMetadataSource(leader, ws)
+				}()
+				t.Cleanup(func() { <-done })
+				select {
+				case <-started:
+				case <-done:
+					t.Fatal("refresh did not wait")
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
 			}
 			if revoke {
 				authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.Key.ID, nil, ws, http.StatusNoContent)
@@ -150,6 +246,16 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
+	if blocked {
+		elapsed := time.Since(waitStart)
+		if wantStatus == http.StatusServiceUnavailable {
+			if elapsed > 2500*time.Millisecond || client.Err() != nil || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "authorization_busy") {
+				t.Fatalf("refresh deadline after %s: %d", elapsed, w.Code)
+			}
+		} else if client.Err() != context.Canceled || elapsed >= 2*time.Second {
+			t.Fatalf("client cancellation after %s: %d", elapsed, w.Code)
+		}
+	}
 	release()
 	if err := view.DrainCredentialActivity(ctx); err != nil {
 		t.Fatal(err)

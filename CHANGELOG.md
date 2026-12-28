@@ -7,7 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Issue edits retry authorization while the workspace’s local copy catches up with API key activity.
+- Issue lists can load project and user details on PostgreSQL 15 and earlier.
+- Issue edits wait up to two seconds for authorization retries while the workspace’s local copy catches up with API key activity.
 - Projects and Initiatives can load paged lists in larger workspaces within the existing memory limit.
 - CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.
 - Agent chat honors Stop during worker startup, approval saving and the final turn check, and checks it before starting another write.
@@ -18,7 +19,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Triage keeps suggestions for issues and active projects restored before deletion cleanup runs.
 - Moving an issue out of triage into another team is faster in workspaces with many documents.
 - Status history fills in missing types for older transitions that reference the issue team's workflow or a shared status.
-- Closing the page before an issue deletion commits now gives HTTP 408 and leaves the internal error log clear of that cancellation.
+- Interactive writes, including issue deletions and team membership changes, return HTTP 408 when a client cancellation or timeout stops the request before commit.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.

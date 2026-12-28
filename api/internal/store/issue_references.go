@@ -308,16 +308,13 @@ func issueReferenceProjection(dialect string, milestones bool) string {
 			THEN CASE WHEN SUBSTR(data,` + end + `-1,1)<>X'5C'
 				THEN INSERT(data,` + start + "," + end + "-" + start + ",'') END END END"
 	case "postgres":
-		// LATIN1 round trips arbitrary nonzero bytes, even in old imports.
-		// Plain json retains key order and duplicates. Keep Unicode escapes
-		// out of the server decoder (notably escaped NUL and lone surrogates).
-		const doc = "convert_from(data,'LATIN1')"
-		return guard + `CASE WHEN position(decode('00','hex') in data)=0 AND position(decode('5c75','hex') in data)=0 THEN
-			CASE WHEN ` + doc + ` IS JSON OBJECT THEN (
-			SELECT convert_to('{'||coalesce(string_agg(to_json(k)::text||':'||v::text,',' ORDER BY n),'')||'}','LATIN1')
-			FROM json_each(` + doc + `::json) WITH ORDINALITY e(k,v,n)
-			WHERE CASE WHEN field='projects' THEN lower(k COLLATE "C") IN ('id','name','icon','color')
-				ELSE k NOT IN ('profile','bio') END) END END END`
+		// Splice only complete JSON strings on keys ignored by both decoders.
+		// LATIN1 round trips nonzero bytes without parsing the document or
+		// normalizing duplicate keys. Leave invalid escapes and controls intact.
+		return guard + `CASE WHEN position(decode('00','hex') in data)=0 THEN
+			convert_to(regexp_replace(convert_from(data,'LATIN1') COLLATE "C",
+				'([{,]\s*"(description|profile|bio)"\s*:\s*")([^"\\\x01-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"',
+				'\1"','g'),'LATIN1') END END`
 	default:
 		// Keep duplicate members in document order. For non-string display
 		// values let Go report the original type (including booleans).
@@ -348,21 +345,28 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
 	length := metadataByteLength(s.dialect, "data")
 	projection := issueReferenceProjection(s.dialect, len(names) > 0)
+	projected := metadataByteLength(s.dialect, "projected")
+	// Evaluate the projection once before checking its size and passing it on.
+	barrier := map[string]string{"postgres": " OFFSET 0", "sqlite": " LIMIT -1 OFFSET 0"}[s.dialect]
 	limit := strconv.Itoa(budget)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		// Charge the projected bytes in the same snapshot. Keep original
-		// sizes for ordering and retries, and never expand a page on re-read.
-		rows, err := s.db.QueryContext(ctx, `SELECT p.field,p.record_key,p.size_bytes,
-			CASE WHEN p.page_bytes<=`+limit+` THEN COALESCE(p.small,m.data) END FROM (
-			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(`+metadataByteLength(s.dialect, "small")+`,size_bytes)) OVER
-				(ORDER BY size_bytes,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
-			FROM (SELECT workspace_key,field,record_key,`+length+` AS size_bytes,`+projection+` AS small
-				FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+`
+		// Order by original size and charge projected bytes. Rebuild wide
+		// projections only on the accepted side of the join, in this snapshot.
+		rows, err := s.db.QueryContext(ctx, `SELECT p.kind,p.record_key,p.size_bytes,
+			CASE WHEN p.page_bytes<=`+limit+` THEN
+				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,`+projection+`) END END FROM (
+			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
+				(ORDER BY size_bytes,kind,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM (SELECT /*+ NO_MERGE(v) */ workspace_key,field AS kind,record_key,size_bytes,`+projected+` AS projected_bytes,
+				CASE WHEN `+projected+`<=`+strconv.Itoa(metadataSummaryMaxBytes)+` THEN projected END AS small
+				FROM (SELECT workspace_key,field,record_key,`+length+` AS size_bytes,`+projection+` AS projected
+					FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+barrier+`
+				) v`+barrier+`
 			) r
 		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=`+limit+`
-			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`, args...)
+			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`, args...)
 		if err != nil {
 			return err
 		}
