@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -393,7 +394,7 @@ func TestInsightCountCost(t *testing.T) {
 				for j := range samples {
 					samples[j] = measure(client, aggregate, "", false)
 				}
-				slices.SortFunc(samples, func(a, b sample) int { return a.elapsed.Compare(b.elapsed) })
+				slices.SortFunc(samples, func(a, b sample) int { return cmp.Compare(a.elapsed, b.elapsed) })
 				mid := samples[7]
 				// Keep observer work outside all fifteen timing samples.
 				observed := measure(client, aggregate, "", true)
