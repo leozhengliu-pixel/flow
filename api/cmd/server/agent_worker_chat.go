@@ -572,6 +572,7 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 	}
 	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 	defer closeReply()
+	reply := &workerChatReply{s: s, run: run, info: info, owner: owner}
 	if message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
 		return nil, err
 	} else if !streaming {
@@ -580,8 +581,21 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 			result.Status, result.Error = message.Outcome.Status, ""
 		}
 		return nil, errAgentLiveSkip
+	} else if result != nil && result.Status == store.AgentRunDone {
+		// A final post normally closes the reply. Check any pending posts before
+		// accepting an older worker's completion of a still-open reply.
+		draft, err := reply.draft(owned, message)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := draft.applyStored(ctx, true); err != nil {
+			return nil, err
+		}
+		if !draft.finished && draft.text() == "" {
+			result.Status, result.Error = store.AgentRunFailed, workerChatMissingAnswer
+		}
 	}
-	return &workerChatReply{s: s, run: run, info: info, owner: owner}, nil
+	return reply, nil
 }
 
 func cloneAgentMessage(message domain.AgentMessage) (domain.AgentMessage, error) {
@@ -1762,6 +1776,8 @@ func (s *server) workerChatCheckedAnswer(ctx context.Context, run store.AgentRun
 
 // ---------------------------------------------------------------- run end, stop, approvals
 
+const workerChatMissingAnswer = "The agent finished without delivering its answer."
+
 // settleWorkerChatRun saves a chat run's reply when the worker finishes the run without having finished the reply:
 // with every activity the run stored, then as its status says.
 func (s *server) settleWorkerChatRun(ctx context.Context, run store.AgentRun, info workerChatRunInfo, status, failure string) bool {
@@ -1790,7 +1806,7 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 				}
 				return
 			}
-			d.complete("", duration)
+			d.fail(workerChatMissingAnswer, agentReasonRunFailed, false, duration)
 		case store.AgentRunCanceled:
 			d.fail("", agentReasonUserStop, true, duration)
 		case store.AgentRunInterrupted:

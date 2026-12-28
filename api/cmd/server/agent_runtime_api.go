@@ -335,7 +335,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		_ = s.store.DeleteCanceledChatState(r.Context(), run)
 		if reply != nil {
 			reply.run = run
-			reply.settle(r.Context(), run.Status, input.Error)
+			reply.settle(r.Context(), run.Status, result.Error)
 		}
 	}
 	if info, loop := workerLoopInfo(run); err == nil && loop && run.Status != store.AgentRunAwaiting {

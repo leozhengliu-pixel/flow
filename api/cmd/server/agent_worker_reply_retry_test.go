@@ -70,6 +70,46 @@ func TestWorkerChatReadRefusals(t *testing.T) {
 	}
 }
 
+func TestWorkerChatMissingFinalResponse(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		// The text before the call is narration. The reply still needs its answer.
+		reply, err := s.workerChatReplyFor(ctx, run, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ended, err := reply.update(ctx, false, func(d *workerChatDraft) {
+			d.foldNarration()
+			d.changed = true
+		}); err != nil || ended {
+			t.Fatal("prepare reply", err)
+		}
+		restore := s.store.SetMetadataWorkLimitForTesting(1)
+		defer restore()
+		for range 4 {
+			postWorkerAnswer(t, s, run, info, false, http.StatusServiceUnavailable)
+		}
+		restore()
+		postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunFailed {
+			t.Errorf("run status=%s err=%v", current.Status, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeFailed || len(msg.Parts) != 2 ||
+			msg.Parts[0].Text != "Hello" || msg.Parts[1].Type != "error" || msg.Parts[1].Text == "" {
+			t.Fatalf("reply status=%s outcome=%+v parts=%+v", msg.Status, msg.Outcome, msg.Parts)
+		}
+	}
+}
+
 func TestWorkerChatReplyReadRetries(t *testing.T) {
 	for _, complete := range []bool{false, true} {
 		for _, refusals := range []int{1, 3} {

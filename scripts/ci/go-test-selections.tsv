@@ -2302,6 +2302,7 @@ dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatExpiryKeepsSavedAnswer
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsApproval
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsOnce
+dialect	./cmd/server	TestWorkerChatMissingFinalResponse
 dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatRecoveredPayload
 dialect	./cmd/server	TestWorkerChatRecoveryAfterFinish
