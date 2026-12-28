@@ -106,6 +106,71 @@ func TestBatchSubscriberIntentAtomic(t *testing.T) {
 	check(map[string]any{"clearSubscribers": true}, 3)
 }
 
+func TestIssueSubscriberIntentArchived(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	member := f.principals[2].user.ID
+	const label = "triage-l-public"
+	f.editBaseline = func(data *domain.Bootstrap) {
+		data.Webhooks = nil
+		for i, id := range ids {
+			issue, _ := issueByID(data, id)
+			issue.ArchivedAt = new(time.Now().UTC())
+			if i == 0 {
+				issue.Labels = labelsByIDForResource(data, []string{label}, "issue")
+			} else {
+				issue.Labels = []domain.IssueLabel{}
+				issue.SubscriberIDs = []string{}
+			}
+		}
+	}
+	s := f.reset(t, "warm")
+	before := f.state(t)
+	for i, id := range ids {
+		labels, subscribers := []string{}, []string{}
+		if i == 0 {
+			labels, subscribers = []string{label}, []string{member}
+		}
+		for _, test := range []struct {
+			field string
+			value any
+			noop  bool
+		}{
+			{"labelIds", labels, true},
+			{"subscriberIds", subscribers, true},
+			{"addedLabelIds", []string{label}, i == 0},
+			{"addedSubscriberIds", []string{member}, i == 0},
+			{"removedLabelIds", []string{label}, i == 1},
+			{"removedSubscriberIds", []string{member}, i == 1},
+			{"clearLabels", true, i == 1},
+			{"clearSubscribers", true, i == 1},
+		} {
+			body := map[string]any{test.field: test.value}
+			patch := f.patch(s, f.data.Viewer, nil, id, body, false)
+			batch := f.batch(s, f.data.Viewer, nil, []string{id}, body, false)
+			if !test.noop {
+				if patch.Code != 400 || batch.Code != 400 {
+					t.Fatalf("%s %s patch=%d batch=%d", id, test.field, patch.Code, batch.Code)
+				}
+				continue
+			}
+			one := checkIntentIssue(t, patch, 1, labels...)
+			var rows []domain.Issue
+			if batch.Code != 200 || json.Unmarshal(batch.Body.Bytes(), &rows) != nil || len(rows) != 1 {
+				t.Fatalf("%s %s batch=%d: %.220s", id, test.field, batch.Code, batch.Body)
+			}
+			for _, row := range []domain.Issue{one, rows[0]} {
+				if row.ID != id || row.ArchivedAt == nil || row.Version != 1 || !slices.Equal(row.SubscriberIDs, subscribers) || !slices.Equal(issueLabelIDs(row.Labels), labels) {
+					t.Fatalf("%s %s returned a changed issue", id, test.field)
+				}
+			}
+		}
+	}
+	if !reflect.DeepEqual(before, f.state(t)) {
+		t.Fatal("archived edits changed stored issues, history or events")
+	}
+}
+
 func TestIssueSubscriberIntentEffects(t *testing.T) {
 	f := scaleIssueUpdateSetup(t)
 	id := scaleIssueBatchBulk(t, f, 3)[2]

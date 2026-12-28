@@ -336,9 +336,10 @@ func TestBatchLabelIntentAtomic(t *testing.T) {
 			settings := data.TeamSettings[issue.Team.ID]
 			settings.ParentTeamID = "tm-parent"
 			data.TeamSettings[issue.Team.ID] = settings
-			if i == 0 {
+			if i == 0 || archived {
 				issue.Labels = []domain.IssueLabel{*labelByID(data, "inherited")}
-			} else if archived {
+			}
+			if i == 1 && archived {
 				issue.ArchivedAt = &now
 			}
 		}

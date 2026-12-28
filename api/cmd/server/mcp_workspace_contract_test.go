@@ -245,8 +245,21 @@ func TestMCPArchiveAndDeleteIssue(t *testing.T) {
 	if archived["archivedAt"] == nil {
 		t.Fatalf("archive receipt: %v", archived)
 	}
-	if issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, created["id"].(string)); err != nil || issue.ArchivedAt == nil {
+	issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, created["id"].(string))
+	if err != nil || issue.ArchivedAt == nil {
 		t.Fatalf("not archived: %v", err)
+	}
+	subscribed := slices.Contains(issue.SubscriberIDs, "usr_member")
+	mcpObject(t, f, "save_subscription", map[string]any{"issueId": issue.ID, "user": "usr_member", "subscribed": subscribed})
+	if message := mcpToolError(t, f, "save_subscription", map[string]any{"issueId": issue.ID, "user": "usr_member", "subscribed": !subscribed}); !strings.Contains(message, "archived") {
+		t.Fatalf("archived subscription change: %s", message)
+	}
+	mcpObject(t, f, "save_issue", map[string]any{"id": issue.ID, "labels": []string{}})
+	if message := mcpToolError(t, f, "save_issue", map[string]any{"id": issue.ID, "labels": []string{f.data.Labels[0].Name}}); !strings.Contains(message, "archived") {
+		t.Fatalf("archived label change: %s", message)
+	}
+	if after, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, issue.ID); err != nil || after.Version != issue.Version || !slices.Equal(after.SubscriberIDs, issue.SubscriberIDs) || len(after.Labels) != 0 {
+		t.Fatalf("archived issue changed: %v", err)
 	}
 	mcpObject(t, f, "save_issue", map[string]any{"id": created["identifier"], "archived": false})
 	if issue, _ := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, created["id"].(string)); issue.ArchivedAt != nil {
