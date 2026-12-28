@@ -1881,7 +1881,7 @@ it('refreshes once after both comment writes settle when a live read finishes fi
   expect(props().comments).toEqual(comments)
 })
 
-it.each(historyPages)('reuses the creation key on Retry after lost acknowledgements on the %s', async page => {
+it.each(historyPages.flatMap(page => ['Retry', 'Submit comment'].map(button => [page, button] as const)))('keeps the creation key after lost acknowledgements on the %s with %s', async (page, button) => {
   stubEditorEnvironment()
   const stored = new Map<string, Comment>()
   let offline = true
@@ -1902,7 +1902,8 @@ it.each(historyPages)('reuses the creation key on Retry after lost acknowledgeme
   expect(stored.size).toBe(1)
   expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
   offline = false
-  fireEvent.click(screen.getByText('Retry'))
+  const failed = screen.getByText('Retry').closest<HTMLElement>('.composer')!
+  fireEvent.click(within(failed).getByRole('button', { name: button }))
   await advance(500)
   expect(create).toHaveBeenCalledTimes(4)
   expect.soft(stored.size).toBe(1)

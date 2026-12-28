@@ -139,7 +139,8 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const sending = useRef(false)
   const submit = async (retry = false) => {
     if (!editor) return
-    const failed = retry ? failedSend.current : undefined
+    // Restored text sent with the button or the keyboard is the same retry.
+    const failed = retry || failedSend.current?.restored ? failedSend.current : undefined
     const pending = failed?.restored ? undefined : failed
     const json = pending ? pending.json : editor.getJSON() as Record<string, unknown>
     const body = pending ? pending.body : commentBody(commentText(editor), json)
