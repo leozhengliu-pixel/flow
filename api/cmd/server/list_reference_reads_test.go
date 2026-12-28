@@ -40,6 +40,7 @@ type referenceSeedOptions struct {
 	issueID       func(int) string
 	editIssue     func(int, *domain.Issue, []domain.User)
 	seedWorkspace func(*domain.Bootstrap, domain.User, []string)
+	afterProjects func(*domain.Bootstrap)
 }
 
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
@@ -91,6 +92,9 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 		for i := range d.Projects {
 			id := fmt.Sprintf("reference-project-%04d", i)
 			d.Projects[i] = domain.Project{ID: id, Name: id, TeamIDs: []string{team.ID}, Status: d.ProjectStatuses[0], CreatedAt: at, UpdatedAt: at}
+		}
+		if opts.afterProjects != nil {
+			opts.afterProjects(d)
 		}
 		return nil
 	}); err != nil {

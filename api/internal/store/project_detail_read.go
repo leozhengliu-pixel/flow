@@ -438,18 +438,37 @@ func (r *ResourceRead) projectCandidates(ctx context.Context, tx *sqlTx, workspa
 	}
 	rows.Close()
 	teams := s.projectDetailHeader("teamIds")
-	for i, key := range keys {
-		where := "workspace_key=? AND field='projects' AND " + s.metadataRecordKeyEquals("record_key", "?")
-		if err := r.preflight(ctx, []string{teams}, where, workspace, key); err != nil {
+	for start, width := 0, MetadataRecordBatchMaxKeys; start < len(keys); {
+		page := keys[start:min(start+width, len(keys))]
+		match := s.metadataRecordKeyEquals("record_key", "?")
+		if len(page) > 1 {
+			bind := recordJournalIdentitySQL(s.dialect, "?")
+			match = "record_key IN (" + bind + strings.Repeat(","+bind, len(page)-1) + ")"
+		}
+		where := "workspace_key=? AND field='projects' AND " + match
+		args := append([]any{workspace}, page...)
+		admission := context.WithValue(ctx, optionalResourceWindowKey{}, len(page) > 1)
+		if err := r.preflight(admission, []string{teams}, where, args...); err != nil {
+			if len(page) > 1 && errors.Is(err, ErrMetadataWorkBudget) {
+				width = 1
+				continue
+			}
 			return nil, nil, err
 		}
-		var raw []byte
-		if err := tx.QueryRowContext(ctx, "SELECT "+teams+from+" WHERE "+where, workspace, key).Scan(&raw); err != nil {
+		// The same physical keys in the same snapshot and collection order.
+		headers, err := queryStrings(ctx, tx, "SELECT "+teams+from+" WHERE "+where+" ORDER BY collection_order,record_key", args...)
+		if err != nil {
 			return nil, nil, err
 		}
-		if err := json.Unmarshal(raw, &projects[i]); err != nil {
-			return nil, nil, err
+		if len(headers) != len(page) {
+			return nil, nil, sql.ErrNoRows
 		}
+		for i, raw := range headers {
+			if err := json.Unmarshal([]byte(raw), &projects[start+i]); err != nil {
+				return nil, nil, err
+			}
+		}
+		start += len(page)
 	}
 	return keys, projects, nil
 }

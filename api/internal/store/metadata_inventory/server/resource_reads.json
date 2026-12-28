@@ -2,6 +2,15 @@
   "source": "server/resource_reads.go",
   "unmigrated": 0,
   "consumers": {
+    "scaleBatch": {
+      "owner": "P21",
+      "status": "reviewed",
+      "accessors": ["BeginDocumentRead"],
+      "temperature": "hot",
+      "reason": "The optional document window owns the selected rows through item encoding. A refused window releases all work before individual selections. Credential, authority and revision checks follow release.",
+      "temperatureReason": "Document detail batch reads.",
+      "callers": ["syncBatch"]
+    },
     "scaleDocumentMetadata": {
       "owner": "P21",
       "status": "reviewed",
