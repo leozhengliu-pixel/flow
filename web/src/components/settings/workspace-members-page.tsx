@@ -1,3 +1,4 @@
+import { canInviteMembers } from "@/lib/invite-navigation";
 import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { SettingsRows } from "./settings-rows";
@@ -154,7 +155,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const [filter, setFilterState] = useState<MemberFilter>(readStoredFilter);
   const [sort, setSort] = useState<MemberSort>("name");
   const [descending, setDescending] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const inviteScope = canInviteMembers(data) ? JSON.stringify([data.workspace.id, data.viewer.id]) : undefined;
+  const [inviteFor, setInviteFor] = useState<string>();
   const [identityTarget, setIdentityTarget] = useState<{ member: WorkspaceMember; field: "displayName" | "username" | "email"; value: string }>();
   const [roleTarget, setRoleTarget] = useState<{ members: WorkspaceMember[]; role: AssignableRole }>();
   const [teamsTarget, setTeamsTarget] = useState<{ mode: "add" | "manage"; members: WorkspaceMember[] }>();
@@ -164,17 +166,15 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedScope, setSelectedScope] = useState({ membershipScope, authzEpoch });
   const membershipChanged = selectedScope.membershipScope !== membershipScope;
+  if (inviteFor && (inviteFor !== inviteScope || (!data.members.length && selectedScope.authzEpoch !== authzEpoch))) setInviteFor(undefined);
   if (membershipChanged || selectedScope.authzEpoch !== authzEpoch) {
     setSelectedScope({ membershipScope, authzEpoch });
-    setSelectedIds([]);
     setIdentityTarget(undefined);
     setRoleTarget(undefined);
     setTeamsTarget(undefined);
     setTeamDraft([]);
     setConfirmTarget(undefined);
     setEraseTarget(undefined);
-    // The same viewer can start an invite before the directory's first epoch arrives.
-    if (membershipChanged || selectedScope.authzEpoch !== undefined) setInviteOpen(false);
   }
   const [busy, setBusy] = useState(false);
   const now = useCurrentTimeMs();
@@ -214,7 +214,9 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     ([, items]) => items.length > 0,
   );
 
-  const selectedMembers = allMembers.filter((member) => selectedIds.includes(member.user.id));
+  const [activeSelection, setActiveSelection] = useState<boolean>();
+  const selectedMembers = membershipChanged ? [] : allMembers.filter(member => selectedIds.includes(member.user.id) && memberSelectable(member, admin, activeSelection));
+  if (selectedMembers.length !== selectedIds.length) setSelectedIds(selectedMembers.map(member => member.user.id));
   const selecting = selectedMembers.length > 0;
   const selectionActive = selecting ? selectedMembers[0].status === "active" : undefined;
   useEffect(() => {
@@ -465,7 +467,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
               className="settings-member-check"
               aria-label={`${t("Select")} ${personUsername(member.user) || member.user.name}`}
               checked={selected}
-              onChange={(event) => toggleSelected(member.user.id, event.target.checked)}
+              onChange={(event) => { setActiveSelection(!inactive); toggleSelected(member.user.id, event.target.checked); }}
             />
           )}
           <UserAvatar
@@ -639,9 +641,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
         <button type="button" className="settings-action" onClick={exportCsv}>
           {t("Export CSV")}
         </button>
-        <button type="button" className="settings-action primary" onClick={() => setInviteOpen(true)}>
-          {t("Invite")}
-        </button>
+        {inviteScope && <button type="button" className="settings-action primary" onClick={() => setInviteFor(inviteScope)}>{t("Invite")}</button>}
       </div>
       <div className={`settings-members-directory${selecting ? " has-selection" : ""}`}>
         {groups.length > 0 ? (
@@ -709,7 +709,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
           </button>
         </div>
       )}
-      <InviteMembersDialog canInviteAdmin={admin} workspace={data.workspace} teams={data.teams} teamSettings={data.teamSettings} open={inviteOpen} onClose={() => setInviteOpen(false)} onInvited={onReload} />
+      {inviteScope && <InviteMembersDialog key={inviteScope} canInviteAdmin={admin} workspace={data.workspace} teams={data.teams} teamSettings={data.teamSettings} open={inviteFor === inviteScope} onClose={() => setInviteFor(undefined)} onInvited={onReload} />}
       <Dialog open={Boolean(identityTarget)} onOpenChange={(open) => !open && setIdentityTarget(undefined)}>
         <DialogContent className="settings-member-dialog">
           <DialogTitle>{t(identityTarget?.field === "displayName" ? "Update name" : identityTarget?.field === "username" ? "Update username" : "Update email")}</DialogTitle>

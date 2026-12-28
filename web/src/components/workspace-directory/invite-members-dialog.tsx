@@ -62,6 +62,8 @@ export function InviteMembersDialog({ workspace, teams, teamSettings, open, onCl
   const role = selectedRole === "admin" && !canInviteAdmin ? "member" : selectedRole;
   const activeTeams = useMemo(() => teams.filter((team) => !team.retiredAt), [teams]);
   const [teamIds, setTeamIds] = useState<string[]>([]);
+  const eligible = teamIds.filter(id => activeTeams.some(team => team.id === id));
+  if (eligible.length !== teamIds.length) setTeamIds(eligible);
   const [sending, setSending] = useState(false);
   const parsed = useMemo(() => parseInviteEmails(emails), [emails]);
   const canSend = parsed.valid.length > 0 && !sending;

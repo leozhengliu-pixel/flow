@@ -1,3 +1,5 @@
+import userEvent from '@testing-library/user-event'
+import { inviteMembers } from '@/lib/api'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { expect, it, vi } from 'vitest'
@@ -5,6 +7,8 @@ import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { WorkspaceMembersPage } from './workspace-members-page'
+
+vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), inviteMembers: vi.fn() }))
 
 const sync = { schema: 2 as const, authzEpoch: 'epoch', head: '1', capabilities: ['resource-windows'], collections: {}, revision: 0 }
 const data = makeBootstrap({ sync, viewerRole: 'admin', members: [{ user: teammate, role: 'member', status: 'active', joinedAt: '2026-11-12' }], invitations: [], teamMembers: [] })
@@ -53,4 +57,51 @@ it('drops removed teams and counts duplicate memberships once on screen', () => 
   expect(screen.getByTitle(data.teams[0].name)).toHaveTextContent('1 team')
   replace(data)
   expect(screen.queryByTitle(data.teams[0].name)).toBeNull()
+})
+
+it('keeps eligible selections on a new epoch and drops removed and suspended people for good', () => {
+  const other = { ...data.members[0], user: { ...teammate, id: 'other', name: 'other' } }
+  const replace = renderMembers({ ...data, members: [other, ...data.members] })
+  for (const box of screen.getAllByRole('checkbox')) fireEvent.click(box)
+  const fresh = { ...data, sync: { ...sync, authzEpoch: 'next' } }
+  replace(fresh)
+  expect(screen.getByRole('checkbox')).toBeChecked()
+  expect(screen.getByRole('toolbar')).toHaveTextContent('1 selected')
+  replace({ ...fresh, sync, members: [other, { ...data.members[0], status: 'suspended' }] })
+  expect(screen.queryByRole('toolbar')).toBeNull()
+  replace(data)
+  expect(screen.getByRole('checkbox')).not.toBeChecked()
+})
+
+it('keeps the focused invite across epochs and clears it when invitation rights change', () => {
+  const replace = renderMembers(data)
+  fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
+  const email = screen.getByRole('textbox', { name: 'Email' })
+  fireEvent.change(email, { target: { value: 'later@example.test' } })
+  const fresh = { ...data, sync: { ...sync, authzEpoch: 'next' } }
+  replace(fresh)
+  expect(email).toHaveFocus()
+  expect(email).toHaveValue('later@example.test')
+  replace({ ...fresh, workspaceSettings: { ...data.workspaceSettings, invitePermission: 'owners' } })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Invite' })).toBeNull()
+  replace(data)
+  fireEvent.click(screen.getByRole('button', { name: 'Invite' }))
+  expect(screen.getByRole('textbox', { name: 'Email' })).toHaveValue('')
+  replace({ ...data, viewer: teammate })
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('sends once with only teams still available after a directory update', async () => {
+  vi.mocked(inviteMembers).mockResolvedValue([])
+  const user = userEvent.setup()
+  const replace = renderMembers(data)
+  await user.click(screen.getByRole('button', { name: 'Invite' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Email' }), { target: { value: 'invitee@example.test' } })
+  await user.click(screen.getByRole('combobox', { name: 'Add to team' }))
+  await user.click(await screen.findByRole('option'))
+  replace({ ...data, sync: { ...sync, authzEpoch: 'next' }, teams: [] })
+  expect(inviteMembers).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Send invites' }))
+  expect(inviteMembers).toHaveBeenCalledExactlyOnceWith('workspace', { emails: ['invitee@example.test'], role: 'member', teamIds: [] })
 })

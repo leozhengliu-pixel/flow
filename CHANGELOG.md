@@ -2384,6 +2384,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Members keeps eligible selections and the open invitation draft when permissions refresh, and checks available teams before sending.
+
 - Team issue statuses now share refresh requests during bursts of issue edits.
 
 - Team issue statuses keep the loaded counts and focused links while the same team’s workflow refreshes.
