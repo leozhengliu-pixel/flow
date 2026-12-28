@@ -202,7 +202,7 @@ function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onM
       <span className="project-overview__milestone-mark"><MilestoneProgressIcon className="project-overview__milestone-progress" overdue={isMilestoneDateOverdue(milestone.targetDate)} progress={progress}/></span>
       {editingName
         ? <input autoFocus aria-label="Milestone name" className="project-overview__milestone-name" placeholder="Milestone name" {...name}/>
-        : <button aria-label={`Rename ${name.value}`} className="project-overview__milestone-title" data-i18n-ignore onClick={() => setEditingName(true)} type="button">{name.value}</button>}
+        : <button aria-label={t('Rename {name}').replace('{name}', () => name.value)} className="project-overview__milestone-title" data-i18n-ignore onClick={() => setEditingName(true)} type="button">{name.value}</button>}
       <button aria-expanded={expanded} aria-label={expanded ? 'Collapse' : 'Expand'} className="project-overview__milestone-collapse" onClick={() => setExpanded(value => !value)} type="button"><DisclosureTriangle open={expanded}/></button>
       <span className="project-overview__milestone-spacer"/>
       <ProjectDatePicker buttonClassName={milestone.targetDate ? 'project-overview__milestone-date' : 'project-overview__milestone-date is-unset'} label="Target date" onChange={targetDate => void onUpdate({ targetDate })} value={milestone.targetDate}><span>{milestone.targetDate ? locale === 'en-US' ? format(new Date(`${milestone.targetDate}T00:00:00`), 'MMM d') : formatDate(`${milestone.targetDate}T00:00:00`, { month: 'short', day: 'numeric' }) : <><MilestoneDateIcon/><span className="project-overview__milestone-date-placeholder">Set target date</span></>}</span></ProjectDatePicker>

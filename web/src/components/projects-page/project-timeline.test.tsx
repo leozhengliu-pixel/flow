@@ -28,6 +28,16 @@ function renderTimeline(props: Partial<Parameters<typeof ProjectTimeline>[0]> = 
 
 afterEach(() => { localStorage.clear() })
 
+it('names project and milestone controls in Chinese without translating titles', () => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  const dated = { ...blocker, name: 'Edited Today', milestones: [{ id: 'm1', name: 'Inbox', targetDate: '2026-09-10', progress: 0 }] }
+  renderTimeline({ groups: [{ ...groups[0], projects: [dated, { ...undated, name: 'Plan $&' }] }] })
+  expect.soft(screen.queryByText('添加日期')).toBeInTheDocument()
+  for (const name of ['打开 Edited Today', '为 Plan $& 添加日期', 'Edited Today 时间线条', '里程碑 Inbox']) {
+    expect.soft(screen.queryByRole('button', { name }), name).toBeInTheDocument()
+  }
+})
+
 describe('ProjectTimeline zoom', () => {
   it('shows the zoom in its menu and steps it with + and -', () => {
     const onZoomChange = vi.fn()

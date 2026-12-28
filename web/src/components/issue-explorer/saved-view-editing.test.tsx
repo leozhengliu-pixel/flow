@@ -40,6 +40,17 @@ beforeEach(() => { localStorage.clear(); localStorage.setItem('flow:locale', 'en
 afterEach(() => history.replaceState(null, '', '/'))
 
 describe('editing a saved view', () => {
+  it.each([true, false])('names the project view editor in Chinese (editing %s)', editing => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const { data, savedView } = setup({ resource: 'projects', name: 'Today' })
+    render(<I18nProvider>
+      <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data}
+        creatingView={!editing} editingView={editing} savedView={editing ? savedView : undefined}/>
+    </I18nProvider>)
+    const region = screen.getByRole('region', { name: editing ? '编辑项目视图' : '新建项目视图' })
+    expect(within(region).getByLabelText('视图名称')).toHaveValue(editing ? 'Today' : '')
+  })
+
   describe.each(['issues', 'projects'] as const)('%s list', resource => {
     function editor(overrides: Partial<SavedView> = {}) {
       const { data, savedView } = setup({ resource, description: 'Old', ...overrides })

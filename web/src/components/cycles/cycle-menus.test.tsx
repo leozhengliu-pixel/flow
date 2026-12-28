@@ -76,6 +76,24 @@ describe('cycle edit dialog mentions', () => {
 })
 
 describe('cycle edit dialog capacity', () => {
+  it('labels all weekday columns and member capacities in Chinese', async ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const data = mentionFixture(), user = userEvent.setup()
+    const member = { ...data.users[0], displayName: 'Today' }
+    render(<MentionShell data={data}><CycleActions cycle={data.cycles[0]} members={[member]} onUpdate={vi.fn()} onReload={vi.fn()}/></MentionShell>)
+    await user.click(screen.getByRole('button', { name: '打开菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '编辑周期名称和描述…' }))
+    const table = within(await screen.findByRole('table'))
+    const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+    const [header, row] = table.getAllByRole('row')
+    expect.soft(within(header).getAllByRole('columnheader').slice(1).map(cell => cell.textContent)).toEqual(days)
+    expect.soft(row).toHaveTextContent('Today')
+    const inputs = table.getAllByRole('spinbutton')
+    expect(inputs).toHaveLength(7)
+    days.forEach((day, index) => expect.soft(inputs[index]).toHaveAccessibleName(`Today 的${day}容量`))
+  })
+
   it('keeps edited capacity and weekdays, follows untouched values and resets on reopen', async () => {
     const data = mentionFixture(), user = userEvent.setup()
     const member = data.users[0]

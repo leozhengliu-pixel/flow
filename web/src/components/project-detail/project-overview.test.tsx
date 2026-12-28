@@ -214,6 +214,14 @@ describe('project overview workflow', () => {
     expect([...outline.querySelectorAll('button')].map(button => button.getAttribute('aria-label'))).toEqual(['Description', 'Goals & scope', 'Risks'])
   })
 
+  it('names the rename button in Chinese and preserves the milestone title', () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const milestone = { id: 'm1', projectId: project.id, name: 'Inbox $&', description: '', createdAt: '', updatedAt: '' }
+    render(overview()({ project: { ...project, milestones: [milestone] } }))
+    expect(screen.getByText(milestone.name, { selector: 'button' })).toHaveAccessibleName('重命名 Inbox $&')
+  })
+
   it('renders milestones collapsed with a static title and an outline rail', async () => {
     const user = userEvent.setup()
     const data = makeBootstrap()

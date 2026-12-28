@@ -242,6 +242,7 @@ export function ProjectNewView({
   savedView?: SavedView;
   editingView?: boolean;
 }) {
+  const t = useOptionalTranslate();
   const nameInput = useRef<HTMLInputElement>(null);
   const openedSettings = useDepsSnapshot([JSON.stringify([savedView?.filters, savedView?.display])], () => ({ filters: filters.map(filterSnapshot), display }));
   const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
@@ -273,11 +274,11 @@ export function ProjectNewView({
           ? await onUpdateSavedView(savedView.id, input)
           : await onCreateSavedView(input);
       if (!nameInput.current) return;
-      toast.success("Project view saved");
+      toast.success(t("Project view saved"));
       if (onOpenSavedView) onOpenSavedView(created);
       else onTabChange("issues");
     } catch (error) {
-      toast.error("Could not save project view", {
+      toast.error(t("Could not save project view"), {
         description: error instanceof Error ? error.message : undefined,
       });
     } finally {

@@ -559,6 +559,7 @@ type RowProps = {
 }
 
 const TimelineProjectRow = memo(function TimelineProjectRow({ axis, project, rowKey, span, box, y, range, renderCells, dragging, draggingMilestoneId, focusedMilestoneId, milestones, milestoneDelta, linkTarget, canLink, canEdit, createGhost, consumeSuppressedClick, onHover, onNudge, onOpen, onOpenMilestone, onProjectVisualChange, onStartBarDrag, onStartMilestoneDrag, onStartCreate, onStartLink }: RowProps) {
+  const { t } = useI18n()
   const markers = useMemo(() => {
     const start = timelineLowerBound(milestones, marker => timelineMilestoneX(range, marker.date) >= axis.left)
     const end = timelineLowerBound(milestones, marker => timelineMilestoneX(range, marker.date) > axis.right)
@@ -577,20 +578,20 @@ const TimelineProjectRow = memo(function TimelineProjectRow({ axis, project, row
     <div className="lp-project-timeline__label">
       <div className="lp-project-timeline__name">
         <ViewIconPicker color={project.color} icon={project.icon || 'Project'} onChange={visual => onProjectVisualChange?.(project, visual.icon, visual.color)} surface="page" triggerClassName="lp-project-timeline__icon"/>
-        <button data-project-focus={JSON.stringify([project.id, 'open'])} aria-label={`Open ${project.name}`} onClick={() => onOpen?.(project)} type="button"><span data-i18n-ignore>{project.name}</span></button>
+        <button data-project-focus={JSON.stringify([project.id, 'open'])} data-i18n-ignore aria-label={t('Open {name}').replace('{name}', () => project.name)} onClick={() => onOpen?.(project)} type="button"><span>{project.name}</span></button>
       </div>
       {renderCells && <div className="lp-project-timeline__cells">{renderCells(project)}</div>}
     </div>
     <div className="lp-project-timeline__track">
       {!span || !box
-        ? <button data-project-focus={JSON.stringify([project.id, 'dates'])} aria-label={`Add dates for ${project.name}`} className="lp-project-timeline__add-dates" onClick={open} onPointerDown={event => onStartCreate(event, project)} title={canEdit ? 'Drag to set start and target dates' : undefined} type="button">
-          <em>Add dates</em>
+        ? <button data-project-focus={JSON.stringify([project.id, 'dates'])} data-i18n-ignore aria-label={t('Add dates for {name}').replace('{name}', () => project.name)} className="lp-project-timeline__add-dates" onClick={open} onPointerDown={event => onStartCreate(event, project)} title={canEdit ? t('Drag to set start and target dates') : undefined} type="button">
+          <em>{t('Add dates')}</em>
           {createGhost && <span aria-hidden="true" className="lp-project-timeline__ghost" style={{ left: createGhost.left, width: createGhost.width }}/>}
         </button>
         : <div className="lp-project-timeline__bar" data-dragging={dragging || undefined} data-open-start={!span.hasStart || undefined} data-open-end={!span.hasTarget || undefined} style={{ left: box.left, width: box.width, '--timeline-progress': `${Math.max(0, Math.min(100, project.progress))}%` } as CSSProperties}>
           <span aria-hidden="true" className="lp-project-timeline__bar-label" data-i18n-ignore><span>{project.name}</span></span>
-          <button data-project-focus={JSON.stringify([project.id, 'bar'])} aria-label={`${project.name} timeline bar`} onClick={open} onKeyDown={event => { if (!canEdit || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); onNudge(project, span, event.key === 'ArrowLeft' ? -1 : 1) }} onPointerDown={event => onStartBarDrag(event, project, span, 'move')} type="button">
-            <span data-i18n-ignore>{project.name}</span>
+          <button data-project-focus={JSON.stringify([project.id, 'bar'])} data-i18n-ignore aria-label={t('{name} timeline bar').replace('{name}', () => project.name)} onClick={open} onKeyDown={event => { if (!canEdit || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return; event.preventDefault(); onNudge(project, span, event.key === 'ArrowLeft' ? -1 : 1) }} onPointerDown={event => onStartBarDrag(event, project, span, 'move')} type="button">
+            <span>{project.name}</span>
           </button>
           {canEdit && <>
             <i aria-hidden="true" className="lp-project-timeline__handle is-start" onPointerDown={event => onStartBarDrag(event, project, span, 'resize-start')}/>
@@ -607,7 +608,7 @@ const TimelineProjectRow = memo(function TimelineProjectRow({ axis, project, row
         const date = moving ? addTimelineDays(marker.date, milestoneDelta) : marker.date
         return <Tooltip.Root key={marker.id}>
           <Tooltip.Trigger asChild>
-            <button data-project-focus={JSON.stringify([project.id, 'milestone', marker.id])} aria-label={`Milestone ${marker.name}`} className="lp-project-timeline__milestone" data-completed={marker.completed || undefined} data-dragging={moving || undefined} data-timeline-milestone={marker.id} onClick={() => { if (consumeSuppressedClick()) return; if (onOpenMilestone) onOpenMilestone(project, marker.id); else onOpen?.(project) }} onPointerDown={event => onStartMilestoneDrag(event, project, marker)} style={{ left: x }} type="button">
+            <button data-project-focus={JSON.stringify([project.id, 'milestone', marker.id])} data-i18n-ignore aria-label={t('Milestone {name}').replace('{name}', () => marker.name)} className="lp-project-timeline__milestone" data-completed={marker.completed || undefined} data-dragging={moving || undefined} data-timeline-milestone={marker.id} onClick={() => { if (consumeSuppressedClick()) return; if (onOpenMilestone) onOpenMilestone(project, marker.id); else onOpen?.(project) }} onPointerDown={event => onStartMilestoneDrag(event, project, marker)} style={{ left: x }} type="button">
               <svg aria-hidden="true" viewBox="0 0 16 16"><path d={MILESTONE_SHAPE_PATH}/></svg>
             </button>
           </Tooltip.Trigger>
