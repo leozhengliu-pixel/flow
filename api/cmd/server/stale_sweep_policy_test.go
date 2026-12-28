@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http/httptest"
 	"slices"
@@ -23,9 +25,9 @@ func TestStaleSweepPeerSettings(t *testing.T) {
 	member := f.principals[2].user.ID
 	first := domain.WorkflowState{ID: "sweep-first", TeamID: f.public, Type: "canceled", Name: "First"}
 	next := domain.WorkflowState{ID: "sweep-next", TeamID: f.public, Type: "canceled", Name: "Next"}
-	for _, change := range []string{"disable-close", "change-target", "change-workflow", "disable-family-archive"} {
+	for _, change := range []string{"disable-close", "change-target", "change-workflow", "disable-family-archive", "extend-family-archive"} {
 		t.Run(change, func(t *testing.T) {
-			archive := change == "disable-family-archive"
+			archive := strings.HasSuffix(change, "-family-archive")
 			f.editBaseline = func(d *domain.Bootstrap) {
 				resetSweepSchedule(d, now)
 				d.States = append(d.States, first, next)
@@ -76,6 +78,8 @@ func TestStaleSweepPeerSettings(t *testing.T) {
 							t.Fatal("missing workflow state")
 						}
 						state.Type = "unstarted"
+					case "extend-family-archive":
+						settings.AutoArchiveMonths = 6
 					case "disable-family-archive":
 						settings.AutoArchiveMonths = -1
 					}
@@ -373,4 +377,40 @@ func TestStaleSweepDeferredConflict(t *testing.T) {
 		}
 	}
 	t.Fatal("missing project")
+}
+
+func TestStaleSweepFatalErrors(t *testing.T) {
+	useProductionAggregateLookups(t)
+	for _, name := range []string{"cancel", "coverage", "commit"} {
+		t.Run(name, func(t *testing.T) {
+			f := seedStaleSweep(t, 2, 1, 1, false, "")
+			ws := f.data.Workspace.URLKey
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := context.Canceled
+			switch name {
+			case "coverage":
+				if n, err := f.repository.ScheduleRecordJournalResync(ctx, ws); err != nil || n != 1 {
+					t.Fatalf("resync count=%d err=%v", n, err)
+				}
+				want = store.ErrRecordJournalCoverage
+			case "commit":
+				defer f.repository.SetObservedCommitAnswerForTesting(func() error { return store.ErrConcurrentWrite })()
+				want = store.ErrCommitOutcomeUnknown
+			}
+			var attempted []string
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if staleSweepSQL(q) == "issueBody" {
+					attempted = append(attempted, args[1].(string))
+					if name == "cancel" {
+						cancel()
+					}
+				}
+			})
+			err := f.service.maintainTeamSettings(ctx, ws, f.now)
+			if !errors.Is(err, want) || !slices.Equal(attempted, []string{"sweep-00000"}) {
+				t.Fatalf("attempted=%v err=%v, want first issue only and %v", attempted, err, want)
+			}
+		})
+	}
 }

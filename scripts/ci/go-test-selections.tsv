@@ -2145,6 +2145,7 @@ dialect	./cmd/server	TestStaleSweepCost
 dialect	./cmd/server	TestStaleSweepDeferredConflict
 dialect	./cmd/server	TestStaleSweepDifferential
 dialect	./cmd/server	TestStaleSweepFamilyOrder
+dialect	./cmd/server	TestStaleSweepFatalErrors
 dialect	./cmd/server	TestStaleSweepFillOrder
 dialect	./cmd/server	TestStaleSweepPeerSettings
 dialect	./cmd/server	TestStaleSweepSettingsDifferential
