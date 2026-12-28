@@ -1,6 +1,6 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
-import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
+import { explorerDataIndex, formatTimeInStatus } from '@/components/issue-explorer/issue-explorer-model'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -709,10 +709,3 @@ const FULL_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day:
 function formatRowDate(value: string) { return ROW_DATE_FORMAT.format(new Date(value)) }
 function formatFullDate(value: string) { return FULL_DATE_FORMAT.format(new Date(value)) }
 function formatDueDate(value: string) { return ROW_DATE_FORMAT.format(new Date(`${value}T00:00:00`)) }
-function formatTimeInStatus(minutes: number) {
-  if (minutes < 60) return `${Math.max(0, minutes)}m`
-  const hours = minutes / 60
-  if (hours < 24) return `${Math.round(hours * 10) / 10}h`
-  const days = hours / 24
-  return `${Math.round(days * 10) / 10}d`
-}

@@ -2,7 +2,7 @@ import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { ProjectGlyph } from '@/components/views/project-glyph'
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
@@ -23,7 +23,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
 import { labelChips, toggleGroupedLabelIds } from '@/lib/labels'
-import { timeInStatusMinutes } from './issue-explorer-model'
+import { formatTimeInStatus, timeInStatusMinutes } from './issue-explorer-model'
 import { boardDropRejectReason } from './issue-board-drop'
 
 const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
@@ -480,27 +480,41 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   </div>
 }
 
-const statusBadges = new Map<Element, (visible: boolean) => void>()
-const visibleBadges = new Set<(now: number) => void>()
-let badgeTimer: number, badgeObserver: IntersectionObserver | undefined
+const statusBadges = new Map<Element, () => void>()
+const visibleBadges = new Set<() => void>()
+let badgeTimer = 0, badgeObserver: IntersectionObserver | undefined
+function tickBadges() { visibleBadges.forEach(update => update()) }
+function syncBadgeClock() {
+  if (document.hidden || !visibleBadges.size) { window.clearInterval(badgeTimer); badgeTimer = 0 }
+  else if (!badgeTimer) { badgeTimer = window.setInterval(tickBadges, 60_000); tickBadges() }
+}
 function StatusTimeBadge({ issue }: { issue: MyIssuesRowData }) {
-  const [now, setNow] = useState(Date.now)
   const ref = useRef<HTMLSpanElement>(null)
-  useEffect(() => {
+  const subscribe = useCallback((update: () => void) => {
     const el = ref.current!
-    if (!statusBadges.size) badgeTimer = window.setInterval(() => { if (!document.hidden) visibleBadges.forEach(update => update(Date.now())) }, 60_000)
+    if (!statusBadges.size) document.addEventListener('visibilitychange', syncBadgeClock)
     if (typeof IntersectionObserver !== 'undefined') badgeObserver ??= new IntersectionObserver(entries => {
-      for (const entry of entries) statusBadges.get(entry.target)?.(entry.isIntersecting)
+      for (const entry of entries) {
+        const notify = statusBadges.get(entry.target)
+        if (!notify) continue
+        if (entry.isIntersecting) { visibleBadges.add(notify); if (badgeTimer) notify() }
+        else visibleBadges.delete(notify)
+      }
+      syncBadgeClock()
     })
-    statusBadges.set(el, visible => { if (visible) { visibleBadges.add(setNow); setNow(Date.now()) } else visibleBadges.delete(setNow) })
+    statusBadges.set(el, update)
     if (badgeObserver) badgeObserver.observe(el)
-    else visibleBadges.add(setNow)
-    return () => { badgeObserver?.unobserve(el); statusBadges.delete(el); visibleBadges.delete(setNow); if (!statusBadges.size) window.clearInterval(badgeTimer) }
+    else { visibleBadges.add(update); syncBadgeClock() }
+    return () => {
+      badgeObserver?.unobserve(el); statusBadges.delete(el); visibleBadges.delete(update)
+      if (!statusBadges.size) { document.removeEventListener('visibilitychange', syncBadgeClock); badgeObserver = undefined }
+      syncBadgeClock()
+    }
   }, [])
-  return <span ref={ref} className={styles.badge}><Clock3 size={12}/><span>{formatTimeInStatus(Math.max(issue.timeInStatusMinutes!, timeInStatusMinutes(issue.statusIntervals ?? [], now) ?? 0))}</span></span>
+  const text = useSyncExternalStore(subscribe, () => formatTimeInStatus(Math.max(issue.timeInStatusMinutes!, timeInStatusMinutes(issue.statusIntervals ?? []) ?? 0)))
+  return <span ref={ref} className={styles.badge}><Clock3 size={12}/><span>{text}</span></span>
 }
 function Badge({ children, color }: { children: string; color: string }) { const labelColors = useLabelColors(); return <span className={styles.badge}><i className={styles.labelDot} style={{ backgroundColor: labelColors.dot(color) }}/><span data-i18n-ignore>{children}</span></span> }
 const CARD_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 function formatDate(value: string) { return CARD_DATE_FORMAT.format(new Date(value.length === 10 ? `${value}T00:00:00` : value)) }
-function formatTimeInStatus(minutes: number) { if (minutes < 60) return `${Math.max(0, minutes)}m`; const hours = minutes / 60; if (hours < 24) return `${Math.round(hours * 10) / 10}h`; return `${Math.round((hours / 24) * 10) / 10}d` }
 function priorityName(priority: number) { return ['No', 'Urgent', 'High', 'Medium', 'Low'][priority] ?? 'No' }

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Time in status updates on visible board cards and catches up when you return to the tab.
 - Issue boards and lists keep names, avatars and colours current when a teammate makes changes while a page loads.
 - Issue boards show the first card sooner and keep existing card properties and the Display menu from redrawing when another column loads.
 - Issue lists load and scroll with less work by preparing property menus when you first use them.

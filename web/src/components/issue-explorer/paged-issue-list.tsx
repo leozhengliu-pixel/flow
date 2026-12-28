@@ -12,7 +12,7 @@ import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-colu
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
-import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
+import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
@@ -189,7 +189,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const history = data.activities?.[issue.id]?.length ? data.states : undefined
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
-    if (cached && cached.history === history && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
+    if (cached && cached.history === history && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy &&
+      (layout === 'board' && !rowProps.displayProperties?.has('timeInStatus') || currentStatusTime(cached.row)) &&
       dependencies.every((value, index) => value === cached.dependencies[index])) return cached.row
     const row = issueToExplorerRow(issue, data.workspace.urlKey, items, data)
     rowModels.current.set(issue, { dependencies, project, cycle, history, hierarchy, row })
@@ -848,7 +849,7 @@ function PagedCard({ inputs, ...props }: React.ComponentProps<typeof IssueBoardC
   const project = properties.has('project') && issue.project
   return useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties,
     ...(properties.has('labels') ? issue.labels ?? [] : []), properties.has('status') && issue.state, properties.has('cycle') && issue.cycleName,
-    project && project.name, project && project.icon, project && project.color, issue.timeInStatusMinutes,
+    project && project.name, project && project.icon, project && project.color, properties.has('timeInStatus') && issue.timeInStatusMinutes != null && formatTimeInStatus(issue.timeInStatusMinutes),
     ...(properties.has('assignee') ? [issue.assignee?.name, issue.assignee?.avatarUrl, issue.delegate?.name, issue.delegate?.avatarUrl] : [])], () =>
     <IssueBoardCard {...props} onOpen={() => latest.current.onOpen()} onOpenSubIssue={child => latest.current.onOpenSubIssue(child)}
       onDragStart={() => latest.current.onDragStart()} onDrop={event => latest.current.onDrop(event)} onSelect={(selected, range) => latest.current.onSelect(selected, range)} onPropertyChange={(key, value) => latest.current.onPropertyChange(key, value)}/>)

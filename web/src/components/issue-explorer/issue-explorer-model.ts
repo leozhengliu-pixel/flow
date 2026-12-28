@@ -311,6 +311,13 @@ export function currentStatusTime(row: MyIssuesRowData) {
   return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
 }
 
+export function formatTimeInStatus(minutes: number) {
+  if (minutes < 60) return `${Math.max(0, minutes)}m`
+  const hours = minutes / 60
+  if (hours < 24) return `${Math.round(hours * 10) / 10}h`
+  const days = hours / 24
+  return `${Math.round(days * 10) / 10}d`
+}
 export function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>, now = Date.now()) {
   const current = intervals.at(-1)
   if (!current?.enteredAt || current.exitedAt) return undefined
