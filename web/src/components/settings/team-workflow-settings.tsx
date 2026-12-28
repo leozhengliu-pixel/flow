@@ -1,3 +1,4 @@
+import { useServerDraft } from "@/hooks/use-server-draft";
 import { useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
 import { abortableDelay } from '@/lib/api-client'
@@ -818,6 +819,7 @@ function GeneralSettings({
   const initial =
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
   const [settings, setSettings] = useState(initial);
+  const [description, setDescription] = useServerDraft(initial.description ?? "");
   const name = useBlurText(team.name, next => {
     return updateTeam(data.workspace.urlKey, team.id, { name: next }).then(
       () => refreshAfterConfirmedWrite(onReload),
@@ -927,11 +929,9 @@ function GeneralSettings({
           className="team-description-input"
           aria-label={t("Team description")}
           placeholder={t("e.g. Builds and maintains core platform infrastructure")}
-          value={settings.description ?? ""}
-          onChange={(event) =>
-            setSettings((current) => ({ ...current, description: event.target.value }))
-          }
-          onBlur={(event) => void save({ description: event.target.value })}
+          value={description}
+          onChange={(event) => setDescription(event.target.value)}
+          onBlur={() => { if (description !== (initial.description ?? "")) void save({ description }) }}
         />
       </TeamSection>
       <TeamSection
