@@ -1,3 +1,4 @@
+import { RowMenuContext, useReloadMenus } from '@/components/property/use-property-command'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { confirmedIssueChoices, useLabelPreview } from '@/lib/issue-label-choices'
 import { accessReadWindow } from '@/lib/inbox-unread'
@@ -148,6 +149,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
   const [error, setError] = useState<string>()
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
+  const { moves: menus } = useReloadMenus(JSON.stringify([viewerId, workspaceKey, data.workspace.id, query, layout]), loading)
   const loadingRef = useLatestRef(loading)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
     setGroups(current => {
@@ -907,7 +909,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
               const items = issuePageHierarchy(page!), row = rowFor(issue, items)
               const inputs = [issue, issue.parentId || issue.subIssueIds?.length ? items : undefined, ...dependencies]
               const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
-              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard inputs={inputs} issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
+              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><RowMenuContext value={{ id: JSON.stringify([group.value, issue.id]), moves: menus }}><PagedCard inputs={inputs} issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></RowMenuContext></div>
             }}/>}
             <button className={boardStyles.addIssue} data-board-add-issue type="button" onClick={() => onCreateIssue?.(groupData)}><span className={boardStyles.desktopIcon}><Plus size={14}/></span><span className={boardStyles.phoneIcon}><BoardPlusIcon size={16}/></span>{translate('Add new issue')}</button>
           </div>
@@ -922,7 +924,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <PagedRow id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))}
+        return <PagedRow menuMoves={cache.repeated(group.value, pageIndex, issue.id) ? undefined : menus} id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))}
           revision={revision} run={() => revalidate(group.value, pageIndex)} issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)}
           active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties}
           nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions}

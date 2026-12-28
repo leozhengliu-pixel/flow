@@ -275,7 +275,8 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     const nestedLines = nestedSubIssues ? nestedLinesByIssue(group.issues) : EMPTY_LINE_MAP
     return [...(hideGroupHeaders ? [] : [...parent, header]), ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
-  const [moves] = useState<RowMenuMoves>(() => new Map())
+  const [localMoves] = useState<RowMenuMoves>(() => new Map())
+  const moves = useContext(RowMenuContext)?.moves ?? localMoves
   // Only transfer menus between unique appearances of an issue.
   const menuMoves = useMemo(() => {
     const rows = new Map<string, RowMenuMoves | undefined>()

@@ -9,6 +9,13 @@ type RowMenuState = { label: string; query: string; activeId?: string }
 export type RowMenuMoves = Map<string, RowMenuState>
 export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 
+export function useReloadMenus(scope: string, loading: boolean) {
+  const live = useMemo(() => ({ id: '', scope, moves: new Map<string, RowMenuState>() }), [scope])
+  const [held, setHeld] = useState<typeof live>()
+  if (loading && !held && live.moves.size) setHeld({ ...live, moves: new Map(live.moves) })
+  useEffect(() => { if (!loading && held) queueMicrotask(() => setHeld(undefined)) }, [loading, held])
+  return !loading && held?.scope === scope && document.activeElement?.matches('body,[data-row-focus-fallback]') ? held : live
+}
 export interface PropertyCommandOption {
   id: string
   label: string

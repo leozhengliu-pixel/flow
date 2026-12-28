@@ -147,3 +147,41 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
   fireEvent.click(await screen.findByRole('option', { name: /Renamed cycle/ }))
   expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
 })
+
+it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'moved'] as const)('checks the open picker after a forced reload (%s)', async mode => {
+  const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ cycleId: data.cycles[0].id, priority: 2 })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  const display = { layout: mode.endsWith('board') ? 'board' : 'list', grouping: 'none', properties: ['priority'] }
+  localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const update = vi.fn()
+  render(<><button>Elsewhere</button>{mode.startsWith('cycle') ? cyclePage(data) : <MemoryRouter><I18nProvider><TooltipProvider>
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+      <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
+        view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
+    </VirtuosoMockContext.Provider>
+  </TooltipProvider></I18nProvider></MemoryRouter>}</>)
+  fireEvent.click(await screen.findByRole('combobox', { name: /high priority/i }))
+  const search = await screen.findByPlaceholderText('Change priority to...')
+  act(() => search.focus())
+  fireEvent.change(search, { target: { value: 'urg' } })
+  let finish!: () => void
+  reads.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ ...result, items: [{ ...item, title: 'Confirmed', id: mode === 'missing' ? 'different' : item.id }] }) }))
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await waitFor(() => expect(finish).toBeDefined())
+  expect(screen.queryByText(item.title)).toBeNull()
+  expect(search).not.toBeInTheDocument()
+  if (mode === 'moved') screen.getByText('Elsewhere').focus()
+  await act(async () => finish())
+  await screen.findByText('Confirmed')
+  const restored = screen.queryByPlaceholderText('Change priority to...')
+  if (mode === 'missing' || mode === 'moved') expect(restored).toBeNull()
+  else {
+    expect(restored).toHaveValue('urg')
+    expect(document.getElementById(restored!.getAttribute('aria-activedescendant')!)).toHaveTextContent('Urgent')
+  }
+  if (mode === 'moved') expect(screen.getByText('Elsewhere')).toHaveFocus()
+  expect(update).not.toHaveBeenCalled()
+})

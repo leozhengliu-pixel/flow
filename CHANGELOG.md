@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue pickers keep your search when a reconnect reloads the same row on a list, board or cycle.
 - Project and initiative overviews restore unsaved names, summaries and descriptions when you return after a failed save.
 - Project, initiative and milestone editors keep the latest confirmed text when save replies arrive out of order.
 - Project view, initiative view and cycle text fields stay read-only during saves and reopen for editing if a save fails.
