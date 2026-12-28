@@ -1,7 +1,8 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as estimates from '@/components/issue/estimate-icon'
+import * as icons from '@/components/ui/view-action-icons'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { backlog, makeBootstrap, makeIssue, started } from '@/test/fixtures'
@@ -54,4 +55,18 @@ it('renders only new card estimates when another column arrives and follows inhe
   expect(chip.mock.calls.map(([props]) => props.value)).toEqual([5])
   disableEstimates()
   expect(screen.queryAllByLabelText(/^Estimate [35]$/)).toHaveLength(0)
+})
+
+it('keeps Display open without another render when only column records arrive', async () => {
+  const icon = vi.spyOn(icons, 'DisplayIcon')
+  const { finish } = await openBoard()
+  fireEvent.click(screen.getByRole('button', { name: 'Display options' }))
+  const board = await screen.findByRole('tab', { name: 'Board' })
+  expect(icon).toHaveBeenCalled()
+  icon.mockClear()
+  await finish()
+  expect(icon).not.toHaveBeenCalled()
+  expect(board).toHaveAttribute('aria-selected', 'true')
+  fireEvent.click(screen.getByRole('tab', { name: 'List' }))
+  expect(icon).toHaveBeenCalled()
 })
