@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Switching previews keeps comments being sent and preserves activity dates and status changes in the list.
 - Reopening a preview refreshes comments that changed while it was closed or opening.
 - A delayed issue update keeps newer comments and activity visible in the preview.
 - Issue previews close and clear cached comments and activity when access is refused.

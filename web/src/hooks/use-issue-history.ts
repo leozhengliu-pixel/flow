@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react'
 import { useLocation } from 'react-router-dom'
+import { issueIndex } from '@/components/issue-explorer/issue-index'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useI18n } from '@/i18n/i18n'
 import { fetchIssueHistory, fetchVisibleIssueIds, type IssueHistoryPage } from '@/lib/api'
@@ -17,6 +18,28 @@ export function historyComments(before: Comment[] = [], current: Comment[] = [],
   const posted = current.filter(comment => comment.user.id === viewerId &&
     (comment.id.startsWith('optimistic-') || !known.has(comment.id)))
   return posted.length ? [...page, ...posted] : page
+}
+
+// Retained pages live on disk. Keep only pending posts and the activity inputs of resident rows.
+function pendingComments(data: BootstrapData) {
+  const pending: BootstrapData['comments'] = {}
+  for (const [id, comments] of Object.entries(data.comments)) {
+    const posts = comments.filter(comment => comment.id.startsWith('optimistic-'))
+    if (posts.length) pending[id] = posts
+  }
+  return pending
+}
+
+function listActivities(data: BootstrapData) {
+  const kept: BootstrapData['activities'] = {}
+  const rows = issueIndex(data.issues)
+  for (const [id, events] of Object.entries(data.activities)) {
+    if (!rows.has(id)) continue
+    const latest = events.filter(event => event.actor.id === data.viewer.id).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0]
+    const inputs = events.filter(event => event === latest || event.metadata?.stateId || event.metadata?.state)
+    if (inputs.length) kept[id] = inputs
+  }
+  return kept
 }
 
 // One workspace can have record writes in flight for several issues, but only one open timeline.
@@ -96,8 +119,8 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
       setData(current => current && current.workspace.id === workspaceId && current.workspace.urlKey === workspace &&
         current.viewer.id === viewerId && syncScopeMatches(current, client) ? {
         ...current,
-        comments: { ...(replace ? {} : current.comments), [id]: historyComments(data.comments[id], current.comments[id], page.comments, viewerId) },
-        activities: { ...(replace ? {} : current.activities), [id]: page.activities },
+        comments: { ...(replace ? pendingComments(current) : current.comments), [id]: historyComments(data.comments[id], current.comments[id], page.comments, viewerId) },
+        activities: { ...(replace ? listActivities(current) : current.activities), [id]: page.activities },
         issueHistoryCursors: { ...(replace ? {} : current.issueHistoryCursors), [id]: { commentsCursor: page.commentsCursor, activitiesCursor: page.activitiesCursor } },
       } : current)
       if (scope) setVerifiedHistory({ location, key: navigationKey })
