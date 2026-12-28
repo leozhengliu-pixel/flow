@@ -91,9 +91,9 @@
 @media(max-width:767px){
   :global([data-radix-popper-content-wrapper]:has(>[data-layout=documents])),
   :global([data-radix-popper-content-wrapper]:has(>[data-layout=issues][data-variant=root])),
-  :global([data-radix-popper-content-wrapper]:has(>[data-field])){width:calc(100vw - 32px)!important;min-width:0!important;transform:translate(16px,13vh)!important}
-  :is(.rootMenu[data-layout=documents],.rootMenu[data-layout=issues][data-variant=root]),.valueMenu{width:100%;max-width:100%;max-height:min(450px,calc(100dvh - 13vh - 16px));box-shadow:var(--pk-card-shadow)}
-  .valueMenu.nestedValueMenu{display:flex;flex-direction:column;width:calc(100vw - 32px);max-height:min(450px,var(--radix-popover-content-available-height,100dvh))}
+  :global([data-radix-popper-content-wrapper]:has(>[data-field])),
+  :global([data-radix-popper-content-wrapper]:has(>[data-level])){width:calc(100vw - 32px)!important;min-width:0!important;transform:translate(16px,13vh)!important}
+  :is(.rootMenu[data-layout=documents],.rootMenu[data-layout=issues][data-variant=root],.valueMenu){width:100%;max-width:100%;max-height:min(450px,calc(100dvh - 13vh - 16px));box-shadow:var(--pk-card-shadow)}
   :is(.rootMenu[data-layout=documents],.rootMenu[data-layout=issues][data-variant=root]) .rootCommand,.valueMenu .valueSearch{width:calc(100vw - 32px)}
   /* A phone value picker replaces the root in the same panel instead of stacking beside it. */
   .rootMenu[data-layout=issues][data-submenu-open],

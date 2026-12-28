@@ -556,13 +556,6 @@ function FilterValueItem({ position, field, layer, option, treeThrough, active, 
   return <PersonHover userId={isPeopleProperty(option.kind ?? field) ? option.id : undefined}><button type="button" role="option" {...position} aria-selected={active} aria-checked={selected} className={styles.valueItem} data-row-kind={kind} data-label-value={field==='labels'||undefined} data-team={option.kind==='team'||undefined} data-indent={option.indent||undefined} style={option.indent?{'--option-indent':option.indent} as CSSProperties:undefined} onMouseMove={onActive} onClick={()=>onChoose(option)}>{option.indent?<TreeElbow through={treeThrough}/>:null}<span className={styles.checkbox} role="checkbox" aria-checked={selected}>{selected&&<CheckboxMark/>}</span>{mark}{option.groupLabel&&(field==='labels'||option.kind==='labels')?<><span className={styles.valueGroup} data-i18n-ignore>{option.groupLabel}</span><svg className={styles.valueGroupChevron} aria-hidden="true" width="5" height="9" viewBox="0 0 5 9"><path d="M1 1.25 3.75 4.5 1 7.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25"/></svg><span className={`${styles.valueLabel} ${styles.valueGroupLabel}`} data-i18n-ignore>{label}</span></>:<span className={styles.valueLabel} data-i18n-ignore>{label}</span>}{option.agent&&<AgentBadge/>}{count}</button></PersonHover>
 }
 
-// On phones the full-width submenu needs to leave its trigger available for a second tap.
-function useNestedMenuPlacement(alignOffset: number) {
-  return usePhoneLayout()
-    ? { side: 'bottom', align: 'center', collisionPadding: 16 } as const
-    : { side: 'left', align: 'start', alignOffset, sideOffset: SUBMENU_SIDE_OFFSET, collisionPadding: 11 } as const
-}
-
 function NestedValueMenu({ isSelected, category, field, label, layer, onChoose, onClose, options }: { isSelected: (id: string) => boolean; category?: MyIssuesFilterOption; field: MyIssuesFilterKey; label: string; layer: number; onChoose: (option: MyIssuesFilterOption) => void; onClose: () => void; options: MyIssuesFilterOption[] }) {
   const { t } = useI18n()
   // The reference app's Time in current status also offers what the search reads as a duration ("2 days", "3w").
@@ -574,8 +567,7 @@ function NestedValueMenu({ isSelected, category, field, label, layer, onChoose, 
   // Like the reference, a short team list (under four teams) has no search.
   const desktopLayout = useDesktopLayout()
   const hideSearch = isCategoryList(field, options) || (desktopLayout && field === 'team' && options.length < 4)
-  const placement = useNestedMenuPlacement(submenuAlignOffset(hideSearch))
-  return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} style={{ zIndex: layer }} {...placement} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onEscapeKeyDown={event=>{event.preventDefault();onClose()}} onKeyDown={event=>{event.stopPropagation();command.onKeyDown(event)}}>
+  return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onEscapeKeyDown={event=>{event.preventDefault();onClose()}} onKeyDown={event=>{event.stopPropagation();command.onKeyDown(event)}}>
     <div className={styles.valueSearch} data-hidden={hideSearch || undefined}><input ref={commandInputRef} {...values.search} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={t(category?.searchPlaceholder ?? 'Filter…')} value={command.query} onChange={event=>{command.onQueryChange(event.target.value);setTyped(event.target.value)}}/></div>
     <div {...values.list} className={styles.valueList} role="listbox" aria-label={t(label)}><FilterValueItems windowed={values.windowed} listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={isSelected} onActive={command.setActiveId} onChoose={command.choose}/>{!command.filteredOptions.length&&<div className={styles.empty}>{t('No results')}</div>}</div>
   </Popover.Content>
@@ -602,8 +594,7 @@ function NumberValueMenu({ field, layer, onChoose, onClose, option }: { field: M
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); if (rows.length) setActiveIndex(index => (index + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length) }
     else if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); choose(activeIndex) }
   }
-  const placement = useNestedMenuPlacement(NUMBER_INPUT_ALIGN_OFFSET)
-  return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} data-number-input="" style={{ zIndex: layer }} {...placement} onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }} onKeyDown={onKeyDown}>
+  return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} data-number-input="" style={{ zIndex: layer }} side="left" align="start" alignOffset={NUMBER_INPUT_ALIGN_OFFSET} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }} onKeyDown={onKeyDown}>
     <div className={styles.valueSearch}><input role="searchbox" inputMode="decimal" aria-label={t(input.placeholder)} placeholder={t(input.placeholder)} value={query} onChange={event => { setQuery(event.target.value); setActiveIndex(0) }}/></div>
     {rows.length > 0 && <div className={styles.valueList} role="listbox" aria-label={t(option.label)}>
       {rows.map((row, index) => <button key={row.comparison.value} type="button" role="option" aria-selected={index === activeIndex} className={styles.valueItem} data-row-kind="icon" onMouseMove={() => setActiveIndex(index)} onClick={() => choose(index)}>
