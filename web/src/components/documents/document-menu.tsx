@@ -147,10 +147,10 @@ export function DocumentMenuItems({ ctx, document, variant, team, showAuthorName
 }
 
 /** Right-click menu for a document row; the row element is the trigger (its child). */
-export function DocumentRowMenu({ children, ctx, document, team, canDelete, extra, variant = 'row' }: { children: ReactElement; ctx: DocumentActionContext; document: FlowDocument; team?: Team; canDelete?: boolean; /** Surface-specific rows appended after the document rows. */ extra?: ReactNode; variant?: 'row' | 'overview' }) {
+export function DocumentRowMenu({ children, ctx, document, team, canDelete, extra, onOpenChange, variant = 'row' }: { children: ReactElement; onOpenChange?: (open: boolean) => void; ctx: DocumentActionContext; document: FlowDocument; team?: Team; canDelete?: boolean; /** Surface-specific rows appended after the document rows. */ extra?: ReactNode; variant?: 'row' | 'overview' }) {
   const { t } = useI18n()
   const point = useRef({ x: 0, y: 0 })
-  return <FlowContextMenuRoot>
+  return <FlowContextMenuRoot onOpenChange={onOpenChange}>
     <FlowContextMenuTrigger asChild onContextMenu={(event: MouseEvent) => { point.current = { x: event.clientX, y: event.clientY } }}>{children}</FlowContextMenuTrigger>
     <FlowContextMenuPortal>
       <FlowMenuContent label={t('Document actions')}>

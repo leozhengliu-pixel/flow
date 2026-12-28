@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Expanding a team’s documents or renaming one skips unchanged rows and their pickers.
 - Typing in a document keeps unchanged comment cards in place as their anchors follow edits.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
