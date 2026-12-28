@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/i18n/i18n";
+import { clearSessionCaches } from "@/lib/session-cache-registry";
+import { toast } from "@/lib/toast";
 import { makeBootstrap, teammate, viewer } from "@/test/fixtures";
 import type { ImportJob, MigrationJob } from "@/types/flow";
 import { ImportExportSettings } from "./advanced-settings";
@@ -19,12 +21,14 @@ beforeEach(() => {
   vi.stubGlobal("fetch", request.mockReset().mockImplementation(async () => Response.json(running)));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
+  clearSessionCaches();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-function openImports(importJobs = [running]) {
-  const data = makeBootstrap({ importJobs, exportJobs: [] });
+function openImports(importJobs = [running], teams = makeBootstrap().teams) {
+  const data = makeBootstrap({ importJobs, exportJobs: [], teams });
   const reload = vi.fn(async () => {});
   const page = (jobs: ImportJob[], workspace = data.workspace) => (
     <I18nProvider>
@@ -135,8 +139,8 @@ it("shares one five-second workspace refresh for other people's jobs after 404",
 });
 
 it.each([
-  ["en-US", "Importing 25%", "Waiting for mapping", "Failed · 0 imported · 1 warning", "Canceled · 0 imported"],
-  ["zh-CN", "正在导入 25%", "等待映射", "失败 · 已导入 0 条 · 1 条警告", "已取消 · 已导入 0 条"],
+  ["en-US", "Importing 25%", "Waiting for mapping", "Edit mapping", "Failed · 0 imported · 1 warning", "Canceled · 0 imported"],
+  ["zh-CN", "正在导入 25%", "等待映射", "编辑映射", "失败 · 已导入 0 条 · 1 条警告", "已取消 · 已导入 0 条"],
 ])("labels import progress and results in %s", (locale, ...labels) => {
   localStorage.setItem("flow:locale", locale);
   try {
@@ -168,6 +172,193 @@ it.each([
   } finally {
     localStorage.removeItem("flow:locale");
   }
+});
+
+const saved: ImportJob = {
+  ...running, status: "mapping", headers: ["Title", "Summary", "Notes"],
+  rows: [{ Title: "A", Summary: "B", Notes: "Details" }], mapping: { title: "Summary", description: "Notes" },
+};
+
+function chooseColumn(field: string, column: string) {
+  fireEvent.keyDown(screen.getByLabelText(field + " mapping"), { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name: column }));
+}
+
+const [defaultTeam] = makeBootstrap().teams;
+const secondTeam = { ...defaultTeam, id: "team-2", name: "Second team" };
+
+it("shows and queues the saved CSV team even when another team comes first", async () => {
+  openImports([{ ...saved, teamId: secondTeam.id }], [defaultTeam, secondTeam]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect.soft(screen.queryByText(secondTeam.name)).toBeInTheDocument();
+  expect(screen.queryByLabelText("Target team")).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).teamId).toBe(secondTeam.id);
+});
+
+it("requires a visible replacement for an unavailable CSV team", async () => {
+  const job = { ...saved, teamId: "removed" };
+  const teams = [defaultTeam, secondTeam];
+  const view = openImports([job], teams);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  fireEvent.click(screen.getByText("Import 1 issue"));
+  expect(request).not.toHaveBeenCalled();
+  const picker = screen.getByLabelText("Target team");
+  expect(picker).toHaveTextContent("Select a team");
+  fireEvent.keyDown(picker, { key: "Enter" });
+  fireEvent.click(screen.getByRole("option", { name: secondTeam.name }));
+  expect(picker).toHaveTextContent(secondTeam.name);
+  view.unmount();
+  openImports([job], teams);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Target team")).toHaveTextContent(secondTeam.name);
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).teamId).toBe(secondTeam.id);
+});
+
+it("blocks CSV queueing when no teams are available", () => {
+  openImports([saved], []);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  expect(screen.getByText("No teams")).toBeVisible();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([
+  [42, undefined, "42 rows · CSV", "Import 42 issues"],
+  [1, undefined, "1 row · CSV", "Import 1 issue"],
+  [2, saved.rows, "2 rows · CSV", "Import 2 issues"],
+] as const)("shows the stored CSV total of %i in the summary and import button", (rowsTotal, rows, summary, action) => {
+  const job = { ...saved, rowsTotal, rows };
+  openImports([job]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect.soft(screen.queryByText(summary)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: action })).toBeEnabled();
+});
+
+it("names every missing CSV column by field and blocks queueing until all are corrected", async () => {
+  openImports([{ ...saved, mapping: { title: "Old summary", description: "Old notes" } }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  const queue = screen.getByText("Import 1 issue");
+  expect(queue).toBeDisabled();
+  expect(screen.getByText("Missing column for Title")).toBeVisible();
+  expect(screen.getByText("Missing column for Description")).toBeVisible();
+  chooseColumn("Title", "Summary");
+  expect(screen.queryByText("Missing column for Title")).toBeNull();
+  expect(screen.getByText("Missing column for Description")).toBeVisible();
+  expect(queue).toBeDisabled();
+  fireEvent.click(queue);
+  expect(request).not.toHaveBeenCalled();
+  chooseColumn("Description", "Do not import");
+  expect(screen.queryByText("Missing column for Description")).toBeNull();
+  expect(queue).toBeEnabled();
+  await act(async () => { fireEvent.click(queue); });
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).mapping).toEqual({ title: "Summary", description: "" });
+});
+
+it("lets a missing CSV column be cleared even for a field outside the current list", () => {
+  openImports([{ ...saved, mapping: { ...saved.mapping, custom: "Old column" } }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  expect(screen.getByText("Missing column for custom")).toBeVisible();
+  chooseColumn("custom", "Do not import");
+  expect(screen.getByText("Import 1 issue")).toBeEnabled();
+});
+
+it("checks a CSV draft against the headers offered after reopening", () => {
+  const view = openImports([saved]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  chooseColumn("Title", "Title");
+  view.unmount();
+  openImports([{ ...saved, headers: ["Summary", "Notes"] }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByText("Import 1 issue")).toBeDisabled();
+  expect(screen.getByText("Missing column for Title")).toBeVisible();
+  chooseColumn("Title", "Summary");
+  expect(screen.getByText("Import 1 issue")).toBeEnabled();
+});
+
+it("reopens a refused CSV mapping after remount and queues the same job without uploading", async () => {
+  const error = vi.spyOn(toast, "error").mockReturnValue("error");
+  const view = openImports([saved]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Summary");
+  chooseColumn("Title", "Title");
+  request.mockResolvedValueOnce(Response.json({ error: "Import too large" }, { status: 413 }));
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(error).toHaveBeenCalledWith("Import too large");
+  expect(JSON.parse(String(request.mock.calls[0][1]?.body)).mapping).toEqual({ title: "Title", description: "Notes" });
+  expect(view.reload).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Title");
+  view.unmount();
+
+  const { reload } = openImports([{ ...saved }]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Title");
+  chooseColumn("Description", "Do not import");
+  await act(async () => { fireEvent.click(screen.getByText("Import 1 issue")); });
+  expect(request.mock.calls.map(([url]) => url)).toEqual(["/api/imports/first/commit", "/api/imports/first/commit"]);
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+    mapping: { title: "Title", description: "" }, teamId: "team-1",
+  });
+  expect(reload).toHaveBeenCalledOnce();
+  expect(screen.queryByText("Edit mapping")).toBeNull();
+  expect(screen.queryByLabelText("Title mapping")).toBeNull();
+});
+
+it("keeps separate CSV choices for two jobs and the same job ID in another workspace", async () => {
+  const upload = { ...saved, id: "upload", mapping: undefined };
+  const other = { ...saved, id: "other", filename: "other.csv" };
+  const { container, rerender, page } = openImports([other]);
+  request.mockResolvedValueOnce(Response.json(upload));
+  await act(async () => {
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], upload.filename)] } });
+  });
+  rerender(page([upload, other]));
+  chooseColumn("Title", "Notes");
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Summary");
+  chooseColumn("Title", "Title");
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Notes");
+
+  rerender(page([other], { ...makeBootstrap().workspace, id: "two", urlKey: "two" }));
+  expect(screen.queryByLabelText("Title mapping")).toBeNull();
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Summary");
+  chooseColumn("Title", "Notes");
+  rerender(page([other]));
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Title");
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("opens an older waiting CSV from its saved mapping when the page has no drafts", () => {
+  const recent = Array.from({ length: 5 }, (_, index) => ({ ...done, id: String(index) }));
+  const view = openImports([...recent, saved]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  chooseColumn("Title", "Title");
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Title");
+  view.unmount();
+  clearSessionCaches();
+  openImports([saved]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Summary");
+});
+
+it("keeps the other CSV open when the first job finishes queueing", async () => {
+  const other = { ...saved, id: "other", filename: "other.csv", mapping: { title: "Notes" } };
+  const { rerender, page } = openImports([saved, other]);
+  fireEvent.click(screen.getAllByText("Edit mapping")[0]);
+  const finish = holdRequest();
+  fireEvent.click(screen.getByText("Import 1 issue"));
+  fireEvent.click(screen.getByText("Edit mapping"));
+  await finish(running);
+  expect(screen.getByLabelText("Title mapping")).toHaveTextContent("Notes");
+  rerender(page([running, { ...done, id: other.id }]));
+  expect(screen.queryByLabelText("Title mapping")).toBeNull();
+  expect(screen.queryByText("Edit mapping")).toBeNull();
 });
 
 const first: MigrationJob = {

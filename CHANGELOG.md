@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Team Overview keeps saved parent and sub-team names in the Chinese interface, including the parent link tooltip.
 - Switching a loop from weeks to days clears weekday choices and keeps the interval editable. English and Chinese summaries show the days selected on existing schedules.
 - Issues with many formatted comments open faster, including when you load older activity.
+- In Settings → Import & export, reopen a waiting CSV import with Edit mapping. Check the saved team and row count, choose a replacement if the team is unavailable, and fix any missing columns before importing. Your choices stay with each job until you reload the page.
 - Pressing Stop as an agent reply starts frees the composer immediately. For up to 30 seconds, Flow waits for the reply ID so it can stop that reply in its original workspace.
 - Workspace migration keeps your last bundle and target team through refreshes, even when previews arrive out of order or server clocks differ.
 - Older activity loads faster in issue conversations with plain text comments.
