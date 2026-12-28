@@ -14,7 +14,10 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
   const active = useRef<Session>({})
   useResetOnChange([scope], () => setDraft(server))
   useResetOnChange([server], () => {
-    if (typeof draft !== 'string' && (draft.text === server || draft.accepted && server !== draft.preceding)) setDraft(server)
+    if (typeof draft === 'string') return
+    // A matching reply for an earlier blur does not confirm a new edit.
+    if (draft.changed && draft.preceding === server) return
+    if (draft.text === server || draft.accepted && server !== draft.preceding) setDraft(server)
   })
   useLayoutEffect(() => { active.current = {} }, [scope])
   useLayoutEffect(() => () => {
@@ -25,7 +28,7 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
   }, [])
   useLayoutEffect(() => { active.current.saved = server }, [server, scope])
   const value = typeof draft === 'string' ? draft : draft.text
-  const onChange = (text: string) => setDraft({ text, changed: true })
+  const onChange = (text: string) => setDraft({ text, changed: true, preceding: active.current.pending })
   const onBlur = () => {
     if (typeof draft === 'string' || !draft.changed) return
     const text = trim ? value.trim() : value

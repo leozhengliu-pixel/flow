@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Settings fields keep text typed back to a pending value when earlier saves arrive.
 - Cycle descriptions keep focus and selection during teammate edits, and show untouched updates on blur.
 - Renaming a project view keeps the latest icon and color unless you changed them.
 - Initiative view editors handle failed saves and keep the draft available for retry.
