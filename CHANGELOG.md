@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- A finished agent reply no longer closes a menu you opened on the Agent page.
+- When an agent reply finishes, focus returns to the composer if it’s still on Send or nowhere, even with a tooltip visible. Open menus, dialogs and other focused controls keep focus.
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers. Confirming Chinese text in dropdown filters or phone Document options leaves the selection unchanged.
 - An open project notification menu follows changes to your Pulse preference and keeps your selection while it saves.
 - Team Overview keeps saved parent and sub-team names in the Chinese interface, including the parent link tooltip.
