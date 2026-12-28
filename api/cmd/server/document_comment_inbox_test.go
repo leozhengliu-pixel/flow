@@ -37,8 +37,20 @@ func documentCommentInboxRequests(t *testing.T, measure bool) {
 	if measure {
 		issues, projects, samples = 20000, 2500, 7
 	}
-	sizes := []int{5, 50, 799}
-	docID := func(n, i int) string { return fmt.Sprintf("comment-doc-%d-%d", n, i) }
+	type inboxTarget struct {
+		n          int
+		restricted bool
+	}
+	targets := []inboxTarget{{n: 5}, {n: 50}, {n: 799}}
+	if !measure {
+		targets = append(targets, inboxTarget{n: 5, restricted: true})
+	}
+	docID := func(target inboxTarget, i int) string {
+		if target.restricted {
+			return "comment-doc-restricted"
+		}
+		return fmt.Sprintf("comment-doc-%d-%d", target.n, i)
+	}
 	var audience []string
 	f := seedReferenceRows(t, issues, projects, 800, referenceSeedOptions{seedWorkspace: func(d *domain.Bootstrap, viewer domain.User, ids []string) {
 		at := time.Now().UTC().Add(-time.Minute)
@@ -49,10 +61,10 @@ func documentCommentInboxRequests(t *testing.T, measure bool) {
 			d.NotificationPreferences[id] = domain.NotificationPreferences{UserID: id, Inbox: channel, Desktop: channel, Email: channel, EmailFormat: "immediate", Chat: &domain.NotificationChannelPreferences{}, UpdatedAt: at}
 		}
 		for i := range samples {
-			for _, n := range sizes {
-				id := docID(n, i)
+			for _, target := range targets {
+				n, id := target.n, docID(target, i)
 				doc := domain.Document{ID: id, SlugID: id, Title: id, Creator: viewer, Version: 1, CreatedAt: at, UpdatedAt: at, SubscriberIDs: slices.Clone(audience[:n])}
-				if n == 5 {
+				if target.restricted {
 					// Include the actor and a subscriber without a grant.
 					doc.Restricted = true
 					for _, user := range audience[:n] {
@@ -63,6 +75,9 @@ func documentCommentInboxRequests(t *testing.T, measure bool) {
 						denied++
 					}
 					doc.SubscriberIDs = append(doc.SubscriberIDs, viewer.ID, audience[denied])
+				} else {
+					// Match document creation. Subscribing alone gives no access.
+					doc.Permissions = defaultDocumentGrants(doc, at)
 				}
 				d.Documents = append(d.Documents, doc)
 			}
@@ -71,8 +86,8 @@ func documentCommentInboxRequests(t *testing.T, measure bool) {
 	rec := resourceRecorder(t)
 	arm := ""
 	for i := range samples {
-		for _, n := range sizes {
-			doc := docID(n, i)
+		for _, target := range targets {
+			n, doc := target.n, docID(target, i)
 			r := f.request(t, http.MethodPost, "/api/documents/"+doc+"/comments", map[string]string{"body": "Review requested"})
 			ctx := rec.BeginRequest(r.Context(), r.URL.Path, r.Method)
 			stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
@@ -144,7 +159,7 @@ func documentCommentInboxRequests(t *testing.T, measure bool) {
 			want := slices.Clone(audience[:n])
 			slices.Sort(want)
 			if !slices.Equal(recipients, want) || !slices.IsSorted(locked) || !slices.Equal(written, locked) || len(written) != 3*n {
-				t.Fatalf("n=%d recipients=%d locked=%d written=%d", n, len(recipients), len(locked), len(written))
+				t.Fatalf("n=%d restricted=%t recipients=%d locked=%d written=%d", n, target.restricted, len(recipients), len(locked), len(written))
 			}
 			path := "paged"
 			limit := 200
@@ -171,8 +186,8 @@ func documentCommentInboxRequests(t *testing.T, measure bool) {
 			arm = path
 			wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
 			begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
-			t.Logf("%s %s n=%d sample=%d calls=%v sql=%v begin=%s commit=%s wait=%s server=%s total=%s",
-				f.db.driver, path, n, i, calls, times, begin, commit, wait, wall-previous-begin-commit-wait, wall)
+			t.Logf("%s %s n=%d sample=%d calls=%v sql=%v begin=%s commit=%s wait=%s server=%s total=%s restricted=%t",
+				f.db.driver, path, n, i, calls, times, begin, commit, wait, wall-previous-begin-commit-wait, wall, target.restricted)
 		}
 	}
 }
