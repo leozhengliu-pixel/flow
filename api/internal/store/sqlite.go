@@ -2589,6 +2589,8 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
 		return err
 	}
+	tx.batchImportJournal = event != nil && event.Type == "import.committed" && base.issueRecords() != nil &&
+		len(data.Issues) > len(base.issues)+1
 	if err := s.persistWorkspaceTx(ctx, tx, workspaceKey, before, data, raw, event, base); err != nil {
 		return err
 	}

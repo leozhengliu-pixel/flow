@@ -230,6 +230,7 @@ type sqlTx struct {
 	audit                  *auditCollector
 	journalToken           string
 	batchIssueJournal      bool
+	batchImportJournal     bool
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
 	journalFinal           bool

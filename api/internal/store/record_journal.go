@@ -548,7 +548,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 						continue
 					}
 				}
-				if batchVersions && !shortPage && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
+				if (batchVersions || tx.batchImportJournal && joinVersions) && !shortPage && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
 					end, err := tx.flushIssueJournalBatch(ctx, batch, i, p)
 					if err != nil {
 						return err
@@ -724,8 +724,10 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	return err
 }
 
+const deleteJournalDirtySQL = `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`
+
 func (tx *sqlTx) deleteJournalDirty(ctx context.Context, dirty recordJournalDirty) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
+	_, err := tx.ExecContext(ctx, deleteJournalDirtySQL, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
 	return err
 }
 
@@ -772,8 +774,22 @@ func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJourn
 		// only this transaction's primary-key range under concurrent writes.
 		query = `DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY)`
 	}
-	_, err := tx.ExecContext(ctx, query+` WHERE tx_id=? AND workspace_key=? AND field=? AND record_key>=? AND record_key<=?`,
-		tx.journalToken, first.workspace, first.field, first.id, batch[end-1].id)
+	query += ` WHERE tx_id=? AND workspace_key=? AND field=? AND record_key>=? AND record_key<=?`
+	if tx.batchImportJournal {
+		// Preserve the original 128-key pages and the journal repair threshold.
+		if end == start+1 {
+			return end, tx.deleteJournalDirty(ctx, first.recordJournalDirty)
+		}
+		common := len(tx.journalToken) + len(first.workspace) + len(first.field)
+		extra := (end-start)*(len(deleteJournalDirtySQL)+common) - len(query) - common
+		for _, entry := range batch[start+1 : end-1] {
+			extra += len(entry.id)
+		}
+		if err := tx.admitStatementWriteBytes(extra); err != nil {
+			return 0, err
+		}
+	}
+	_, err := tx.ExecContext(ctx, query, tx.journalToken, first.workspace, first.field, first.id, batch[end-1].id)
 	return end, err
 }
 
