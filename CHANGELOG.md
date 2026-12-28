@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists refresh renamed projects, cycles and picker choices while keeping unrelated rows in place.
 - Reopening a project while a comment or update posts keeps new edits separate and restores a refused post in an empty editor.
 - Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.

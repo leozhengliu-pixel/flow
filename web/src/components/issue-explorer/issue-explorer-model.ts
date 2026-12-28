@@ -196,7 +196,20 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
     const byId = issueIndex(data.issues)
-    let reusable = Boolean(previous) && dependencies.every((value, index) => value === previous!.dependencies[index])
+    const changedProjects = new Set<string>(), changedCycles = new Set<string>()
+    let reusable = Boolean(previous) && dependencies.every((value, index) => {
+      const old = previous!.dependencies[index]
+      if (value === old) return true
+      // Localize identifiable directory edits. A replacement snapshot still invalidates the collection.
+      const changed = value === data.projects ? changedProjects : value === data.cycles ? changedCycles : undefined
+      if (!changed || !Array.isArray(old) || !Array.isArray(value) || old.length !== value.length) return false
+      const byId = new Map(old.map(item => [item.id, item]))
+      for (const item of value) {
+        if (!byId.has(item.id)) return false
+        if (item !== byId.get(item.id)) changed.add(item.id)
+      }
+      return changed.size > 0
+    })
     const parentIds = new Set<string>()
     for (const collection of data.issueCollectionPaged ? [data.issues, visible] : [data.issues]) for (const issue of collection) {
       if (issue.parentId) parentIds.add(issue.parentId)
@@ -214,7 +227,7 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
       ? [...data.issues, ...visible.filter(issue => (byId.get(issue.id)?.version ?? -1) < issue.version || !byId.has(issue.id))] : data.issues
     const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
-      const cached = reusable ? previous!.rows.get(issue.id) : undefined
+      const cached = reusable && !changedProjects.has(issue.project?.id) && !changedCycles.has(issue.cycleId) ? previous!.rows.get(issue.id) : undefined
       const display = cached?.source === issue && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
       const row = cached && cached.display === display && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
       rows.set(issue.id, { source: issue, display, row })

@@ -94,6 +94,29 @@ describe('server-backed issue groups', () => {
     }
   })
 
+  it('refreshes just the card with renamed labels, project and assignee without rereading the page', async () => {
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const items = [makeIssue({ project, state: backlog }), makeIssue({ id: 'second', title: 'Other', state: backlog, labels: [], assignee: undefined })]
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: items.length }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items, hasMore: false, total: items.length })
+    const view = (snapshot: BootstrapData) => <I18nProvider>
+      <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}
+        propertyOptions={explorer.explorerPropertyOptions(snapshot)} displayProperties={new Set(['labels', 'project', 'assignee'])}/>
+    </I18nProvider>
+    const card = vi.spyOn(board, 'IssueBoardCard')
+    try {
+      const { rerender } = render(view(data))
+      await screen.findByText('Other')
+      card.mockClear()
+      rerender(view({ ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Winter' }],
+        users: [teammate, { ...viewer, displayName: 'Ari' }] }))
+      expect(card.mock.calls.map(([props]) => props.issue.id)).toEqual([items[0].id])
+      expect(card.mock.calls[0][0].issue).toMatchObject({ labels: [{ name: 'Blueberry' }], project: { name: 'Winter' }, assignee: { name: 'Ari' } })
+      expect(listIssueRecordGroups).toHaveBeenCalledOnce()
+      expect(listIssueRecords).toHaveBeenCalledOnce()
+    } finally { card.mockRestore() }
+  })
+
   it('refreshes the mounted list from directory changes and keeps the embedded fallback', async () => {
     const record = makeIssue({ project, cycleId: 'c', assignee: teammate, delegate: teammate })
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
@@ -113,6 +136,8 @@ describe('server-backed issue groups', () => {
         labels: [{ name: 'Blueberry', color: '#334455' }], cycleName: 'Autumn' })
       rerender(view({ ...data, projects: [], labels: [], users: [], states: [] }))
       expect(projectRow.mock.results.at(-1)?.value).toMatchObject({ project, labels: [label], assignee: { name: teammate.displayName }, state: started })
+      expect(listIssueRecordGroups).toHaveBeenCalledOnce()
+      expect(listIssueRecords).toHaveBeenCalledOnce()
     } finally { projectRow.mockRestore() }
   })
 

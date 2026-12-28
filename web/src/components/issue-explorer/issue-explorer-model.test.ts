@@ -67,6 +67,20 @@ describe('issue explorer workflow model', () => {
     expect(next[1]).toBe(before[1])
   })
 
+  it.each([false, true])('keeps unrelated rows through successive project renames (paged %s)', issueCollectionPaged => {
+    const second = { ...project, id: 'other', name: 'Summer' }
+    const issues = [makeIssue({ project, cycleId: 'c' }), makeIssue({ id: 'other', project: second })]
+    const data = makeBootstrap({ issues: issueCollectionPaged ? [] : issues, issueCollectionPaged, projects: [project, second], cycles: [{ id: 'c', name: 'Original' }] as never })
+    const rows = createExplorerRowCache()
+    const before = rows(issues, data)
+    for (const name of ['Winter', 'Spring']) {
+      const next = rows(issues, { ...data, projects: [second, { ...project, name }], cycles: [{ id: 'c', name }] as never })
+      expect(next[0].project?.name).toBe(name)
+      expect(next[0].cycleName).toBe(name)
+      expect(next[1]).toBe(before[1])
+    }
+  })
+
   it('uses an edit response only over unchanged directory entries and keeps its version and label ids', () => {
     const data = makeBootstrap({ issueCollectionPaged: true })
     const reply = makeIssue({ version: 4, labels: [{ ...label, name: 'Berry' }], state: { ...started, type: 'completed' },
