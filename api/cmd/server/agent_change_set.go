@@ -498,13 +498,22 @@ func (e agentChangeConflict) Error() string { return e.message }
 type agentLabelReplayKey struct{}
 type agentLabelReplay struct{ add, remove, skipped []string }
 
-// Check each single-choice group against the locked issue before applying either side of a swap.
+// Check the locked choice and ensure both sides of a swap still fit a single-choice group.
 func (r *agentLabelReplay) filter(data *domain.Bootstrap, issue *domain.Issue, input *domain.IssueUpdateInput) {
 	live := issueLabelIDs(issue.Labels)
 	changed := map[string]bool{}
+	added, removed := map[string]int{}, map[string]int{}
 	for _, label := range data.Labels {
-		if label.GroupID != "" && slices.Contains(live, label.ID) != slices.Contains(input.RemovedLabelIDs, label.ID) && !labelGroupMultiSelect(data, label.GroupID) {
-			changed[label.GroupID] = true
+		group := label.GroupID
+		remove := slices.Contains(input.RemovedLabelIDs, label.ID)
+		if remove {
+			removed[group]++
+		}
+		if slices.Contains(input.AddedLabelIDs, label.ID) {
+			added[group]++
+		}
+		if group != "" && (slices.Contains(live, label.ID) != remove || added[group] > 1 || removed[group] > 1) && !labelGroupMultiSelect(data, group) {
+			changed[group] = true
 		}
 	}
 	r.skipped = nil
@@ -904,7 +913,10 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		return change, err
 	}
 	if labels.add != nil {
-		if len(written) == 1 && len(labels.add)+len(labels.remove) == 0 {
+		if len(labels.add)+len(labels.remove) == 0 {
+			written = removeString(written, "labels")
+		}
+		if len(written) == 0 {
 			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), cmp.Or(strings.Join(labels.skipped, ", "), "labels"))}
 		}
 		// The opposite action may replay only the labels this step actually changed.
