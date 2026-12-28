@@ -162,6 +162,7 @@ dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentHistoryDuringPeerLag
 dialect	./cmd/server	TestAgentHistoryPages
 dialect	./cmd/server	TestAgentHistoryRetryWork
+dialect	./cmd/server	TestAgentLateReplayKeepsUndoWarning
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
 dialect	./cmd/server	TestAgentReplacementCompletesStream
@@ -202,6 +203,7 @@ dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
 dialect	./cmd/server	TestAgentTeamArgumentUndoRestore
 dialect	./cmd/server	TestAgentTeamFormerIdentifierUndoRestore
 dialect	./cmd/server	TestAgentTeamMoveLeftAlone
+dialect	./cmd/server	TestAgentUndoFirstWarningLostAnswer
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
 dialect	./cmd/server	TestAllRouteOutcomesInventory
@@ -917,6 +919,7 @@ dialect	./cmd/server	TestHTTPCreateManifestWarningReplay
 dialect	./cmd/server	TestHTTPCreateRetryAfterPreflight
 dialect	./cmd/server	TestHTTPCreateRetryAfterTemplateLookup
 dialect	./cmd/server	TestHarnessWaitsForWebhookWrite
+dialect	./cmd/server	TestHealthAfterPostBehindImportedClock
 dialect	./cmd/server	TestHistoryAndPulseRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHistorySummaryBehindPeer

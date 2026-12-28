@@ -130,3 +130,50 @@ func TestUnsortedUpdateHealth(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthAfterPostBehindImportedClock(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	api := f.host.URL + "/api/"
+	ahead := time.Now().UTC().Add(time.Hour)
+	bundle := domain.MigrationBundle{
+		Workspace:         domain.Workspace{ID: "source"},
+		Projects:          []domain.Project{{ID: "p", Name: "Clock project", TeamIDs: []string{"source-team"}, Status: f.data.ProjectStatuses[0], Health: "offTrack"}},
+		ProjectUpdates:    map[string][]domain.ProjectUpdate{"p": {{Body: "Imported", CreatedAt: ahead, Health: "offTrack"}}},
+		Initiatives:       []domain.Initiative{{ID: "i", Name: "Clock initiative", Status: "active", Health: "offTrack"}},
+		InitiativeUpdates: map[string][]domain.InitiativeUpdate{"i": {{Body: "Imported", CreatedAt: ahead, Health: "offTrack"}}},
+	}
+	w := sizePreview(t, t.Context(), f, "/api/migrations/preview", "bundle.json", string(jsonSnapshot(bundle)), "")
+	var job domain.MigrationJob
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil || job.ID == "" {
+		t.Fatalf("preview HTTP %d", w.Code)
+	}
+	job = authRequest[domain.MigrationJob](t, f.admin, http.MethodPost, api+"migrations/"+job.ID+"/execute", map[string]string{"target": "flow", "targetTeamId": team}, ws, http.StatusOK)
+	if job.Status != "completed" {
+		t.Fatal(job.Status)
+	}
+	for _, tc := range []struct{ kind, source string }{{"project", "p"}, {"initiative", "i"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			url := api + tc.kind + "s/" + findMigrationMapping(&job, tc.kind, tc.source).TargetID
+			post := authRequest[struct {
+				ID        string
+				CreatedAt time.Time
+			}](t, f.admin, http.MethodPost, url+"/updates", map[string]string{"body": "Local", "health": "atRisk"}, ws, http.StatusCreated)
+			if !post.CreatedAt.Before(ahead) {
+				t.Fatal("expected local clock behind imported update")
+			}
+			authRequest[any](t, f.admin, http.MethodDelete, url+"/updates/"+post.ID, nil, ws, http.StatusNoContent)
+			remaining := authRequest[[]struct{ ID, Health string }](t, f.admin, http.MethodGet, url+"/updates", nil, ws, http.StatusOK)
+			got := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if len(remaining) != 1 || remaining[0].Health != "offTrack" || got.Health != "offTrack" || !got.UpdatedAt.Equal(ahead) {
+				t.Fatalf("remaining %v, parent %+v", remaining, got)
+			}
+			manual := authRequest[updateHealthResult](t, f.admin, http.MethodPatch, url, map[string]string{"health": "onTrack"}, ws, http.StatusOK)
+			authRequest[any](t, f.admin, http.MethodDelete, url+"/updates/"+remaining[0].ID, nil, ws, http.StatusNoContent)
+			got = authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if manual.Health != "onTrack" || got.Health != manual.Health || !got.UpdatedAt.Equal(manual.UpdatedAt) {
+				t.Fatalf("expected manual health %+v, got %+v", manual, got)
+			}
+		})
+	}
+}

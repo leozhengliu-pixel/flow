@@ -1279,3 +1279,160 @@ func TestAgentTeamFormerIdentifierUndoRestore(t *testing.T) {
 		}
 	}
 }
+
+// Drop only the answer to the first commit containing this event.
+func loseCardEventAnswer(t *testing.T, f scalePlatformFixture, kind, id string, rollback bool) *atomic.Bool {
+	t.Helper()
+	lost := new(atomic.Bool)
+	q := pinnedRequestRebind(platformDatabaseFixtureScaleDatabaseConfig(t).Driver, "SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type=? AND aggregate_id=?")
+	f.repository.SetWriteCommitForTesting(t, false, nil, func(tx *sql.Tx) error {
+		if !lost.Load() {
+			var n int
+			if err := tx.QueryRow(q, f.data.Workspace.ID, kind, id).Scan(&n); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+			if n > 0 && lost.CompareAndSwap(false, true) {
+				if rollback {
+					if err := tx.Rollback(); err != nil {
+						return err
+					}
+					return sql.ErrConnDone
+				}
+				return loseUploadReply(tx)
+			}
+		}
+		return tx.Commit()
+	}, false)
+	return lost
+}
+
+func TestAgentLateReplayKeepsUndoWarning(t *testing.T) {
+	t.Run("batch", func(t *testing.T) {
+		part := func(id, entity string) domain.AgentMessagePart {
+			return domain.AgentMessagePart{ID: id, Type: "change", ToolCall: &domain.AgentToolCall{
+				ID: "batch", Name: "delete_issue", Status: "completed", Change: &domain.AgentChange{EntityType: "issue", EntityID: entity, Action: "deleted", Undoable: true},
+			}}
+		}
+		saved := part("saved", "second")
+		saved.ToolCall.Change.State = "undone"
+		chat := domain.AgentSession{Messages: []domain.AgentMessage{{Role: "assistant", Parts: []domain.AgentMessagePart{saved}}}}
+		reply := domain.AgentMessage{ID: "old", Parts: []domain.AgentMessagePart{part("one", "first"), part("two", "second"), part("three", "third")}}
+		if !keepLateAgentChanges(&chat, domain.AgentMessage{}, reply) || len(chat.Messages) != 2 {
+			t.Fatal("expected missing batch members")
+		}
+		got := agentChangeParts(chat.Messages[0])
+		if len(got) != 2 || got[0].ID != "one" || got[1].ID != "three" {
+			t.Fatalf("unexpected batch parts %+v", got)
+		}
+	})
+
+	f, r, session, reply := agentViewChangeReply(t)
+	s, ws := f.service, f.data.Workspace.URLKey
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	if err := s.appendAgentSessionMessage(r, session.ID, agentMessageInput{Message: "Plan"}); err != nil {
+		t.Fatal(err)
+	}
+	question := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK).Messages[0]
+	live := s.startAgentLiveReply(r, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+	defer live.release()
+	snapshot := reply
+	snapshot.Parts, snapshot.Status, snapshot.UpdatedAt = nil, agentMessageStreaming, &reply.CreatedAt
+	live.write(snapshot)
+	if live.written == nil {
+		t.Fatal("missing snapshot")
+	}
+	if err := s.replaceAgentSessionMessage(r, session.ID, question.ID, agentMessageEdit{Message: "Revised"}); err != nil {
+		t.Fatal(err)
+	}
+	// The first call saved the fixture view. The new reply gets its completed result before the old reply finishes.
+	reply.Parts = reply.Parts[:1]
+	original := reply.Parts[0].ToolCall
+	original.Result = mustJSON(t, map[string]string{"id": original.Change.EntityID})
+	entry, first := s.agentToolCalls.begin(ws+"\x00"+session.ID+"\x00"+agentToolCallKey(*original), time.Now())
+	if !first {
+		t.Fatal("unexpected prior call")
+	}
+	entry.result, entry.change = original.Result, original.Change
+	close(entry.done)
+	replay := *original
+	replay.Change, replay.Result = nil, nil
+	result, err := s.executeAgentToolCallOnce(r, f.data, session, &replay)
+	if err != nil || replay.Change == nil || replay.Change.EntityID != original.Change.EntityID {
+		t.Fatalf("replay failed: %v", err)
+	}
+	replay.Result = result
+	next := domain.AgentMessage{ID: "new-reply", Role: "assistant", CreatedAt: time.Now().UTC(), Parts: []domain.AgentMessagePart{{ID: "new-part", Type: "toolCall", Status: "completed", ToolCall: &replay}}}
+	if _, err := s.persistAgentCompletion(r, session, next); err != nil {
+		t.Fatal(err)
+	}
+	lost := loseCardEventAnswer(t, f, "view.deleted", original.Change.EntityID, false)
+	refusal := authRequest[changeRefusal](t, f.admin, http.MethodPost, chat+"/messages/"+next.ID+"/undo", map[string]any{}, ws, http.StatusConflict)
+	if !lost.Load() || refusal.Current.Outcomes["new-part"] != "This change may already be undone. Check it first." {
+		t.Fatal("expected an uncertain Undo")
+	}
+	if _, err := s.persistAgentCompletion(r, session, reply); err != nil {
+		t.Fatal(err)
+	}
+	saved := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	cards, warnings := 0, 0
+	for _, m := range saved.Messages {
+		for _, p := range agentChangeParts(m) {
+			if p.ToolCall.Change.EntityID != original.Change.EntityID {
+				continue
+			}
+			cards++
+			if p.ToolCall.Change.Undoable {
+				t.Errorf("message %s offers the uncertain change again", m.ID)
+			}
+			if p.ToolCall.Change.Note == refusal.Error {
+				warnings++
+			}
+		}
+	}
+	if cards != 1 || warnings != 1 {
+		t.Fatalf("got %d cards with %d saved warnings", cards, warnings)
+	}
+}
+
+func TestAgentUndoFirstWarningLostAnswer(t *testing.T) {
+	for _, outcome := range []string{"committed", "rolled back"} {
+		t.Run(outcome, func(t *testing.T) {
+			rollback := outcome == "rolled back"
+			f, r, session, reply := agentViewChangeReply(t)
+			ws := f.data.Workspace.URLKey
+			reply.Parts = reply.Parts[:1]
+			if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+				t.Fatal(err)
+			}
+			lost := loseCardEventAnswer(t, f, "agent.message_changes", session.ID, rollback)
+			url := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+			var deleted atomic.Int32
+			f.repository.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) {
+				if e.Type == "view.deleted" && e.AggregateID == reply.Parts[0].ToolCall.Change.EntityID {
+					deleted.Add(1)
+				}
+			})
+			defer f.repository.SetRealtimeSink(nil)
+			status, _ := personalDataRequest(t, f.admin, http.MethodPost, url, map[string]any{}, ws)
+			if !lost.Load() {
+				t.Fatal("missing lost marker answer")
+			}
+			read, err := f.repository.ReadAgentConversation(t.Context(), ws, session.UserID, session.ID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			change := lastAgentMessage(read.Session).Parts[0].ToolCall.Change
+			if rollback {
+				if status != http.StatusConflict || deleted.Load() != 0 || !change.Undoable || change.Note != "" || change.State != "" {
+					t.Fatalf("status %d, deletes %d, change %+v", status, deleted.Load(), change)
+				}
+				return
+			}
+			if status != http.StatusOK || deleted.Load() != 1 || change.State != "undone" {
+				t.Fatalf("status %d, deletes %d, state %q, note %q", status, deleted.Load(), change.State, change.Note)
+			}
+		})
+	}
+}
