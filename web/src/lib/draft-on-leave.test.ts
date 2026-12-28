@@ -111,22 +111,6 @@ it('keeps a newer server revision available when a clear conflicts', async () =>
   expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/saved?updatedAt=2026-12-01', expect.objectContaining({ method: 'DELETE', keepalive: true }))
 })
 
-it.each(['server', 'mirror'])('checks the posted project revision from the %s and keeps another tab’s edit visible', async source => {
-  announceSessionChange('viewer')
-  const row = { id: 'shared-' + source, type: 'project_update' as const, resourceId: 'project', body: 'Posted', userId: 'viewer',
-    metadata: { resourceType: 'project' }, updatedAt: '2026-12-01T00:00:00.123456789Z' }
-  writeComposerDraft(row, 'workspace')
-  const opened = source === 'server' ? row : readComposerDraft(row.type, row.resourceId, 'workspace')
-  const sent = composerDraftAutosave(row.type, 'project', row.resourceId, 'workspace', opened).detach()
-  writeComposerDraft({ ...row, body: 'Other tab', updatedAt: '2026-12-02' }, 'workspace')
-  request.mockResolvedValueOnce(Response.json({ error: 'conflict' }, { status: 409 }))
-  await sent.trackPost(row.body, Promise.resolve())
-  await vi.advanceTimersByTimeAsync(0)
-  expect.soft(readComposerDraft(row.type, row.resourceId, 'workspace')?.body).toBe('Other tab')
-  expect.soft(wasDiscardedDraft(row.id)).toBe(false)
-  expect(request).toHaveBeenCalledExactlyOnceWith('/api/drafts/' + row.id + '?updatedAt=' + encodeURIComponent(row.updatedAt), expect.objectContaining({ method: 'DELETE' }))
-})
-
 it.each([false, true])('flushes a clear on pagehide after the running create (reply lost: %s)', async lost => {
   let finish!: (response: Response) => void
   request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

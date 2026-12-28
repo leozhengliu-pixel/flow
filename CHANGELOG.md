@@ -9,7 +9,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Issue lists refresh renamed projects, cycles and picker choices while keeping unrelated rows in place.
 - Reopening a project while a comment or update posts keeps new edits separate. A refused post returns to an empty editor or saves to Drafts if you’ve started another message.
-- After a project post succeeds, draft cleanup checks the saved revision so a newer edit in another tab stays available.
 - Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
 - Time in status updates every minute on visible board cards.

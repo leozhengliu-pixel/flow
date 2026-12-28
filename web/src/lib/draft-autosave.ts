@@ -415,20 +415,16 @@ export class DraftAutosave {
       generation.uncertainCreate = undefined
     }
     const id = generation.id
-    const sentRevision = sentBody !== undefined && generation.wanted?.input.metadata?.resourceType === 'project' ? generation.serverRevision ?? generation.mirrorRevision : undefined
-    const options: [string?, boolean?] = keepalive ? [generation.serverRevision, true] : clearing ? [generation.serverRevision] : sentRevision ? [sentRevision] : []
+    const options: [string?, boolean?] = keepalive ? [generation.serverRevision, true] : clearing ? [generation.serverRevision] : []
     generation.id = undefined
     generation.wanted = undefined
     if (id) {
       discardedDraftIds.add(id)
-      const sentKey = JSON.stringify(['sent-draft', localViewer, this.workspace, id])
-      if (sentBody !== undefined) ClientStorage.setEphemeralSession(sentKey, true)
+      if (sentBody !== undefined) ClientStorage.setEphemeralSession(JSON.stringify(['sent-draft', localViewer, this.workspace, id]), true)
       // The page may close before the delete reply. Keep any newer local revision.
       if (keepalive && generation.serverRevision) clear?.()
       try { await retryCleanup(remove) } catch (error) {
-        const conflict = !this.session.aborted && error instanceof ApiError && error.status === 409
-        if (conflict && (clearing || sentRevision)) discardedDraftIds.delete(id)
-        if (conflict && sentRevision) ClientStorage.removeEphemeralSession(sentKey)
+        if (clearing && error instanceof ApiError && error.status === 409) discardedDraftIds.delete(id)
         if (failureOf(error) !== 'missing') return false
       }
     }
