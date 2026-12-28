@@ -1776,8 +1776,6 @@ function FilterGroup<T extends Team | WorkflowState | User | IssueLabel>({
         type="checkbox"
         ref={target === item.id ? focus : undefined}
         onBlur={target === item.id ? () => setTarget(undefined) : undefined}
-        aria-setsize={long ? values.length : undefined}
-        aria-posinset={long ? index + 1 : undefined}
         onKeyDown={long ? event => move(event, index) : undefined}
         checked={selected.includes(item.id)}
         onChange={(event) => onChange(event.target.checked
@@ -1791,7 +1789,7 @@ function FilterGroup<T extends Team | WorkflowState | User | IssueLabel>({
     <fieldset>
       <legend>{title}</legend>
       <div {...hold} style={windowed ? { position: "relative" } : undefined}>
-        {windowed ? <WindowedRows items={values} minimum={0} itemKey={item => item.id} height={28}
+        {windowed ? <WindowedRows indexed items={values} minimum={0} itemKey={item => item.id} height={28}
           scrollParent=".dashboard-filter-fields fieldset > div" target={target} fillViewport>{row}</WindowedRows> : values.map(row)}
       </div>
     </fieldset>
