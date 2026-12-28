@@ -866,6 +866,7 @@ dialect	./cmd/server	TestExportRecoveryWriteFailures
 dialect	./cmd/server	TestExternalProviderEnrolment
 dialect	./cmd/server	TestExternalSignInBusyDoesNotAuditRefusal
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
+dialect	./cmd/server	TestFamilyCloseActivityStatements
 dialect	./cmd/server	TestFamilyCloseCost
 dialect	./cmd/server	TestFamilyCloseDifferential
 dialect	./cmd/server	TestFamilyCloseUsesLockedChild
@@ -2342,6 +2343,7 @@ dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
 dialect	./cmd/server	TestTeammateFindsNewViewBySlug
+dialect	./cmd/server	TestTemplateCreateActivityStatements
 dialect	./cmd/server	TestTemplateCreateCost
 dialect	./cmd/server	TestTemplateCreateDifferential
 dialect	./cmd/server	TestThousandIssueBatchDifferential
