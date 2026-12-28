@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Large workspaces open issue lists with one fewer request when the account already reports more than 512 issues.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
