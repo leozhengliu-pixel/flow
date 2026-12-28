@@ -12,6 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - An open project notification menu follows changes to your Pulse preference and keeps your selection while it saves.
 - Team Overview keeps saved parent and sub-team names in the Chinese interface, including the parent link tooltip.
 - Switching a loop from weeks to days clears weekday choices and keeps the interval editable. English and Chinese summaries show the days selected on existing schedules.
+- Issues with many formatted comments open faster, including when you load older activity.
 - Older activity loads faster in issue conversations with plain text comments.
 - Long issue conversations now load comment menus, reaction pickers and activity timestamp tooltips on first use.
 - Escape returns focus to Add filter in the phone Inbox.
