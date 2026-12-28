@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 
@@ -59,7 +60,41 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 			return user, issueQueryMembership{Role: role, Teams: teams}, nil
 		}
 	}
+	if s.dialect != "sqlite" {
+		return s.joinedIssueViewer(ctx, workspaceID, userID, state, pinned)
+	}
+	if pinned {
+		browser := state != nil && state.matchesBrowserActor(userID)
+		user, role, teams, err := s.readResourcePrincipal(ctx, workspaceID, userID, browser)
+		if err == nil {
+			if browser {
+				state.rememberPrincipal(user, role, teams)
+				return user, issueQueryMembership{Role: role, Teams: teams}, nil
+			}
+			membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
+			return user, membership, err
+		}
+		if !errors.Is(err, ErrAuthForbidden) {
+			return domain.User{}, issueQueryMembership{}, err
+		}
+		// Distinguish a missing account from a missing or inactive membership.
+	}
+	role, status, err := s.WorkspaceRole(ctx, workspaceID, userID)
+	if err != nil {
+		return domain.User{}, issueQueryMembership{}, err
+	}
+	if status != "active" {
+		return domain.User{}, issueQueryMembership{}, ErrAuthForbidden
+	}
+	user, err := s.authUserByID(applicationPolicyContext(ctx, userID, workspaceID), userID)
+	if err != nil {
+		return user, issueQueryMembership{}, err
+	}
+	membership, err := s.readIssueMemberships(ctx, workspaceID, userID, role)
+	return user, membership, err
+}
 
+func (s *SQLiteStore) joinedIssueViewer(ctx context.Context, workspaceID, userID string, state *issueSnapshotState, pinned bool) (domain.User, issueQueryMembership, error) {
 	// Return one profile followed by narrow team rows. Bind the original
 	// IDs independently, including the spelling used for TeamMember.UserID.
 	member, args := streamWorkspaceQuery(ctx, "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?", workspaceID, userID)
@@ -115,6 +150,21 @@ func (s *SQLiteStore) issueQueryViewer(ctx context.Context, workspace, workspace
 // AgentRunActor looks up the account first and binds the role to its stored
 // ID. The caller checks account eligibility before workspace policy.
 func (s *SQLiteStore) AgentRunActor(ctx context.Context, workspaceID, userID string) (domain.User, string, string, error) {
+	if s.dialect == "sqlite" {
+		user, err := s.UserByID(ctx, userID)
+		if err != nil || !user.Active || user.App {
+			return user, "", "", err
+		}
+		role, status, err := s.WorkspaceRole(ctx, workspaceID, user.ID)
+		if errors.Is(err, ErrAuthForbidden) {
+			err = nil // A missing membership has no active status.
+		}
+		return user, role, status, err
+	}
+	return s.joinedRunActor(ctx, workspaceID, userID)
+}
+
+func (s *SQLiteStore) joinedRunActor(ctx context.Context, workspaceID, userID string) (domain.User, string, string, error) {
 	var profile accessProfile
 	var role, status sql.NullString
 	query, args := streamWorkspaceQuery(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status

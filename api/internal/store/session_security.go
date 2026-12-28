@@ -56,7 +56,24 @@ func (s *SQLiteStore) SessionAuthentication(ctx context.Context, token string) (
 
 // EnforceReadSession checks age first. Document reads also need the role
 // between age and sign-in policy. Issue reads already evaluated membership.
-func (s *SQLiteStore) EnforceReadSession(ctx context.Context, token string, days int, workspaceID, userID string, readRole bool) (SessionAuthentication, string, string, error) {
+func (s *SQLiteStore) EnforceReadSession(ctx context.Context, token string, days int, workspaceID, userID string, readRole bool) (auth SessionAuthentication, role, status string, err error) {
+	if s.dialect != "sqlite" {
+		return s.enforceJoinedReadSession(ctx, token, days, workspaceID, userID, readRole)
+	}
+	err = s.EnforceSessionDuration(ctx, token, days)
+	if err == nil && readRole {
+		role, status, err = s.WorkspaceRole(ctx, workspaceID, userID)
+		if errors.Is(err, ErrAuthForbidden) {
+			err = nil
+		}
+	}
+	if err == nil && (!readRole || status == "active") {
+		auth, err = s.SessionAuthentication(ctx, token)
+	}
+	return
+}
+
+func (s *SQLiteStore) enforceJoinedReadSession(ctx context.Context, token string, days int, workspaceID, userID string, readRole bool) (SessionAuthentication, string, string, error) {
 	var auth SessionAuthentication
 	if token == "" || days < 1 {
 		return auth, "", "", ErrAuthInvalid
