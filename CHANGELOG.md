@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Wide tables in saved comments fit the printed page.
 - Invalid diagrams show their source without leaving an error graphic on the page.
 - Saved comments and the issue loading preview show tables, callouts and diagrams along with the surrounding text.
 - You can expand and collapse sections in saved comments with the mouse.
