@@ -759,7 +759,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const itemKey = (value: string, index: number) => {
     const page = cache.pageAt(value, index)
     const issue = cache.peek(value, page)?.items[index - cache.start(value, page)]
-    return JSON.stringify([value, issue && !cache.repeated(value, page, issue.id) ? issue.id : index]) // Numeric slots reserve -1 for the header.
+    if (!issue) return JSON.stringify([value, index]) // Header (-1) or unloaded slot.
+    return JSON.stringify(cache.repeated(value, page, issue.id) ? [value, issue.id, page] : [value, issue.id])
   }
   const renderList = (): ReactNode => {
     const missingPage = (group: string, pageIndex: number) => {

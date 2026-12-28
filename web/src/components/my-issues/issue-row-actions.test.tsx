@@ -34,7 +34,7 @@ describe('row context menu', () => {
     expect(await screen.findByRole('menuitem', { name: /^Estimate/ })).toBeInTheDocument()
   })
 
-  it.each(['static', 'none', 'labels', 'board', 'removed'] as const)('keeps the focused issue and its Team shortcut across insertion (%s)', async mode => {
+  it.each(['static', 'none', 'labels', 'board', 'removed', ' ', '{Enter}', 's', 'p', 'menu'] as const)('keeps actions on the focused issue across page changes (%s)', async mode => {
     layout.desktop = true
     const issue = makeIssue()
     const target = { ...issue.team, id: 'target', name: 'Destination', key: 'DST' }
@@ -42,18 +42,33 @@ describe('row context menu', () => {
     const data = makeBootstrap({ issues: [issue], teams: [issue.team, target, privateTeam] })
     const onUpdateIssue = vi.fn().mockResolvedValue(issue)
     const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
-    const items = [issue], values = mode === 'labels' ? ['label-1', 'other'] : ['all']
+    const overlap = [' ', '{Enter}', 's', 'p', 'menu'].includes(mode), open = vi.fn()
+    const other = makeIssue({ id: 'other', identifier: 'TST-2' })
+    let repeat = issue
+    const items = overlap ? [issue, other] : [issue], values = mode === 'labels' ? ['label-1', 'other'] : ['all']
     onTestFinished(() => { vi.restoreAllMocks(); clearPagedIssueListCache() })
-    vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => ({ groups: values.map(value => ({ value, count: items.length })) }))
-    vi.spyOn(api, 'listIssueRecords').mockImplementation(async () => ({ items: [...items], total: items.length, hasMore: false }))
+    vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => ({ groups: values.map(value => ({ value, count: overlap ? 3 : items.length })) }))
+    vi.spyOn(api, 'listIssueRecords').mockImplementation(async query => query?.cursor ? { items: [repeat], total: 3, hasMore: false }
+      : { items: [...items], total: overlap ? 3 : items.length, hasMore: overlap, nextCursor: overlap ? 'next' : undefined })
     render(<StrictMode><I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 44 }}><IssueRowActionsProvider value={{ data, onUpdateIssue }}>
       {mode === 'static' ? <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()}/>
-        : <PagedIssueList data={data} query={{ groupBy: mode === 'labels' ? 'labels' : 'none' }} layout={mode === 'board' ? 'board' : 'list'} onOpenIssueRecord={vi.fn()} onPropertyChange={vi.fn()}/>}
+        : <PagedIssueList data={data} query={{ groupBy: mode === 'labels' ? 'labels' : 'none' }} layout={mode === 'board' ? 'board' : 'list'} onOpenIssueRecord={open} onPropertyChange={open}/>}
     </IssueRowActionsProvider></VirtuosoMockContext.Provider></I18nProvider></StrictMode>)
     const links = () => screen.getAllByRole('link', { name: new RegExp(row.identifier) })
-    const link = await waitFor(() => { expect(links()).toHaveLength(values.length); return links().at(-1)! })
+    const link = await waitFor(() => { expect(links()).toHaveLength(overlap ? 2 : values.length); return links().at(-1)! })
     const headers = [...document.querySelectorAll('header')]
     link.focus()
+    if (overlap) {
+      if (['menu', 's', 'p'].includes(mode)) { fireEvent.contextMenu(link); await screen.findByRole('menu') }
+      repeat = other
+      fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
+      await waitFor(() => expect(document.querySelectorAll('[data-issue-row-id="other"]')).toHaveLength(2))
+      if (mode !== 'menu') await userEvent.keyboard(mode)
+      expect(open).not.toHaveBeenCalled()
+      expect(onUpdateIssue).not.toHaveBeenCalled()
+      expect(screen.queryByRole('menu')).toBeNull()
+      return void expect(link).not.toBeInTheDocument()
+    }
     if (mode !== 'static') {
       items.unshift(makeIssue({ id: 'above', identifier: 'TST-0', title: 'Inserted' }))
       window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
