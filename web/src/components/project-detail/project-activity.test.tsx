@@ -12,7 +12,7 @@ import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mentio
 import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
-import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves } from '@/lib/draft-autosave'
 import { writeComposerDraft } from '@/lib/composer-drafts'
 import { announceSessionChange } from '@/lib/local-store-db'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
@@ -264,7 +264,7 @@ describe('ProjectActivity', () => {
     expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
   })
 
-  describe.each(['comment', 'project_update'])('%s draft during posting', type => {
+  describe.each(['comment', 'project_update'] as const)('%s draft during posting', type => {
     beforeEach(() => sessionStorage.clear())
     const [current, other] = type === 'comment' ? ['Comment', 'Update'] : ['Update', 'Comment']
     const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
@@ -293,6 +293,60 @@ describe('ProjectActivity', () => {
         unmount: page.unmount,
       }
     }
+
+    it('clears the saved draft when only unsendable content remains', async ({ onTestFinished }) => {
+      vi.useFakeTimers()
+      announceSessionChange(viewer.id)
+      onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+      const data = makeBootstrap()
+      writeComposerDraft(draft, data.workspace.id)
+      const fromStorage = () => render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      apiMocks.deleteDraft.mockClear()
+      apiMocks.updateDraft.mockClear()
+      const page = fromStorage()
+      expect(field()).toHaveTextContent(draft.body)
+      if (type === 'project_update') {
+        fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['text'], 'notes.txt')] } })
+        expect(screen.getByText('notes.txt')).toBeInTheDocument()
+      }
+      write('')
+      expect(screen.getByRole('button', { name: type === 'comment' ? 'Comment' : 'Post update' })).toBeDisabled()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY))
+      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String), draft.updatedAt)
+      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+      page.unmount()
+      resetDraftAutosaves()
+      fromStorage()
+      tab(current)
+      expect(field()).toHaveTextContent(/^$/)
+    })
+
+    it('keeps the same draft when typing again during the clear delay', () => {
+      apiMocks.deleteDraft.mockClear()
+      const page = open()
+      write('')
+      write('Replacement')
+      page.unmount()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+      expect(apiMocks.updateDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ body: 'Replacement' }), expect.any(String))
+    })
+
+    it('posts new text while the previous clear is waiting for a reply', async () => {
+      const page = open()
+      let finish!: () => void
+      apiMocks.deleteDraft.mockClear().mockImplementationOnce(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined) }))
+      write('')
+      window.dispatchEvent(new PageTransitionEvent('pagehide'))
+      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String), draft.updatedAt, true)
+      page.submit()
+      await page.finish(true)
+      await act(async () => { finish() })
+      expect(field()).toHaveTextContent(/^$/)
+      expect(apiMocks.deleteDraft).toHaveBeenCalledOnce()
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+    })
 
     it.each([true, false])('flushes on leaving and keeps newer typing after reopening (post succeeds %s)', async success => {
       const first = open()

@@ -173,9 +173,8 @@ export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, dr
   useEffect(() => {
     if (posting.current?.edit.type === draftType) { posting.current.edit = input; return }
     const autosave = draftAutosaves[draftType]
-    if (!body.trim()) { autosave.cancelPending(); return }
     // The autosave debounces, sends one request at a time and skips content the server already has.
-    autosave.schedule({ ...input, body: body.trim() })
+    autosave.schedule(body.trim() ? { ...input, body: body.trim() } : null)
   }, [body, draftAutosaves, draftType, input, saving])
   // Leaving the project saves what is still waiting for the autosave delay.
   const draftAutosavesRef = useLatestRef(draftAutosaves)
