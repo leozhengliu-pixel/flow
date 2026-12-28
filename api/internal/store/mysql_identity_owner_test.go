@@ -57,7 +57,7 @@ func (f identityPlanFixture) identityOwnerProbes(s, bounded *SQLiteStore) []iden
 	}
 	add("unread", "SELECT COUNT(*) FROM workspace_content_records n", `SELECT COUNT(*) FROM workspace_content_records n WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=? AND COALESCE(CAST(JSON_EXTRACT(CONVERT(n.data USING utf8mb4), '$.readAt') AS CHAR),'') NOT LIKE '%"%'`, notifications)
 	add("inbox", "SELECT n.data,n.created_at,n.id", `SELECT n.data,n.created_at,n.id FROM workspace_content_records n WHERE n.workspace_key=? AND n.kind='notification' AND n.owner_id=? ORDER BY n.created_at DESC,n.id DESC LIMIT ?`, notifications)
-	add("references", "SELECT p.field,p.record_key,p.size_bytes,", `SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND record_key IN (?)`, notifications)
+	add("references", "SELECT p.kind,p.record_key,p.size_bytes,", `SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND record_key IN (?)`, notifications)
 	add("labels", "SELECT label_id FROM issue_label_tombstones", "SELECT label_id FROM issue_label_tombstones WHERE workspace_key=? AND label_id IN (?)", func(ctx context.Context) error {
 		owner := &ResourceRead{store: s}
 		defer owner.Close()

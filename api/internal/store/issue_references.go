@@ -345,21 +345,28 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
 	length := metadataByteLength(s.dialect, "data")
 	projection := issueReferenceProjection(s.dialect, len(names) > 0)
+	projected := metadataByteLength(s.dialect, "projected")
+	// Evaluate the projection once before checking its size and passing it on.
+	barrier := map[string]string{"postgres": " OFFSET 0", "sqlite": " LIMIT -1 OFFSET 0"}[s.dialect]
 	limit := strconv.Itoa(budget)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		// Charge the projected bytes in the same snapshot. Keep original
-		// sizes for ordering and retries, and never expand a page on re-read.
-		rows, err := s.db.QueryContext(ctx, `SELECT p.field,p.record_key,p.size_bytes,
-			CASE WHEN p.page_bytes<=`+limit+` THEN COALESCE(p.small,m.data) END FROM (
-			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(`+metadataByteLength(s.dialect, "small")+`,size_bytes)) OVER
-				(ORDER BY size_bytes,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
-			FROM (SELECT workspace_key,field,record_key,`+length+` AS size_bytes,`+projection+` AS small
-				FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+`
+		// Order by original size and charge projected bytes. Rebuild wide
+		// projections only on the accepted side of the join, in this snapshot.
+		rows, err := s.db.QueryContext(ctx, `SELECT p.kind,p.record_key,p.size_bytes,
+			CASE WHEN p.page_bytes<=`+limit+` THEN
+				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,`+projection+`) END END FROM (
+			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
+				(ORDER BY size_bytes,kind,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM (SELECT /*+ NO_MERGE(v) */ workspace_key,field AS kind,record_key,size_bytes,`+projected+` AS projected_bytes,
+				CASE WHEN `+projected+`<=`+strconv.Itoa(metadataSummaryMaxBytes)+` THEN projected END AS small
+				FROM (SELECT workspace_key,field,record_key,`+length+` AS size_bytes,`+projection+` AS projected
+					FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+barrier+`
+				) v`+barrier+`
 			) r
 		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=`+limit+`
-			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`, args...)
+			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`, args...)
 		if err != nil {
 			return err
 		}

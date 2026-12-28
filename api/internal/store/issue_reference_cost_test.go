@@ -58,6 +58,62 @@ func TestIssueReferenceListBytes(t *testing.T) {
 	compareReferenceLists(t, 1)
 }
 
+func TestIssueReferenceWindowBytes(t *testing.T) {
+	f, s := referenceStore(t)
+	ws := f.data.Workspace.URLKey
+	for _, tc := range []struct {
+		name                             string
+		count, width, description, calls int
+	}{
+		{"long names", 50, 200 << 10, 0, 50},
+		{"projected page", 2, 100 << 10, 80 << 10, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ids := make([]string, tc.count)
+			name := strings.Repeat("n", tc.width)
+			for i := range ids {
+				id := fmt.Sprintf("window-%02d", i)
+				ids[i] = id
+				catalogScalePut(t, f.SQLiteStore, ws, "projects", id, i, domain.Project{
+					ID: id, Name: name, Description: strings.Repeat("d", tc.description),
+				})
+			}
+			c := referenceSample(s, false, "")
+			ctx := context.WithValue(t.Context(), taskCostKey{}, c)
+			// Inspect the rows feeding the first ordered sum, including rows
+			// that the outer page cutoff never sends to the driver.
+			checked := false
+			ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if checked {
+					return
+				}
+				_, input, ok := strings.Cut(q, " AS page_bytes")
+				input, _, end := strings.Cut(input, ") p LEFT JOIN")
+				if !ok || !end {
+					t.Fatal("missing window input")
+				}
+				var rows, carried int
+				if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*),COUNT(small) "+input, args...).Scan(&rows, &carried); err != nil {
+					t.Fatal(err)
+				}
+				if rows != tc.count || carried != 0 {
+					t.Errorf("window rows=%d non-null projections=%d", rows, carried)
+				}
+				checked = true
+			})
+			refs, err := s.readIssueReferences(ctx, ws, ids)
+			if err != nil || !checked || c.bodies.calls != tc.calls || c.bodies.bytes > tc.calls*(MetadataRecordPageMaxBytes-metadataPageOverhead) {
+				t.Fatalf("reference SQL %+v err=%v", c.bodies, err)
+			}
+			for _, id := range ids {
+				if refs.projects[id].Name != name {
+					t.Fatalf("wrong name for %s", id)
+				}
+			}
+		})
+	}
+}
+
 func TestIssueReferenceCost(t *testing.T) {
 	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
 		t.Skip("select ^TestIssueReferenceCost$ to measure both readers")

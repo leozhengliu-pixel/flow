@@ -3325,6 +3325,7 @@ dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueReferenceListBytes
 dialect	./internal/store	TestIssueReferenceMetadataPages
 dialect	./internal/store	TestIssueReferenceStatementCounts
+dialect	./internal/store	TestIssueReferenceWindowBytes
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer
