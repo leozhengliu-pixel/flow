@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { afterEach, expect, it, vi } from 'vitest'
+import type { ComponentProps } from 'react'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
@@ -13,11 +14,15 @@ vi.mock('@/lib/shared-realtime', () => ({
     return () => {}
   },
 }))
-vi.mock('@/lib/route-pages', async () => {
-  const { WorkspaceMembersPage } = await import('@/components/settings/workspace-members-page')
+let members: typeof import('@/components/settings/workspace-members-page')
+// The members page reaches route-pages through the workspace menu, so loading it inside this factory would wait on itself.
+vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
-  return { SettingsPage: WorkspaceMembersPage, AuthPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
+  const SettingsPage = (props: ComponentProps<typeof members.WorkspaceMembersPage>) => <members.WorkspaceMembersPage {...props}/>
+  return { SettingsPage: Object.assign(SettingsPage, { preload: page.preload }), AuthPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
 })
+
+beforeAll(async () => { members = await import('@/components/settings/workspace-members-page') })
 
 afterEach(() => {
   cleanup()
