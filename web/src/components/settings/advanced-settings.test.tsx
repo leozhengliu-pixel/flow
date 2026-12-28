@@ -182,7 +182,7 @@ it.each([
       { ...failed, suggestedRows: 20 },
       { ...failed, id: "large", error: "This import exceeds the transaction limit. No issues were imported. Upload a smaller file." },
       { ...failed, id: "warnings", error: "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again." },
-      { ...failed, id: "single", error: "This row exceeds the transaction limit. Shorten the row and upload it again." },
+      { ...failed, id: "single", rowsTotal: 1, error: "This row exceeds the transaction limit. Shorten the row and upload it again." },
       { ...failed, id: "other", error: "private database detail" },
     ];
     openImports(jobs).unmount();
@@ -235,4 +235,11 @@ it.each([
   } finally {
     localStorage.removeItem("flow:locale");
   }
+});
+
+it("keeps single-row advice off older failures with many input rows", () => {
+  const failed: ImportJob = { ...running, status: "failed", rowsTotal: 3500, error: "This row exceeds the transaction limit. Shorten the row and upload it again." };
+  openImports([failed]);
+  expect(screen.queryByText(/Shorten the row/)).toBeNull();
+  expect(screen.getByText(/This import exceeds the transaction limit/)).toBeVisible();
 });

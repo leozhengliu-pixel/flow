@@ -86,6 +86,7 @@ export function ImportExportSettings({
 }) {
   const { t } = useI18n();
   const [job, setJob] = useState<ImportJob>();
+  const rowCount = job?.rows?.length ?? job?.rowsTotal;
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [uploading, setUploading] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -228,7 +229,7 @@ export function ImportExportSettings({
               <div>
                 <strong>{job.filename}</strong>
                 <small>
-                  {t(`${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "row" : "rows"}`)} · {job.format.toUpperCase()}
+                  {rowCount != null && t(`${rowCount} ${rowCount === 1 ? "row" : "rows"}`) + " · "}{job.format.toUpperCase()}
                 </small>
               </div>
               {(
@@ -278,6 +279,7 @@ export function ImportExportSettings({
                   />
                 </label>
               ))}
+              {!job.rows && <small className="advanced-import-warnings">{t("Row checks are unavailable for saved imports.")}</small>}
               {warnings.length > 0 && (
                 <div className="advanced-import-warnings" role="status">
                   <strong>{t(warnings.length === 1 ? "{count} unmatched value" : "{count} unmatched values").replace("{count}", () => String(warnings.length))}</strong>
@@ -300,7 +302,7 @@ export function ImportExportSettings({
                     },
                   ).catch(error => toast.error(t(error.message)))
                 }
-              >{t(`Import ${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "issue" : "issues"}`)}</button>
+              >{t(rowCount == null ? "Import issues" : `Import ${rowCount} ${rowCount === 1 ? "issue" : "issues"}`)}</button>
             </div>
           )}
           {importJobs.slice(0, 5).map((item) => (
@@ -324,10 +326,9 @@ export function ImportExportSettings({
                       : t(`${item.imported} imported${item.errors.length ? ` · ${item.errors.length} ${item.errors.length === 1 ? "warning" : "warnings"}` : ""}`)}
                 </small>
                 {item.status === "failed" && item.error && importSizeMessages.has(item.error) && (
-                  <small>
-                    {t(item.error)}
-                    {!!item.suggestedRows && " " + t(item.suggestedRows === 1 ? "Try one row per file." : "Try about {count} rows per file.").replace("{count}", String(item.suggestedRows))}
-                  </small>
+                  <small>{t(item.error === singleRowError && (item.rows?.length ?? item.rowsTotal) !== 1
+                    ? "This import exceeds the transaction limit. No issues were imported."
+                    : item.error)}</small>
                 )}
               </span>
               {(item.status === "running" || item.status === "mapping") && (
@@ -450,9 +451,12 @@ export function ImportExportSettings({
   );
 }
 
+const singleRowError = "This row exceeds the transaction limit. Shorten the row and upload it again.";
 const importSizeMessages = new Set([
   "This import exceeds the transaction limit. No issues were imported.",
-  "This row exceeds the transaction limit. Shorten the row and upload it again.",
+  "This import exceeds the transaction limit. No issues were imported. Upload a smaller file.",
+  "This import exceeds the transaction limit. Remove duplicate rows or correct skipped rows and try again.",
+  singleRowError,
   "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.",
 ]);
 
