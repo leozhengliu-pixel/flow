@@ -5,6 +5,16 @@ import { bodyTiming, fuzzDocumentBody, observeDocumentBody } from './document-bo
 
 export const editor = page => page.locator('.document-editor .ProseMirror[contenteditable=true]').first()
 export const issueRows = page => page.locator('[data-issue-row-id]').first()
+
+export function checkSimilarIssues(rows) {
+  // The other three R05 inspections tie on terms, newest update first.
+  assert.deepEqual(rows, [
+    'HB01-23\nInspect harbor signal relay R05-C',
+    'HB01-24\nInspect harbor signal relay R05-D',
+    'HB01-21\nInspect harbor signal relay R05-A',
+  ])
+}
+
 export function documentCanvasFeedback(page, title) {
   const selector = '.document-page .document-title'
   return { feedback: visible(page.locator(selector)), frameFeedback: { selector, text: title } }

@@ -99,9 +99,12 @@ function readCheckpoint(value: Partial<Checkpoint>) {
   return { revision: value.revision, eventCursor: value.eventCursor }
 }
 
-export async function readLocalIssueManifest(scope: Scope, counts: boolean, signal?: AbortSignal): Promise<IssueManifest> {
-  const { url, init } = endpoint(scope, 'manifest', counts ? { counts: '1' } : {}, signal)
-  const manifest = await requestRetryingBusy<Partial<Checkpoint> & { schema?: number; capabilities?: string[]; issueCount?: number }>(url, init)
+export async function readLocalIssueManifest(scope: Scope, counts: boolean | 'startup', signal?: AbortSignal): Promise<IssueManifest> {
+  const args: Record<string, string> = counts ? { counts: '1' } : {}
+  if (counts === 'startup') args.onStale = 'reset'
+  const { url, init } = endpoint(scope, 'manifest', args, signal)
+  const manifest = await requestRetryingBusy<Partial<Checkpoint> & { schema?: number; capabilities?: string[]; issueCount?: number; resyncRequired?: boolean }>(url, init)
+  if (counts === 'startup' && manifest.resyncRequired === true) throw new LocalStoreRefreshRequired('checkpoint-changed', 'Issue count changed during bootstrap')
   const authority = localStoreAuthority(manifest)
   if (manifest.schema !== 2 || !manifest.capabilities?.includes(LOCAL_STORE_ISSUE_CAPABILITY)) {
     throw new LocalStoreReset('schema-mismatch', 'Issue manifest schema unavailable')
@@ -205,7 +208,7 @@ async function loadDirectory(scope: Scope, signal?: AbortSignal) {
 }
 
 async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal) {
-  const manifest = await readLocalIssueManifest(scope, true, signal)
+  const manifest = await readLocalIssueManifest(scope, 'startup', signal)
   signal?.throwIfAborted()
   // The local workspace view materializes every issue. Keep that startup
   // optimization for small collections and use server paging above its limit.

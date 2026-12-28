@@ -124,6 +124,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Escape keeps the initiative view and cycle editors open during text composition.
 - When a focused saved view breakdown item disappears, focus returns to the selected tab.
 - Triage announces a selected issue leaving the queue once, including when it is snoozed.
+- During sign-in, the issue list requests a fresh count if a teammate edits the workspace while the count loads.
 - Cycle navigation follows renames and loads the latest filter choices on first open.
 - Triage keeps its header in place while unrelated issues change.
 - Initiative details follow owner changes without redrawing for unrelated issue edits.

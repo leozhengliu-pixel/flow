@@ -1252,6 +1252,8 @@ dialect	./cmd/server	TestLiveIssueReadsCost
 dialect	./cmd/server	TestLiveIssueReadsPeerEdit
 dialect	./cmd/server	TestLiveIssueReadsStatements
 dialect	./cmd/server	TestLoadedTeamNeverDecidesIssueAccess
+dialect	./cmd/server	TestLocalStoreIssueManifestRefusesExpiredSession
+dialect	./cmd/server	TestLocalStoreIssueManifestResetsRacedCount
 dialect	./cmd/server	TestLocalStoreIssuePageResetsRacedCheckpoint
 dialect	./cmd/server	TestLocalStoreIssueVersionRaces
 dialect	./cmd/server	TestLocalStoreIssueVersionRetry
