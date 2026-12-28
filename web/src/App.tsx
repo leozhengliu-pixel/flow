@@ -2067,13 +2067,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = `${detailWorkspaceKey}:${recordIdentifier}`;
     const controller = new AbortController();
     const signal = syncClient?.requestSignal(controller.signal) ?? controller.signal;
-    const workspaceId = dataRef.current?.workspace.id;
+    const directory = dataRef.current;
+    const workspaceId = directory?.workspace.id;
     const warmRecord = workspaceId && detailVersion !== undefined
       ? issueVisit.current?.takeRecord(detailLookupId, { viewerId, workspaceId, workspaceKey: detailWorkspaceKey }, detailVersion, syncClient)
       : undefined;
     if (!warmRecord) setIssueContextLoading(true);
     void (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey)).then(issue => {
       if (signal.aborted || !syncScopeMatches(dataRef.current, syncClient) || sessionViewerRef.current!==viewerId) return;
+      if (!warmRecord && directory?.workspace.urlKey === detailWorkspaceKey && directory.viewer.id === viewerId) noteIssueReply(issue, directory);
       if (warmRecord && localCheckpointRef.current) performance.mark('flow:local-store:detail-record-ready');
       issueContextKey.current = key;
       initialIssueRef.current={key,viewerId,issue};
@@ -6776,7 +6778,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const retained = Boolean(localCheckpointRef.current && localSliceScope(data));
     issueVisit.current?.abort();
     issueVisit.current = viewerId === sessionViewerRef.current && (retained || issue.isSummary || issue.needsDetailRefresh)
-      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient) : undefined;
+      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient, record => noteIssueReply(record, data)) : undefined;
     if (!retained) rememberResult("issue", issue.id);
     // Install the selected summary in the same transition as its route.
     // Updating it first would render the list we are about to leave again.
