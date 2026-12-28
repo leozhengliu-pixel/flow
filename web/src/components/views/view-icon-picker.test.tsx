@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -47,4 +47,25 @@ describe('ViewIconPicker', () => {
     expect(screen.getByRole('radio', { name: 'Red' })).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByRole('textbox', { name: 'Search icons…' })).toBeVisible()
   })
+})
+
+it.each([true, false])('keeps typed HEX digits through incoming colors, complete %s', async complete => {
+  const user = userEvent.setup(), onChange = vi.fn()
+  const page = (color: string) => <I18nProvider><ViewIconPicker color={color} icon="Page" onChange={onChange}/></I18nProvider>
+  const { rerender } = render(page('#123456'))
+  await user.click(screen.getByRole('button', { name: 'Choose icon' }))
+  const hex = screen.getByLabelText('HEX color')
+  await waitFor(() => expect(screen.getByLabelText('Search icons…')).toHaveFocus())
+  await user.clear(hex)
+  await user.keyboard(complete ? '#ab' : '#abcd12{Backspace}{Backspace}{Backspace}{Backspace}')
+  expect(hex).toHaveValue('#ab')
+  rerender(page('#654321'))
+  expect(hex).toHaveFocus()
+  expect(hex).toHaveValue('#ab')
+  expect(onChange).not.toHaveBeenCalled()
+  if (complete) await user.keyboard('cdef{Enter}')
+  await user.tab()
+  expect(hex).toHaveValue(complete ? '#abcdef' : '#654321')
+  if (complete) expect(onChange).toHaveBeenCalledExactlyOnceWith({ icon: 'Page', color: '#abcdef' })
+  else expect(onChange).not.toHaveBeenCalled()
 })

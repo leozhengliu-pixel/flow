@@ -71,23 +71,25 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
   const hueRef = useRef<HTMLCanvasElement>(null)
   // The colour being dragged or typed (null shows the committed colour), and where its thumbs sit.
   const [live, setLive] = useState<{ hex: string; lch: Lch } | null>(null)
-  const [draft, setDraft] = useState(color)
+  const [typedHex, setTypedHex] = useState<string>()
   const [synced, setSynced] = useState(color)
   const [hue, setHue] = useState(() => lchOf(color, 0).h)
   if (synced !== color) {
     setSynced(color)
-    setDraft(color)
     if (!live) setHue(lchOf(color, hue).h)
   }
   const shown = live?.hex ?? color
+  const draft = typedHex ?? shown
   const position = live?.lch ?? lchOf(color, hue)
   // The committed colour when a drag or HEX edit began; previews may feed back into `color`.
   const baseline = useRef<string | null>(null)
+  useEffect(() => {
+    if (live && color !== live.hex) baseline.current = color
+  }, [color, live])
   const preview = (hex: string, lch: Lch) => {
     baseline.current ??= color
     setLive({ hex, lch })
     setHue(lch.h)
-    setDraft(hex)
     onPreview?.(hex)
   }
   const commit = (hex: string, lch: Lch) => {
@@ -95,7 +97,7 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
     baseline.current = null
     setLive(null)
     setHue(lch.h)
-    setDraft(hex)
+    setTypedHex(undefined)
     if (hex !== before) onChange(hex)
   }
   const revert = () => {
@@ -103,7 +105,7 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
     if (baseline.current) onPreview?.(before)
     baseline.current = null
     setLive(null)
-    setDraft(before)
+    setTypedHex(undefined)
   }
   const at = (lch: Lch) => [lchToHex(lch.l, lch.c, lch.h), lch] as const
   const fromPad = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -132,7 +134,7 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
       <button aria-label={`${t('Selected color')} ${shown}`} className="csp-swatch csp-current" style={{ '--palette-color': shown } as CSSProperties} type="button"><FlowGlyph height={9} name="swatchCheck" width={10}/></button>
       <label>
         <span>HEX</span>
-        <input aria-label={t('HEX color')} maxLength={7} onBlur={() => { const next = typed(draft); if (next) commit(...next); else revert() }} onChange={event => { setDraft(event.target.value); const next = typed(event.target.value); if (next && event.target.value.trim().length >= 6) preview(...next) }} onKeyDown={event => { if (event.key !== 'Enter') return; event.preventDefault(); const next = typed(draft); if (next) commit(...next) }} spellCheck={false} value={draft}/>
+        <input aria-label={t('HEX color')} maxLength={7} onBlur={() => { const next = typed(draft); if (next) commit(...next); else revert() }} onChange={event => { setTypedHex(event.target.value); const next = typed(event.target.value); if (next && event.target.value.trim().length >= 6) preview(...next) }} onKeyDown={event => { if (event.key !== 'Enter') return; event.preventDefault(); const next = typed(draft); if (next) commit(...next) }} spellCheck={false} value={draft}/>
       </label>
       {note && <span className="csp-custom-note">{note}</span>}
     </div>
