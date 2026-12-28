@@ -2090,3 +2090,31 @@ it.each(['unchanged', 'changed'])('reopens a failed preview comment with the cor
   await advance(500)
   expect(create.mock.calls[4][0]).not.toBe(create.mock.calls[0][0])
 })
+
+it.each(['title', 'caret'])('preserves the current %s when a delayed comment fails', async target => {
+  stubEditorEnvironment()
+  const first = pending<Response>()
+  const create = vi.fn(() => first.promise)
+  await openPage({ ...previewList, page: 'issue' }, { create })
+  submitPost()
+  await advance(50)
+  expect(create).toHaveBeenCalledTimes(1)
+  const title = screen.getByLabelText('Issue title')
+  const box = screen.getByLabelText('Leave a comment…') as HTMLElement & { editor: Editor }
+  act(() => {
+    if (target === 'title') title.focus()
+    else {
+      box.focus()
+      box.editor.commands.setContent('Next comment')
+      box.editor.commands.setTextSelection(3)
+    }
+  })
+  const focused = target === 'title' ? title : box
+  expect(focused).toHaveFocus()
+  first.resolve(Response.json({}, { status: 400 }))
+  await advance(100)
+  expect(screen.getByText('Retry')).toBeVisible()
+  expect(box.textContent).toBe(target === 'title' ? myPost.body : 'Next comment')
+  expect(focused).toHaveFocus()
+  if (target === 'caret') expect(box.editor.state.selection.from).toBe(3)
+})

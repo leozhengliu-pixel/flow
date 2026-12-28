@@ -185,10 +185,8 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
           // Each earlier send keeps its own draft and Retry alongside the current text.
           const post = { ...failed, draft: sentDraft, error: message, id: creationKey ?? crypto.randomUUID() }
           setDetached(posts => [...posts, post])
-          editor.commands.focus('end')
           return
         }
-        editor.commands.focus('end')
       } else sentDraft?.restore()
       setError(message)
     } finally {
