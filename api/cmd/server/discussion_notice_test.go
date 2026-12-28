@@ -190,7 +190,8 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	var acquired, committed time.Time
 	var previous time.Duration
 	group := "other"
-	var writer, grouped, orderedNotices, orderedDeliveries bool
+	var writer, grouped bool
+	var orderKinds []string
 	var parents int
 	finish := func() {
 		total := elapsed(telemetry.SQL)
@@ -264,8 +265,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		case strings.HasPrefix(q, "SELECT id FROM workspace_content_records FORCE INDEX (PRIMARY) WHERE workspace_key=? AND kind=? AND resource_id=? AND ") && strings.Contains(q, " ORDER BY id") && !strings.Contains(q, " FOR UPDATE"):
 			group = "mysqlOrder"
 			result.order++
-			orderedNotices = orderedNotices || args[1] == "notification"
-			orderedDeliveries = orderedDeliveries || args[1] == "delivery"
+			orderKinds = append(orderKinds, args[1].(string))
 		case strings.Contains(q, "workspace_content_records"):
 			group = "content"
 		case strings.Contains(q, "record_journal"):
@@ -299,8 +299,19 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	if size.recipients > 0 && (result.notices == 0 || result.deliveries == 0) {
 		t.Fatalf("%s %s recipients=%d missing discussion locks: notices=%d deliveries=%d", driver, op, size.recipients, result.notices, result.deliveries)
 	}
-	if driver == "mysql" && grouped && size.recipients > 1 && (!orderedNotices || !orderedDeliveries) {
-		t.Fatalf("%s recipients=%d missing MySQL ordering reads: notices=%t deliveries=%t", op, size.recipients, orderedNotices, orderedDeliveries)
+	// These fixtures fit one key list per kind. Only split lock pages
+	// need a separate ordering read, deliveries before notifications.
+	var wantOrder []string
+	if driver == "mysql" && grouped {
+		if result.deliveries > 1 {
+			wantOrder = append(wantOrder, "delivery")
+		}
+		if result.notices > 1 {
+			wantOrder = append(wantOrder, "notification")
+		}
+	}
+	if !slices.Equal(orderKinds, wantOrder) {
+		t.Fatalf("%s %s recipients=%d ordering reads=%v want %v", driver, op, size.recipients, orderKinds, wantOrder)
 	}
 	if op == "create" || op == "edit" {
 		var c domain.Comment
@@ -324,13 +335,13 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 }
 
 func TestDiscussionNoticeStatements(t *testing.T) {
-	sizes := []discussionSize{{recipients: 5}, {recipients: 101}}
+	sizes := []discussionSize{{recipients: 1}, {recipients: 5}, {recipients: 101}}
 	f, db := discussionFixture(t, sizes, false)
 	for _, size := range sizes {
 		n := size.recipients
 		for _, op := range []string{"create", "edit", "resolve"} {
 			s := discussionRequest(t, f, nil, db.driver, size, op, 0)
-			t.Logf("%s n=%d sql=%d tx=%d notice=%d delivery=%d", op, n, s.sql, s.tx, s.notices, s.deliveries)
+			t.Logf("%s n=%d sql=%d tx=%d notice=%d delivery=%d order=%d", op, n, s.sql, s.tx, s.notices, s.deliveries, s.order)
 			if s.notices != (n+199)/200 || s.deliveries != (2*n+199)/200 {
 				t.Errorf("%s n=%d notice locks=%d delivery locks=%d", op, n, s.notices, s.deliveries)
 			}

@@ -351,7 +351,8 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 			return nil
 		}
 		expected := make(map[string][]byte, len(raw))
-		keyBytes := 0
+		rowBytes := func(id string) int { return len(expected[id]) + 2*len(id) }
+		keyBytes, totalBytes := 0, 0
 		for i, body := range raw {
 			id := idAt(i)
 			if prior, duplicate := expected[id]; duplicate {
@@ -362,13 +363,14 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 			}
 			expected[id] = body
 			keyBytes += len(id) + 8
+			totalBytes += rowBytes(id)
 		}
 		ids := sortedKeys(expected)
 		prefix := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind=? AND resource_id=? AND "
 		scope := []any{r.small.workspace, kind, resource}
-		// A MySQL page boundary must follow the column collation too.
-		// Discover order without locks. Every page still checks all keys and bytes.
-		if tx.dialect == "mysql" && len(ids) > 1 {
+		// A single locking query already orders by the primary key. Discover
+		// MySQL's column order before choosing boundaries between pages.
+		if tx.dialect == "mysql" && len(ids) > 1 && (len(ids) > recordFenceBatch || totalBytes > issueMutationRowsBatchBytes) {
 			var ordered []string
 			if keyBytes > 1<<20 || len(ids)+len(scope) > 65535 {
 				// Page the fixed scope when even the key list needs splitting.
@@ -406,7 +408,6 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 			}
 			ids = ordered
 		}
-		rowBytes := func(id string) int { return len(expected[id]) + 2*len(id) }
 		for len(ids) > 0 {
 			end, bytes := 1, rowBytes(ids[0])
 			for end < min(len(ids), recordFenceBatch) && bytes+rowBytes(ids[end]) <= issueMutationRowsBatchBytes {
