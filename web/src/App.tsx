@@ -3069,16 +3069,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const historyRead = scope
       ? loadLocalIssueHistory(issueId, scope, signal, undefined, true)
       : fetchIssueHistory(issueId, signal, undefined, workspaceKey);
+    const failed = (error: unknown) => {
+      if (!signal?.aborted && error instanceof ApiError && [403, 404].includes(error.status)) reader?.lost?.();
+      return undefined;
+    };
     const [records, history] = await Promise.all([
-      Promise.allSettled(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey))),
-      historyRead.catch(error => {
-        if (!signal?.aborted && error instanceof ApiError && [403, 404].includes(error.status)) reader?.lost?.();
-        return undefined;
-      }),
+      Promise.all(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey).catch(id === issueId ? failed : () => undefined))),
+      historyRead.catch(failed),
     ]);
     refresh.done();
     if (signal?.aborted || !inWorkspace(dataRef.current)) return;
-    const issues = records.flatMap(record => record.status === 'fulfilled' ? [record.value] : []);
+    const issues = records.filter((record): record is Issue => Boolean(record));
     setData(current => {
       if (!inWorkspace(current)) return current;
       const next = current.issueCollectionPaged && issues.length

@@ -1243,6 +1243,18 @@ it.each(['closed', 'opening', 'force', 'retained'])('refreshes missed preview hi
   expect(document.querySelector('.issue-view')).toHaveTextContent(firstComment.body)
 })
 
+it('closes a preview on a refused record during a relation command', async () => {
+  const { probe } = await openPage(previewList, { preview: true })
+  await openPreview(1)
+  probe.recordReply = Promise.resolve(Response.json({}, { status: 403 }))
+  probe.historyReply = pending<Response>().promise
+  fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
+  fireEvent.click(screen.getByText('Link issues'))
+  await advance(200)
+  expect(Boolean(document.querySelector('.issue-view'))).toBe(false)
+  expect(probe.historySignal?.aborted).toBe(true)
+})
+
 it('keeps newer preview history when a relation command finishes reading records', async () => {
   const current = observeWorkspace()
   const { probe, send, comments, reads, history } = await openPage(previewList, { preview: true, initialComments: [firstComment] })
