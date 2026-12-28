@@ -2018,6 +2018,48 @@ it.each(historyPages)('returns to live comments from older activity on the %s', 
   expect(screen.getByRole('textbox', { name: 'Leave a comment…' })).toHaveTextContent('Still typing')
 })
 
+async function openCommentEdit(id: string) {
+  const menu = within(document.getElementById('comment-' + id)!).getByLabelText('Comment options')
+  fireEvent.keyDown(menu, { key: 'Enter' })
+  await advance(50)
+  fireEvent.click(screen.getByText('Edit comment'))
+  await advance(50)
+  return screen.getByLabelText('Edit comment…') as HTMLElement & { editor: Editor }
+}
+
+it.each(historyPages)('keeps an older reply open for editing across reconnect on the %s', async page => {
+  stubEditorEnvironment()
+  const older = { ...firstComment, id: 'old', body: 'Older note' }
+  const reply = { ...myPost, parentId: older.id, body: 'New reply' }
+  const create = vi.fn(async () => Response.json(reply))
+  const save = vi.spyOn(api, 'updateComment').mockResolvedValue({ ...reply, body: 'Edited reply', version: 2 })
+  const { comments, send, reads, history } = await openDiscussion(page, firstComment, { older, visible: true, create })
+  fireEvent.click(screen.getByText('Older activity'))
+  await advance(200)
+  fireEvent.click(screen.getByRole('button', { name: 'Reply' }))
+  await advance(100)
+  const field = screen.getByLabelText('Leave a reply…') as HTMLElement & { editor: Editor }
+  act(() => { field.editor.commands.setContent(reply.body) })
+  fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
+  await advance(400)
+  expect(document.getElementById('comment-' + reply.id)).toHaveTextContent(reply.body)
+  comments.push(reply)
+  const editing = await openCommentEdit(reply.id)
+  act(() => { editing.editor.commands.setContent('Edited reply') })
+  send('workspace.resync_required', {})
+  await advance(2000)
+  expect(reads(history + '?commentsCursor=more&activitiesCursor=-')).toBe(2)
+  expect(document.getElementById('comment-' + older.id)).toHaveTextContent(older.body)
+  expect(editing).toBeInTheDocument()
+  expect(editing).toHaveTextContent('Edited reply')
+  fireEvent.click(within(editing.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
+  await advance(100)
+  expect(save).toHaveBeenCalledWith('issue-1', reply.id, 'Edited reply', expect.anything(), 1)
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(editing).not.toBeInTheDocument()
+  expect(document.getElementById('comment-' + reply.id)).toHaveTextContent('Edited reply')
+})
+
 it.each(['comment', 'reply', 'reopened'])('keeps later edits to a %s editor and saves against the confirmed version', async mode => {
   stubEditorEnvironment()
   const post = mode === 'reply' ? { ...myPost, parentId: firstComment.id } : myPost
@@ -2028,22 +2070,14 @@ it.each(['comment', 'reply', 'reopened'])('keeps later edits to a %s editor and 
   opened.comments.push(post)
   opened.send('comment.created', { entity: makeIssue(), commentId: post.id })
   await advance(300)
-  const edit = async () => {
-    const menu = within(document.getElementById('comment-' + post.id)!).getByLabelText('Comment options')
-    fireEvent.keyDown(menu, { key: 'Enter' })
-    await advance(50)
-    fireEvent.click(screen.getByText('Edit comment'))
-    await advance(50)
-    return screen.getByLabelText('Edit comment…') as HTMLElement & { editor: Editor }
-  }
-  let field = await edit()
+  let field = await openCommentEdit(post.id)
   const send = () => fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
   act(() => { field.editor.commands.setContent('First edit') })
   send()
   expect(save).toHaveBeenCalledWith('issue-1', post.id, 'First edit', expect.anything(), 1)
   if (mode === 'reopened') {
     fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByText('Cancel'))
-    field = await edit()
+    field = await openCommentEdit(post.id)
   }
   act(() => { field.editor.commands.setContent('Later typing') })
   expect(field).toHaveTextContent('Later typing')

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Reconnecting keeps saved replies and their open edits with the older issue comments they answer.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.
 - Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
 - Each failed comment keeps its own Retry action while you send other comments.

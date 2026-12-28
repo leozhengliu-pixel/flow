@@ -11,6 +11,17 @@ import { ActivityTimeline } from './activity-timeline'
 type Cursor = { commentsCursor?: string; activitiesCursor?: string }
 type Page = IssueHistoryPage
 
+function refreshedPage(result: Page, newest: Page['comments']) {
+  // A reply posted after the older cursor can be on the newest page while its parent stays here.
+  const comments = new Map(result.comments.map(comment => [comment.id, comment]))
+  for (const reply of newest) {
+    if (reply.parentId && comments.has(reply.parentId) && !comments.has(reply.id) && !reply.id.startsWith('optimistic-')) {
+      comments.set(reply.id, reply)
+    }
+  }
+  return { ...result, comments: [...comments.values()] }
+}
+
 export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onNewest?: () => void; onAccessLost?: (id: string) => void }) {
   const { t } = useI18n()
   const [page, setPage] = useState<Page>()
@@ -72,7 +83,7 @@ export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost
       const scope = props.context && localSliceScope({ viewer: { id: props.viewerId }, workspace: props.context.workspace })
       const result = await loadLocalIssueHistory(issueId, scope, controller.signal, target, direction === 'refresh')
       if (controller.signal.aborted) return
-      if (direction === 'refresh') return setPage(current => current === page ? result : current)
+      if (direction === 'refresh') return setPage(current => current === page ? refreshedPage(result, props.comments) : current)
       setPrevious(current => direction === 'older' ? [...current, request] : current.slice(0, -1))
       setRequest(target); setPage(result)
     } catch (error) {
