@@ -4,7 +4,7 @@ import { editorViewport } from "@/test/editor-viewport";
 import { ReviewThread } from "./review-thread";
 import { targetCommentHash } from "@/lib/review-comment-navigation"
 import { parseAppRoute, reviewPath } from "@/lib/app-routes"
-import { fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
 import { BrowserRouter, MemoryRouter, useLocation } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import userEvent from "@testing-library/user-event";
@@ -808,6 +808,125 @@ const changedFiles = (count: number) => Array.from({ length: count }, (_, i) => 
   path: `part-${i}.ts`, status: "modified" as const, additions: 1, deletions: 1,
   patch: `@@ -1,2 +1,2 @@\n const id = ${i};\n-const value = 1;\n+const value = 2;`,
 }));
+
+it("types twenty characters without redrawing any of a hundred file headers", async ({ onTestFinished }) => {
+  const { DiffView } = await import("./diff-view");
+  const headers = vi.spyOn(await import("./pull-request-review-model"), "splitReviewPath");
+  onTestFinished(() => { headers.mockRestore(); });
+  const item = { ...review, id: "typing", files: changedFiles(100) };
+  const { container } = renderUI(<I18nProvider><DiffView review={item} onReload={vi.fn()} /></I18nProvider>);
+  await waitFor(() => expect(container.querySelectorAll(".review-diff-cell")).toHaveLength(300));
+  expect(headers.mock.calls.length).toBeGreaterThanOrEqual(100);
+  fireEvent.click(container.querySelector('[aria-label="Comment on line 2"]')!);
+  const draft = screen.getByLabelText("Inline comment");
+  headers.mockClear();
+  for (let i = 1; i <= 20; i++) fireEvent.change(draft, { target: { value: "a".repeat(i) } });
+  expect(draft).toHaveValue("a".repeat(20));
+  expect(headers.mock.calls.length).toBe(0);
+});
+
+it("keeps a draft through file and layout changes, a new suggestion and the first file action", async ({ onTestFinished }) => {
+  const { DiffView } = await import("./diff-view");
+  const user = userEvent.setup();
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  onTestFinished(() => { open.mockRestore(); });
+  const item = { ...review, files: changedFiles(2) };
+  const target = { path: item.files[1].path, side: "LEFT" as const, line: 2 };
+  const updated: CodeReview = { ...item, url: "/updated", events: [{
+    ...target, id: "remote", type: "commented", actor: teammate, createdAt: review.createdAt,
+    body: "Another idea\n\n```suggestion\nconst value = 3;\n```",
+  }] };
+  const view = (current: CodeReview, mode: "split" | "unified") =>
+    <MemoryRouter><I18nProvider><DiffView review={current} mode={mode} onReload={vi.fn()} /></I18nProvider></MemoryRouter>;
+  const { rerender } = renderUI(view(item, "unified"));
+  const start = async () => user.click((await screen.findAllByLabelText("Comment on removed line 2"))[1]);
+  const draft = () => screen.getByLabelText("Inline comment");
+  await start();
+  await user.type(draft(), "Keep this");
+  await user.click(screen.getByRole("button", { name: /Files\s*2/ }));
+  await user.click(screen.getByRole("button", { name: /part-0.ts/ }));
+  await user.click(screen.getAllByLabelText("Collapse file contents")[1]);
+  expect(screen.queryByLabelText("Inline comment")).toBeNull();
+  await user.click(screen.getByLabelText("Expand file contents"));
+  expect(draft()).toHaveValue("Keep this");
+  rerender(view({ ...item, files: item.files.slice(0, 1), commitCount: 2 }, "split"));
+  expect(screen.queryByLabelText("Inline comment")).toBeNull();
+  rerender(view(updated, "split"));
+  expect(await screen.findByText("Suggested change")).toBeVisible();
+  expect(draft()).toHaveValue("Keep this");
+  await user.click(screen.getAllByLabelText("File actions")[1]);
+  await user.click(screen.getByText("View changes on code host"));
+  expect(open).toHaveBeenCalledWith("/updated/files", "_blank", "noopener,noreferrer");
+  api.commentOnReview.mockRejectedValueOnce(new Error("Offline")).mockResolvedValue(review);
+  fireEvent.keyDown(draft(), { key: "Enter", ctrlKey: true });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Comment" })).toBeEnabled());
+  expect(draft()).toHaveValue("Keep this");
+  fireEvent.keyDown(draft(), { key: "Enter", metaKey: true });
+  await waitFor(() => expect(screen.queryByLabelText("Inline comment")).toBeNull());
+  expect(api.commentOnReview).toHaveBeenLastCalledWith(review.id, "Keep this", target);
+  const reply = screen.getByLabelText("Reply");
+  await user.type(reply, "Thanks");
+  fireEvent.keyDown(reply, { key: "Enter", ctrlKey: true });
+  expect(api.commentOnReview).toHaveBeenLastCalledWith(review.id, "Thanks", { parentId: "remote" });
+  await start();
+  expect(draft()).toHaveValue("");
+  await user.type(draft(), "Discard me");
+  await user.click(screen.getByLabelText("Cancel"));
+  await start();
+  expect(draft()).toHaveValue("");
+  await user.type(draft(), "Second");
+  await user.click(screen.getByRole("button", { name: "Comment" }));
+  expect(api.commentOnReview).toHaveBeenLastCalledWith(review.id, "Second", target);
+});
+
+it("keeps a second draft on the same line when the first send finishes", async () => {
+  const { DiffView } = await import("./diff-view");
+  let finish!: () => void;
+  api.commentOnReview.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  const item = { ...review, files: changedFiles(1) };
+  const onReload = vi.fn();
+  renderUI(<I18nProvider><DiffView review={item} onReload={onReload} /></I18nProvider>);
+  const start = await screen.findByLabelText("Comment on line 2");
+  const draft = () => screen.getByLabelText("Inline comment");
+  fireEvent.click(start);
+  fireEvent.change(draft(), { target: { value: "Please check" } });
+  fireEvent.keyDown(draft(), { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(draft(), { key: "Escape" });
+  fireEvent.click(start);
+  fireEvent.change(draft(), { target: { value: "Please check" } });
+  await act(async () => finish());
+  expect(onReload).toHaveBeenCalledOnce();
+  expect(draft()).toHaveValue("Please check");
+  expect(screen.getByRole("button", { name: "Comment" })).toBeEnabled();
+});
+
+it("asks before leaving with an unsent line comment, even when the file is collapsed", async ({ onTestFinished }) => {
+  const { createMemoryRouter, RouterProvider } = await import("react-router-dom");
+  const { DiffView } = await import("./diff-view");
+  const confirm = vi.spyOn(await import("@/components/ui/action-dialog-service"), "confirmAction").mockResolvedValue(false);
+  const item = { ...review, files: changedFiles(1) };
+  const router = createMemoryRouter([
+    { path: "/", element: <DiffView review={item} onReload={vi.fn()} /> },
+    { path: "/away", element: <p>Left review</p> },
+  ]);
+  onTestFinished(() => { confirm.mockRestore(); router.dispose(); });
+  renderUI(<I18nProvider><RouterProvider router={router} /></I18nProvider>);
+  const user = userEvent.setup();
+  await user.click(await screen.findByLabelText("Comment on line 2"));
+  await user.type(screen.getByLabelText("Inline comment"), "Still here");
+  await user.click(screen.getByLabelText("Collapse file contents"));
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  await act(() => router.navigate("/away"));
+  await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+  await user.click(screen.getByLabelText("Expand file contents"));
+  expect(screen.getByLabelText("Inline comment")).toHaveValue("Still here");
+  await user.click(screen.getByLabelText("Cancel"));
+  await act(() => router.navigate("/away"));
+  expect(await screen.findByText("Left review")).toBeVisible();
+  expect(confirm).toHaveBeenCalledOnce();
+});
 
 it("draws each unified cell once as successive files finish opening", async () => {
   // Each unified cell resolves its comment anchor once per render.

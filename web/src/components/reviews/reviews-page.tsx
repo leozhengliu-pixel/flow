@@ -700,9 +700,9 @@ function ReviewDetail({
         ) : tab === "review" ? (
           <ReviewGuide review={review} />
         ) : editableDiff ? (
-          <EditableDiffView review={review} onReload={onReload} onExit={() => setEditableDiff(false)} splitDisabled={!embedded && !fullWindow} />
+          <EditableDiffView key={review.id} review={review} onReload={onReload} onExit={() => setEditableDiff(false)} splitDisabled={!embedded && !fullWindow} />
         ) : (
-          <DiffView review={review} onReload={onReload} onEditableChange={setEditableDiff} viewer={data.viewer} splitDisabled={!embedded && !fullWindow} />
+          <DiffView key={review.id} review={review} onReload={onReload} onEditableChange={setEditableDiff} viewer={data.viewer} splitDisabled={!embedded && !fullWindow} />
         )}
       </div>
       {agentSessionId && agentShown && (
