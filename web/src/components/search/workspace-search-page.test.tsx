@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { WorkspaceSearchPage } from './workspace-search-page'
+import * as icons from '@/components/ui/view-action-icons'
 import { SearchMenus } from './search-menus'
 import { readSearchState, searchFilterAST, writeSearchState } from './search-state'
 import { semanticSearch, searchWorkspace } from '@/lib/api'
@@ -21,6 +22,25 @@ function setup(url='/test/search',onOpenResult=vi.fn()) {
 beforeEach(()=>{vi.clearAllMocks();localStorage.clear();vi.mocked(searchWorkspace).mockResolvedValue({results:[result],history:[],recent:[]});vi.mocked(semanticSearch).mockResolvedValue(semantic([result]))})
 
 describe('workspace search',()=>{
+  it('keeps the filter menu idle through ten draft letters and submits the current tab', async () => {
+    const draws = vi.spyOn(icons, 'FilterIcon')
+    onTestFinished(() => { draws.mockRestore() })
+    setup('/test/search?type=issue')
+    await screen.findByRole('link', { name: /General/ })
+    expect(draws).toHaveBeenCalled()
+    draws.mockClear()
+    const input = screen.getByRole('textbox')
+    const draft = 'surveyissu'
+    for (let i = 1; i <= draft.length; i++) fireEvent.change(input, { target: { value: draft.slice(0, i) } })
+    expect(draws).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(semanticSearch).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await screen.findByRole('heading', { name: 'Search results' })
+    expect(semanticSearch).toHaveBeenCalledWith(draft, ['issue'], expect.anything(), expect.any(AbortSignal))
+    expect(draws).toHaveBeenCalled()
+  })
+
   it('rebuilds shared fiscal year and half-year requests when workspace settings arrive',async()=>{
     setWorkspaceRuntimePreferences({fiscalMonth:'January'})
     const filters=[{id:'year',field:'createdAt',operator:'on',value:'2026-02-01',granularity:'year'},{id:'half',field:'updatedAt',operator:'on',value:'2026-02-01',granularity:'half-year'}]

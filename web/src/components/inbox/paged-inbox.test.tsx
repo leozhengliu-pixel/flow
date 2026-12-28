@@ -14,9 +14,12 @@ import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, IssueQueryPage, Notification, NotificationList } from '@/types/flow'
 
+import { InboxNotificationList } from './notification-list'
+import { InboxNotificationRow, type InboxNotificationRowData } from './notification-row'
 import { InboxAppPage } from './inbox-app-page'
 import { usePagedInbox } from './use-paged-inbox'
 
+vi.mock('./notification-row', { spy: true })
 vi.mock('@/lib/api', async original => ({
   ...await original<typeof import('@/lib/api')>(),
   fetchInboxNotifications: vi.fn(),
@@ -89,6 +92,101 @@ afterEach(() => {
 })
 
 describe('paged inbox', () => {
+  it('draws only rows changing selection across five arrows and five context replies', async () => {
+    const draws = vi.mocked(InboxNotificationRow)
+    const issues = Array.from({ length: 50 }, (_, i) => makeIssue({
+      id: 'issue-' + i, identifier: 'TST-' + i, title: 'Inbox issue ' + i, isSummary: true,
+    }))
+    const notices = issues.map(({ id }) => notification({ id: 'notice-' + id, issueId: id, sourceId: id, readAt: assignment.updatedAt }))
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list(notices))
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: issues, hasMore: false, total: 50 } as IssueQueryPage)
+    const { rerenderInbox, onLoadIssueContext } = renderInbox(pagedData())
+    await screen.findByText('Inbox issue 0')
+    const links = screen.getAllByRole('link')
+    expect(links).toHaveLength(50)
+    links[0].focus()
+    const loaded = []
+    for (let i = 0; i <= 5; i++) {
+      await act(async () => { fireEvent.keyDown(document.activeElement!, { key: i ? 'ArrowDown' : 'Enter' }) })
+      expect(links[i]).toHaveFocus()
+      expect(links[i]).toHaveAttribute('aria-current', 'page')
+      expect(onLoadIssueContext).toHaveBeenLastCalledWith(issues[i].id)
+      loaded.push({ ...issues[i], isSummary: false, state: { ...issues[i].state } })
+      rerenderInbox(pagedData({ issues: [...loaded] }))
+      expect(screen.getByTestId('issue-detail')).toHaveTextContent(issues[i].title)
+      if (!i) {
+        expect(draws).toHaveBeenCalled()
+        draws.mockClear()
+      }
+    }
+    expect(onLoadIssueContext).toHaveBeenCalledTimes(6)
+    expect(draws.mock.calls.length).toBeLessThanOrEqual(12)
+  })
+
+  const reaction = notification({ type: 'documentCommentReaction', sourceType: 'document', payload: { emoji: '👍' } })
+  it.each([
+    ['title', { title: 'New title' }, {}, '.flow-inbox-row__title', 'New title'],
+    ['identifier', { identifier: 'ABC-42' }, {}, '.flow-inbox-row__identifier', 'ABC-42'],
+    ['status', { state: { ...pagedIssue.state, name: 'Review' } }, {}, '[title="Review"]', ''],
+    ['status color', { state: { ...pagedIssue.state, color: '#404040' } }, {}, 'circle[stroke="#404040"]', ''],
+    ['status type', { state: { ...pagedIssue.state, type: 'completed' } }, {}, '.status-glyph__mark', ''],
+    ['actor', {}, { actor: { ...teammate, displayName: 'New Person' } }, '[aria-label="New Person"]', 'NP'],
+    ['picture', {}, { actor: { ...teammate, avatarUrl: '/new.png' } }, 'img[src="/new.png"]', ''],
+    ['read', {}, { readAt: assignment.updatedAt }, '[data-read="true"]', ''],
+    ['timestamp', {}, { updatedAt: '2099-01-01T00:00:00Z' }, 'time[title="2099-01-01T00:00:00Z"]', '1m'],
+    ['kind', {}, { type: 'mention' }, '.flow-inbox-row__body', 'mentioned you'],
+    ['reaction', {}, { payload: { emoji: '🎉' } }, '.flow-inbox-row__body', '🎉'],
+    ['count', {}, { occurrenceCount: 3 }, '.flow-inbox-row__body', '3 updates'],
+    ['snooze', {}, { snoozedUntil: '2099-01-01T00:00:00Z' }, '.flow-inbox-row', ''],
+  ] as const)('updates the same notification immediately on a live %s change', (field, issue, change, selector, text) => {
+    const original = field === 'reaction' ? reaction : assignment
+    const data = pagedData({ issueCollectionPaged: false, issues: [pagedIssue], notifications: [original] })
+    const { container, rerenderInbox } = renderInbox(data)
+    const link = screen.getByRole('link')
+    if (text) expect(container.querySelector(selector)?.textContent ?? '').not.toContain(text)
+    else if (field !== 'snooze') expect(container.querySelector(selector)).toBeNull()
+    rerenderInbox({ ...data, issues: [{ ...pagedIssue, ...issue }], notifications: [{ ...original, ...change }] })
+    if (field === 'snooze') expect(link).not.toBeInTheDocument()
+    else {
+      expect(link).toBeInTheDocument()
+      const updated = container.querySelector(selector)
+      expect(updated).toBeInTheDocument()
+      if (text) expect(updated).toHaveTextContent(text)
+    }
+  })
+
+  it('keeps optional actions current and updates review details and pending state', () => {
+    const draws = vi.mocked(InboxNotificationRow)
+    const review: InboxNotificationRowData = {
+      id: 'review', kind: 'review', title: 'Review', identifier: 'R-1', reviewStatus: 'open',
+      actor: 'Person', actorInitials: 'P', body: '', timestamp: assignment.updatedAt, timeLabel: '1h', read: true,
+    }
+    const actions = { onOpen: vi.fn(), onDelete: vi.fn(), onReadChange: vi.fn(), onSnooze: vi.fn() }
+    const optional = () => ({ onCopyIdentifier: vi.fn(), onCopyLink: vi.fn(), onPulseFrequencyChange: vi.fn() })
+    const latest = optional()
+    const { rerender } = render(<InboxNotificationList notifications={[review]} {...actions} {...optional()}/>)
+    const props = draws.mock.lastCall![0]
+    draws.mockClear()
+    rerender(<InboxNotificationList notifications={[review]} {...actions} {...latest}/>)
+    expect(draws).not.toHaveBeenCalled()
+    props.onCopyIdentifier!(review)
+    props.onCopyLink!(review)
+    props.onPulseFrequencyChange!(review, 'weekly')
+    expect(latest.onCopyIdentifier).toHaveBeenCalledWith(review)
+    expect(latest.onCopyLink).toHaveBeenCalledWith(review)
+    expect(latest.onPulseFrequencyChange).toHaveBeenCalledWith(review, 'weekly')
+
+    const link = screen.getByRole('link')
+    rerender(<InboxNotificationList notifications={[review]} {...actions} pending={{ review: 'read' }}/>)
+    expect(link).toHaveAttribute('aria-disabled', 'true')
+    expect(link).toHaveAttribute('aria-busy', 'true')
+    expect(draws.mock.lastCall![0].onPulseFrequencyChange).toBeUndefined()
+    rerender(<InboxNotificationList notifications={[{ ...review, reviewStatus: 'merged', actorInitials: 'PE' }]} {...actions}/>)
+    expect(link).not.toHaveAttribute('aria-disabled')
+    expect(within(link).getByTitle('Review merged')).toBeInTheDocument()
+    expect(within(link).getByText('PE')).toBeInTheDocument()
+  })
+
   it('reads notifications from the API (paged bootstrap has none) and resolves their issues', async () => {
     renderInbox(pagedData())
     expect(await screen.findByText('Daily Pulse')).toBeInTheDocument()
