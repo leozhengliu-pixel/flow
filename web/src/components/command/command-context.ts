@@ -10,7 +10,7 @@ import type { ProjectMutationInput } from '@/components/projects-page/projects-p
 import type { CommandPage, ContextAction, PageOption } from './context-commands'
 
 /** A context issue: the full record when the surface has one, otherwise the row it shows. */
-export type CommandIssueRef = Pick<Issue, 'id' | 'identifier' | 'title'> & Partial<Issue>
+export type CommandIssueRef = Pick<Issue, 'id' | 'identifier' | 'title'> & Partial<Issue> & { teamId?: string }
 
 export interface IssueCommandContext {
   kind: 'issues'

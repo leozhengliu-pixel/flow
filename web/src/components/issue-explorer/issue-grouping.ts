@@ -591,27 +591,15 @@ export function groupMoveUpdate(row: MyIssuesRowData, grouping: MyIssuesGrouping
     case 'cycle': return id.startsWith('cycle-') ? { cycleId: id === 'cycle-none' ? '' : id.slice(6) } : undefined
     // Moving an issue to another team changes its identifier; never do that from a drag.
     case 'team': return undefined
-    case 'label': {
+    case 'label':
       if (!id.startsWith('label-')) return undefined
-      const current = (row.labels ?? []).map(label => label.id)
-      if (id === 'label-none') return { labelIds: [] }
-      const labelId = id.slice(6)
-      if (current.includes(labelId)) return undefined
-      // A label of a single-select group replaces the row's other label from that group.
-      const groupId = labelGroupIdOf({ id: labelId, name: '' }, context.data)
-      const single = groupId && !context.data?.labelGroups?.find(group => group.id === groupId)?.multiSelect
-      return { labelIds: [...(single ? current.filter(item => labelGroupIdOf({ id: item, name: '' }, context.data) !== groupId) : current), labelId] }
-    }
+      return id === 'label-none' ? { clearLabels: true } : { addedLabelIds: [id.slice(6)] }
     case 'labelGroup': {
-      // A single-select group swaps the row's label from this group for the target one; a multi-select group adds it.
       if (!id.startsWith('labelgroup-')) return undefined
-      const multiple = Boolean(context.data?.labelGroups?.find(group => group.id === context.labelGroupId)?.multiSelect)
-      const current = (row.labels ?? []).map(label => label.id)
-      const keep = (row.labels ?? []).filter(label => !context.labelGroupId || labelGroupIdOf(label, context.data) !== context.labelGroupId).map(label => label.id)
-      if (id === 'labelgroup-none') return { labelIds: keep }
-      const labelId = id.slice(11)
-      if (multiple) return current.includes(labelId) ? undefined : { labelIds: [...current, labelId] }
-      return { labelIds: [...keep, labelId] }
+      if (id !== 'labelgroup-none') return { addedLabelIds: [id.slice(11)] }
+      const groupId = context.labelGroupId ?? (context.data && labelGroupOptions(context.data)[0]?.id)
+      const removedLabelIds = row.labels?.filter(label => groupId && labelGroupIdOf(label, context.data) === groupId).map(label => label.id)
+      return removedLabelIds?.length ? { removedLabelIds } : undefined
     }
     default: return undefined
   }

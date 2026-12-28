@@ -41,7 +41,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   localWorkspaceId?: string
   localBaseline?: string
   onStoreOwner?: (viewerId: string, workspaceKey: string, owned: boolean) => void
-  onReplayError?: (error: ApiError) => void
+  onReplayError?: (error: ApiError, issueId: string) => void
   onPendingEdits?: (view?: LocalOutboxView) => void
   onJournalActivity?: (viewerId: string | undefined, workspaceKey: string, verify?: boolean, cursor?: string, edit?: boolean) => void
   /** A successful resync can return the cursor covered by this tab's reload. */
@@ -92,7 +92,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     if (!viewerId || !workspaceKey || !localWorkspaceId) return
     const scope = { viewerId, workspaceKey, workspaceId: localWorkspaceId }
     const outbox = connectLocalOutbox(scope,
-      () => journalRef.current?.(viewerId, workspaceKey), error => errorRef.current?.(error), view => pendingRef.current?.(view))
+      () => journalRef.current?.(viewerId, workspaceKey), (error, id) => errorRef.current?.(error, id), view => pendingRef.current?.(view))
     outboxRef.current = outbox
     return () => { outboxRef.current = undefined; outbox.close() }
   }, [workspaceKey, viewerId, localWorkspaceId, journalRef, errorRef, pendingRef])
