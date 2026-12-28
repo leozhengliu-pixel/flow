@@ -872,6 +872,7 @@ func TestDiscussionReplyReadsFirstMute(t *testing.T) {
 	check(0)
 	postDiscussionComment(t, ctx, f, issue, `{"body":"A new thread"}`, "top")
 	check(1)
+}
 
 func statusInboxSizes() []discussionSize {
 	return []discussionSize{{recipients: 5, status: true}, {recipients: 50, status: true}, {recipients: 799, status: true}}
