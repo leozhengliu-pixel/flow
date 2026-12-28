@@ -146,7 +146,7 @@ test('label insights and saved-view export keep the issue scope across pages', a
   let exportPages = 0
   await page.route('**/api/issue-records?*', route => {
     const url = new URL(route.request().url())
-    if (url.searchParams.get('limit') !== '250') return route.continue()
+    if (url.searchParams.get('limit') !== '500') return route.continue()
     exportPages++
     url.searchParams.set('limit', '1')
     return route.continue({ url: url.toString() })
@@ -177,7 +177,7 @@ test('project insights and deletion count all project issues on a fresh load', a
   let insightPages = 0
   await page.route('**/api/issue-records?*', route => {
     const url = new URL(route.request().url())
-    if (url.searchParams.get('projectId') !== project.id || url.searchParams.get('limit') !== '250') return route.continue()
+    if (url.searchParams.get('projectId') !== project.id || url.searchParams.get('limit') !== '500') return route.continue()
     insightPages++
     url.searchParams.set('limit', '1')
     return route.continue({ url: url.toString() })
