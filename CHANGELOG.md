@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Searching for teams in the workspace directory and Settings skips rows that stay the same.
 - Label settings skip unchanged rows during search and editing, and keep focus in the name field when you choose Edit label name.
 - Searching Settings keeps the issue template list in place as you type.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
