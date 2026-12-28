@@ -427,7 +427,8 @@ export function AgentPage({
       clearLiveAgentSession(streamed?.id);
 	  streamAbortRef.current = undefined;
       setBusy(false);
-      requestAnimationFrame(() => editorRef.current?.focus());
+      // Leave a menu or dialog opened in the meantime alone: taking the focus would close it.
+      requestAnimationFrame(() => { if (!document.querySelector(openOverlaySelector)) editorRef.current?.focus(); });
     }
   };
   // ⌘K "Ask Flow" (Tab) on this page sends the typed question in the chat shown here.
