@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The initiative view shortcut waits for text composition to finish.
 - Initiative view edits keep your description and use the latest untouched fields.
 - Issue titles keep your selection while you edit and show teammates’ renames when you leave an untouched title.
 - Team settings keep your name and description edits through refreshes, including the reload after a rename.

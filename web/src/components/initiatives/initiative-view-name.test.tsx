@@ -77,3 +77,17 @@ it('saves an initiative view rename with the latest untouched description and co
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(save).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ name: 'Again', description: '' }))
 })
+
+it('waits for composition to finish before saving an initiative view', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { open, save, user } = viewEditor()
+  const name = await open('Original')
+  fireEvent.compositionStart(name)
+  fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true, isComposing: true })
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.compositionEnd(name)
+  await user.clear(name)
+  await user.type(name, 'Final{Control>}{Enter}{/Control}')
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ name: 'Final' }))
+})
