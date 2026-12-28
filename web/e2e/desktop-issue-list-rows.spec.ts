@@ -4,6 +4,40 @@ import type { BootstrapData, SavedView } from '../src/types/flow'
 test.skip(({ isMobile }) => isMobile, 'Desktop issue list metrics')
 test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' })
 
+test('first status hover and Escape share the pending history preview', async ({ page, issueList }) => {
+  const issue = issueList.issues[0]
+  const history = Promise.withResolvers<void>()
+  let reads = 0
+  await page.route(`**/api/issue-records/${issue.id}/history`, async route => {
+    reads++
+    await history.promise
+    await route.fulfill({ json: { comments: [], activities: [{
+      id: 'change', type: 'issue.updated', actor: issueList.data.viewer,
+      createdAt: new Date(Date.parse(issue.createdAt) + 1).toISOString(),
+      metadata: { stateBefore: 'Awaiting review', state: issue.state.name, stateId: issue.state.id },
+    }] } })
+  })
+  await page.goto(issueList.route)
+  const status = page.locator(`[data-issue-row-id="${issue.id}"]`).getByLabel(/Current status is/)
+  const preview = page.locator('.property-rich-hover > .status-hover-preview')
+  try {
+    await status.hover()
+    await expect(preview).toBeVisible()
+    await expect.poll(() => reads).toBe(1)
+    await status.click()
+    const search = page.getByPlaceholder('Change status...')
+    await expect(search).toBeFocused()
+    await expect(preview).toBeHidden()
+    await search.press('Escape')
+    await expect(status).toBeFocused()
+    await expect(preview).toBeVisible()
+  } finally {
+    history.resolve()
+  }
+  await expect(preview).toContainText('Awaiting review')
+  expect(reads).toBe(1)
+})
+
 test('keeps compact rows, a dim disclosure and nested elbow connectors', async ({ page, request, workspaceKey, issueList }) => {
   const child = issueList.issues[1]
   const headers = { 'X-Workspace-Key': workspaceKey }
