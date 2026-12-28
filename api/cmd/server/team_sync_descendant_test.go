@@ -17,7 +17,22 @@ import (
 	"flow/api/internal/store"
 )
 
+func (f teamSyncFixture) firstSyncDescendant(t *testing.T, children []string, person string) string {
+	t.Helper()
+	for _, child := range children {
+		var role string
+		err := f.db.QueryRow("SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?", f.data.Workspace.ID, child, person).Scan(&role)
+		if err == sql.ErrNoRows {
+			continue
+		}
+		personalCheck(t, err)
+		return child
+	}
+	return ""
+}
+
 func TestTeamSyncDescendantDifferential(t *testing.T) {
+	t.Run("pages", testSyncDescendantPages)
 	t.Run("traversal", func(t *testing.T) {
 		at := time.Now()
 		data := domain.Bootstrap{Teams: []domain.Team{
@@ -89,15 +104,8 @@ func TestTeamSyncDescendantDifferential(t *testing.T) {
 	// the root, so the HTTP request uses the original single-row SQL.
 	first := map[string]string{}
 	for _, person := range []string{u[0], u[4], u[5], u[6], u[7], u[8]} {
-		for _, child := range children {
-			var role string
-			err := f.db.QueryRow("SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, child, person).Scan(&role)
-			if err == sql.ErrNoRows {
-				continue
-			}
-			personalCheck(t, err)
-			first[person] = child
-			break
+		if hit := f.firstSyncDescendant(t, children, person); hit != "" {
+			first[person] = hit
 		}
 	}
 	peer := openScaleServerTestStore(t, f.config)
@@ -172,6 +180,108 @@ func TestTeamSyncDescendantDifferential(t *testing.T) {
 			want, got := run(true), run(false)
 			if !reflect.DeepEqual(want, got) {
 				t.Error(policyFirstDifference(want, got))
+			}
+		})
+	}
+}
+
+func testSyncDescendantPages(t *testing.T) {
+	f := newTeamSyncFixture(t, 6)
+	ws := f.data.Workspace
+	users := slices.DeleteFunc(slices.Clone(f.users), func(id string) bool { return id == f.data.Viewer.ID })
+	widths := []int{0, 1, 5, 16, 17, 100, 101}
+	const unrelated = 512
+	personalCheck(t, f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws.URLKey, "test.teams", "", nil, func(d *domain.Bootstrap) error {
+		seedSyncTree(d, unrelated)
+		for _, n := range widths {
+			seedSyncTree(d, n)
+			for i := len(d.Teams) - n; i < len(d.Teams); i++ {
+				team := &d.Teams[i]
+				delete(d.TeamSettings, team.ID)
+				team.ID += "-MiXeD-é東京"
+				d.TeamSettings[team.ID] = domain.TeamSettings{TeamID: team.ID, ParentTeamID: teamSyncRoot(n), Access: "public"}
+			}
+		}
+		return nil
+	}))
+	f.prepare(t)
+	data, ok := f.repository.IssueAccessMetadata(t.Context(), ws.URLKey)
+	if !ok {
+		t.Fatal("missing team metadata")
+	}
+	links := scaleInserter{t: t, db: f.db, prefix: "INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin)", columns: 6}
+	add := func(team, user string) {
+		links.add(ws.ID, team, user, "member", "2025-01-01T00:00:00Z", domain.TeamMemberOriginSync)
+	}
+	other := oldSyncDescendants(&data, teamSyncRoot(unrelated))
+	if len(other) != unrelated {
+		t.Fatal("missing unrelated teams")
+	}
+	for _, id := range other {
+		add(id, users[3])
+		add(id, users[4])
+	}
+	links.flush()
+	for _, n := range widths {
+		t.Run(fmt.Sprintf("teams=%d", n), func(t *testing.T) {
+			links.t = t
+			root := teamSyncRoot(n)
+			children := oldSyncDescendants(&data, root)
+			if len(children) != n {
+				t.Fatalf("got %d descendants, want %d", len(children), n)
+			}
+			if n > 0 {
+				add(children[0], users[0])
+				add(children[n-1], users[1])
+				add(strings.ToUpper(children[0]), users[2])
+				add(children[n-1], users[4])
+			}
+			links.flush()
+			f.seedRoster(t, root, users)
+			// Let the database's point comparison decide even the case variant.
+			want := syncDescendantReads{}
+			var kept, removed []string
+			for _, user := range users {
+				hit := f.firstSyncDescendant(t, children, user)
+				for page := range slices.Chunk(children, 100) {
+					want[user] = append(want[user], page)
+					if slices.Contains(page, hit) {
+						break
+					}
+				}
+				if hit != "" {
+					kept = append(kept, user)
+				} else {
+					removed = append(removed, user)
+				}
+			}
+			for _, preview := range []bool{true, false} {
+				reads := syncDescendantReads{}
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+					if reads.observe(t, root, q, args) {
+						small := len(args) > 3 && slices.Contains(users[:3], args[1].(string))
+						checkSyncPage(t, ws.ID, q, args, f.db.driver == "mysql" && small)
+					}
+				})
+				r := draftRequest(ctx, f.scalePlatformFixture, f.admin, "POST", "/api/teams/"+root+"/members/sync", fmt.Sprintf(`{"members":[],"dryRun":%t}`, preview))
+				w := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(w, r)
+				var result domain.TeamMemberSyncResult
+				personalCheck(t, json.Unmarshal(w.Body.Bytes(), &result))
+				if w.Code != 200 || result.DryRun != preview || len(result.Added)+len(result.Skipped) != 0 || len(result.Kept) != len(kept) || len(result.Removed) != len(removed) {
+					t.Fatalf("preview=%t HTTP=%d kept=%d removed=%d, want %d and %d", preview, w.Code, len(result.Kept), len(result.Removed), len(kept), len(removed))
+				}
+				for i, item := range result.Kept {
+					if item.TeamID != root || item.UserID != kept[i] || item.Reason != domain.TeamMemberKeptSubTeamMember {
+						t.Errorf("unexpected kept member at %d", i)
+					}
+				}
+				for i, item := range result.Removed {
+					if item.TeamID != root || item.UserID != removed[i] {
+						t.Errorf("unexpected removal at %d", i)
+					}
+				}
+				reads.check(t, want)
 			}
 		})
 	}

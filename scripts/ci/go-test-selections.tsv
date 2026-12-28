@@ -2336,6 +2336,7 @@ dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
 dialect	./cmd/server	TestTeamSyncDescendantCost
 dialect	./cmd/server	TestTeamSyncDescendantDifferential
+dialect	./cmd/server	TestTeamSyncDescendantMySQLExplain
 dialect	./cmd/server	TestTeamSyncDescendantStatements
 dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
@@ -5152,6 +5153,9 @@ dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
 dialect	./internal/store	TestStartupRetainsRepeatedProjectTimestamps
+dialect	./internal/store	TestStatusHistoryCost
+dialect	./internal/store	TestStatusHistoryDifferential
+dialect	./internal/store	TestStatusHistoryLookupBound
 dialect	./internal/store	TestStoredViewerCurrentRead
 dialect	./internal/store	TestStoredViewerJoinOrder
 dialect	./internal/store	TestStoredViewerLastOwner
