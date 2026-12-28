@@ -293,6 +293,26 @@ function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member') {
   })
 }
 
+it.each(['metaKey', 'ctrlKey'])('closes the Settings menu on Back and accepts a fresh %s shortcut', async modifier => {
+  settingsWorkspace()
+  const router = createMemoryRouter([{ path: '*', element: <I18nProvider><App/></I18nProvider> }], {
+    initialEntries: ['/workspace/my-issues', '/workspace/settings/account/preferences'],
+  })
+  await act(async () => { render(<RouterProvider router={router}/>) })
+  const shortcut = () => fireEvent.keyDown(document.body, { [modifier]: true, key: 'k' })
+  const menu = () => screen.queryByLabelText('Command menu', { selector: 'input' })
+  shortcut()
+  expect(menu()).toHaveFocus()
+  expect(screen.queryByLabelText('Command context')).toBeNull()
+  await act(async () => { await router.navigate(-1) })
+  expect(router.state.location.pathname).toBe('/workspace/my-issues')
+  expect(menu()).toBeNull()
+  shortcut()
+  await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Go to Inbox/ })) })
+  expect(screen.getByRole('status')).toHaveTextContent('/workspace/inbox')
+  expect(menu()).toBeNull()
+})
+
 it('opens an issue only after the Settings navigation succeeds', async () => {
   settingsWorkspace()
   guardSettings = true
