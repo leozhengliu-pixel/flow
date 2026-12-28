@@ -372,6 +372,7 @@ export interface Issue {
   isSummary?: boolean;
   // A complete cached document remains visible while a newer list version is fetched.
   needsDetailRefresh?: boolean;
+  needsTitleCheck?: boolean;
   pendingEstimate?: boolean;
   id: UUID;
   version: number;

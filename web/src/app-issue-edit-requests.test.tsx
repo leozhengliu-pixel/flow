@@ -2209,6 +2209,50 @@ it.each(['preview', 'deleted', 'child', 'recheck', 'timeout', 'conflict'])('read
   expect(edit.mock.lastCall?.[1]).toMatchObject({ expectedVersion: 4, title: 'Final' })
 })
 
+it.each(['timeout', 'held', 'page'])('waits for the record title after an unnamed access change (%s)', async mode => {
+  const write = pending<Response>(), check = pending<Response>(), detail = pending<Issue>()
+  const readback = vi.fn(() => check.promise)
+  let first!: Issue
+  const { probe, send, data } = await openPage(previewList, {
+    edit: () => write.promise, readback, setupLabels(rows, workspace) {
+      first = rows[0]
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      first.labels = [workspace.labels[1]]
+      if (mode === 'held') workspace.issues = [first]
+    },
+  })
+  fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+  await pickOption('Alpha')
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  if (mode === 'timeout') {
+    await advance(31_000)
+    expect(readback).toHaveBeenCalledOnce()
+  }
+  probe.deletedId = first.id
+  data.issues = []
+  send('issue.permissions_updated', {}, '')
+  await advance(2000)
+  expect(issueRow()).toBeNull()
+  if (mode === 'held') expect(probe.visibilityChecks).toBeGreaterThan(0)
+  const saved = { ...first, version: 2, labels: data.labels }
+  if (mode !== 'timeout') write.resolve(Response.json(saved))
+  await advance(1)
+  check.resolve(Response.json({ items: [{ ...saved, isSummary: true }], hasMore: false }))
+  await advance(1000)
+  const record = vi.spyOn(api, 'fetchIssueRecord').mockReturnValue(detail.promise)
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  expect(screen.queryByLabelText('Issue title')).toBeNull()
+  expect.soft(document.title).toBe('Issue · Workspace')
+  expect.soft(readback).toHaveBeenCalledTimes(mode === 'held' ? 0 : 1)
+  expect(record).toHaveBeenCalledOnce()
+  if (mode === 'timeout') detail.reject(new ApiError('Missing', 404))
+  else detail.resolve({ ...saved, version: 4, title: 'Welcome back' })
+  await advance(1000)
+  if (mode !== 'timeout') expect(titleField()).toHaveTextContent('Welcome back')
+  expect(record).toHaveBeenCalledOnce()
+})
+
 it.each(['chip', 'status', 'title', 'bulk', 'detail'])('keeps revoked rows out of a late %s reply and opens the next issue', async kind => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
   const held = (id: string) => stores.mock.lastCall?.[0]?.issues.find(row => row.id === id)

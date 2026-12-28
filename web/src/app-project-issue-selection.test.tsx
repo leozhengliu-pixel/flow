@@ -1267,6 +1267,33 @@ it('keeps all ten pages selected after a refusal during an earlier positive chec
   expect(chunks).toEqual([500, 500])
 })
 
+it('ends a timeout check between chunks when permissions change', async () => {
+  const { stream, reply } = await openProject(false, undefined, undefined, 'large501')
+  fireEvent.contextMenu(screen.getByLabelText('Collapse group'))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Select all in group' }))
+  await flush()
+  const gate = deferred(), chunks: number[] = []
+  const list = api.listIssueRecords
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (...args) => {
+    const page = await list(...args)
+    if (args[0]?.filter?.field === 'id') {
+      chunks.push(page.items.length)
+      await gate.promise
+    }
+    return page
+  })
+  reply.mockImplementationOnce(() => new Promise<Response>(() => {}))
+  await pick('A')
+  await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+  expect(chunks).toEqual([500])
+  const event = { id: '41', type: 'issue.permissions_updated', actorId: teammate.id, createdAt: new Date().toISOString(), payload: {} }
+  act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
+  await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+  gate.release()
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+  expect(chunks).toEqual([500])
+})
+
 it.each([2, 501])('keeps a newer refusal selected across the last timeout read of %i issues', async size => {
   const { issues, reply, batches, patches } = await openProject(false, undefined, undefined, 'large' + size)
   fireEvent.contextMenu(screen.getByLabelText('Collapse group'))

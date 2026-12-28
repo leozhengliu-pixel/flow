@@ -822,16 +822,20 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
   const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void, check?: { valid: () => boolean; expected: Map<string, Issue>; deadline: Promise<never> }) => watchIssues(async removed => {
-    const viewerId = dataRef.current?.viewer.id;
+    const viewerId = dataRef.current?.viewer.id, generation = accessHead.current;
+    const stale = () => checkChoice && (generation !== accessHead.current || reconcile?.aborted);
     for (let start = 0; start < ids.length; start += 500) {
       let chunk = ids.slice(start, start + 500).filter(id => !removed.has(id) && (!check || check.expected.has(id)));
       if (!chunk.length) continue;
-      const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      const read = () => {
+        if (stale()) throw new DOMException("Access changed", "AbortError");
+        return listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      };
       const page = check && reconcile ? await Promise.race([singleReadAttempt(reconcile, read), check.deadline]).catch(error => {
         if (readRefused(error)) return { items: [], hasMore: false };
         throw error;
       }) : checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
-      if (check && !check.valid()) return;
+      if (stale() || (check && !check.valid())) return;
       if (check) chunk = chunk.filter(id => check.expected.has(id));
       if (!chunk.length) continue;
       page.items = page.items.filter(row => !removed.has(row.id) && chunk.includes(row.id));
@@ -848,7 +852,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         if (!page.items.length) continue;
       }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
-        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project })) : page.items) }) : mergeScopedIssues(current, page.items)
+        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project, ...(check && row.isSummary && { needsTitleCheck: true }) })) : page.items) }) : mergeScopedIssues(current, page.items)
         : current);
     }
   }), [watchIssues]);
@@ -2839,7 +2843,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         return merged;
       });
       if(deletedWorkflowState)window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey:workspace}}));
-      if(visible && checkedIds.some(id=>!visible.has(id))) window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey:workspace,force:true}}));
+      const removedIssueIds = visible && checkedIds.filter(id => !visible.has(id));
+      if (removedIssueIds?.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspace, force: true, removedIssueIds: applies(dataRef.current) ? removedIssueIds : undefined } }));
       if(checkVisibility && selectedIssue && visible?.has(selectedIssue.id)) {
         const refreshed=await fetchIssueRecord(selectedIssue.id,undefined,workspace);
         setData(current=>current?.workspace.urlKey===workspace && current.viewer.id===viewerId?{...current,issues:mergeIssueRecords(current.issues,[refreshed])}:current);
