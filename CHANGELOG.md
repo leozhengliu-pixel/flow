@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Older activity loads faster in issue conversations with plain text comments.
 - Long issue conversations now load comment menus, reaction pickers and activity timestamp tooltips on first use.
 - Escape returns focus to Add filter in the phone Inbox.
 - Escape returns focus to the New issue button or, if you used the shortcut, to the previous control. That control must still be visible and focusable. If resizing the window switches layouts, focus returns to the visible New issue button in the same header.
