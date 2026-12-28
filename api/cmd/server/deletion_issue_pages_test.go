@@ -28,11 +28,17 @@ type deletionFixture struct {
 
 func deletionSeed(t *testing.T, workflow bool, n int, measure bool, customize func([]domain.Issue) []domain.Issue) deletionFixture {
 	t.Helper()
-	return deletionSeedWithLimit(t, workflow, n, measure, customize, 0)
+	return deletionSeedWithOptions(t, workflow, n, measure, customize, deletionSeedOptions{})
 }
 
-func deletionSeedWithLimit(t *testing.T, workflow bool, n int, measure bool, customize func([]domain.Issue) []domain.Issue, limit int) deletionFixture {
+type deletionSeedOptions struct {
+	limit, extraTeams int
+	splitStatuses     bool
+}
+
+func deletionSeedWithOptions(t *testing.T, workflow bool, n int, measure bool, customize func([]domain.Issue) []domain.Issue, options deletionSeedOptions) deletionFixture {
 	t.Helper()
+	limit := options.limit
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	cfg.MaxTransactionBytes = limit
 	repo := openScaleServerTestStore(t, cfg)
@@ -60,6 +66,7 @@ func deletionSeedWithLimit(t *testing.T, workflow bool, n int, measure bool, cus
 	child := domain.Team{ID: "inherited", Key: "INH", Name: "Inherited"}
 	other := domain.Team{ID: "separate", Key: "SEP", Name: "Separate"}
 	old := domain.WorkflowState{ID: "moving", TeamID: team.ID, Name: "Moving", Type: "started"}
+	prefixed := domain.WorkflowState{ID: team.ID + "_" + old.ID, TeamID: team.ID, Name: "Prefixed", Type: "started"}
 	ctx := workspaceFixtureContext(t.Context())
 	err = repo.MutateWorkspace(ctx, ws.URLKey, "test.deletion_pages", "", nil, func(d *domain.Bootstrap) error {
 		d.Users, d.Members = nil, members
@@ -76,7 +83,10 @@ func deletionSeedWithLimit(t *testing.T, workflow bool, n int, measure bool, cus
 				id := fmt.Sprintf("backlog-%02d", i)
 				d.States = append(d.States, domain.WorkflowState{ID: id, TeamID: team.ID, Name: id, Type: "backlog"})
 			}
-			for i := range 6 {
+			if options.splitStatuses {
+				d.States = append(d.States, prefixed)
+			}
+			for i := range 6 + options.extraTeams {
 				id := fmt.Sprintf("extra-%d", i)
 				d.Teams = append(d.Teams, domain.Team{ID: id, Key: fmt.Sprintf("EXT%d", i), Name: id})
 				d.TeamSettings[id] = teamCascadeSettings(id, other.ID)
@@ -106,6 +116,11 @@ func deletionSeedWithLimit(t *testing.T, workflow bool, n int, measure bool, cus
 		}
 		issues[i] = domain.Issue{ID: id, Version: 3, Identifier: fmt.Sprintf("%s-%d", owner.Key, 100+i), Number: 100 + i, Title: id, SortOrder: float64(i / 2),
 			Team: domain.Team{ID: owner.ID, Key: owner.Key}, State: old, Creator: domain.User{ID: f.data.Viewer.ID}, Project: &domain.ProjectSummary{ID: project, Name: project}, CreatedAt: now, UpdatedAt: now}
+		// Both IDs count toward the hint. Only the first two issues (one
+		// inherited) need replacement when the statuses are split.
+		if options.splitStatuses && i >= 2 {
+			issues[i].State = prefixed
+		}
 		if !workflow {
 			if i%4 == 0 {
 				issues[i].ArchivedAt = &now
@@ -180,6 +195,11 @@ var deletionGroups = []string{"previous", "history-read", "history-write", "issu
 // Upserts count tuples. Page reads include the terminal empty result.
 func deletionStatement(q string, args []any) (string, int) {
 	switch {
+	case strings.HasPrefix(q, "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='project' AND scope_id=?"),
+		strings.HasPrefix(q, "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='workspace' AND scope_id='' AND state_id IN"):
+		return "deletion-hint", 0
+	case strings.HasPrefix(q, "SELECT field,record_key,COALESCE(") && strings.Contains(q, "ORDER BY field,record_key LIMIT ? OFFSET ?"):
+		return "deletion-headers", 0
 	case strings.HasPrefix(q, "SELECT SUM(") && strings.Contains(q, "LENGTH(creator_id)"):
 		return "deletion-size", 0
 	case strings.HasPrefix(q, "SELECT data,sort_order,id") && strings.Contains(q, " FROM issue_records ") && strings.Contains(q, "LIMIT 100"),
@@ -272,17 +292,121 @@ func (f deletionFixture) checkBudgetRefusal(t *testing.T, w *httptest.ResponseRe
 
 const deletionTestLimit = 1 << 20
 
+func TestDeletionSmallStatements(t *testing.T) {
+	useProductionAggregateLookups(t)
+	for name, workflow := range map[string]bool{"project": false, "workflow": true} {
+		for _, n := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s-%d", name, n), func(t *testing.T) {
+				f := deletionSeed(t, workflow, n, false, nil)
+				var mu sync.Mutex
+				counts := map[string]int{}
+				total := 0
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+					group, _ := deletionStatement(q, args)
+					mu.Lock()
+					defer mu.Unlock()
+					counts[group]++
+					total++
+				})
+				w := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(w, f.request(ctx))
+				mu.Lock()
+				defer mu.Unlock()
+				t.Logf("%s issues=%d totalStatements=%d byGroup=%v", name, n, total, counts)
+				if w.Code != http.StatusNoContent || w.Body.Len() != 0 || counts["deletion-hint"] != 1 ||
+					counts["deletion-size"] != 0 || counts["deletion-headers"] != 0 || counts["issue-write"] != n {
+					t.Fatalf("HTTP %d, expected one hint and %d issue writes without a size scan", w.Code, n)
+				}
+			})
+		}
+	}
+}
+
+func TestDeletionHeaderLimit(t *testing.T) {
+	useProductionAggregateLookups(t)
+	const issues = 700
+	for name, accepted := range map[string]bool{"refused": false, "accepted": true} {
+		for _, extra := range []int{0, 110} {
+			t.Run(fmt.Sprintf("%s-extra-%d", name, extra), func(t *testing.T) {
+				f := deletionSeedWithOptions(t, true, issues, false, nil, deletionSeedOptions{
+					limit: deletionTestLimit, extraTeams: extra, splitStatuses: accepted,
+				})
+				var before map[string][][]sql.NullString
+				if !accepted {
+					before = hotMutationRows(t, f.db)
+				}
+				work := f.repository.MetadataWorkUsedForTesting
+				var start, snapshot, writer atomic.Int64
+				var pages, scans atomic.Int64
+				start.Store(-1)
+				writer.Store(-1)
+				ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+					group, _ := deletionStatement(q, nil)
+					switch group {
+					case "deletion-hint":
+						start.Store(int64(work()))
+					case "deletion-headers":
+						pages.Add(1)
+						snapshot.Store(int64(work()))
+					case "deletion-size":
+						scans.Add(1)
+					}
+					if pages.Load() > 0 && strings.HasPrefix(q, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' ORDER BY") {
+						writer.CompareAndSwap(-1, int64(work()))
+					}
+				})
+				w := httptest.NewRecorder()
+				f.host.Config.Handler.ServeHTTP(w, f.request(ctx))
+				t.Logf("HTTP=%d pages=%d scans=%d work start=%d snapshot=%d writer=%d", w.Code, pages.Load(), scans.Load(), start.Load(), snapshot.Load(), writer.Load())
+				if extra == 0 {
+					if pages.Load() < 2 || scans.Load() != 1 || (writer.Load() >= 0) != accepted {
+						t.Fatal("expected a complete size check before the deletion decision")
+					}
+				} else if pages.Load() != 3 || scans.Load() != 0 || start.Load() < 0 || snapshot.Load() <= start.Load() || writer.Load() != start.Load() {
+					t.Fatal("expected the third header page to release snapshot work before the writer")
+				}
+				if !accepted {
+					f.checkBudgetRefusal(t, w)
+					if !reflect.DeepEqual(before, hotMutationRows(t, f.db)) {
+						t.Fatal("refusal changed stored rows")
+					}
+					return
+				}
+				if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+					t.Fatalf("expected empty 204, got %d", w.Code)
+				}
+				rows := f.db.query(t, "SELECT id,state_id,version FROM issue_records WHERE workspace_key=? ORDER BY id", f.db.key)
+				defer rows.Close()
+				for i := range issues {
+					want, version := f.data.Teams[0].ID+"_moving", 3
+					if i < 2 {
+						want, version = "finished", 4
+					}
+					var id, state string
+					var got int
+					if !rows.Next() || rows.Scan(&id, &state, &got) != nil || id != fmt.Sprintf("move-%05d", i) || state != want || got != version {
+						t.Fatalf("issue %d: id=%q state=%q version=%d", i, id, state, got)
+					}
+				}
+				if rows.Next() || rows.Err() != nil {
+					t.Fatalf("unexpected issue rows or error: %v", rows.Err())
+				}
+			})
+		}
+	}
+}
+
 func TestDeletionTooLargeAnswer(t *testing.T) {
 	useProductionAggregateLookups(t)
 	for name, workflow := range map[string]bool{"project": false, "workflow": true} {
 		t.Run(name, func(t *testing.T) {
 			// Large description states exercise the transaction's own budget check.
-			f := deletionSeedWithLimit(t, workflow, 32, false, func(issues []domain.Issue) []domain.Issue {
+			f := deletionSeedWithOptions(t, workflow, 32, false, func(issues []domain.Issue) []domain.Issue {
 				for i := range issues {
 					issues[i].DescriptionState = strings.Repeat("x", 40<<10)
 				}
 				return issues
-			}, deletionTestLimit)
+			}, deletionSeedOptions{limit: deletionTestLimit})
 			before := hotMutationRows(t, f.db)
 			w := httptest.NewRecorder()
 			holds, _ := deletionLockStats()
@@ -310,7 +434,7 @@ func TestDeletionTooLargeRefusedEarly(t *testing.T) {
 	const n = deletionRollbackSize / 32
 	for name, workflow := range map[string]bool{"project": false, "workflow": true} {
 		t.Run(name, func(t *testing.T) {
-			f := deletionSeedWithLimit(t, workflow, n, false, nil, deletionTestLimit)
+			f := deletionSeedWithOptions(t, workflow, n, false, nil, deletionSeedOptions{limit: deletionTestLimit})
 			var writes atomic.Int64
 			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
 				if deletionWriteStatement(query) {
@@ -352,7 +476,7 @@ func deletionLargestFit(t *testing.T, name string, workflow bool, high, limit in
 		n := (low + high) / 2
 		t.Logf("%s issues=%d probe", name, n)
 		if !t.Run(fmt.Sprintf("%s-probe-%d", name, n), func(t *testing.T) {
-			f := deletionSeedWithLimit(t, workflow, n, limit == 0, nil, limit)
+			f := deletionSeedWithOptions(t, workflow, n, limit == 0, nil, deletionSeedOptions{limit: limit})
 			holds, _ := deletionLockStats()
 			w := httptest.NewRecorder()
 			f.host.Config.Handler.ServeHTTP(w, f.request(t.Context()))

@@ -622,7 +622,9 @@ dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeleteRelationPreservesCurrentParent
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
+dialect	./cmd/server	TestDeletionHeaderLimit
 dialect	./cmd/server	TestDeletionIssuePages
+dialect	./cmd/server	TestDeletionSmallStatements
 dialect	./cmd/server	TestDeletionTooLargeAnswer
 dialect	./cmd/server	TestDeletionTooLargeRefusedEarly
 dialect	./cmd/server	TestDeliveryAuditOutcomes
