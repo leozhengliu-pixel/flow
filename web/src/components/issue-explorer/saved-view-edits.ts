@@ -15,9 +15,10 @@ export function displayEdits(opened: SavedView['display'] = {}, draft: SavedView
   const changes: SavedView['display'] = {}
   const pairs = [['ordering', direction], ['grouping', 'labelGroupId'], ['subGrouping', 'subLabelGroupId']]
   for (const key of Object.keys({ ...opened, ...draft })) {
-    if (key === 'properties' && Array.isArray(opened.properties) && Array.isArray(draft.properties)) {
-      const before = new Set(opened.properties)
-      if (before.size === new Set(draft.properties).size && draft.properties.every(property => before.has(property))) continue
+    const left = opened[key], right = draft[key]
+    if ((key === 'properties' || key === 'hiddenGroupIds') && Array.isArray(left) && Array.isArray(right)) {
+      const before = new Set(left)
+      if (before.size === new Set(right).size && right.every(item => before.has(item))) continue
     }
     if (JSON.stringify(opened[key]) === JSON.stringify(draft[key])) continue
     const level = key === 'labelGroupId' ? 'grouping' : key === 'subLabelGroupId' ? 'subGrouping' : undefined

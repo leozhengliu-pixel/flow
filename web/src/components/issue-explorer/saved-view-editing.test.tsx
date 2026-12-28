@@ -380,6 +380,34 @@ describe('editing a saved view', () => {
     expect(finish).toHaveBeenCalledOnce()
   })
 
+  it.each(['unchanged', 'rename', 'property'])('keeps restored hidden board columns personal on %s', async edit => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const display = { layout: 'board', grouping: 'priority', properties: [], hiddenGroupIds: [] }
+    const { data, savedView } = setup({ display })
+    const hiddenGroupIds = ['priority-2', 'priority-4']
+    localStorage.setItem(key, JSON.stringify({ hiddenGroupIds }))
+    const update = vi.fn().mockResolvedValue(savedView)
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    const hidden = screen.getByRole('region', { name: 'Hidden columns' })
+    await user.click(within(hidden).getByRole('button', { name: /High/ }))
+    const column = screen.getByRole('listitem', { name: 'High' })
+    await user.click(within(column).getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Hide column' }))
+    expect(JSON.parse(localStorage.getItem(key)!).hiddenGroupIds).toEqual([...hiddenGroupIds].reverse())
+    if (edit === 'rename') fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'New' } })
+    if (edit === 'property') {
+      await user.click(screen.getByRole('button', { name: 'Display options' }))
+      await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+      await user.keyboard('{Escape}')
+    }
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    if (edit === 'unchanged') expect(update).not.toHaveBeenCalled()
+    else expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, edit === 'rename' ? { name: 'New' } : { display: { ...display, properties: ['priority'] } })
+    expect(screen.queryByLabelText('View name')).toBeNull()
+    expect(new Set(JSON.parse(localStorage.getItem(key)!).hiddenGroupIds)).toEqual(new Set(hiddenGroupIds))
+  })
+
   it.each([true, false])('keeps only untouched personal display settings after saving Priority, personal board %s', async board => {
     const user = userEvent.setup()
     const key = 'workspace:issue-explorer:view:view-1:display'

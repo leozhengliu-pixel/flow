@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Live project updates, including renames, keep newer milestone edits visible. Later milestone edits and removals still appear.
 - When you save the default display for an issue view, Flow keeps any personal display changes you make in another tab while the save is pending.
 - After a board reload, label search returns to the chip or overflow button you used, even if it moved. If it’s gone, the search stays closed.
-- Renaming an issue or project view leaves the saved columns unchanged if you hide a personal column and show it again, even in a different order.
+- Renaming an issue or project view leaves the saved columns unchanged if you hide a personal column and show it again, even in a different order. Showing and hiding the same issue board column keeps your hidden columns personal.
 - Project, initiative and milestone editors keep the latest confirmed text when replies arrive out of order, including after a project rename or lead change. Project and initiative overviews follow the latest edit even when two edits land in the same millisecond or a teammate restores the original text.
 - A late save reply leaves your next issue or project view editor open with your draft intact. Saved views keep the label group you chose for grouping or subgrouping. Changing one display option in an issue view keeps your other personal settings.
 - After a directory refresh, keyboard focus can return to the same project link or control on a list, board or timeline. The project must still be in the same group and focus must not have moved.
