@@ -338,7 +338,9 @@ func (s *server) loopWriteAccess(w http.ResponseWriter, r *http.Request) (domain
 	access, err := s.loopAccessData(r)
 	if err != nil {
 		markCreateReceiptRefused(w)
-		issueRequestAccessError(w, r, err)
+		if !writeStoreReadUnavailable(w, err) {
+			issueRequestAccessError(w, r, err)
+		}
 		return access, false
 	}
 	return access, true
