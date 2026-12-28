@@ -72,17 +72,25 @@ func labelDeletionOutcome(t *testing.T, scenario string, point bool) string {
 		d.IssueTemplates = append(d.IssueTemplates, domain.IssueTemplate{ID: "cmp-template", Name: "Template", TeamID: team.ID, LabelIDs: slices.Clone(refs)})
 		template := domain.ProjectTemplate{ID: "cmp-wide", Name: "Template", LabelIDs: []string{keep}}
 		if scenario == "wide" || scenario == "rollback" {
-			// Removing one ID brings the replacement back to
-			// the page limit. The rollback case still exceeds it after removal.
+			// Include the optional description field when sizing the retained template.
+			template.Description = "x"
 			raw, err := json.Marshal(template)
 			if err != nil {
 				return err
 			}
-			padding := store.MetadataRecordPageMaxBytes - len(raw) - len(template.ID)
+			wantBytes := store.MetadataRecordPageMaxBytes
 			if scenario == "rollback" {
-				padding += 100
+				wantBytes += 100
 			}
+			padding := 1 + wantBytes - len(raw) - len(template.ID)
 			template.Description = strings.Repeat("x", padding)
+			raw, err = json.Marshal(template)
+			if err != nil {
+				return err
+			}
+			if got := len(raw) + len(template.ID); got != wantBytes {
+				return fmt.Errorf("retained template and key occupy %d bytes, want %d", got, wantBytes)
+			}
 		}
 		template.LabelIDs = []string{remove, keep}
 		d.ProjectTemplates = append(d.ProjectTemplates, domain.ProjectTemplate{ID: "cmp-small", Name: "Small", LabelIDs: slices.Clone(refs)}, template)
