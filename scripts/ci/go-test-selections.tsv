@@ -1744,6 +1744,8 @@ dialect	./cmd/server	TestScaleActivationRealtimeReplaysDelayedAndMissingHints
 dialect	./cmd/server	TestScaleActivationViewCreateAuthorizationBudget
 dialect	./cmd/server	TestScaleAdvancedPointSurvivesReload
 dialect	./cmd/server	TestScaleAgentReplyNotificationOutcomes
+dialect	./cmd/server	TestScaleAgentTaskAppPollWork
+dialect	./cmd/server	TestScaleAgentTaskPollingCredentialMatrix
 dialect	./cmd/server	TestScaleAgentWebhookScanDifferential
 dialect	./cmd/server	TestScaleApplicationAccessServerLifetimeDifferential
 dialect	./cmd/server	TestScaleApplicationTaskContextAccess
@@ -2135,6 +2137,7 @@ dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
+dialect	./cmd/server	TestSettingsReadsSQLBudget
 dialect	./cmd/server	TestSettingsRedeliveryReadFailure
 dialect	./cmd/server	TestSettingsRepairConcurrentCycleAssignment
 dialect	./cmd/server	TestSettingsRepairCycleLocks
