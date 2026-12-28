@@ -6,6 +6,8 @@ import App from './App'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { linkRemoteIssues } from '@/store/apply-realtime-patch'
+import { CycleTimelineCard } from '@/components/cycles/cycle-timeline'
+import { cycleStats } from '@/components/cycles/cycle-model'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
@@ -1335,4 +1337,32 @@ it('combines indirect Inbox counts and catches up once when the tab returns', as
   expect(reads(badge)).toBe(4)
   await advance(5000)
   expect(reads(badge)).toBe(4)
+})
+
+it('keeps the cycle date deadline after an unrelated live issue edit', async () => {
+  vi.useFakeTimers()
+  const read = vi.fn(async () => Response.json({ cycleId: 'one', days: [], summary: { scope: 1, started: 1, completed: 0 } }))
+  vi.stubGlobal('fetch', read)
+  const createdAt = '2026-08-01T00:00:00Z'
+  const card = (issues: Issue[], endsAt = '2026-08-14T00:00:00Z') => {
+    const cycle = { id: 'one', name: 'Sprint', teamId: 'team-1', number: 1, status: 'current' as const, description: '',
+      startsAt: createdAt, endsAt, capacity: 5, resources: [], favorite: false, createdAt, updatedAt: createdAt }
+    return <I18nProvider><CycleTimelineCard cycle={cycle} issues={issues} stats={cycleStats(cycle, issues)} onOpen={vi.fn()}/></I18nProvider>
+  }
+  const initial = [makeIssue({ cycleId: 'one' })]
+  const view = render(card(initial))
+  await advance(250)
+  const changed = [{ ...initial[0], updatedAt: '2026-08-03T12:00:00Z' }]
+  linkRemoteIssues(initial, changed)
+  view.rerender(card(changed))
+  await advance(50)
+  expect(read).toHaveBeenCalledTimes(2)
+  const other = [...changed, makeIssue({ id: 'other', cycleId: 'two' })]
+  linkRemoteIssues(changed, other)
+  view.rerender(card(other))
+  view.rerender(card(other, '2026-08-15T00:00:00Z'))
+  await advance(250)
+  expect(read).toHaveBeenCalledTimes(3)
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(3)
 })

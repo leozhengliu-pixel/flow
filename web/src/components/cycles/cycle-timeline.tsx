@@ -59,10 +59,11 @@ export function CycleTimelineCard({ estimateSettings, cycle, issues, stats, deri
   const { t, formatDate } = useI18n()
   const upcoming = cycle.status === 'upcoming'
   const refreshKey = useMemo(() => issues.filter(issue => issue.cycleId === cycle.id).map(issue => `${issue.id}:${issue.state.id}:${issue.estimate ?? ''}:${issue.updatedAt}`).join('|'), [issues, cycle.id])
-  const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, JSON.stringify([
+  const settingsKey = JSON.stringify([
     cycle.startsAt, cycle.endsAt, stats.estimates, estimateSettings?.estimateType, estimateSettings?.estimateAllowZero,
-    estimateSettings?.estimateCountUnestimated, stats.scope, stats.started, stats.completed,
-  ]) + refreshKey, issues)
+    estimateSettings?.estimateCountUnestimated,
+  ])
+  const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, settingsKey + JSON.stringify([stats.scope, stats.started, stats.completed]) + refreshKey, issues, settingsKey)
   const measure = stats.estimates ? 'points' : 'issues'
   const series = graph ? cycleGraphSeries(graph, measure) : undefined
   // The graph replays the cycle's history: a completed cycle keeps the figures it ended with,
