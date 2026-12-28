@@ -132,11 +132,14 @@ describe('bounded issue page cache', () => {
   })
   it('retains at most forty pages after traversing one million entities', () => {
     const cache = new PagedIssueCache()
-    const rows = Array.from({ length: 100 }, (_, offset) => makeIssue({ id: `row-${offset}`, isSummary: true }))
+    const row = makeIssue({ isSummary: true })
     for (let page = 0; page < 10000; page++) {
+      const rows = Array.from({ length: 100 }, (_, offset) => ({ ...row, id: `row-${page * 100 + offset}` }))
       cache.put('started', page, { items: rows, hasMore: true, nextCursor: `cursor-${page + 1}` }, page ? `cursor-${page}` : undefined)
     }
     expect(cache.retainedEntities).toBe(4000)
+    expect(cache.contains('row-0')).toBe(false)
+    expect(cache.contains('row-999999')).toBe(true)
     expect(cache.get('started', 0)).toBeUndefined()
     expect(cache.hasCursor('started', 0)).toBe(true)
     expect(cache.cursors.get(cache.key('started', 400))).toBe('cursor-400')
