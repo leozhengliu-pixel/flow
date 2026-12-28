@@ -66,6 +66,26 @@ describe('editing a saved view', () => {
         name: screen.getByLabelText('View name'), description: screen.getByLabelText('Description (optional)') }
     }
 
+    it('saves the personal sort field when reversing its direction', async () => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const direction = issues ? 'orderDirection' : 'orderingDirection'
+      const ordering = issues ? 'title' : 'Name'
+      const properties = [issues ? 'priority' : 'Priority']
+      localStorage.setItem(key, JSON.stringify({ ordering, [direction]: 'asc', properties: [] }))
+      const { update, name } = editor({ display: {
+        ordering: issues ? 'priority' : 'Manual', [direction]: 'asc', properties, showEmptyGroups: true,
+      } })
+      await user.click(within(name.closest('section')!).getByRole('button', { name: 'Display options' }))
+      await user.click(screen.getByRole('button', { name: issues ? 'View ordering' : 'Direction' }))
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', {
+        display: { ordering, [direction]: 'desc', properties, showEmptyGroups: true },
+      })
+    })
+
     it('sends only a rename after a teammate changes filters and display', async () => {
       const { name, description, receive, update } = editor({ filters: [urgent], description: '' })
       fireEvent.change(name, { target: { value: 'Local' } })
