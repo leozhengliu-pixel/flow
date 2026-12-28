@@ -946,10 +946,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
   useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
+  const [aboveIssue, setAboveIssue] = useState<"agent" | "release" | "page">();
+  const [issueLayers, setIssueLayers] = useState<{ context?: MyIssuesCreateContext; expanded: boolean }[]>([]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
     setCreateOpen(open);
     if (open) return;
+    setAboveIssue(undefined);
+    setIssueLayers([]);
     setCreateExpanded(false);
     setCreateDraftId(undefined);
     setCreateContext(undefined);
@@ -6099,6 +6103,65 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     selectedSavedView,
     selectedReview,
   ]);
+  const creatingFromRoute = (route.kind === "projects" || route.kind === "workspace-customers" || route.kind === "initiatives") &&
+    new URLSearchParams(location.search).get("create") === "1";
+  const closeRouteCreate = () => {
+    if (locationKey.current !== location.key) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get("create") !== "1") return;
+    params.delete("create");
+    params.delete("template");
+    const search = params.toString();
+    navigateTo(
+      { pathname: location.pathname, search: search ? `?${search}` : "", hash: location.hash },
+      { replace: true, state: location.state },
+    );
+  };
+  const commandIssue = (context?: MyIssuesCreateContext, expanded = false) => {
+    if (!isCreateOpen()) return openCreateIssue(context, { expanded });
+    setIssueLayers(layers => [...layers, { context, expanded }]);
+  };
+  const commandCreatePage = (path: string) => {
+    if (createOpen) setAboveIssue("page");
+    navigateTo(path);
+  };
+  // Keep each draft mounted across route loads. Only the front dialog owns a focus trap.
+  const covered = route.kind === "settings" || route.kind === "new-team"
+    || (aboveIssue === "page" && (creatingFromRoute || route.kind === "workspace-views-new"))
+    || (aboveIssue === "release" && !!releaseComposer) || (aboveIssue === "agent" && !!floatingAgentOpen);
+  const issueComposer = (
+    <Suspense fallback={null}>
+      {createPresent && data && [undefined, ...issueLayers].map((layer, index) => (
+        <CreateIssueDialog
+          key={index}
+          open={createOpen}
+          suspended={covered || index < issueLayers.length}
+          initialExpanded={layer ? layer.expanded : createExpanded}
+          initialContext={layer ? layer.context : createContext}
+          draftId={layer ? undefined : createDraftId}
+          initialTeamId={layer ? undefined : createTeamId}
+          initialProjectId={layer ? undefined : createProjectId}
+          initialProjectMilestoneId={layer ? undefined : createProjectMilestoneId}
+          initialStateId={layer ? undefined : createStateId ?? createStateRef.current}
+          initialTemplateId={layer || route.kind === "new-issue" ? undefined : new URLSearchParams(location.search).get("template") ?? undefined}
+          onOpenChange={layer ? open => { if (!open) setIssueLayers(layers => layers.filter(item => item !== layer)) } : changeCreateOpen}
+          data={data}
+          onCreate={addIssue}
+          onCreateLabel={addIssueLabel}
+          onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
+          onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
+          onUploadError={error => toast.error("Could not upload attachment", { description: error instanceof Error ? error.message : undefined })}
+          onUpload={async (issueId, file) => {
+            const owner = currentWriteSession();
+            const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });
+            if (owner.aborted) return;
+            updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
+            refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
+          }}
+        />
+      ))}
+    </Suspense>
+  );
   const withStore = (node: ReactNode) => (
     <WorkspaceStoreProvider data={data} session={session} account={account}>
       <ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider>
@@ -6107,6 +6170,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode) => withStore(
     <PeopleProvider users={snapshot?.users ?? []} viewerId={snapshot?.viewer.id} workspaceName={snapshot?.workspace.name} workspaceKey={snapshot?.workspace.urlKey} presence={snapshot && realtime.connected ? realtime.presence : undefined} members={snapshot?.members} teams={snapshot?.teams} teamMembers={snapshot?.teamMembers} projects={snapshot?.projects} documents={snapshot?.documents} teamSettings={snapshot?.teamSettings}>
       <ActiveTeamProvider><div className="app"><SkipToContent />{children}</div></ActiveTeamProvider>
+      {issueComposer}
     </PeopleProvider>
   );
   const workspaceMain = (issues: ReactNode, other?: ReactNode) => (
@@ -6554,7 +6618,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             refreshAfterConfirmedWrite(() => refreshWorkspace(data.workspace.urlKey, team ? teamIssueScope(team.id) : undefined));
           }}
         />
-      </Suspense></PeopleProvider>
+      </Suspense>
+      {issueComposer}</PeopleProvider>
     );
   }
   const workspaceValid = routeBelongsToWorkspace(route, data.workspace.urlKey);
@@ -7351,6 +7416,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               page === "members" &&
               new URLSearchParams(location.search).get("invite") === "1"
             }
+            onCloseCreate={closeRouteCreate}
             customerOnOpen={
               page === "customers" &&
               new URLSearchParams(location.search).get("create") === "1"
@@ -7507,6 +7573,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             route.kind === "team-initiatives") && (
             <InitiativesPage
               key={route.kind === 'team-initiatives' ? route.teamKey : 'workspace-initiatives'}
+              onCloseCreate={closeRouteCreate}
               createOnMount={
                 new URLSearchParams(location.search).get("create") === "1"
               }
@@ -8249,18 +8316,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   new URLSearchParams(location.search).get("template") ??
                   undefined
                 }
-                onCloseCreate={() => {
-                  if (locationKey.current !== location.key) return;
-                  const params = new URLSearchParams(location.search);
-                  if (params.get("create") !== "1") return;
-                  params.delete("create");
-                  params.delete("template");
-                  const search = params.toString();
-                  navigateTo(
-                    { pathname: location.pathname, search: search ? `?${search}` : "", hash: location.hash },
-                    { replace: true, state: location.state },
-                  );
-                }}
+                onCloseCreate={closeRouteCreate}
                 projects={data.projects}
                 projectUpdates={data.projectUpdates}
                 projectStatuses={data.projectStatuses}
@@ -8610,11 +8666,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             initialDocumentPicker={commandDocumentPicker}
             initialIssuePicker={commandIssuePicker}
             initialReleasePicker={commandReleasePicker}
-            releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: setReleaseComposer } : undefined}
+            releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: pipeline => { if (createOpen) setAboveIssue("release"); setReleaseComposer(pipeline); } } : undefined}
             onReleasesChanged={() => refreshBehindWrite(data.workspace.urlKey)}
             documentHost={{ reload: () => refreshBehindWrite(data.workspace.urlKey), navigate: navigateTo }}
-            onCreateIssue={() => openCreateIssue()}
-            onCreateIssueFullscreen={() => openCreateIssue(undefined, { expanded: true })}
+            onCreateIssue={() => commandIssue()}
+            onCreateIssueFullscreen={() => commandIssue(undefined, true)}
             onCreateLabel={() =>
               navigateTo(`${settingsPath(data.workspace.urlKey, "issue-labels")}?create=1`)
             }
@@ -8622,16 +8678,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               navigateTo(newIssueTemplatePath(data.workspace.urlKey))
             }
             onCreateProject={() =>
-              navigateTo(`${projectsPath(data.workspace.urlKey)}?create=1`)
+              commandCreatePage(`${projectsPath(data.workspace.urlKey)}?create=1`)
             }
             onCreateProjectTemplate={() =>
               navigateTo(newProjectTemplatePath(data.workspace.urlKey))
             }
             onCreateView={() =>
-              navigateTo(workspaceViewsNewPath(data.workspace.urlKey, "issues"))
+              commandCreatePage(workspaceViewsNewPath(data.workspace.urlKey, "issues"))
             }
             onCreateInitiative={() =>
-              navigateTo(`${initiativesPath(data.workspace.urlKey)}?create=1`)
+              commandCreatePage(`${initiativesPath(data.workspace.urlKey)}?create=1`)
             }
             onSearchWorkspace={() =>
               navigateTo(searchPath(data.workspace.urlKey))
@@ -8666,15 +8722,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             }}
             onCreateTeam={() => navigateTo(newTeamPath(data.workspace.urlKey))}
             onNavigateCustomers={() =>
-              navigateTo(`${customersPath(data.workspace.urlKey)}?create=1`)
+              commandCreatePage(`${customersPath(data.workspace.urlKey)}?create=1`)
             }
             onGoToCustomers={data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "customer-requests") ? () => navigateTo(customersPath(data.workspace.urlKey)) : undefined}
             onOpenCustomer={(customer) => navigateTo(customerPath(data.workspace.urlKey, customer))}
             onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
-            onAskAgent={() => { if (route.kind !== "agent") setFloatingAgentOpen(true) }}
+            onAskAgent={() => { if (route.kind !== "agent") { if (createOpen) setAboveIssue("agent"); setFloatingAgentOpen(true); } }}
             onAskAgentQuery={(question) => {
               if (route.kind === "agent") window.dispatchEvent(new CustomEvent(AGENT_PAGE_ASK_EVENT, { detail: { prompt: question } }));
-              else { setFloatingAgentRequest({ id: Date.now(), prompt: question }); setFloatingAgentOpen(true); }
+              else { if (createOpen) setAboveIssue("agent"); setFloatingAgentRequest({ id: Date.now(), prompt: question }); setFloatingAgentOpen(true); }
             }}
             agentSessions={data.agentSessions}
             onOpenAgentSession={(session) => navigateTo(agentPath(data.workspace.urlKey, session.slugId))}
@@ -8693,7 +8749,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               await run(() => createRelation(issueId, type, relatedIssueId), "Could not add relation");
               refreshAfterConfirmedWrite(() => refreshActivity(issueId, { relatedIssueId }));
             }}
-            onCreateIssueWith={openCreateIssue}
+            onCreateIssueWith={commandIssue}
           />
         )}
       </Suspense>
@@ -8705,39 +8761,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onClose={() => setReleaseComposer(undefined)}
             onSaved={() => { setReleaseComposer(undefined); return refreshBehindWrite(data.workspace.urlKey); }}
             onOpenRelease={(release) => navigateTo(releasePath(data.workspace.urlKey, releaseComposer.slugId, release.slugId))}
-          />
-        )}
-      </Suspense>
-      <Suspense fallback={null}>
-        {createPresent && (
-          <CreateIssueDialog
-            open={createOpen}
-            initialExpanded={createExpanded}
-            draftId={createDraftId}
-            initialContext={createContext}
-            initialTeamId={createTeamId}
-            initialProjectId={createProjectId}
-            initialProjectMilestoneId={createProjectMilestoneId}
-            initialStateId={createStateId ?? createStateRef.current}
-            initialTemplateId={
-              route.kind === "new-issue"
-                ? undefined
-                : new URLSearchParams(location.search).get("template") ?? undefined
-            }
-            onOpenChange={changeCreateOpen}
-            data={data}
-            onCreate={addIssue}
-            onCreateLabel={addIssueLabel}
-            onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
-            onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
-            onUploadError={error => toast.error("Could not upload attachment", { description: error instanceof Error ? error.message : undefined })}
-            onUpload={async (issueId, file) => {
-              const owner = currentWriteSession();
-              const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });
-              if (owner.aborted) return;
-              updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
-              refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
-            }}
           />
         )}
       </Suspense>

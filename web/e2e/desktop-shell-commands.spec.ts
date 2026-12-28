@@ -37,7 +37,7 @@ test('desktop shell commands keep commands first, list real shortcuts and open t
 
   // A command query keeps the command groups before the entity quick results.
   await page.keyboard.type('pro')
-  await expect(palette.getByRole('option', { name: /^Create new project…/ })).toBeVisible()
+  await expect(palette.getByRole('option', { name: command })).toBeVisible()
   await expect(palette.locator('[cmdk-group-heading]').filter({ hasText: /Quick results for/ })).toBeVisible({ timeout: 10_000 })
   const headings = await palette.locator('[cmdk-group-heading]').allTextContents()
   const quick = headings.findIndex(heading => heading.startsWith('Quick results for'))
@@ -106,3 +106,33 @@ test('Agent shortcuts follow keyboard focus independently of pointer position', 
   await page.keyboard.press('c')
   await expect(page.getByRole('dialog', { name: 'New issue' })).toBeVisible()
 })
+
+for (const [command, field] of [
+  ['Create new project…', 'Project name'],
+  ['Create new initiative', 'Initiative name'],
+  ['Create new customer…', 'Name'],
+  ['Create new issue…', 'Issue title'],
+]) {
+  test(`${command} returns focus and text to the previous issue dialog`, async ({ page, request, workspaceKey }) => {
+    const headers = { 'X-Workspace-Key': workspaceKey }
+    const data = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
+    const issue = await (await request.post('/api/issues', { headers, data: { teamId: data.teams[0].id, title: 'Command context' } })).json() as { identifier: string }
+    await page.goto(`/${workspaceKey}/issue/${issue.identifier}`)
+    await page.getByRole('button', { name: 'Create new issue' }).click()
+    const dialog = page.getByRole('dialog', { name: 'New issue' })
+    const title = dialog.getByRole('textbox', { name: 'Issue title' })
+    await expect(title).toBeFocused()
+    await page.keyboard.type('Keep my text')
+    const priority = dialog.getByRole('combobox', { name: /^Change priority/ })
+    await priority.focus()
+    await page.keyboard.press('Meta+k')
+    await page.getByRole('option', { name: command }).click()
+    const name = page.getByRole('textbox', { name: field })
+    await expect(name).toBeFocused()
+    if (field === 'Issue title') await expect(name).toHaveText('')
+    await name.click()
+    await page.keyboard.press('Escape')
+    await expect(priority).toBeFocused()
+    await expect(title).toHaveText('Keep my text')
+  })
+}
