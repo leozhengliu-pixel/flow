@@ -467,9 +467,10 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
     {...handlers}/></RowPickerOptions.Provider>
 })
 
-const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, milestoneOverdue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels = [], milestoneOverdue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
   hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels?: MyIssuesRowData['labels']
 }) {
+  const [labelsOpen, setLabelsOpen] = useState(false)
   const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -515,7 +516,9 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
           />:null}
           <span className={styles.badges}>
             <RowPickerOptions.Consumer>{propertyOptions => <>
-            {displayProperties.has('labels') && shownLabels?.length ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi label={`Change labels. ${shownLabels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={shownLabels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => change(shownLabels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={<span className={styles.badgeGroup}>{labelChips(shownLabels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={() => propertyOptions.labels}/>}</span>)}</span>}/> : null}
+            {displayProperties.has('labels') && (shownLabels.length || labelsOpen) ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi onOpenChange={setLabelsOpen}
+              label={shownLabels.length ? `Change labels. ${shownLabels.map(label => label.name).join(', ')} selected` : 'Change labels'}
+              searchLabel="Change or add labels..." selectedIds={shownLabels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => change(shownLabels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={!shownLabels.length ? <LabelIcon size={14}/> : <span className={styles.badgeGroup}>{labelChips(shownLabels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={() => propertyOptions.labels}/>}</span>)}</span>}/> : null}
         {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={() => propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
             {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={() => propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
             </>}</RowPickerOptions.Consumer>

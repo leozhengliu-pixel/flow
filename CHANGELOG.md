@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.
 - Document and project comments keep text you type while an earlier edit is saving.

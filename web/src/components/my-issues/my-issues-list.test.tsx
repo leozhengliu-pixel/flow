@@ -1,3 +1,5 @@
+import { labelChoice } from '@/lib/labels'
+import { IssueBoard } from '@/components/issue-explorer/issue-board'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import userEvent from '@testing-library/user-event'
@@ -252,6 +254,38 @@ describe('MyIssuesList label preview', () => {
     view.rerender(page())
     expect(preview).toHaveTextContent('No description')
     expect(preview).not.toHaveTextContent('Original')
+  })
+
+  it.each(['list', 'board'])('keeps the %s picker open when the last label is removed', async layout => {
+    const bug = { id: 'bug', name: 'Bug', color: '#eb5757' }
+    const issue = makeIssue({ labels: [bug] })
+    const data = makeBootstrap({ issues: [issue], labels: [bug] })
+    const row = issueToExplorerRow(issue, 'flow')
+    const store = createIssueChoices()
+    const change = vi.fn((_: typeof row, property: string, id: string | string[]) => {
+      store.begin([row.id], labelChoice(String(id), property === 'labels'))
+    })
+    const props = { propertyOptions: explorerPropertyOptions(data), onPropertyChange: change }
+    render(<I18nProvider><IssueChoices.Provider value={{ store, directory: data, write: vi.fn() }}>
+      {layout === 'list' ? <MyIssuesRow issue={row} {...props}/> :
+        <IssueBoard {...props} groups={[{ id: 'one', label: 'One', issues: [row] }]} properties={new Set(['labels'])}
+          selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/>}
+    </IssueChoices.Provider></I18nProvider>)
+    const user = userEvent.setup()
+    await user.click(screen.getByText('Bug'))
+    const option = () => screen.getByRole('option', { name: /Bug/ })
+    const picker = await screen.findByRole('listbox')
+    expect(option()).toHaveAttribute('aria-checked', 'true')
+    await user.click(option())
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'removeLabel', bug.id)
+    expect(picker).toBeVisible()
+    expect(option()).toHaveAttribute('aria-checked', 'false')
+    await user.click(option())
+    expect(change).toHaveBeenLastCalledWith(row, 'labels', bug.id)
+    expect(option()).toHaveAttribute('aria-checked', 'true')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(screen.getByText('Bug')).toBeVisible()
   })
 
   it.each(['chip', 'context menu'])('sends the clicked ID from the %s and limits choices to the row team', async source => {
