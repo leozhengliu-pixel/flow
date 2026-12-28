@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists update elapsed status minutes when the view displays or sorts by them.
 - Display options load on first interaction with the current view settings.
 - Refreshing issue access clears the previous rows in one update.
 - Paged issue lists size the identifier column without redrawing the first page.

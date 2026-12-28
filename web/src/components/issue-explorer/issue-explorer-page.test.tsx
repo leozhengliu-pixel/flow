@@ -64,6 +64,48 @@ describe('complete issue grouping', () => {
     expect(update).toHaveBeenCalledOnce()
   })
 
+  it('keeps rows across a hidden status minute and edits the incoming issue on first use', async () => {
+    const item = makeIssue({ version: 1, statusChangedAt: '2026-08-03T12:00:30Z' })
+    const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {} })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    onTestFinished(() => { list.mockRestore(); now.mockRestore() })
+    const incoming = { ...item, version: 2, title: 'Another editor' }
+    const update = vi.fn().mockResolvedValue({ ...incoming, priority: 1, version: 3 })
+    const view = (issue: typeof item) => page({ ...data, issues: [issue] }, {
+      defaultDisplayOverrides: { grouping: 'none', properties: new Set(['priority']) }, onUpdateIssue: update,
+    })
+    const { rerender } = render(view(item))
+    const current = () => list.mock.lastCall![0].groups.flatMap(group => group.issues)[0]
+    const before = current()
+    expect(before.id).toBe(item.id)
+    now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+    rerender(view(item))
+    expect.soft(new Set([before, current()]).size).toBe(1)
+    rerender(view(incoming))
+    expect(await screen.findByText(incoming.title)).toBeVisible()
+    await userEvent.click(screen.getByRole('combobox', { name: 'High Priority' }))
+    await userEvent.click(await screen.findByText('Urgent'))
+    expect(update.mock.calls[0].slice(0, 2)).toEqual([item.id, expect.objectContaining({ priority: 1 })])
+  })
+
+  it.each(['property', 'ordering'])('reads elapsed minutes when enabling the status time %s', mode => {
+    const item = makeIssue({ statusChangedAt: '2026-08-03T12:00:30Z' })
+    const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {} })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
+    onTestFinished(() => { list.mockRestore(); toolbar.mockRestore(); now.mockRestore() })
+    render(page(data, { defaultDisplayOverrides: { grouping: 'none', properties: new Set(['priority']) } }))
+    const { displayOptions, onDisplayOptionsChange } = toolbar.mock.lastCall![0]
+    now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+    act(() => onDisplayOptionsChange(mode === 'property'
+      ? { ...displayOptions, properties: new Set(['timeInStatus']) }
+      : { ...displayOptions, ordering: 'timeInStatus' }))
+    expect(list.mock.lastCall![0].groups.flatMap(group => group.issues)[0].timeInStatusMinutes).toBe(1)
+    if (mode === 'property') expect(screen.getByLabelText('1m in status')).toBeVisible()
+  })
+
   it('renders incoming row fields and elapsed time from loaded records', async () => {
     const item = makeIssue({ project, version: 1, statusChangedAt: '2026-08-03T12:00:30Z' })
     const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [item], total: 1, hasMore: false })

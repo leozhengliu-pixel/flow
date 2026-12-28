@@ -196,7 +196,7 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
   (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
   type Entry = { source: Issue; display: Issue; row: MyIssuesRowData }
   let previous: { states: BootstrapData['states']; teams: BootstrapData['teams']; users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
-  return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
+  return (visible: Issue[], data: BootstrapData, trackStatusTime = true): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
     const byId = issueIndex(data.issues)
     const changedProjects = new Set<string>(), changedCycles = new Set<string>()
@@ -230,7 +230,7 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
       const cached = reusable && !changedProjects.has(issue.project?.id ?? '') && !changedCycles.has(issue.cycleId ?? '') ? previous!.rows.get(issue.id) : undefined
       const sameStates = previous?.states === data.states
       const display = cached?.source === issue && sameStates && previous!.teams === data.teams && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
-      const row = cached && cached.display === display && currentStatusTime(cached.row) && (sameStates || currentWorkflow(cached.row, issue, hierarchy, data)) ? cached.row : project(issue, hierarchy, data)
+      const row = cached && cached.display === display && (!trackStatusTime || currentStatusTime(cached.row)) && (sameStates || currentWorkflow(cached.row, issue, hierarchy, data)) ? cached.row : project(issue, hierarchy, data)
       rows.set(issue.id, { source: issue, display, row })
       return row
     })
