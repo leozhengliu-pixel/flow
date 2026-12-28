@@ -1,8 +1,7 @@
-import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readParts, readRefused, retryRead } from '@/lib/read-retry'
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
-import { useIssueQueryRefresh } from './use-issue-record-groups'
+import { useIssueQueryGeneration, useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const PAGE_SIZE = 500
@@ -79,7 +78,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const cycleArrival = useRef<((ids: string[]) => void) | undefined>(undefined)
   const [attempt, restart] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; refused?: boolean; error?: string }>()
-  const [generation, readController] = useIssueReadGeneration(workspaceKey)
+  const [generation, readController] = useIssueQueryGeneration(workspaceKey, filterCounts)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
   const reading = useRef(false)
   const counts = filterCounts && paged ? { scope, reading, issues: localIssues, revision: data?.issueCollectionRevision } : undefined
