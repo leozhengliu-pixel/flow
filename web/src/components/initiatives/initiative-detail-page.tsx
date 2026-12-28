@@ -751,8 +751,8 @@ function ZoomMenu({ zoom, onZoom }: { zoom: TimelineZoom; onZoom: (zoom: Timelin
 function DeleteInitiativeDialog({ initiative, open, onOpenChange, onDelete }: { initiative: Initiative; open: boolean; onOpenChange: (open: boolean) => void; onDelete: () => Promise<void> }) { const [deleting, setDeleting] = useState(false); return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-delete-description" className="li-delete-dialog"><Dialog.Title>Delete <span data-i18n-ignore>{initiative.name}</span>?</Dialog.Title><Dialog.Description id="initiative-delete-description">Projects will not be deleted or archived. Deleted initiatives can be restored from Recently deleted for 30 days.</Dialog.Description><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button autoFocus disabled={deleting} onClick={() => { setDeleting(true); void onDelete().finally(() => setDeleting(false)) }} type="button">Delete</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root> }
 
 function StoredViewEditDialog({ view, open, onOpenChange, onSave }: { view?: InitiativeStoredView; open: boolean; onOpenChange: (open: boolean) => void; onSave: (view: InitiativeStoredView) => Promise<void> }) {
-  const [name, setName] = useServerDraft(view?.name ?? '')
-  const [description, setDescription] = useServerDraft(view?.description ?? '')
+  const [name, setName] = useServerDraft(view?.name ?? '', 'until-close')
+  const [description, setDescription] = useServerDraft(view?.description ?? '', 'until-close')
   const [icon, setIcon] = useServerDraft(view?.icon ?? 'CustomView')
   const [color, setColor] = useServerDraft(view?.color ?? '#8a8f98')
   const [saving, setSaving] = useState(false)
