@@ -61,6 +61,66 @@ func statusInboxPeer(t *testing.T, f issueRowsFixture) func(string, string, stri
 	}
 }
 
+// Capture probes a page, locks its existing keys, then reads back and
+// journals the written rows. New keys in these fixtures are scalar inserts.
+func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, observe func(string, []any)) (context.Context, func()) {
+	t.Helper()
+	if repo.RecordJournalCapture() != RecordJournalCaptureApplication {
+		return WithSQLStatementArgsObserverForTesting(ctx, observe), func() {}
+	}
+	columns := strings.Join(captureTables["workspace_content_records"].columns("t"), ",")
+	prefix := "SELECT " + columns + " FROM workspace_content_records t WHERE (t.workspace_key,t.kind,t.resource_id,t.id) IN ("
+	var before, after []string
+	pages, statements, expected := 0, 0, 0
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		observe(q, args)
+		if len(after) > 0 {
+			if q != after[0] {
+				t.Errorf("inbox page %d unexpected capture statement with %d remaining", pages, len(after))
+			}
+			after = after[1:]
+			statements++
+			return
+		}
+		if len(args) < 4 || args[1] != "notification" && args[1] != "delivery" {
+			return
+		}
+		if strings.HasPrefix(q, prefix) {
+			before = append(before, q)
+			statements++
+			return
+		}
+		if !strings.HasPrefix(q, contentRecordUpsertPrefix) {
+			return
+		}
+		pages++
+		rows := len(args) / 10
+		tuples := func(tuple string) string { return strings.TrimSuffix(strings.Repeat(tuple+",", rows), ",") }
+		read := prefix + tuples("(?,?,?,?)") + ")"
+		locked := read + " FOR UPDATE"
+		want := []string{read, locked}
+		if args[3] == "fresh" || args[3] == "fresh_delivery" || args[2] == "different" {
+			want = want[:1]
+		}
+		if !slices.Equal(before, want) {
+			t.Errorf("inbox page %d (%d rows) capture pre-reads=%d want %d with matching keys", pages, rows, len(before), len(want))
+		}
+		before = before[:0]
+		after = []string{
+			locked,
+			"INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES " + tuples("(?,?,?,1,?)") + " ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)",
+			"INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES " + tuples("(?,?,?,?,?)") + " ON DUPLICATE KEY UPDATE source=VALUES(source)",
+		}
+		expected += len(want) + len(after)
+	})
+	return ctx, func() {
+		t.Helper()
+		if len(before)+len(after) != 0 || statements != expected {
+			t.Errorf("inbox capture statements=%d want %d for %d pages", statements, expected, pages)
+		}
+	}
+}
+
 func TestIssueStatusInboxDifferential(t *testing.T) {
 	t.Run("default", func(t *testing.T) { checkIssueStatusInbox(t, 5, false) })
 	if cfg := journalScaleDatabaseConfig(t); cfg.Driver == "mysql" {
@@ -237,7 +297,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 			}
 		}
 		reads, writes, tuples := 0, 0, 0
-		writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		writeCtx, checkCapture := observeStatusInbox(t, ctx, f.edit, func(q string, args []any) {
 			if strings.HasPrefix(q, contentRecordUpsertPrefix) && (args[1] == "notification" || args[1] == "delivery") {
 				writes++
 				if !strings.HasSuffix(q, contentRecordUpsertSuffix) {
@@ -265,6 +325,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 				reads++
 			}
 		})
+		defer checkCapture()
 		// Match the exact single-row allowance through the last upsert.
 		// Restore the fixture budget before SQLite selects its journal path.
 		originalLimit := tx.maxTransactionBytes
@@ -450,7 +511,7 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 				t.Fatal("comparison", err)
 			}
 			reads, writes, tuples := 0, 0, 0
-			writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			writeCtx, checkCapture := observeStatusInbox(t, ctx, f.edit, func(q string, args []any) {
 				if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
 					reads++
 				}
@@ -459,6 +520,7 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 					tuples += len(args) / 10
 				}
 			})
+			defer checkCapture()
 			if err := b.writeChanged(writeCtx, tx, f.workspace, ns, ds); err != nil {
 				t.Fatal(err)
 			}
@@ -526,11 +588,12 @@ func TestIssueStatusInboxCommit(t *testing.T) {
 	run := func(bad bool) error {
 		calls := 0
 		var pages []int
-		ctx := WithSQLStatementArgsObserverForTesting(f.ctx, func(q string, args []any) {
+		ctx, checkCapture := observeStatusInbox(t, f.ctx, f.view, func(q string, args []any) {
 			if strings.HasPrefix(q, contentRecordUpsertPrefix) && (args[1] == "notification" || args[1] == "delivery") {
 				pages = append(pages, len(args)/10)
 			}
 		})
+		defer checkCapture()
 		_, err := f.update(ctx, domain.IssueUpdateInput{StateID: &f.state.ID}, func(data *domain.Bootstrap, issue *domain.Issue) error {
 			calls++
 			issue.State = f.state
