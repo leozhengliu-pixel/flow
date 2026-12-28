@@ -367,7 +367,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// scope filters, and finishes it like Query.
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
-		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
+		"snapshot_read.go": "80a196798c27349aa50ee69937fbf7f59b543631ca0cc1476e8ca130679a898c",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
 		"project_directory_query.go": "80e88f0979e241dfc55522c713c5522f3939300cce297c3e55790a005cc061b3",
