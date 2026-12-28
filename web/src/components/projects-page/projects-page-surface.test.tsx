@@ -68,3 +68,12 @@ it('keeps filter options driven by workspace data', () => {
   expect(onAddFilter).toHaveBeenCalledWith('Status', { id: 'custom', label: 'Custom workflow' })
   expect(screen.queryByRole('dialog', { name: 'Project filters' })).not.toBeInTheDocument()
 })
+
+it('renders the title and project filters in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><ProjectsPageSurface activeViewId="all" views={[]}/></I18nProvider>)
+  await userEvent.setup().click(screen.getByRole('button', { name: '添加筛选条件' }))
+  expect.soft(screen.queryByText('标题和摘要')).toBeInTheDocument()
+  expect(screen.queryByText('特定项目')).toBeInTheDocument()
+})

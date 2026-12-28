@@ -342,3 +342,12 @@ it('shows the suspended project lead while allowing No lead', async () => {
   await userEvent.click(screen.getByText('No lead'))
   expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'lead', '')
 })
+
+it('renders the ungrouped board heading and health action in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><ProjectsDataView layout="board" grouping="No grouping" visibleProperties={['Health']}
+    groups={[{ id: 'all-projects', name: 'All projects', projects: [project] }]}/></I18nProvider>)
+  expect.soft(screen.queryByText('所有项目')).toBeInTheDocument()
+  expect(screen.queryByLabelText('进展正常。点击打开更新。')).toBeInTheDocument()
+})
