@@ -94,7 +94,7 @@ it('names the group estimate in Chinese', ({ onTestFinished }) => {
   localStorage.setItem('flow:locale', 'zh-CN')
   onTestFinished(() => localStorage.removeItem('flow:locale'))
   renderHeader({ estimateSum: 8 })
-  expect(screen.getByRole('button', { name: '8 估算点数' })).toBeVisible()
+  expect(screen.getByRole('button', { name: '8 个估算点' })).toBeVisible()
 })
 
 it('preserves a custom workflow name in the Chinese list', ({ onTestFinished }) => {

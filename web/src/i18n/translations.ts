@@ -1403,7 +1403,7 @@ export const zhCN: Record<string, string> = {
   "SLA breaches": "SLA 超时",
   "Number of issues matching the filters": "符合筛选条件的事项数量",
   "Issue estimate points": "事项估算点数",
-  "{count} estimate points": "{count} 估算点数",
+  "{count} estimate points": "{count} 个估算点",
   "Manage connector access and connections for your workspace": "管理工作区的连接器访问权限和连接",
   "Enable connectors": "启用连接器",
   "Allow connectors to be used in this workspace": "允许在此工作区使用连接器",
