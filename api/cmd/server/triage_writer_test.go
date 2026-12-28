@@ -566,8 +566,12 @@ func TestScaleTriageSuggestionStateWriterOutcomes(t *testing.T) {
 
 func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 	f := scaleTriageWriterSetup(t)
-	check := func(t *testing.T, workspace string, stale func(domain.IssueSuggestion) bool) {
+	check := func(t *testing.T, job store.PostCommitJob, remove func(domain.IssueSuggestion) bool) {
 		t.Helper()
+		stale := remove
+		if job.Subject != "" {
+			stale = postCommitStaleSuggestion(job)
+		}
 		for _, source := range []string{"warm", "reopened"} {
 			t.Run(source, func(t *testing.T) {
 				var head int64
@@ -575,14 +579,17 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 				got, _ := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
 					head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
 					before = f.storedSuggestions(t)
-					if err := service.pruneIssueSuggestionTargets(t.Context(), store.PostCommitJob{Workspace: workspace}, stale); err != nil {
+					if err := service.pruneIssueSuggestionTargets(t.Context(), job, stale); err != nil {
 						t.Fatal(err)
 					}
 					return nil
 				})
 				want := before
-				if workspace == f.data.Workspace.URLKey {
-					want = slices.DeleteFunc(slices.Clone(before), stale)
+				if job.Workspace == f.data.Workspace.URLKey {
+					want = slices.DeleteFunc(slices.Clone(before), remove)
+				}
+				if job.Subject != "" && (len(want) == len(before) || !slices.ContainsFunc(want, stale)) {
+					t.Fatal("expected both a removed and a retained cleanup candidate")
 				}
 				if persisted := f.storedSuggestions(t); !reflect.DeepEqual(want, persisted) {
 					t.Fatalf("pruned suggestions differ in content or order: %s", policyFirstDifference(scaleTriageNormalize(t, want, time.Time{}), scaleTriageNormalize(t, persisted, time.Time{})))
@@ -595,13 +602,34 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 			})
 		}
 	}
+	workspace := f.data.Workspace.URLKey
+	t.Run("project-across-issues", func(t *testing.T) {
+		// The job also names a project that is active again at cleanup.
+		job := store.PostCommitJob{Workspace: workspace, Subject: "project", IDs: []string{"triage-p-public", "triage-p-mixed", "triage-p-private"}}
+		f.editBaseline = func(data *domain.Bootstrap) {
+			archived := time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC)
+			for i := range data.Projects {
+				switch data.Projects[i].ID {
+				case "triage-p-public", "triage-p-mixed":
+					data.Projects[i].ArchivedAt = &archived
+				}
+			}
+		}
+		defer func() { f.editBaseline = nil }()
+		check(t, job, func(item domain.IssueSuggestion) bool {
+			return item.Type == "project" && (item.SuggestedProjectID == "triage-p-public" || item.SuggestedProjectID == "triage-p-mixed")
+		})
+	})
+	t.Run("issue-targets", func(t *testing.T) {
+		job := store.PostCommitJob{Workspace: workspace, Subject: "issue", IDs: []string{f.visible.ID, f.hidden.ID, f.gone.ID}}
+		check(t, job, func(item domain.IssueSuggestion) bool {
+			return (item.Type == "similarIssue" || item.Type == "relatedIssue") && item.SuggestedIssueID == f.gone.ID
+		})
+	})
 	for _, test := range []struct {
 		name  string
 		stale func(domain.IssueSuggestion) bool
 	}{
-		{"project-across-issues", func(item domain.IssueSuggestion) bool {
-			return item.Type == "project" && (item.SuggestedProjectID == "triage-p-public" || item.SuggestedProjectID == "triage-p-mixed")
-		}},
 		{"assignee", func(item domain.IssueSuggestion) bool { return item.Type == "assignee" }},
 		{"label-and-team", func(item domain.IssueSuggestion) bool {
 			return item.Type == "label" || item.Type == "team" && item.SuggestedTeamID == f.private
@@ -610,11 +638,11 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 		{"nothing", func(domain.IssueSuggestion) bool { return false }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			check(t, f.data.Workspace.URLKey, test.stale)
+			check(t, store.PostCommitJob{Workspace: workspace}, test.stale)
 		})
 	}
 	t.Run("missing-workspace", func(t *testing.T) {
-		check(t, "triage-missing-workspace", func(domain.IssueSuggestion) bool { return true })
+		check(t, store.PostCommitJob{Workspace: "triage-missing-workspace"}, func(domain.IssueSuggestion) bool { return true })
 	})
 }
 
