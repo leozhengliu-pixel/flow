@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
+- The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
@@ -26,7 +28,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Insights combines edits during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
+- Insights combines issue edits and project renames during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
 - Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.
