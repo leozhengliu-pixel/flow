@@ -33,13 +33,14 @@ vi.mock('react-virtuoso', async original => {
       calls.list()
       const [index, setIndex] = useState(0)
       const group = groupCounts.findIndex(count => count > 0)
-      return group < 0 ? null : <>{groupContent(group)}<button onClick={() => setIndex(index + 1)}>Scroll</button>{itemContent(index, group)}</>
+      return group < 0 ? null : <>{groupContent(group)}<button onClick={() => setIndex(index + 1)}>Scroll</button>
+        {index > 0 && <button onClick={() => setIndex(index - 1)}>Previous row</button>}{itemContent(index, group)}</>
     },
   }
 })
 
 vi.mock('@/components/my-issues/my-issues-bulk-action-bar', () => ({
-  MyIssuesBulkActionBar: ({ selectedIssues, onAction, onClear }: MyIssuesBulkActionBarProps) => { calls.bar(); return selectedIssues.length ? <>
+  MyIssuesBulkActionBar: ({ selectedIssues, onAction, onClear }: MyIssuesBulkActionBarProps) => { calls.bar(selectedIssues); return selectedIssues.length ? <>
     <output>{selectedIssues.length} selected</output>
     <button onClick={() => onAction('delete', selectedIssues)}>Delete selection</button>
     <button onClick={() => onAction('copyDescriptionMarkdown', selectedIssues)}>Copy descriptions</button>
@@ -1142,6 +1143,7 @@ it.each([
 const separate = () => Response.json({ error: 'Separate edits', code: 'SEPARATE_EDITS_REQUIRED' }, { status: 409 })
 it.each(['Label', 'Subscribe'].flatMap(action => ['lost', 'truncated', 'partial'].map(reply => [action, reply])))(
   'reconciles %s on both rows after reconnect with a %s batch reply', async (action, reply) => {
+    localStorage.setItem(`flow:project:${project.id}:issues:display`, JSON.stringify({ properties: ['labels'] }))
     const { cache, batches, issues, patches } = await openProject(false, undefined, undefined, 'loaded')
     await selectRow(1)
     await selectRow(2)
@@ -1184,6 +1186,17 @@ it.each(['Label', 'Subscribe'].flatMap(action => ['lost', 'truncated', 'partial'
       else expect(row?.subscriberIds).toEqual([viewer.id, teammate.id])
     }
     expect(screen.queryByText(/^\d+ selected$/)).toBeNull()
+    expect(screen.getByText('Task 2')).toBeVisible()
+    if (action === 'Label') expect(screen.getByLabelText(/Change labels.*Extra/)).toBeVisible()
+    fireEvent.click(screen.getByText('Previous row'))
+    expect(screen.getByText('Task 1')).toBeVisible()
+    if (action === 'Label') expect(screen.getByLabelText(/Change labels.*Extra/)).toBeVisible()
+    else {
+      await selectRow(1)
+      await selectRow(2)
+      expect(calls.bar).toHaveBeenLastCalledWith(['row-1', 'row-2'].map(id =>
+        expect.objectContaining({ id, subscriberIds: [viewer.id, teammate.id] })))
+    }
   })
 
 it('keeps only the unmatched issue selected after an unconfirmed batch', async () => {
