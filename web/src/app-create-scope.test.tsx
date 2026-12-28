@@ -8,6 +8,7 @@ import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/cre
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { createIssueInline } from '@/components/editor/selection-issue'
 import { I18nProvider } from '@/i18n/i18n'
+import { projectsPath } from '@/lib/app-routes'
 import { toastIssueCreatedInPlace } from '@/lib/created-toasts'
 import { clearStoredNavigation } from '@/lib/navigation-cache'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
@@ -44,7 +45,7 @@ vi.mock('@/lib/route-pages', () => {
       </div> : null
     }, { preload: page.preload }),
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
+    ProjectsPage: page, ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
@@ -259,6 +260,41 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
     expect(issues.find(issue => issue.id === 'issue-1')?.subIssueIds).toEqual(['child'])
     expect(error).toHaveBeenCalledExactlyOnceWith('Issue created, but 1 attachment failed to upload')
   } finally { error.mockRestore() }
+})
+
+it('keeps the edited issue and attachment through a failed Projects load and retry', async () => {
+  const data = makeBootstrap({ favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  stubEditorDom()
+  let offline = false
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return offline ? Response.json({}, { status: 500 }) : Response.json(data)
+    return Response.json([])
+  })
+  realComposer = true
+  vi.useFakeTimers()
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}>
+      <Link to={projectsPath(data.workspace.urlKey)}>Projects</Link><I18nProvider><App/></I18nProvider>
+    </MemoryRouter>) })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
+    })
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.setContent('Edited note') })
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type=file]')!, { target: { files: [file] } })
+    expect(screen.getByText(file.name)).toBeVisible()
+    offline = true
+    await act(async () => { fireEvent.click(screen.getByText('Projects')) })
+    for (let attempt = 0; attempt < 2; attempt++) await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(screen.getByText('Unable to load workspace')).toBeVisible()
+    offline = false
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
+    expect(screen.queryByText('Unable to load workspace')).toBeNull()
+    expect.soft(screen.getByLabelText('Issue title')).toHaveTextContent('Edited note')
+    expect(screen.queryByText(file.name)).toBeVisible()
+  } finally { realComposer = false; vi.useRealTimers() }
 })
 
 it('shows upload details with Create more', async () => {

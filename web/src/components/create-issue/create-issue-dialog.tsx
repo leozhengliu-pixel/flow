@@ -75,6 +75,7 @@ export interface CreateIssueInput {
 
 export interface CreateIssueDialogProps {
   suspended?: boolean
+  workspaceUnavailable?: boolean
   open: boolean
   /** Opened by "Create issue in fullscreen…" (V): start in the expanded composer. */
   initialExpanded?: boolean
@@ -134,7 +135,7 @@ function statusRequest(...candidates: (string | undefined)[]): StatusRequest { r
 export function CreateIssueDialog(props: CreateIssueDialogProps) {
   const [opening, setOpening] = useState({ open: props.open, id: 0 })
   if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
-  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
+  return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props} suspended={props.suspended || props.workspaceUnavailable}/>
 }
 function IssueDialogForViewer({ suspended, data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()

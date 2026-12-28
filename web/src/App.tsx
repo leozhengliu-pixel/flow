@@ -1045,6 +1045,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const projectRequestKey = projectListProjection && !projectListReused && account && requestedWorkspaceKey
     ? syncBootstrapRequestKey(bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey, bootstrapProjection), useSyncSurface)
     : undefined;
+  const projectLoadFailed = !!projectRequestKey && typeof bootstrapError === "object" && bootstrapError.projectRequestKey === projectRequestKey;
+  const surfaceLoadFailed = error && !!data?.sync && data.sync.surface !== syncSurface;
   const localIssueRoute = localStoreRoute(route);
   const bootstrapDocumentRef = useLatestRef(route.kind === 'document' ? route : undefined);
   const openDocumentFor = useCallback((workspaceKey: string) => {
@@ -6142,6 +6144,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           initialTeamId={layer ? undefined : createTeamId}
           initialProjectId={layer ? undefined : createProjectId}
           initialProjectMilestoneId={layer ? undefined : createProjectMilestoneId}
+          workspaceUnavailable={projectLoadFailed || surfaceLoadFailed}
           initialStateId={layer ? undefined : createStateId ?? createStateRef.current}
           initialTemplateId={layer || route.kind === "new-issue" ? undefined : new URLSearchParams(location.search).get("template") ?? undefined}
           onOpenChange={layer ? open => { if (!open) setIssueLayers(layers => layers.filter(item => item !== layer)) } : changeCreateOpen}
@@ -6400,13 +6403,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       </Suspense>
     );
   }
-  if (projectRequestKey && typeof bootstrapError === 'object' && bootstrapError.projectRequestKey === projectRequestKey) {
-    return withStore(<AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={retryBootstrap} />);
+  const currentWorkspace = data && data.workspace.urlKey === requestedWorkspaceKey && data.viewer.id === account.viewer.id &&
+    data.viewer.id === session.user.id && account.workspaces.some(({ workspace }) => workspace.id === data.workspace.id && workspace.urlKey === requestedWorkspaceKey);
+  if (projectLoadFailed || surfaceLoadFailed) {
+    const failure = projectLoadFailed
+      ? <AppConnectionError title="Unable to load workspace" detail="The API did not return Flow data." retry={retryBootstrap} />
+      : <ErrorState retry={retryBootstrap} />;
+    return currentWorkspace ? withWorkspaceFrame(data, failure) : withStore(failure);
   }
   // A route that needs another snapshot of the loaded workspace keeps its frame
   // and navigation mounted while that snapshot loads; only another workspace or
   // viewer starts from the startup screen.
-  const loadingInPlace = data && data.workspace.urlKey === requestedWorkspaceKey && data.viewer.id === account.viewer.id
+  const loadingInPlace = currentWorkspace
     ? withWorkspaceFrame(data, <>
       {workspaceSidebar(data, pageForRoute(route), true)}
       <main className="main-panel" aria-busy="true"><SkeletonRows /></main>
@@ -6427,7 +6435,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       return withWorkspaceFrame(data, <>{workspaceSidebar(data, 'reviews', true)}{reviewsLoading}</>);
     }
   }
-  if (data?.sync && data.sync.surface !== syncSurface) return error ? withStore(<ErrorState retry={retryBootstrap} />) : loadingInPlace ?? withStore(<AppStartup />);
+  if (data?.sync && data.sync.surface !== syncSurface) return loadingInPlace ?? withStore(<AppStartup />);
   if (!data && !error && issuesRoute.current && issueRefresh?.locationKey === location.key && 'workspaceSlug' in route &&
       issueRefresh.view.workspace.urlKey === route.workspaceSlug && issueRefresh.view.viewer.id === session?.user.id &&
       account?.workspaces.some(({ workspace }) => workspace.id === issueRefresh.view.workspace.id)) {
