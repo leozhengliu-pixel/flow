@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -523,4 +524,29 @@ it('returns to search without scrolling when the focused label disappears', () =
   expect(input).toHaveFocus()
   expect(focus).toHaveBeenCalledWith({ preventScroll: true })
   expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toHaveTextContent('Project 79')
+})
+
+it.each(['edit', 'button'])('waits for a new milestone choice after the focused match disappears (%s)', async action => {
+  const user = userEvent.setup()
+  const create = vi.fn()
+  const milestones = [{ id: '', label: 'No milestone' }, { id: 'launch', label: 'Launch' }]
+  const menu = (count: number) => <I18nProvider><PropertyMenu label="Milestone" kind="milestone"
+    options={milestones.slice(0, count)} onCreate={create}/></I18nProvider>
+  const view = render(menu(2))
+  await user.click(screen.getByRole('combobox'))
+  const input = screen.getByRole('textbox')
+  await user.type(input, 'Launch')
+  await user.tab()
+  expect(screen.getByRole('option', { name: 'Launch' })).toHaveFocus()
+  view.rerender(menu(1))
+  expect(input).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(create).not.toHaveBeenCalled()
+  if (action === 'edit') await user.keyboard(' 2')
+  else {
+    await user.tab()
+    expect(screen.getByRole('option', { name: 'Create new milestone…' })).toHaveFocus()
+  }
+  await user.keyboard('{Enter}')
+  expect(create).toHaveBeenCalledExactlyOnceWith(action === 'edit' ? 'Launch 2' : 'Launch')
 })
