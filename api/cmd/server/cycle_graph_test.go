@@ -293,6 +293,27 @@ func TestCycleGraphStatusEntryType(t *testing.T) {
 	if graph.Summary.Completed != 1 || graph.Summary.CompletedPoints != 3 {
 		t.Errorf("last interval = %+v", graph.Summary)
 	}
+
+	// Exercise the creation writer too. Retyping the same status preserves
+	// its entry type, while a replacement without an activity uses timestamps.
+	created := requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issue-records", map[string]string{
+		"title": "Initial status", "teamId": f.teamA.ID, "stateId": state.ID,
+	}, http.StatusCreated)
+	stored, err := f.store.IssueHistoryEvents(t.Context(), ws, []string{created.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := created.CreatedAt.Add(time.Hour)
+	created.State.Type = "unstarted"
+	if got := newCycleGraphTracker(created, stored[created.ID], nil, 1).stateTypeAt(at); got != "started" {
+		t.Errorf("initial status after retyping = %q", got)
+	}
+	created.State = domain.WorkflowState{ID: "replacement", Type: "completed"}
+	created.CompletedAt = pointerTime(at.Add(time.Hour))
+	created.StartedAt = nil
+	if got := newCycleGraphTracker(created, stored[created.ID], nil, 1).stateTypeAt(at); got != "unstarted" {
+		t.Errorf("before replacement = %q", got)
+	}
 }
 
 func TestCycleGraphFormerIssueLimit(t *testing.T) {

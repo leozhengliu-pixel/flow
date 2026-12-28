@@ -169,7 +169,9 @@ func (t cycleGraphTracker) cycleAt(at time.Time) string {
 
 func (t cycleGraphTracker) stateTypeAt(at time.Time) string {
 	current := t.issue.State.Type
-	if len(t.stateEvents) == 0 {
+	// A replacement can change the status ID without an issue transition.
+	creationOnly := len(t.stateEvents) == 1 && t.stateEvents[0].Type == "issue.created"
+	if len(t.stateEvents) == 0 || creationOnly && t.stateEvents[0].Metadata["stateId"] != t.issue.State.ID {
 		started := t.issue.StartedAt != nil && !t.issue.StartedAt.After(at)
 		fallback := "unstarted"
 		if started {

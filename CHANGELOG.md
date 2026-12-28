@@ -13,7 +13,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
-- Cycle charts and project history use the status type recorded when an issue entered that status.
+- Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
+- Project progress history distinguishes an unset estimate from zero and follows each team's inherited setting for counting unestimated issues.
 - Bulk actions, agent chat, the release editor and the PDF viewer appear as soon as their code loads.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
