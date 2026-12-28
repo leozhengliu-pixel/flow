@@ -23,6 +23,7 @@ func TestStatementMayDirtyDocumentsProof(t *testing.T) {
 	}{
 		{"issue_upsert", `INSERT INTO issue_records(workspace_key,id,title,data) VALUES(?,?,?,?) ON CONFLICT(workspace_key,id) DO UPDATE SET title=excluded.title`, []any{"ws", "i1", "t", []byte("{}")}},
 		{"workspace_states_update", `UPDATE workspace_states SET data=? WHERE workspace_key=?`, []any{[]byte("{}"), "ws"}},
+		{"agent_receipt", `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?)`, []any{"run", "key", "ws", []byte("{}"), 1}},
 		{"project_patch_param", `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, []any{[]byte("{}"), "ws", "projects", "p1"}},
 		{"project_patch_literal", `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='projects' AND record_key=?`, []any{[]byte("{}"), "ws", "p1"}},
 		{"user_insert_param", `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)`, []any{"ws", "users", "u1", 0, []byte("{}")}},

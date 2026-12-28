@@ -31,6 +31,7 @@ func statementTouchesAuthSession(query string) bool {
 // treated conservatively as possibly dirtying documents.
 var nonDocumentWriteTables = map[string]bool{
 	"account_state":                   true,
+	"agent_run_keys":                  true,
 	"application_agent_activities":    true,
 	"application_agent_tasks":         true,
 	"application_installations":       true,

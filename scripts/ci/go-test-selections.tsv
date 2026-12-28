@@ -1667,6 +1667,7 @@ dialect	./cmd/server	TestReviewImportRetriesMemberRead
 dialect	./cmd/server	TestReviewImportReusedWorkspaceKey
 dialect	./cmd/server	TestReviewLargeApprovalSavedOnce
 dialect	./cmd/server	TestReviewLargeSyncedDiscussion
+dialect	./cmd/server	TestReviewMergeRetriesOriginalSessions
 dialect	./cmd/server	TestReviewMergeUsesCanonicalID
 dialect	./cmd/server	TestReviewNoticeGoesToTheNamedReviewers
 dialect	./cmd/server	TestReviewOpenVisibility

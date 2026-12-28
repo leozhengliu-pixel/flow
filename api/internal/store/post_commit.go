@@ -68,6 +68,9 @@ type PostCommitPlan struct {
 	issueTrash              func(*domain.Bootstrap, any, domain.TrashLinks, func() error) error
 	Revocations             []domain.WebhookDelivery
 	projectDisplay          projectDisplayReceipt
+	reviewMergeKey          string
+	reviewMergeIDs          []string
+	reviewMergeAt           time.Time
 	event                   string
 	jobs                    []PostCommitJob
 	projectBarrier          *projectJournalReceipt
@@ -84,6 +87,7 @@ func (p *PostCommitPlan) Reset() {
 	p.Revocations = nil
 	p.jobs = p.jobs[:0]
 	p.projectDisplay = projectDisplayReceipt{}
+	p.reviewMergeKey, p.reviewMergeIDs, p.reviewMergeAt = "", nil, time.Time{}
 	if p.projectBarrier != nil {
 		p.projectBarrier.workspaceID, p.projectBarrier.eventID = "", ""
 	}
@@ -193,6 +197,12 @@ func persistPostCommitWork(ctx context.Context, tx *sqlTx, row domainEventRow) e
 		}
 	}
 	tx.revocations = plan.Revocations
+	if len(plan.reviewMergeIDs) != 0 {
+		raw, _ := json.Marshal(plan.reviewMergeIDs)
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at) VALUES(?,?,?,?,?)`, reviewMergeNamespace, plan.reviewMergeKey, row.WorkspaceKey, raw, millis(plan.reviewMergeAt)); err != nil {
+			return err
+		}
+	}
 	for offset := 0; offset < len(plan.jobs); offset += 100 {
 		batch := plan.jobs[offset:min(offset+100, len(plan.jobs))]
 		values := make([]string, 0, len(batch))
