@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
+- The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.
 - Document and project comments keep text you type while an earlier edit is saving.
@@ -177,6 +178,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The My activity date stays visible when you open issues from an Insights chart.
 - Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
 - Insights tells you when hidden groups leave matching issues out of the list.
+- If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
+- Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
+- Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
+- Issue lists keep subscriber changes from newer summaries. Flow checks the saved issue when a label or subscriber reply times out or arrives incomplete.
+- Issue menus and bulk edits can add or remove subscribers while keeping teammates’ concurrent choices.
+- When a label edit reports a missing issue, Flow checks which issues are still available and keeps those selected for retry.
+- Direct label requests, retries and separate edits share a 30-second deadline. Flow refreshes affected issues when it expires. Queued edits can keep waiting for a connection.
+- Bulk label changes wait for earlier edits to the selected issues and keep the selection if they cannot start.
+- Reordering cards within a board column updates only their order.
+- Issue label pickers show pending choices and apply a shared change to selected issues together.
+- Issue edits can add or remove individual labels while keeping concurrent choices, or explicitly clear all labels.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - If an issue title save fails while you keep typing, the latest title stays visible when you leave the field and Retry saves that text.
@@ -222,6 +234,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Unsent chat text stays with the person and workspace that wrote it.
 - The command menu opens as soon as its code finishes loading.
 - Moving through the Inbox no longer recalculates the styles of the whole page at every step.
+- Agent Undo and Restore keep later issue labels and report deleted labels and changed single-choice groups.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.

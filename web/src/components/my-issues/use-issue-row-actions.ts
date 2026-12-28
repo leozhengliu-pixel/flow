@@ -1,9 +1,10 @@
-import { createContext, useCallback, useContext } from 'react'
+import { commonIssueLabels } from '@/lib/labels'
+import { createContext, useCallback, useContext, useMemo } from 'react'
 import { useFlowRowShortcuts } from '@/components/ui/menu-shortcuts'
 import type { BootstrapData, Issue, IssueUpdateInput, TeamSettings } from '@/types/flow'
 import type { IssueConversionKind } from '@/components/issue/issue-options-menu'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
-import type { MyIssuesCreateContext } from './my-issues-list'
+import type { MyIssuesCreateContext, MyIssuesRowPropertyOptions } from './my-issues-list'
 
 /**
  * Host callbacks for the full row context menu. Pages that render issue lists provide this once;
@@ -23,6 +24,23 @@ export interface IssueRowActionContextValue {
 export const IssueRowActionContext = createContext<IssueRowActionContextValue | undefined>(undefined)
 
 export function useIssueRowActions() { return useContext(IssueRowActionContext) }
+
+type Options = MyIssuesRowPropertyOptions
+export const RowLabelsContext = createContext<(options: Options, teamId?: string) => Options['labels']>(options => options.labels)
+
+export function useRowLabels({ teams, teamSettings }: BootstrapData) {
+  return useMemo(() => createRowLabels(teams, teamSettings), [teams, teamSettings])
+}
+
+function createRowLabels(teams: BootstrapData['teams'], teamSettings: BootstrapData['teamSettings']) {
+  const cache = new WeakMap<Options['labels'], Map<string | undefined, Options['labels']>>()
+  return ({ labels }: Options, teamId?: string) => {
+    const scoped = cache.get(labels) ?? new Map<string | undefined, Options['labels']>()
+    cache.set(labels, scoped)
+    if (!scoped.has(teamId)) scoped.set(teamId, commonIssueLabels(labels, [teamId], { teams, teamSettings }))
+    return scoped.get(teamId)!
+  }
+}
 
 export function useIssueRowShortcuts(enabled = true) {
   const actions = useIssueRowActions()

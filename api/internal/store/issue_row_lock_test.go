@@ -14,13 +14,14 @@ import (
 // added field cannot silently bypass the seed/reference lock path.
 func TestIssueDirectLockFieldInventory(t *testing.T) {
 	excluded := []string{
-		"TeamID", "StateID", "ProjectID", "ProjectMilestoneID", "CycleID", "LabelIDs", "ParentID",
+		"TeamID", "StateID", "ProjectID", "ProjectMilestoneID", "CycleID", "LabelIDs", "ParentID", "AddedLabelIDs", "RemovedLabelIDs", "AddedLabelsRaw", "RemovedLabelsRaw", "ClearLabels",
 	}
 	plain := []string{
 		"ExpectedVersion", "Title", "Description", "DescriptionState", "DescriptionData", "ContentState",
 		"ExpectedDocumentVersion", "DocumentUpdateIDs", "Priority", "Estimate", "AssigneeID", "DelegateID",
 		"DueDate", "SLABreachesAt", "SLAType", "SubscriberIDs", "Archived", "SortOrder", "Icon",
 		"Recurrence", "NextOccurrenceAt", "SnoozedUntil",
+		"AddedSubscriberIDs", "RemovedSubscriberIDs", "AddedSubscribersRaw", "RemovedSubscribersRaw", "ClearSubscribers",
 	}
 	if !(&issueRowWrite{}).plainDirectLock() {
 		t.Fatal("empty issueRowWrite must allow plainDirectLock")
@@ -116,5 +117,32 @@ func TestLockedIssueBytesInterveningWriteFallback(t *testing.T) {
 	}
 	if !reread {
 		t.Error("expected fallback SELECT data FROM issue_records after intervening write")
+	}
+}
+
+// A matching revision alone cannot certify an installed label directory marked behind.
+func TestIssueLabelIntentBehindDirectory(t *testing.T) {
+	f := newIssueRowFixture(t)
+	ctx := WithWriteAuthority(f.ctx, nil)
+	source, err := f.view.retainMetadataLogicalSource(ctx, f.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Release()
+	stamp, err := readMetadataStamp(ctx, f.view.db, f.workspace)
+	if err != nil || source.committedStamp() != stamp {
+		t.Fatalf("fixture revision mismatch: %v", err)
+	}
+	source.behind.Store(true)
+	calls := 0
+	_, err = f.update(ctx, domain.IssueUpdateInput{AddedLabelIDs: []string{"ci-label-0"}}, func(data *domain.Bootstrap, issue *domain.Issue) error {
+		calls++
+		if f.view.WorkspaceNeedsRefresh(f.workspace) || !slices.ContainsFunc(data.Labels, func(label domain.IssueLabel) bool { return label.ID == "ci-label-0" }) {
+			t.Error("label callback needs a current directory")
+		}
+		return ErrNoMutation
+	})
+	if err != nil || calls != 1 {
+		t.Fatalf("callbacks=%d err=%v", calls, err)
 	}
 }

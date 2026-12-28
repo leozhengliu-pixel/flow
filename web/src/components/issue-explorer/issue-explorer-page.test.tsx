@@ -1,3 +1,4 @@
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
@@ -46,7 +47,7 @@ describe('complete issue grouping', () => {
     const item = makeIssue({ labels })
     const data = makeBootstrap({ labels, issues: [item], teamSettings: {} })
     const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
-    const update = vi.fn().mockResolvedValue(item)
+    const update = vi.fn().mockResolvedValue([item])
     const writeText = vi.fn().mockResolvedValue(undefined)
     const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
@@ -55,7 +56,7 @@ describe('complete issue grouping', () => {
       if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor)
       else Reflect.deleteProperty(navigator, 'clipboard')
     })
-    render(page(data, { defaultDisplayOverrides: { grouping: 'label' }, onUpdateIssue: update }))
+    render(page(data, { defaultDisplayOverrides: { grouping: 'label' }, onUpdateIssues: update }))
     const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
     expect(boxes).toHaveLength(2)
     const props = () => bar.mock.lastCall![0]
@@ -64,7 +65,7 @@ describe('complete issue grouping', () => {
     expect.soft(writeText).toHaveBeenCalledExactlyOnceWith(item.identifier)
     fireEvent.click(boxes[1])
     await act(async () => { props().onAction('labels', props().selectedIssues, label.id) })
-    expect(update).toHaveBeenCalledOnce()
+    expect(update).toHaveBeenCalledExactlyOnceWith([item.id], { removedLabelIds: [label.id] })
   })
 
   it('keeps rows across a hidden status minute and edits the incoming issue on first use', async () => {
@@ -328,27 +329,38 @@ describe('complete issue grouping', () => {
     const item = makeIssue({ version: 1, labels: [] })
     const data = makeBootstrap({ issues: [item], labels: [berry], teamSettings: {}, issueSlas: [], slaRules: [] })
     const saved = { ...item, version: 2, updatedAt: '2026-12-22T16:00:00Z', labels: [{ ...berry }] }
+    const store = createIssueChoices()
     let finish!: () => void
-    const onUpdateIssue = vi.fn(async () => {
+    const onUpdateIssue = vi.fn(async (id: string, input: Parameters<typeof store.begin>[1]) => {
+      const choice = store.begin([id], input)
       await new Promise<void>(resolve => { finish = resolve })
       model.noteIssueReply(saved, data)
+      choice.settle([id])
+      choice.finish()
       return saved
     })
-    const view = (snapshot: BootstrapData) => scope === 'workspace' ? page(snapshot, { onUpdateIssue }) :
-      <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={snapshot} onOpenIssue={vi.fn()} onDeleteIssues={vi.fn()}
-        onUpdateIssue={onUpdateIssue} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>
+    const view = (snapshot: BootstrapData) => <IssueChoices.Provider value={{ store, directory: snapshot, write: vi.fn() }}>
+      {scope === 'workspace' ? page(snapshot, { onUpdateIssue }) :
+        <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={snapshot} onOpenIssue={vi.fn()} onDeleteIssues={vi.fn()}
+          onUpdateIssue={onUpdateIssue} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>}
+    </IssueChoices.Provider>
     const { rerender } = render(view(data))
-    await act(async () => { props().onPropertyChange!(row(), 'labels', [berry.id]) })
-    expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(item.id, { labelIds: [berry.id] })
-    expect(row().labels).toEqual([berry])
-    const optimistic = { ...data, issues: [{ ...item, updatedAt: '2026-12-22T15:59:59Z', labels: [berry] }] }
+    await act(async () => { props().onPropertyChange!(row(), 'labels', berry.id) })
+    expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(item.id, { addedLabelIds: [berry.id] })
+    expect(store.preview(row(), data)).toEqual([berry])
+    expect(screen.getByLabelText('Change labels. Berry selected')).toBeVisible()
     const rename: RealtimeEvent & { payload: { label: IssueLabel } } = {
       type: 'label.updated', id: 'rename', actorId: 'other', createdAt: saved.updatedAt,
       aggregateId: berry.id, payload: { label: { ...berry, name: 'Blueberry' } },
     }
-    rerender(view(applyLabelStateRename(optimistic, rename)))
-    expect.soft(row().labels?.[0].name).toBe('Blueberry')
-    await act(async () => finish())
+    const renamed = applyLabelStateRename(data, rename)
+    rerender(view(renamed))
+    expect(screen.getByLabelText('Change labels. Blueberry selected')).toBeVisible()
+    await act(async () => {
+      finish()
+      await onUpdateIssue.mock.results[0].value
+      rerender(view({ ...renamed, issues: [saved] }))
+    })
     expect.soft(row()).toMatchObject({ version: 2, labels: [{ id: berry.id, name: 'Blueberry' }] })
     expect(screen.queryByLabelText('Change labels. Blueberry selected')).toBeVisible()
     expect(requests).not.toHaveBeenCalled()

@@ -710,6 +710,11 @@ For the first upgrade to this release and for rollback to the preceding
 release, use procedure A below on all three databases. The mixed-version
 options apply only to releases that support rolling updates.
 
+For issue label and subscriber edits, update all servers first, then reload
+open tabs. Until then, older tabs can still edit labels by sending the full list.
+Undo or Restore of an agent’s label change can report “Conflict” if the two
+actions run on different versions.
+
 Each build of the web app names its scripts and styles by content hash
 (`/assets/index-<hash>.js`). During a rolling update or a rollback, replicas
 of two versions serve side by side, and a page from one version asks for files

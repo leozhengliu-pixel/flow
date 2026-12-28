@@ -52,6 +52,21 @@ afterEach(() => clearPagedIssueListCache())
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it.each([['labels', label.id], ['labels', ''], ['labelGroup', label.id], ['labelGroup', '']])('only reorders within the same %s column "%s"', async (groupBy, value) => {
+    const labels = value ? [label] : []
+    const first = makeIssue({ title: 'First', labels, sortOrder: 10 })
+    const second = makeIssue({ id: 'second', title: 'Second', labels, sortOrder: 20 })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value, count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [first, second], hasMore: false, total: 2 })
+    const move = vi.fn().mockResolvedValue(second)
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy, labelGroupId: label.groupId }} layout="board" onMoveIssueRecord={move} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    const event = { dataTransfer: { setData: vi.fn() } }
+    fireEvent.dragStart((await screen.findByText('Second')).closest('[data-board-card]')!, event)
+    fireEvent.drop(screen.getByText('First').closest('[data-board-card]')!, event)
+    expect(move).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: second.id }), { sortOrder: 9.5 })
+  })
+
   it('redraws only the five cards using a renamed label across 300 mounted cards', async () => {
     const card = vi.spyOn(board, 'IssueBoardCard'), projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
     const dependencies = vi.spyOn(explorer, 'explorerRowDependencies')
@@ -206,7 +221,7 @@ describe('server-backed issue groups', () => {
     fireEvent.drop(target, { dataTransfer })
     fireEvent.dragEnd(source)
     expect(source).toHaveAttribute('aria-grabbed', 'false')
-    expect(move).toHaveBeenCalledWith({ ...first, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [] }, { stateId: started.id, sortOrder: 3.5 })
+    expect(move).toHaveBeenCalledWith({ ...first, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [viewer.id] }, { stateId: started.id, sortOrder: 3.5 })
   })
 
   it.each([['s','Status','Ready'], ['a','Assignee','Ari'], ['l','Labels','Berry'], ['p','Priority','High']])('opens the current board menu with %s and ArrowRight', async (key, menu, option) => {

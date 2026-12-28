@@ -260,5 +260,5 @@ export function nestedPageLines(items: readonly Issue[]) {
 }
 
 function listIssue(issue: Issue): Issue {
-  return { ...issue, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [] }
+  return { ...issue, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {} }
 }

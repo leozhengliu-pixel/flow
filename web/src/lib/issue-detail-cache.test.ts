@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
 import type { ActivityEvent, Comment, Issue } from '@/types/flow'
 import { mergeIssueRecords, mergeWorkspaceDirectory, requiresIssueVisibilityCheck, retainLocalIssueDetail } from './issue-detail-cache'
+import { mergeScopedIssues } from './workspace-metadata-refresh'
 
 const comment: Comment = { id: 'comment', version: 1, body: 'Loaded discussion', reactions: {}, createdAt: '2026-09-10T00:00:00Z', user: viewer }
 const activity: ActivityEvent = { id: 'activity', type: 'issue.updated', createdAt: '2026-09-10T00:00:00Z', actor: viewer, metadata: {} }
@@ -9,6 +10,16 @@ const fullIssue = (overrides: Partial<Issue> = {}) => makeIssue({ version: 5, de
 const summary = (overrides: Partial<Issue> = {}) => makeIssue({ version: 5, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [], ...overrides })
 
 describe('bounded issue detail cache', () => {
+  it.each([true, false])('uses subscribers from newer list responses after a batch or lost reply (paged=%s)', paged => {
+    const refresh = (issue: Issue, row: Issue) => paged ? mergeIssueRecords([issue], [row])[0]
+      : mergeScopedIssues(makeBootstrap({ issues: [issue] }), [row]).issues[0]
+    const updated = refresh(fullIssue(), summary({ version: 6, subscriberIds: ['viewer', 'teammate'] }))
+    expect(updated.subscriberIds).toEqual(['viewer', 'teammate'])
+    const cleared = refresh(updated, summary({ version: 7, subscriberIds: [] }))
+    expect(cleared.subscriberIds).toEqual([])
+    expect(cleared.description).toBe('Editable body')
+  })
+
   it('does not replace newer details with an older summary or older full response', () => {
     const current = fullIssue({ version: 10 })
     expect(mergeIssueRecords([current], [summary({ version: 9, title: 'Outdated' })])[0]).toBe(current)

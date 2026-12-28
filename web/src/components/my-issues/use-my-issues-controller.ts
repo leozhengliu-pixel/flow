@@ -157,7 +157,7 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     clearFilters: () => { setFilters([]); writeFilters(workspaceSlug, view, []); setFilterSaveState('idle') }, saveFilters,
     pruneIssue: visibleSelection.pruneIssue, selectIssue: visibleSelection.selectIssue, selectIssues: visibleSelection.selectIssues, clearSelection: visibleSelection.clearSelection,
     openPreview: visibleSelection.openPreview, closePreview: visibleSelection.closePreview,
-    executeBulk, clearBulkError: () => setBulkError(undefined),
+    finishBulk: visibleSelection.finishBulk, executeBulk, clearBulkError: () => setBulkError(undefined),
   }
 }
 

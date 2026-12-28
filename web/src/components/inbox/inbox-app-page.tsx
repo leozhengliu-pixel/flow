@@ -1,3 +1,4 @@
+import { useSubscriberPreview } from '@/lib/issue-label-choices'
 import { sameJsonValue } from '@/lib/same-json-value'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { workspaceFeatureEnabled } from '@/components/layout/sidebar-customization-state'
@@ -125,6 +126,7 @@ export interface InboxAppPageProps {
 
 export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpenProject, onOpenInitiative, onOpenReview, onOpenSettings, onNavigate, onCreateProjectUpdate, onCreateInitiativeUpdate, onSubscriberChange, onUpdateIssue, onDeleteIssue, onCreateRelation, onDeleteRelation, onCreateSubIssue, onReactIssue, onCreateComment, onEditComment, onDeleteComment, onReactComment, onUploadAttachment, onDeleteAttachment, onCopyIssueLink, onOpenSidebar, activeTab = 'all', onTabChange, onLoadIssueContext, pending = false }: InboxAppPageProps) {
   const { t } = useI18n()
+  const subscribers = useSubscriberPreview()
   // Paged workspaces ship no notifications in the bootstrap: read them from the API.
   const paged = Boolean(data.issueCollectionPaged)
   // Desktop/email notifications link to `/inbox?notification=<id>`.
@@ -432,7 +434,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     subscribed={notification => {
       const projection = notifications.find(item => item.id === notification.id)
       const issue = projection ? issueById.get(projection.issueId) : undefined
-      return Boolean(issue?.subscriberIds.includes(data.viewer.id))
+      return Boolean(issue && subscribers(issue).includes(data.viewer.id))
     }}
     onSubscribeChange={onSubscriberChange ? async (notification, subscribed) => {
       const projection = notifications.find(item => item.id === notification.id)

@@ -261,6 +261,87 @@ func TestIssuePatchReceiptAfterCommit(t *testing.T) {
 	}
 }
 
+func issueLabelReceiptFixture(t *testing.T) (*mcpContractFixture, string, string) {
+	t.Helper()
+	f := newMCPContractFixture(t)
+	issue := f.data.Issues[0]
+	key := f.addMCPKey(t, "issue-label-receipt", f.data.Viewer.ID, []string{"read", "write"}, []string{issue.Team.ID})
+	immediateIssueMail(t, f.service, f.data.Workspace.URLKey, issue.Creator)
+	// With a dispatch in progress the scheduler records the next workspace synchronously.
+	f.service.mailer = &smtpMailer{}
+	f.service.notificationEmailPending.Store(true)
+	for _, label := range f.data.Labels {
+		if labelScopeIsWorkspace(label.Scope) && labelAvailableForResource(&f.data, label, "issue") && !slices.Contains(issueLabelIDs(issue.Labels), label.ID) {
+			return f, key, label.ID
+		}
+	}
+	t.Fatal("missing unused workspace label")
+	return nil, "", ""
+}
+
+func TestIssueLabelReceiptAfterCommit(t *testing.T) {
+	f, key, label := issueLabelReceiptFixture(t)
+	issue, workspace := f.data.Issues[0], f.data.Workspace.URLKey
+	handler := newHandler(f.service)
+	ctx := receiptCancelAfterCommit(t, f.repository, "issue.updated")
+	updated := receiptRequest[domain.Issue](t, ctx, handler, http.MethodPatch, "/api/issue-records/"+issue.ID,
+		workspace, key, map[string][]string{"addedLabelIds": {label}}, http.StatusOK)
+	stored, err := f.repository.IssueRecord(t.Context(), workspace, issue.ID)
+	if ctx.Err() == nil || err != nil || stored.ID != issue.ID || stored.Version <= issue.Version || !slices.Contains(issueLabelIDs(stored.Labels), label) ||
+		updated.ID != stored.ID || updated.Version != stored.Version || !sameStringSet(issueLabelIDs(updated.Labels), issueLabelIDs(stored.Labels)) {
+		t.Fatalf("incomplete label receipt after commit: %v", err)
+	}
+	if !slices.Equal(f.service.notificationEmailQueue, []string{workspace}) {
+		t.Fatal("expected immediate email dispatch after cancellation")
+	}
+}
+
+func TestIssueLabelReceiptProjectionFailure(t *testing.T) {
+	f, key, label := issueLabelReceiptFixture(t)
+	issue, workspace := f.data.Issues[0], f.data.Workspace.URLKey
+	handler := newHandler(f.service)
+	var committed atomic.Bool
+	f.repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "issue.updated" && event.AggregateID == issue.ID {
+			if err := f.repository.CloseDatabasePoolForTesting(); err != nil {
+				t.Error(err)
+			}
+			committed.Store(true)
+		}
+	})
+	body := mustJSON(t, map[string][]string{"addedLabelIds": {label}})
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/issue-records/"+issue.ID, bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Workspace-Key", workspace)
+	r.Header.Set("Authorization", "Bearer "+key)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	var reply map[string]any
+	if !committed.Load() || w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "" ||
+		json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply["code"] != "write_unconfirmed" || strings.Contains(w.Body.String(), label) {
+		t.Fatalf("expected an unconfirmed receipt without label data, got %d %s", w.Code, w.Body.String())
+	}
+	if !slices.Equal(f.service.notificationEmailQueue, []string{workspace}) {
+		t.Fatal("expected immediate email dispatch despite projection failure")
+	}
+}
+
+func TestIssueLabelBatchReceiptAfterCommit(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	ids := scaleIssueBatchBulk(t, f, 4)[2:]
+	f.editBaseline = func(data *domain.Bootstrap) { data.Webhooks = nil }
+	s := f.reset(t, "warm")
+	s.mailer = &smtpMailer{}
+	s.notificationEmailPending.Store(true)
+	ctx := receiptCancelAfterCommit(t, s.store, "issue.batch_updated")
+	const label = "triage-l-public"
+	w := f.batchRequest(ctx, s, f.data.Viewer, nil, ids, map[string]any{"addedLabelIds": []string{label}}, nil, false)
+	checkBatchLabels(t, w, map[string][]string{ids[0]: {label}, ids[1]: {label}}, 2)
+	if ctx.Err() == nil || !slices.Equal(s.notificationEmailQueue, []string{f.data.Workspace.URLKey}) {
+		t.Fatal("expected cancellation and queued mail for committed batch")
+	}
+}
+
 func TestMemberHandleReceiptAfterCommit(t *testing.T) {
 	f := newSCIMFixture(t)
 	created := f.call(t, http.MethodPost, "/scim/v2/test-workspace/Users", map[string]any{
