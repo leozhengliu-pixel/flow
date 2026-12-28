@@ -1,3 +1,4 @@
+import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
 import { abortableDelay } from '@/lib/api-client'
@@ -2771,7 +2772,10 @@ function StatusesSettings({
   const [loading, setLoading] = useState(!inherited);
   const [loadError, setLoadError] = useState<string>();
   const [loadRetry, setLoadRetry] = useState(0);
-  // Every change of the inputs restarts the load: inherited statuses are read straight from the data, others are fetched.
+  const [edits] = useState(() => accessReadWindow(1000))
+  const [readData, setReadData] = useState(data)
+  useEffect(() => () => edits.cancel(), [edits])
+  useEffect(() => { if (!inherited && data !== readData) edits.changed(() => setReadData(data)) }, [edits, data, inherited, readData])
   useResetOnChange([data, inherited, team.id, loadRetry], () => {
     setLoadError(undefined);
     if (inherited) {
@@ -2797,7 +2801,7 @@ function StatusesSettings({
       .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length){discardRefused(error);setLoadError(message(error))}})
       .finally(()=>{controller.abort();if(active)setLoading(false)});
     return ()=>{active=false;controller.abort()};
-  }, [data, inherited, team.id, loadRetry]);
+  }, [readData, inherited, team.id, loadRetry]);
   const reload = async () => {
     if (inherited) {
       setStates(teamWorkflowStates(data, team.id));

@@ -2384,6 +2384,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Team issue statuses now share refresh requests during bursts of issue edits.
+
 - Team issue statuses keep the loaded counts and focused links while the same team’s workflow refreshes.
 
 - Identity provider group mappings keep unsaved names when a different mapping changes.

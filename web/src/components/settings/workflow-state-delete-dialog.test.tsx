@@ -348,4 +348,23 @@ describe('workflow refresh', () => {
     expect(screen.queryByText('Staged')).toBeNull()
     expect(screen.queryByText(/75675/)).toBeNull()
   })
+
+  it('shares reads across 50 foreign issue edits and applies the trailing count', async () => {
+    const outside = { ...data.issues[0], team: { ...data.teams[0], id: 'other' } }
+    const view = render(page({ ...data, issues: [outside] }))
+    await screen.findByText(/75675/)
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+    try {
+      for (let i = 1; i <= 50; ++i) {
+        if (i === 50) vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: staged.id, count: 7 }] })
+        view.rerender(page({ ...data, issues: [{ ...outside, description: String(i), version: i }] }))
+        await act(async () => { await vi.advanceTimersByTimeAsync(5) })
+        if (i === 1) expect(fetchWorkflowStates).toHaveBeenCalledTimes(1)
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect([vi.mocked(fetchWorkflowStates).mock.calls.length, vi.mocked(listIssueRecordGroups).mock.calls.length]).toEqual([2, 2])
+      expect(screen.getByText('7 issues')).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
 })
