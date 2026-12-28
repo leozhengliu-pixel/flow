@@ -428,8 +428,11 @@ export function AgentPage({
       clearLiveAgentSession(streamed?.id);
 	  streamAbortRef.current = undefined;
       setBusy(false);
-      // Leave a menu or dialog opened in the meantime alone: taking the focus would close it.
-      requestAnimationFrame(() => { if (!document.querySelector(openOverlaySelector)) editorRef.current?.focus(); });
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && !active.matches('[data-agent-send]')) return;
+        if (!document.querySelector(openOverlaySelector)) editorRef.current?.focus();
+      });
     }
   };
   // ⌘K "Ask Flow" (Tab) on this page sends the typed question in the chat shown here.
@@ -1280,7 +1283,7 @@ function markdown(session: AgentSession) {
 /** Controls inside the composer that keep their own press behaviour. */
 const composerControlSelector = 'button, a, input, select, textarea, label, [role="button"], [role="menuitem"], [contenteditable="true"]';
 /** Overlays that own the keyboard while open (same notion as the global shortcut guard). */
-const openOverlaySelector = '[role="dialog"], [role="menu"][data-state="open"], [data-radix-popper-content-wrapper]';
+const openOverlaySelector = '[role="dialog"], [role="alertdialog"], [role="menu"][data-state="open"], [data-radix-popper-content-wrapper] > :not([data-flow-motion="tooltip"])';
 
 function typingElsewhere(editor: HTMLElement) {
   const active = document.activeElement;

@@ -89,10 +89,11 @@ export function fetchPulseSubscriptionState(type: PulseSubscriptionType, id: str
 }
 
 /* Choices made in this session win over the (possibly stale) bootstrap data until it reloads. */
-const sessionChoices = new Map<string, boolean>();
+// Each confirmation is distinct, even when it repeats the last choice.
+const sessionChoices = new Map<string, { value: boolean }>();
 const choiceKey = (type: PulseSubscriptionType, id: string) => `${type}:${id}`;
 export function sessionPulseChoice(type: PulseSubscriptionType, id: string) {
-  return sessionChoices.get(choiceKey(type, id));
+  return sessionChoices.get(choiceKey(type, id))?.value;
 }
 export function resetPulseSessionChoices() {
   sessionChoices.clear();
@@ -102,7 +103,7 @@ export function resetPulseSessionChoices() {
 export async function changePulseSubscription(type: PulseSubscriptionType, id: string, subscribed: boolean): Promise<boolean> {
   const result = await setPulseSubscription(type, id, subscribed);
   const value = typeof result?.subscribed === "boolean" ? result.subscribed : subscribed;
-  sessionChoices.set(choiceKey(type, id), value);
+  sessionChoices.set(choiceKey(type, id), { value });
   window.dispatchEvent(new CustomEvent<PulseSubscriptionChange>(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, { detail: { type, id, subscribed: value } }));
   return value;
 }
@@ -143,6 +144,7 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
   const subscribed = current ?? (server?.key === key ? server.value : fallback);
   const toggle = useCallback(async (next: boolean) => {
     const previous = current;
+    const before = sessionChoices.get(key);
     setChoice({ key, value: next });
     setSaving(true);
     try {
@@ -150,7 +152,8 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
       setChoice({ key, value });
       return value;
     } catch (error) {
-      setChoice({ key, value: previous });
+      const latest = sessionChoices.get(key);
+      setChoice({ key, value: latest === before ? previous : latest?.value });
       throw error;
     } finally {
       setSaving(false);

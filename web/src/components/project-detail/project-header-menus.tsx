@@ -21,7 +21,7 @@ import { projectScheduleLabel } from './project-schedule'
 import { SubscriptionIcon } from '@/components/ui/view-action-icons'
 import { FlowBellCheckIcon } from '@/components/issue/flow-header-icons'
 import { FlowTooltip } from '@/components/ui/tooltip'
-import { PULSE_EVENT, usePulseSubscription } from '@/lib/pulse-subscriptions'
+import { PULSE_EVENT, sessionPulseChoice, usePulseSubscription } from '@/lib/pulse-subscriptions'
 import { MentionBody } from '@/components/editor/mentions/mention-body'
 import { ChatPlatformIcon } from '@/components/settings/integration-brand-icon'
 import { chatTeamNotificationsCopy, useChatPlatform } from '@/lib/chat-platform'
@@ -48,7 +48,8 @@ function useProjectPulse(project: Project, events: string[], pulseSubscribed: bo
     try { const subscribed = await pulse.toggle(checked); setEvents(current => withPulseEvent(current, subscribed)) }
     catch (error) { toast.error(t('Could not update Pulse subscription'), { description: error instanceof Error ? error.message : undefined }) }
   }
-  return { ...pulse, change }
+  const inboxEvents = (next: string[]) => withPulseEvent(next, sessionPulseChoice('project', project.id) ?? next.includes(PULSE_EVENT))
+  return { ...pulse, change, inboxEvents }
 }
 
 export function ProjectNotificationMenu({ onOpenChange, open, project, subscription, pulseSubscribed, onSetEvents, onUpdate, onShowSlack }: { open: boolean; onOpenChange: (open: boolean) => void; project: Project; subscription?: Subscription; /** The viewer's Pulse subscription derived from loaded data (explicit choice + default rules). */ pulseSubscribed?: boolean; onSetEvents: (events: string[]) => Promise<void>; onShowSlack?: () => void; onUpdate: (input: { updateSchedule?: ProjectUpdateSchedule }) => Promise<void> }) {
@@ -63,7 +64,7 @@ export function ProjectNotificationMenu({ onOpenChange, open, project, subscript
   const changeEvent = async (eventName: string, checked: boolean) => {
     if (saving) return
     const before = events
-    const next = checked ? [...new Set([...events, eventName])] : events.filter(item => item !== eventName)
+    const next = pulse.inboxEvents(checked ? [...new Set([...events, eventName])] : events.filter(item => item !== eventName))
     setEvents(next); setSaving(true)
     try { await onSetEvents(next) }
     catch (error) { setEvents(before); toast.error(error instanceof Error ? error.message : t('Could not update project notifications')) }
@@ -115,7 +116,7 @@ export function ProjectActionsMenu({ project, favorited, onDelete, onFavorite, o
   const toggleEvent = async (eventName: string) => {
     if (saving) return
     const previous = events
-    const next = events.includes(eventName) ? events.filter(item => item !== eventName) : [...events,eventName]
+    const next = pulse.inboxEvents(events.includes(eventName) ? events.filter(item => item !== eventName) : [...events,eventName])
     setEvents(next); setSaving(true)
     try { await onSetEvents(next) }
     catch (error) { setEvents(previous); toast.error(error instanceof Error ? error.message : t('Could not update project notifications')) }

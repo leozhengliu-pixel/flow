@@ -8,6 +8,7 @@ vi.mock('@/lib/api-client', () => ({ request: mocks.request }))
 
 import {
   PULSE_SUBSCRIPTIONS_CHANGED_EVENT,
+  changePulseSubscription,
   explicitPulseChoice,
   initiativePulseSubscribed,
   projectPulseSubscribed,
@@ -102,6 +103,29 @@ describe('usePulseSubscription', () => {
     await act(async () => { await expect(result.current.toggle(true)).rejects.toThrow('Offline') })
     expect(result.current.subscribed).toBe(false)
     expect(result.current.saving).toBe(false)
+  })
+
+  it.each([false, true])('holds a pending Pulse choice until failure then uses the intervening confirmation (prior subscription %s)', async prior => {
+    if (prior) {
+      mocks.setPulseSubscription.mockResolvedValueOnce({ subscribed: true })
+      await changePulseSubscription('project', 'project-1', true)
+    }
+    let fail!: (error: Error) => void
+    mocks.setPulseSubscription.mockReturnValueOnce(new Promise((_, reject) => { fail = reject })).mockResolvedValueOnce({ subscribed: true })
+    const { result, rerender } = renderHook((fallback: boolean) => usePulseSubscription('project', 'project-1', fallback), { initialProps: false })
+    rerender(true)
+    let pending!: Promise<boolean>
+    act(() => { pending = result.current.toggle(false) })
+    rerender(false)
+    await act(async () => { await changePulseSubscription('project', 'project-1', true) })
+    expect(result.current.saving).toBe(true)
+    expect(result.current.subscribed).toBe(false)
+    await act(async () => {
+      fail(new Error('Offline'))
+      await expect(pending).rejects.toThrow('Offline')
+    })
+    expect(result.current.saving).toBe(false)
+    expect(result.current.subscribed).toBe(true)
   })
 
   it('uses the server state while refreshing', async () => {
