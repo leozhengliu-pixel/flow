@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists wait until you open a picker or filter to prepare its choices.
 - My issues shows the current Insights row if its updated preview cannot load.
 - Page Up follows the visible rows in short label menus.
 - Cycle charts refresh promptly when you change the dates during live edits.

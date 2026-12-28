@@ -14,9 +14,10 @@ export interface LabelHoverPreviewData {
   resourceType?: LabelResourceType
 }
 
+type LabelDirectory = readonly Pick<IssueLabel, 'id' | 'issueCount'>[]
 type LabelPreviewProps =
   | { label: LabelHoverPreviewData; directory?: undefined }
-  | { label: LabelHoverPreviewData & { id: string }; directory: readonly Pick<IssueLabel, 'id' | 'issueCount'>[] }
+  | { label: LabelHoverPreviewData & { id: string }; directory: LabelDirectory | (() => LabelDirectory) }
 
 export function LabelHoverPreview(props: LabelPreviewProps & { children: ReactElement; side?:'top'|'right'|'bottom'|'left'; align?:'start'|'center'|'end' }) {
   const { children, side = 'left', align = 'start' } = props
@@ -37,7 +38,7 @@ export function LabelHoverPreviewContent({ label, directory }: LabelPreviewProps
   // Only mounted previews look up embedded labels. Standalone pickers use their own directory.
   const store = useContext(EntityStoreContext)
   const issueCount = directory
-    ? (store ? store.entities.label.get(label.id) : directory.find(item => item.id === label.id))?.issueCount
+    ? (store ? store.entities.label.get(label.id) : (typeof directory === 'function' ? directory() : directory).find(item => item.id === label.id))?.issueCount
     : label.issueCount
   const resource = label.resourceType === 'project' ? 'project' : label.resourceType === 'initiative' ? 'initiative' : 'issue'
   const unverifiedZero = directory && resource === 'issue' && issueCount === 0 && (!store?.data || store.data.issueCollectionPaged)

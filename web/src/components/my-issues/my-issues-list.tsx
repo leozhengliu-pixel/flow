@@ -75,6 +75,7 @@ export interface MyIssuesRowPropertyOptions {
   dueDate: MyIssuesContextOption[]
   labels: MyIssuesContextOption[]
   project: MyIssuesContextOption[]
+  hasCycles?: boolean
   cycle?: MyIssuesContextOption[]
 }
 
@@ -511,9 +512,9 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
           />:null}
           <span className={styles.badges}>
             <RowPickerOptions.Consumer>{propertyOptions => <>
-            {displayProperties.has('labels') && issue.labels?.length ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi label={`Change labels. ${issue.labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={issue.labels.map(label => label.id)} options={propertyOptions.labels} onSelect={value => change('labels', toggleGroupedLabelIds(issue.labels?.map(label => label.id) ?? [], value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={<span className={styles.badgeGroup}>{labelChips(issue.labels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={propertyOptions.labels}/>}</span>)}</span>}/> : null}
-        {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
-            {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
+            {displayProperties.has('labels') && issue.labels?.length ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi label={`Change labels. ${issue.labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={issue.labels.map(label => label.id)} options={() => propertyOptions.labels} onSelect={value => change('labels', toggleGroupedLabelIds(issue.labels?.map(label => label.id) ?? [], value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={<span className={styles.badgeGroup}>{labelChips(issue.labels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={() => propertyOptions.labels}/>}</span>)}</span>}/> : null}
+        {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={() => propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
+            {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={() => propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
             </>}</RowPickerOptions.Consumer>
             {displayProperties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.dueDate} releases={issue.releases}/> : null}
             {displayProperties.has('milestone') && issue.milestoneName ? <span className={styles.dueDate} aria-label={`Milestone ${issue.milestoneName}`}><MilestoneProgressIcon overdue={isMilestoneDateOverdue(issue.rawMilestoneDate)} progress={issue.milestoneProgress ?? 0} size={13} /><span data-i18n-ignore>{issue.milestoneName}</span></span> : null}
@@ -532,7 +533,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
             {displayProperties.has('sla') && issue.sla && <IssueSLAIndicator compact sla={issue.sla} ruleName={issue.sla.ruleName}/>}
             {showEstimate && <EstimateChip className={styles.estimateChip} value={issue.estimate!} settings={estimateSettings} label={`Estimate ${issue.estimate}`}/>}
             {displayProperties.has('creator') && issue.creatorId ? <span className={styles.creatorAvatar} data-row-creator aria-label={`Creator ${issue.creatorName ?? creator?.displayName ?? ''}`.trim()}><UserAvatar avatarUrl={creator?.avatarUrl} className={styles.avatar} color={avatarColor(issue.creatorId)} name={issue.creatorName ?? creator?.displayName ?? ''}/></span> : null}
-            {displayProperties.has('assignee') ? <RowPickerOptions.Consumer>{propertyOptions => <IssueAssigneeSlot issue={issue} options={propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/>}</RowPickerOptions.Consumer> : null}
+            {displayProperties.has('assignee') ? <RowPickerOptions.Consumer>{propertyOptions => <IssueAssigneeSlot issue={issue} options={() => propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/>}</RowPickerOptions.Consumer> : null}
             {mutationError && <button type="button" className={styles.rowError} title={mutationError} onClick={() => onRetryMutation?.(issue)}>Retry</button>}
           </span>
         </div>
@@ -583,11 +584,12 @@ function RowStatusHover({ issue }: { issue: MyIssuesRowData }) {
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }
 
-export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[]; searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const assignee = propertyLabel === 'Assignee'
   const commandOptions = (present: boolean) => {
-    const selected = !present && assignee ? sourceOptions.find(option => option.id === selectedIds[0]) : undefined
-    const options = present ? sourceOptions : selected ? [selected] : []
+    const source = typeof sourceOptions === 'function' ? (present ? sourceOptions() : []) : sourceOptions
+    const selected = !present && assignee ? source.find(option => option.id === selectedIds[0]) : undefined
+    const options = present ? source : selected ? [selected] : []
     // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
     const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
     return rows.map((option, index) => ({ ...option, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
@@ -609,14 +611,14 @@ export function IssueContextMenu({ editable, issue, options, onPropertyChange, o
   return <ContextMenu.Content data-flow-motion="floating" data-phone-menu={phone ? '' : undefined} className={styles.contextMenu} collisionPadding={10}>
     {phone && <MenuFilter/>}
     <div className={styles.contextMenuList}>
-    {editable&&<><ContextPropertySub label="Status" icon={<FlowGlyph name="rowStatus"/>} shortcut="S" options={statusOptions} selectedIds={[issue.state.id]} onSelect={id => onPropertyChange('status', id)}/>
-    <ContextPropertySub label="Priority" shortcut="P" options={options.priority} selectedIds={[String(issue.priority)]} onSelect={id => onPropertyChange('priority', id)}/>
-    <ContextPropertySub label="Assignee" shortcut="A" options={options.assignee} selectedIds={[issue.assignee?.id ?? '']} onSelect={id => onPropertyChange('assignee', id)}/>
-    <ContextPropertySub label="Due date" shortcut="⇧ D" options={options.dueDate} selectedIds={[issue.dueDate ?? '']} onSelect={id => onPropertyChange('dueDate', id)}/>
-    <ContextLabelsSub options={options.labels} selectedIds={issue.labels?.map(label => label.id) ?? []} onSelect={id => onPropertyChange('labels', toggleGroupedLabelIds(issue.labels?.map(label => label.id) ?? [], id, options.labels))}/>
-    <ContextPropertySub label="Project" shortcut="⇧ P" options={options.project} selectedIds={[issue.project?.id ?? '']} onSelect={id => onPropertyChange('project', id)}/>
+    {editable&&<><ContextPropertySub label="Status" icon={<FlowGlyph name="rowStatus"/>} shortcut="S" options={() => statusOptions} selectedIds={[issue.state.id]} onSelect={id => onPropertyChange('status', id)}/>
+    <ContextPropertySub label="Priority" shortcut="P" options={() => options.priority} selectedIds={[String(issue.priority)]} onSelect={id => onPropertyChange('priority', id)}/>
+    <ContextPropertySub label="Assignee" shortcut="A" options={() => options.assignee} selectedIds={[issue.assignee?.id ?? '']} onSelect={id => onPropertyChange('assignee', id)}/>
+    <ContextPropertySub label="Due date" shortcut="⇧ D" options={() => options.dueDate} selectedIds={[issue.dueDate ?? '']} onSelect={id => onPropertyChange('dueDate', id)}/>
+    <ContextLabelsSub options={() => options.labels} selectedIds={issue.labels?.map(label => label.id) ?? []} onSelect={id => onPropertyChange('labels', toggleGroupedLabelIds(issue.labels?.map(label => label.id) ?? [], id, options.labels))}/>
+    <ContextPropertySub label="Project" shortcut="⇧ P" options={() => options.project} selectedIds={[issue.project?.id ?? '']} onSelect={id => onPropertyChange('project', id)}/>
     {editable && <IssueRowEstimateItem row={issue}/>}
-    {(options.cycle ?? []).some(option => option.id) && <ContextPropertySub label="Cycle" shortcut="⇧ C" options={options.cycle??[]} selectedIds={[issue.cycleId ?? '']} onSelect={id => onPropertyChange('cycle', id)}/>}
+    {(options.hasCycles ?? options.cycle?.some(option => option.id)) && <ContextPropertySub label="Cycle" shortcut="⇧ C" options={() => options.cycle??[]} selectedIds={[issue.cycleId ?? '']} onSelect={id => onPropertyChange('cycle', id)}/>}
     <IssueRowMoreProperties row={issue}/></>}
     {editable && rowActions && <IssueRowActionGroups row={issue} onDelete={onAction ? () => onAction('delete') : undefined}/>}
     {onAction&&!(editable&&rowActions)&&<>{editable&&<ContextMenu.Separator className={styles.menuSeparator}/>}<MenuSubmenu label="Copy" triggerProps={{ className: styles.menuItem }} trigger={<><ContextMenuIcon label="Copy"/><span>Copy</span><span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5 }}><MyIssuesMenuItem action="copyUrl" label="Copy issue URL" shortcut="⌘ ⇧ ," onAction={onAction} submenu={false}/><MyIssuesMenuItem action="copyId" label="Copy issue ID" onAction={onAction} submenu={false}/><MyIssuesMenuItem action="copyTitle" label="Copy issue title" onAction={onAction} submenu={false}/></MenuSubmenu><ContextMenu.Separator className={styles.menuSeparator}/><MyIssuesMenuItem action="delete" label="Delete" shortcut="⌘ ⌫" danger onAction={onAction} submenu={false}/></>}
@@ -625,16 +627,18 @@ export function IssueContextMenu({ editable, issue, options, onPropertyChange, o
 }
 
 /** The row menu's Labels: the labels picker itself (search, team and workspace sections, a row per label group that opens its labels), as in the reference. */
-function ContextLabelsSub({ options, selectedIds, onSelect }: { options: MyIssuesContextOption[]; selectedIds: string[]; onSelect: (id: string) => void | Promise<void> }) {
+function ContextLabelsSub({ options: source, selectedIds, onSelect }: { options: () => MyIssuesContextOption[]; selectedIds: string[]; onSelect: (id: string) => void | Promise<void> }) {
   const [open, setOpen] = useState(false)
+  const options = open ? source() : EMPTY_OPTIONS.labels
   const labelOptions = useMemo<PropertyOption[]>(() => options.map(option => ({ id: option.id, label: option.label, color: option.color, description: option.description, issueCount: option.issueCount, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor, i18nIgnore: true })), [options])
   return <MenuSubmenu label="Labels" open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<><ContextMenuIcon label="Labels"/><span>Labels</span><kbd>L</kbd><span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: `${styles.contextSubmenu} ${styles.contextLabelsSubmenu} property-command-surface property-command-labels`, sideOffset: 3, alignOffset: -5 }}>
     <PropertyMenu embedded multiple kind="labels" label="Labels" options={labelOptions} selectedIds={selectedIds} onChange={onSelect} onOpenChange={next => { if (!next) setOpen(false) }}/>
   </MenuSubmenu>
 }
 
-function ContextPropertySub({ label, icon, multi = false, onSelect, options, selectedIds, shortcut }: { label: string; icon?: ReactNode; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[]; selectedIds: string[]; shortcut?: string }) {
+function ContextPropertySub({ label, icon, multi = false, onSelect, options: source, selectedIds, shortcut }: { label: string; icon?: ReactNode; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: () => MyIssuesContextOption[]; selectedIds: string[]; shortcut?: string }) {
   const [open, setOpen] = useState(false)
+  const options = open ? source() : []
   const people = isPeopleProperty(label)
   const assignee = label === 'Assignee'
   // Assignee: number keys on "No assignee" (0) and the rows after it, no "Agent" pill, then "New user / Invite and assign…".
@@ -686,7 +690,7 @@ export function MergedLabelBadge({ chip, className, dotsClassName }: { chip: Lab
   const labelColors = useLabelColors()
   return <span className={className} aria-label={chip.ariaLabel}><span className={dotsClassName} aria-hidden="true">{chip.colors.map((color, index) => <i key={chip.labels[index].id} style={{ backgroundColor: labelColors.dot(color) }}/>)}</span><span data-i18n-ignore>{chip.name}</span></span>
 }
-function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[number];directory:MyIssuesContextOption[]}|{children:ReactNode;color:string}){
+function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[number];directory:() => MyIssuesContextOption[]}|{children:ReactNode;color:string}){
   const labelColors=useLabelColors()
   if('label'in props){const{label}=props;return <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start"><span className={styles.badge}><i style={{backgroundColor:labelColors.dot(label.color)}}/><span data-i18n-ignore>{label.name}</span></span></LabelHoverPreview>}
   return <span className={styles.badge}><i style={{backgroundColor:props.color}}/><span data-i18n-ignore>{props.children}</span></span>
