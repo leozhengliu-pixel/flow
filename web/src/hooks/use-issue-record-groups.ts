@@ -1,4 +1,4 @@
-import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
+import { summaryIssuesChanged } from '@/store/apply-realtime-patch'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure, type ReadPart } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
@@ -24,7 +24,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
     previous.current = summary
     if (!before || !summary || before.scope !== scope || before.retry !== summary.retry) return
     if (before.revision !== summary.revision) queueSummary.current?.('revision')
-    else if (before.issues && summary.issues && onlyRemoteIssues(before.issues, summary.issues)) queueSummary.current?.('patch')
+    else if (before.issues && summary.issues && summaryIssuesChanged(before.issues, summary.issues)) queueSummary.current?.('patch')
   }, [summary, scope])
   useEffect(() => {
     if (!enabled) return

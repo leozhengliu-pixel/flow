@@ -1,4 +1,5 @@
-import { linkRemoteIssues } from '@/store/apply-realtime-patch'
+import { applyRealtimePatch, linkRemoteIssues, onlyRemoteIssues } from '@/store/apply-realtime-patch'
+import { RealtimeEventQueue } from '@/lib/realtime-event-queue'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -469,4 +470,40 @@ it('clears saved counts on a forced reset', async () => {
   read.mockRejectedValue(new ApiError('busy', 503))
   act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
   expect(screen.queryByRole('button', { name: 'No assignee 4' })).toBeNull()
+})
+
+it.each(['mixed', 'batch'])('refreshes one breakdown for %s replacements and ignores page fills', async mode => {
+  vi.useFakeTimers()
+  try {
+    const issue = makeIssue({ version: 1, assignee: undefined })
+    const initial = makeBootstrap({ issueCollectionPaged: true, issues: [issue] })
+    const assigned = { ...issue, version: 3, assignee: initial.viewer }
+    const queue = new RealtimeEventQueue()
+    const event = { id: '2', actorId: 'a', aggregateId: issue.id, createdAt: issue.updatedAt, type: 'issue.updated' }
+    if (mode === 'mixed') {
+      queue.push({ ...event, payload: { issue: { ...issue, version: 2, title: 'Changed' } } }, 1)
+      queue.push({ ...event, id: '3', actorId: 'b', payload: { issue: assigned } }, 1)
+    } else queue.push({ ...event, type: 'issue.batch_updated', payload: { issueIds: [issue.id], issues: [assigned] } }, 1)
+    expect(queue.length).toBe(1)
+    const patch = applyRealtimePatch(initial, queue.shift()!)
+    if (!patch.handled) throw Error('Expected issue patch')
+    const next = patch.data.issues
+    expect(onlyRemoteIssues(initial.issues, next)).toBe(false)
+    let count = 1
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockImplementation(async () => ({ groups: [{ value: '', count }] }))
+    const page = (issues: BootstrapData['issues']) => summaryWithEstimates('1', 'member', 0, issues)
+    const { rerender } = render(page(initial.issues))
+    await advanceSummary()
+    read.mockClear()
+    count = 2
+    rerender(page(next))
+    await advanceSummary(1099)
+    expect(read).not.toHaveBeenCalled()
+    await advanceSummary(1)
+    expect(read.mock.calls.map(([q]) => q.groupBy)).toEqual(['assignee', 'estimate'])
+    expect(screen.getByRole('button', { name: 'No assignee 2' })).toBeVisible()
+    rerender(page([...next, makeIssue({ id: 'page' })]))
+    await advanceSummary(11000)
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
 })

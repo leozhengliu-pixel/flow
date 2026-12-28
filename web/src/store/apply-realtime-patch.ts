@@ -18,6 +18,12 @@ export function onlyRemoteIssues(before: Issue[], after: Issue[]) {
   return before !== after && remoteSeries.has(before) && remoteSeries.get(before) === remoteSeries.get(after)
 }
 
+// Summary reads also cover coalesced and batch edits. Page fills carry no mutation marker.
+const issueMutations = new WeakSet<Issue[]>()
+export function summaryIssuesChanged(before: Issue[], after: Issue[]) {
+  return before !== after && (issueMutations.has(after) || onlyRemoteIssues(before, after))
+}
+
 export type RealtimePatchResult =
   | { handled: true; data: BootstrapData }
   | { handled: false }
@@ -103,6 +109,7 @@ export function applyRealtimePatch(
       if (remote) foreignIssueUpdates.add(issue)
       next = current.issueCollectionPaged ? mergeIssueRecords(next, [issue]) : upsertById(next, issue)
     }
+    if (issues.length && !removed.length) issueMutations.add(next)
     if (remote) linkRemoteIssues(current.issues, next)
     return { handled: true, data: deriveResourceCounts({ ...current, issues: next }) }
   }
