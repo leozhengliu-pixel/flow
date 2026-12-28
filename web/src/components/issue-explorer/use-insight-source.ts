@@ -76,11 +76,10 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     return [stable, stable !== JSON.stringify(query(86400001))] as const
   }, [query])
   const axes = config && [config.slice, config.segment, config.hideEmptySlice, config.hideEmptySegment]
-  const base = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, scope, moving, axes])
-  // A fallback already has the complete pages. Only an aggregate needs a new walk on selection.
-  const key = query && drilled && config && !(state?.key === base && !state.answer) ? base + ':pages' : base
-  // Keep the count table mounted only for a drill into this exact read scope.
-  useResetOnChange([key], () => { if (state?.key !== base || !state.answer) setState(undefined) })
+  const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, scope, moving, axes])
+  // A completed walk also answers the chart. Only drill from counts when pages are absent.
+  const opening = Boolean(drilled && state?.key === key && state.answer)
+  useResetOnChange([key], () => setState(undefined))
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useLatestRef({ query, data, config, drilled })
   const previous = useRef(data.issues)
@@ -195,10 +194,13 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     previous.current = data.issues
   }, [data.issues, data.projects, data.states, data.teams, data.teamSettings, data.cycles, data.releases, data.customerRequests, data.labels, data.users, data.issueCollectionRevision])
   useEffect(() => request.current?.('explicit'), [key, refresh])
+  useEffect(() => {
+    if (opening) request.current?.('explicit')
+  }, [opening])
   // Reapply workflow membership and order when the directory catches up with the counts.
   const answer = state?.answer
   const insight = useMemo(() => answer && config && buildInsightCounts(answer, config, data), [answer, config, data])
-  const ready = state?.key === key && Boolean(state.page || insight || state.error)
+  const ready = state?.key === key && Boolean(state.page || insight && !opening || state.error)
   const { rows, detail } = useMemo(() => {
     const page = ready && state.page
     if (!page) return { rows: [] }
@@ -217,5 +219,5 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
     }
   }, [ready, state, data, countsOnly])
-  return { rows, detail, pending: Boolean(query) && pending, insight: state?.key === base ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  return { rows, detail, pending: Boolean(query) && pending, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
 }
