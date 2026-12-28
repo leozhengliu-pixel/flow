@@ -1753,6 +1753,7 @@ dialect	./cmd/server	TestSCIMNativeDirectoryDifferential
 dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
+dialect	./cmd/server	TestSLARuleProgressCost
 dialect	./cmd/server	TestSLARuleWriteDifferential
 dialect	./cmd/server	TestSLARuleWriteRenamedLabel
 dialect	./cmd/server	TestSLARuleWritesSkipUnrelatedRows
