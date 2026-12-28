@@ -336,7 +336,13 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // The sheet's title is the search prompt without its ellipsis, translated whole when the prompt has an entry ("Set priority to…").
   const translatedPlaceholder = t(placeholder)
   const sheetLabel = (translatedPlaceholder === placeholder ? t(placeholder.replace(/…$/, '')) : translatedPlaceholder).replace(/…$/, '')
-  const triggerButton = <button type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onPointerLeave={event => {
+  const triggerButton = <button type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+    if (triggerRole === 'combobox' && !open && event.key === 'ArrowDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(true)
+    }
+  }} onPointerLeave={event => {
     if (!personCard || !hoverSurface.current) return
     const trigger = event.currentTarget.getBoundingClientRect(), card = hoverSurface.current.getBoundingClientRect()
     // Keep the gap traversable, but close even when a pointer jumps beyond Radix's grace polygon in one event.

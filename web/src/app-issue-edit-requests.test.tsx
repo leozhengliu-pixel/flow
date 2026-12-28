@@ -10,6 +10,7 @@ import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { CycleTimelineCard } from '@/components/cycles/cycle-timeline'
 import { cycleStats } from '@/components/cycles/cycle-model'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
+import * as activity from '@/components/activity/paged-activity-timeline'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
 import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
@@ -132,6 +133,8 @@ type Probe = {
   post?: Promise<Comment>
   historyStatus?: number
   many?: boolean
+  previewCycles?: boolean
+  holdClosed?: Promise<number>
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
@@ -168,6 +171,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
+  if (probe.previewCycles) data.cycleSettings[cycle.teamId] = { enabled: true } as BootstrapData['cycleSettings'][string]
   const workspaceKey = data.workspace.urlKey
   const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
   const team = issue.team.key
@@ -259,9 +263,9 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(probe.recordLabels ? { ...issue, labels: probe.recordLabels } : issue)
     if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
-    if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
+    if (path === records + '/visibility') return Response.json({ ids: probe.previewCycles ? JSON.parse(String(init.body)).ids : probe.visible ? [issue.id] : [] })
     if (path === record + '/comments' && probe.post) return Response.json(await probe.post)
-    if (probe.preview === 'split') {
+    if (probe.preview) {
       const next = rest.find(row => path === records + '/' + row.id || path === records + '/' + row.id + '/history')
       if (next) return Response.json(path.endsWith('/history') ? { comments: [], activities: [] } : next)
     }
@@ -302,8 +306,13 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       if (probe.recordLabels && rows[0]) rows[0] = { ...rows[0], isSummary: true }
       if (probe.missingVersion && rows[0]?.id === issue.id) rows[0] = { ...rows[0], version: 0 }
       const by = params.get('groupBy')
+      if (path === groups && by === 'cycle') {
+        const count = params.has('filter') && probe.holdClosed ? await probe.holdClosed
+          : rows.filter(row => row.cycleId === cycle.id && (!params.has('filter') || row.state.type === 'completed')).length
+        return Response.json({ groups: [{ value: cycle.id, count }] })
+      }
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
-        : by === 'none' ? 'all' : item.state.id
+        : by === 'priority' ? String(item.priority) : by === 'none' ? 'all' : item.state.id
       const result = new Map<string, Issue[]>()
       for (const item of rows) result.set(group(item), [...result.get(group(item)) ?? [], item])
       if (path === groups) return Response.json({ groups: Array.from(result, ([value, items]) => ({ value, count: items.length })) })
@@ -438,6 +447,54 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
 
+const cycleGroups = '/api/issue-records/groups?groupBy=cycle'
+async function openPreview(n: number) {
+  fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"]`)!)
+  await advance(500)
+  expect(document.querySelector('.issue-view')).toHaveTextContent(`TST-${n}`)
+}
+
+it('shares cycle reads across keyed issue previews', async () => {
+  const { reads } = await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true })
+  await openPreview(1)
+  await openPreview(2)
+  expect(reads(cycleGroups)).toBe(2)
+})
+
+it('updates late cycle counts without redrawing the preview activity', async () => {
+  const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+  let finish!: (count: number) => void
+  const holdClosed = new Promise<number>(resolve => { finish = resolve })
+  await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true, holdClosed })
+  await openPreview(2)
+  expect(timeline).toHaveBeenCalled()
+  timeline.mockClear()
+  await act(async () => finish(1))
+  const ring = document.querySelector('.issue-view .cycle-picker .cycle-progress-icon__value')!
+  expect(parseFloat(ring.getAttribute('stroke-dashoffset')!)).toBeCloseTo(26.95, 2)
+  expect(timeline).not.toHaveBeenCalled()
+})
+
+it('updates the first preview cycle menu after a teammate completes another issue', async () => {
+  const { edit, reads, changeDates, revoke } = await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true })
+  await openPreview(2)
+  const ring = '.cycle-progress-icon__value'
+  const offset = (selector: string) => parseFloat(document.querySelector(selector + ' ' + ring)!.getAttribute('stroke-dashoffset')!)
+  expect(offset('.issue-view .cycle-picker')).toBeCloseTo(39.91, 2)
+  edit(teammate.id, completed)
+  await advance(1500)
+  expect(offset('.issue-view .cycle-picker')).toBeCloseTo(26.95, 2)
+  changeDates({ endsAt: '2026-08-15T00:00:00Z' })
+  await advance(2000)
+  expect(reads(cycleGroups)).toBe(6)
+  revoke()
+  await advance(500)
+  expect(reads(cycleGroups)).toBe(8)
+  fireEvent.click(screen.getAllByLabelText('Change cycle. Current cycle is Sprint')[0])
+  await advance(100)
+  expect(offset('[role="option"]')).toBeCloseTo(26.95, 2)
+})
+
 it.each([false, true])('reuses the paged fallback on issue navigation only with a live stream (connected=%s)', async live => {
   const { data, reads, connected } = await openPage({ page: 'list', local: false, inbox: 'none' })
   connected(true)
@@ -550,7 +607,7 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
   expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unread()))
   if (detail) expect(document.body.textContent).toContain('New reply')
-  expect(await measure('burst')).toEqual({ ...shared(10), ...((assigned || byPriority) && refresh(3)) })
+  expect(await measure('burst')).toEqual({ ...shared(10), ...((assigned || byPriority) && refresh(2)) })
   expect(inboxUnread.state.count).toBe(unread())
   expect(disk.shadowWrites).toEqual([])
   if (journal) expect(disk.head()).toBe(head())
@@ -664,6 +721,45 @@ it('keeps the first graph deadline, reads the last change and drops pending read
   expect(reads).toEqual(['/api/cycles/two/graph'])
 })
 
+it.each(['list', 'board'] as const)('groups remote summaries and opens the updated %s menu before the trailing read', async page => {
+  const { send, groups, reads } = await openPage({ page, local: false, inbox: 'none' })
+  for (let i = 0; i < 3; i++) {
+    const issue = makeIssue({ id: 'remote-' + i, isSummary: true, version: 2 })
+    send('issue.updated', { issue }, issue.id)
+    await advance(80)
+    await advance(120)
+  }
+  expect.soft(reads(groups)).toBe(1)
+  const issue = makeIssue({ id: 'issue-1', identifier: 'TST-1', title: 'New title', priority: 4, sortOrder: 99, isSummary: true, version: 2 })
+  send('issue.updated', { issue })
+  await advance(80)
+  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][aria-label="TST-1 New title"]')!
+  expect(row).toHaveTextContent('New title')
+  fireEvent.contextMenu(row)
+  expect(screen.getByText('Delete')).toBeVisible()
+  expect(reads(groups)).toBe(1)
+})
+
+it.each(['list', 'board'] as const)('uses the latest %s row on the first menu action during repeated remote edits', async page => {
+  const { send, groups, reads } = await openPage({ page, local: false, inbox: 'none' })
+  const copy = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true })
+  for (const version of [2, 3]) {
+    const entity = makeIssue({ version, identifier: 'TST-' + version, title: 'Changed ' + version, priority: version + 1, sortOrder: version })
+    send('issue.updated', { entity })
+    await advance(80)
+    await advance(920)
+  }
+  expect(reads(groups)).toBe(1)
+  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][aria-label="TST-3 Changed 3"]')!
+  expect(row).toHaveTextContent('Changed 3')
+  fireEvent.contextMenu(row)
+  fireEvent.keyDown(screen.getByText('Copy').closest('[role=menuitem]')!, { key: 'ArrowRight' })
+  fireEvent.click(screen.getByText('Copy title'))
+  await advance(0)
+  expect(copy).toHaveBeenCalledExactlyOnceWith('Changed 3')
+})
+
 it('bounds foreign list reads, refreshes after the last edit and cancels on access loss or leave', async () => {
   const { edit, reads, groups, revoke } = await openPage({ page: 'list', local: false, inbox: 'none' })
   const wave = () => reads(groups)
@@ -671,20 +767,20 @@ it('bounds foreign list reads, refreshes after the last edit and cancels on acce
     edit()
     await advance(80)
     await advance(80)
-    if (i === 0) expect(wave()).toBe(1)
-    if (i === 1) expect(wave()).toBe(1)
-    if (i === 5) expect(wave()).toBe(2)
+    expect(wave()).toBe(1)
     await advance(40)
   }
-  await advance(300)
-  expect(wave()).toBe(3)
+  await advance(1159)
+  expect(wave()).toBe(1)
+  await advance(1)
+  expect(wave()).toBe(2)
   edit()
   await advance(80)
   edit(viewer.id)
   await advance(80)
   await advance(80)
-  expect(wave()).toBe(4)
-  await advance(1200)
+  expect(wave()).toBe(3)
+  await advance(5000)
   const burst = async () => {
     for (let i = 0; i < 2; i++) {
       edit()
@@ -693,16 +789,16 @@ it('bounds foreign list reads, refreshes after the last edit and cancels on acce
     }
   }
   await burst()
-  expect(wave()).toBe(5)
+  expect(wave()).toBe(4)
   revoke()
   await advance(0)
-  expect(wave()).toBe(6)
-  await advance(1200)
-  expect(wave()).toBe(6)
+  expect(wave()).toBe(5)
+  await advance(5000)
+  expect(wave()).toBe(5)
   await burst()
   cleanup()
-  await advance(1200)
-  expect(wave()).toBe(7)
+  await advance(5000)
+  expect(wave()).toBe(6)
 })
 
 it.each([false, true])('bounds foreign history reads and cancels on access loss or leave (retained=%s)', async local => {
@@ -811,7 +907,7 @@ it.each(['issue', 'list', 'cycle'] as const)('leaves no queued reads in the old 
   const before = previous()
   fireEvent.click(screen.getByText('Switch workspace'))
   await advance(0)
-  await advance(1500)
+  await advance(5000)
   expect(workspace()).toBe('other')
   expect(previous()).toEqual(before)
 })
@@ -988,7 +1084,7 @@ it.each(['same', 'another pending', 'outside'] as const)('only replaces pending 
   await advance(80)
   await advance(80)
   expect(reads(groups)).toBe(kind === 'outside' ? 1 : 2)
-  await advance(1200)
+  await advance(5000)
   expect(reads(groups)).toBe(2)
   if (kind !== 'outside') expect(document.body.textContent).not.toContain('Task 1')
   if (kind === 'another pending') expect(document.body.textContent).toContain('Second edit confirmed')

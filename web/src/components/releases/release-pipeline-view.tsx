@@ -2,8 +2,10 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import { Star } from 'lucide-react'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { sameJsonValue } from '@/lib/same-json-value'
 import { useCurrentTime } from '@/hooks/use-current-time'
-import { Suspense, forwardRef, useMemo, useState, type CSSProperties, type HTMLAttributes, type MouseEvent } from 'react'
+import { Suspense, forwardRef, memo, useMemo, useState, type CSSProperties, type HTMLAttributes, type MouseEvent } from 'react'
 import { toast } from '@/lib/toast'
 
 import { openCommandMenu } from '@/components/command/command-context'
@@ -138,6 +140,10 @@ function PipelineReleaseList({ data, pipeline, archived, grouping, ordering, dir
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [selected, setSelected] = useState<string[]>([])
   const { actionsFor, dialogs } = useReleaseActions({ data, onReload, onNavigate })
+  const getActions = useStableCallback(actionsFor)
+  const reload = useStableCallback(onReload)
+  const toggleSelected = useStableCallback((id: string) => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]))
+  const open = useStableCallback((release: Release, tab: 'issues' | 'release-notes' = 'issues') => onNavigate(releasePath(workspace, pipeline.slugId, release.slugId, tab)))
   useFlowRowShortcuts(RELEASE_MENU_SHORTCUTS)
   useFlowHotkeys(selected.length ? { Escape: () => setSelected([]) } : {})
   if (!releases.length) {
@@ -149,8 +155,6 @@ function PipelineReleaseList({ data, pipeline, archived, grouping, ordering, dir
     ? ['24px', 'minmax(320px,1fr)', properties.notes && '140px', properties.date && '100px', properties.completion && '132px', '4px'].filter(Boolean).join(' ')
     : ['16px', 'minmax(240px,max-content)', 'minmax(80px,1fr)', properties.notes && '140px', properties.date && '100px', '4px'].filter(Boolean).join(' ')
   const groups = grouping === 'stage' ? releaseStageGroups(releases, pipeline) : [{ stage: '', releases }]
-  const toggleSelected = (id: string) => setSelected(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id])
-  const open = (release: Release, tab: 'issues' | 'release-notes' = 'issues') => onNavigate(releasePath(workspace, pipeline.slugId, release.slugId, tab))
   return <div className={`flow-releases-list is-releases${scheduled ? '' : ' is-continuous'}`} role="grid" aria-label={t('Releases')} aria-multiselectable="true">
     <div className="flow-releases-list__head" role="row" style={{ gridTemplateColumns: columns } as CSSProperties}>
       <span/>
@@ -168,9 +172,11 @@ function PipelineReleaseList({ data, pipeline, archived, grouping, ordering, dir
           <span className="flow-releases-group-header__toggle"><DisclosureTriangle open={!isCollapsed}/></span>
           <strong data-i18n-ignore={group.stage ? '' : undefined}>{group.stage || t('No stage')}</strong>
         </button>}
-        {!isCollapsed && group.releases.map(release => <ReleaseRowContextMenu key={release.id} pipeline={pipeline} release={release} favorite={isFavorite(data, 'release', release.id)} actions={actionsFor(pipeline, release)}>
-          <ReleaseRow data={data} pipeline={pipeline} release={release} columns={columns} properties={properties} canManage={canManage} selected={selected.includes(release.id)} onSelect={() => toggleSelected(release.id)} onOpen={tab => open(release, tab)} onReload={onReload}/>
-        </ReleaseRowContextMenu>)}
+        {!isCollapsed && group.releases.map(release => <PipelineRow key={release.id} pipeline={pipeline} release={release}
+          workspace={workspace} favorite={isFavorite(data, 'release', release.id)} hasNotes={properties.notes && releaseHasNotes(data, release)}
+          completion={scheduled && properties.completion ? releaseCompletion(data, release) : undefined}
+          columns={columns} properties={properties} canManage={canManage} selected={selected.includes(release.id)}
+          getActions={getActions} onSelect={toggleSelected} onOpen={open} onReload={reload}/>)}
       </section>
     })}
     {selected.length > 0 && <SelectionBar data={data} pipeline={pipeline} ids={selected} actions={selected.length === 1 ? (release => release && actionsFor(pipeline, release))(data.releases.find(item => item.id === selected[0])) : undefined} onClear={() => setSelected([])} onReload={onReload}/>}
@@ -178,17 +184,45 @@ function PipelineReleaseList({ data, pipeline, archived, grouping, ordering, dir
   </div>
 }
 
-type ReleaseRowProps = { data: BootstrapData; pipeline: ReleasePipeline; release: Release; columns: string; properties: ListProps['properties']; canManage: boolean; selected: boolean; onSelect: () => void; onOpen: (tab?: 'issues' | 'release-notes') => void; onReload: () => Promise<void> } & Omit<HTMLAttributes<HTMLAnchorElement>, 'onSelect'>
+type RowFields = Pick<ListProps, 'pipeline' | 'properties' | 'canManage' | 'onReload'> & {
+  workspace: string; release: Release; columns: string; selected: boolean; hasNotes: boolean
+  completion: ReturnType<typeof releaseCompletion>
+  onSelect: (id: string) => void
+  onOpen: (release: Release, tab?: 'issues' | 'release-notes') => void
+}
+
+const PipelineRow = memo(function PipelineRow({ favorite, getActions, ...row }: RowFields & {
+  favorite: boolean; getActions: ReturnType<typeof useReleaseActions>['actionsFor']
+}) {
+  const { pipeline, release } = row
+  // Resolve actions on use so an equal row follows the latest workspace and callbacks.
+  const actions = () => getActions(pipeline, release)
+  return <ReleaseRowContextMenu pipeline={pipeline} release={release} favorite={favorite} actions={{
+    onEdit: () => actions().onEdit(),
+    onStage: stage => actions().onStage(stage),
+    onAddIssues: () => actions().onAddIssues(),
+    onAddDocument: () => actions().onAddDocument(),
+    onAddLink: () => actions().onAddLink(),
+    onToggleFavorite: () => actions().onToggleFavorite(),
+    onCopyUrl: () => actions().onCopyUrl(),
+    onCopyVersion: () => actions().onCopyVersion(),
+    onDelete: () => actions().onDelete(),
+  }}>
+    <ReleaseRow {...row}/>
+  </ReleaseRowContextMenu>
+}, sameJsonValue)
+
+type ReleaseRowProps = RowFields & Omit<HTMLAttributes<HTMLAnchorElement>, 'onSelect'>
 
 /** A release row; Radix's context-menu trigger props land on the anchor. */
-const ReleaseRow = forwardRef<HTMLAnchorElement, ReleaseRowProps>(function ReleaseRow({ data, pipeline, release, columns, properties, canManage, selected, onSelect, onOpen, onReload, style, ...rest }, ref) {
+const ReleaseRow = forwardRef<HTMLAnchorElement, ReleaseRowProps>(function ReleaseRow({ workspace, completion, hasNotes, pipeline, release, columns, properties, canManage, selected, onSelect, onOpen, onReload, style, ...rest }, ref) {
   const { t } = useI18n()
   const scheduled = pipeline.type === 'scheduled'
-  const href = releasePath(data.workspace.urlKey, pipeline.slugId, release.slugId)
+  const href = releasePath(workspace, pipeline.slugId, release.slugId)
   const stop = (event: MouseEvent) => { event.preventDefault(); event.stopPropagation() }
   const version = release.version?.trim()
-  return <a {...rest} ref={ref} className="flow-releases-row flow-release-row" data-flow-menu-row="" data-selected={selected || undefined} aria-selected={selected} href={href} role="row" style={{ ...style, gridTemplateColumns: columns }} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) { if (event.shiftKey) { event.preventDefault(); onSelect() } return } event.preventDefault(); onOpen() }}>
-    <span className="flow-release-row__check"><button aria-label={t('Select release')} aria-pressed={selected} className="flow-release-checkbox" onClick={event => { stop(event); onSelect() }} type="button">{selected && <FlowGlyph name="checkboxCheck" width={10} height={9}/>}</button></span>
+  return <a {...rest} ref={ref} className="flow-releases-row flow-release-row" data-flow-menu-row="" data-selected={selected || undefined} aria-selected={selected} href={href} role="row" style={{ ...style, gridTemplateColumns: columns }} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) { if (event.shiftKey) { event.preventDefault(); onSelect(release.id) } return } event.preventDefault(); onOpen(release) }}>
+    <span className="flow-release-row__check"><button aria-label={t('Select release')} aria-pressed={selected} className="flow-release-checkbox" onClick={event => { stop(event); onSelect(release.id) }} type="button">{selected && <FlowGlyph name="checkboxCheck" width={10} height={9}/>}</button></span>
     <span className="flow-release-row__title">
       <span className="flow-release-row__icon">{release.stage && <ReleaseStatusIcon status={releaseStatusForStage(pipeline, release.stage, release.status)}/>}</span>
       <span className="flow-release-row__copy">
@@ -200,18 +234,17 @@ const ReleaseRow = forwardRef<HTMLAnchorElement, ReleaseRowProps>(function Relea
       </span>
     </span>
     {!scheduled && <span className="flow-release-row__issues">{release.issueIds.length ? <span className="flow-release-chip">{t(release.issueIds.length === 1 ? '1 issue' : '{count} issues').replace('{count}', () => String(release.issueIds.length))}</span> : <span className="flow-release-row__muted">-</span>}</span>}
-    {properties.notes && <span className="flow-release-row__notes">{releaseHasNotes(data, release)
-      ? <ScopedFlowTooltip label={t('Open release notes')}><button aria-label={t('Open release notes')} className="flow-release-cell-button" onClick={event => { stop(event); onOpen('release-notes') }} type="button"><FlowGlyph name="document" className="flow-release-cell-button__icon"/><span>{t('Release notes')}</span></button></ScopedFlowTooltip>
-      : canManage && <ScopedFlowTooltip label={t('Create release notes')}><button aria-label={t('Create release notes')} className="flow-release-cell-button is-new" onClick={event => { stop(event); onOpen('release-notes') }} type="button"><FlowGlyph name="plus"/><span>{t('New')}</span></button></ScopedFlowTooltip>}</span>}
+    {properties.notes && <span className="flow-release-row__notes">{hasNotes
+      ? <ScopedFlowTooltip label={t('Open release notes')}><button aria-label={t('Open release notes')} className="flow-release-cell-button" onClick={event => { stop(event); onOpen(release, 'release-notes') }} type="button"><FlowGlyph name="document" className="flow-release-cell-button__icon"/><span>{t('Release notes')}</span></button></ScopedFlowTooltip>
+      : canManage && <ScopedFlowTooltip label={t('Create release notes')}><button aria-label={t('Create release notes')} className="flow-release-cell-button is-new" onClick={event => { stop(event); onOpen(release, 'release-notes') }} type="button"><FlowGlyph name="plus"/><span>{t('New')}</span></button></ScopedFlowTooltip>}</span>}
     {properties.date && <span className="flow-release-row__date" onClick={event => event.preventDefault()}><ReleaseDateCell release={release} scheduled={scheduled} canManage={canManage} onReload={onReload}/></span>}
-    {scheduled && properties.completion && <span className="flow-release-row__completion"><CompletionCell data={data} release={release}/></span>}
+    {scheduled && properties.completion && <span className="flow-release-row__completion"><CompletionCell completion={completion} release={release}/></span>}
     <span/>
   </a>
 })
 
-function CompletionCell({ data, release }: { data: BootstrapData; release: Release }) {
+function CompletionCell({ completion, release }: Pick<RowFields, 'completion' | 'release'>) {
   const { t } = useI18n()
-  const completion = releaseCompletion(data, release)
   if (!completion) return null
   const parts = [t('{count} done').replace('{count}', () => String(completion.done))]
   if (completion.started) parts.push(t('{count} started').replace('{count}', () => String(completion.started)))

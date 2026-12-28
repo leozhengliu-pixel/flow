@@ -1,3 +1,10 @@
+import { InboxAppPage } from "@/components/inbox/inbox-app-page";
+import { DiffView } from "./diff-view";
+import { useState } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import { onTestFinished } from "vitest";
+import * as dialogs from "@/components/ui/action-dialog-service";
+import { EmbeddedReview } from "./embedded-review";
 import { useRouteNavigation } from "@/hooks/use-route-navigation"
 import { Editor } from "@tiptap/core";
 import { editorViewport } from "@/test/editor-viewport";
@@ -1187,3 +1194,148 @@ it('adds a pending reviewer with a directory id', async () => {
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(api.updateReview).toHaveBeenCalledWith(review.id, { reviewerIds: [...review.reviewerIds, teammate.id] }))
 })
+
+function mountDraftPage(element: ReactNode) {
+  const router = createMemoryRouter([{ path: "/away", element: <p>away</p> }, { path: "/", element }], { initialEntries: ["/away", "/"] });
+  renderUI(<I18nProvider><RouterProvider router={router}/></I18nProvider>);
+  onTestFinished(() => router.dispose());
+  return router;
+}
+
+async function typeDraft() {
+  fireEvent.click(await screen.findByLabelText("Comment on line 2"));
+  fireEvent.change(screen.getByLabelText("Inline comment"), { target: { value: "Keep this" } });
+}
+
+function blocksUnload() {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+it("protects the Inbox draft across review tabs and Back", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  onTestFinished(() => ask.mockRestore());
+  const item = { ...review, files: changedFiles(1) };
+  const data = makeBootstrap({ reviews: [item], userSettings: {}, integrationConnections: [] });
+  const router = mountDraftPage(<EmbeddedReview data={data} review={item} onNavigate={vi.fn()} onReload={vi.fn()}/>);
+  fireEvent.click(screen.getByText("Diff"));
+  await typeDraft();
+  expect(blocksUnload()).toBe(true);
+  for (const tab of ["Overview", "Guide"]) {
+    fireEvent.click(screen.getByText(tab));
+    expect.soft(blocksUnload()).toBe(true);
+    fireEvent.click(screen.getByText("Diff"));
+    fireEvent.click(await screen.findByLabelText("Comment on line 2"));
+    expect.soft(screen.getByLabelText("Inline comment")).toHaveValue("Keep this");
+  }
+  expect(ask).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Overview"));
+  await act(() => router.navigate(-1));
+  expect(ask).toHaveBeenCalledOnce();
+  expect(blocksUnload()).toBe(true);
+  fireEvent.click(screen.getByText("Diff"));
+  expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
+  await act(() => router.navigate(-1));
+  expect(screen.getByText("away")).toBeVisible();
+  expect(blocksUnload()).toBe(false);
+});
+
+it("keeps separate drafts while switching Inbox notifications", async () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  onTestFinished(() => { vi.unstubAllGlobals(); });
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(false);
+  onTestFinished(() => ask.mockRestore());
+  const reviews = ["First review", "Second review"].map((title, index) => ({
+    ...review, title, id: String(index), slugId: String(index), files: changedFiles(1),
+  }));
+  const data = makeBootstrap({ reviews, integrationConnections: [], userSettings: {}, notifications: reviews.map(item => ({
+    id: item.id, reviewId: item.id, type: "codeReview", sourceType: "codeReview", sourceId: item.id, recipientId: viewer.id,
+    actor: teammate, category: "mentions", groupKey: item.id, occurrenceCount: 1, latestActorIds: [], favorite: false,
+    createdAt: item.createdAt, updatedAt: item.updatedAt, readAt: item.updatedAt,
+  })) });
+  const noop = vi.fn();
+  const router = mountDraftPage(<InboxAppPage data={data} onReload={noop} onOpenIssue={noop} onDeleteRelation={noop}
+    onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop}
+    onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop}/>);
+  const open = async (title: string) => {
+    fireEvent.click(await screen.findByText(title));
+    fireEvent.click(await screen.findByText("Diff"));
+  };
+  await open("First review");
+  await typeDraft();
+  await open("Second review");
+  expect(screen.queryByLabelText("Inline comment")).toBeNull();
+  expect(ask).not.toHaveBeenCalled();
+  expect(blocksUnload()).toBe(true);
+  await act(() => router.navigate(-1));
+  expect(ask).toHaveBeenCalledOnce();
+  await open("First review");
+  expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
+  fireEvent.click(screen.getByLabelText("Cancel"));
+  expect(blocksUnload()).toBe(false);
+});
+
+it("leaves a recoverable draft if the file vanishes", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(false);
+  onTestFinished(() => ask.mockRestore());
+  const item = { ...review, files: changedFiles(1) };
+  function Remote() {
+    const [current, set] = useState<CodeReview>({ ...item, events: [{
+      id: "thread", type: "commented", path: item.files[0].path, line: 2, side: "RIGHT",
+      actor: teammate, createdAt: item.createdAt, body: "Another thread",
+    }] });
+    return <>
+      <button onClick={() => set(item)}>remove thread</button>
+      <button onClick={() => set({ ...item, files: [] })}>remove file</button>
+      <DiffView review={current} onReload={vi.fn()}/>
+    </>;
+  }
+  const user = userEvent.setup();
+  const router = mountDraftPage(<Remote/>);
+  await typeDraft();
+  expect(screen.getByText("Another thread")).toBeVisible();
+  fireEvent.click(screen.getByText("remove thread"));
+  expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
+  fireEvent.click(screen.getByText("remove file"));
+  expect(screen.getByText("No files changed")).toBeVisible();
+  expect(blocksUnload()).toBe(true);
+  await act(() => router.navigate(-1));
+  expect(ask).toHaveBeenCalledOnce();
+  expect(screen.getByText("Keep this")).toBeVisible();
+  expect(screen.getByText(item.files[0].path)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  expect(await navigator.clipboard.readText()).toBe("Keep this");
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  expect(screen.queryByText("Keep this")).toBeNull();
+  expect(blocksUnload()).toBe(false);
+});
+
+it("does not prompt to discard when only the same diff query changes", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(true);
+  onTestFinished(() => ask.mockRestore());
+  const router = mountDraftPage(<DiffView review={{ ...review, files: changedFiles(1) }} onReload={vi.fn()}/>);
+  await typeDraft();
+  await act(() => router.navigate("/?showAgent=true"));
+  expect(screen.getByLabelText("Inline comment")).toHaveValue("Keep this");
+  expect(ask).not.toHaveBeenCalled();
+  expect(blocksUnload()).toBe(true);
+  await act(() => router.navigate("/away"));
+  expect(ask).toHaveBeenCalledOnce();
+});
+
+it("keeps the review draft protected across Inbox filters in the same workspace", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(false);
+  const router = createMemoryRouter([
+    { path: "/:workspace/inbox/*", element: <DiffView review={{ ...review, files: changedFiles(1) }} onReload={vi.fn()}/> },
+  ], { initialEntries: ["/workspace/inbox"] });
+  onTestFinished(() => { ask.mockRestore(); router.dispose(); });
+  renderUI(<I18nProvider><RouterProvider router={router}/></I18nProvider>);
+  await typeDraft();
+  await act(() => router.navigate("/workspace/inbox/priority"));
+  expect(ask).not.toHaveBeenCalled();
+  await act(() => router.navigate("/other/inbox"));
+  expect(ask).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Inline comment")).toHaveValue("Keep this");
+});

@@ -1,4 +1,3 @@
-import { useIdentifierColumnWidth } from "@/components/my-issues/identifier-column"
 import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from '@/lib/navigation-cache'
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
@@ -12,7 +11,7 @@ import type { Editor } from '@tiptap/react'
 import * as stores from '@/lib/local-store-db'
 import { startLocalStoreStartup } from './local-store-startup'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { Composer } from '@/components/editor/composer'
@@ -985,29 +984,4 @@ it('resolves a generic saved view link to the matching Pulse feed', async () => 
   history.replaceState(null, '', path)
   await openPage(path, async () => Response.json(data))
   expect(screen.getByRole('status')).toHaveTextContent(pulseViewPath(data.workspace.urlKey, 'feed'))
-})
-
-it('forgets the list place when leaving a workspace even with no list in the destination', async () => {
-  const data = makeBootstrap({ userSettings: {} })
-  const other = { ...data.workspace, id: 'second', urlKey: 'other' }
-  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/auth/session') return Response.json({ user: viewer })
-    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [data.workspace, other].map(workspace => ({ workspace })) })
-    if (url === '/api/issue-records/bootstrap') return Response.json(new Headers(init.headers).get('X-Workspace-Key') === 'other' ? { ...data, workspace: other } : data)
-    return Response.json([])
-  })
-  function List() {
-    const { probe } = useIdentifierColumnWidth([])
-    return <>{probe}<div data-testid="history-list" data-virtuoso-scroller role="list"/></>
-  }
-  function Controls() {
-    const navigate = useNavigate()
-    return <><button onClick={() => navigate(-1)}>Back to list</button>{useLocation().pathname.startsWith('/workspace/') && <List/>}</>
-  }
-  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/><Controls/></I18nProvider></MemoryRouter>) })
-  screen.getByTestId('history-list').scrollTop = 329
-  await act(async () => { fireEvent.click(screen.getByText('Switch')) })
-  expect(screen.getByRole('main')).toHaveTextContent('other')
-  await act(async () => { fireEvent.click(screen.getByText('Back to list')) })
-  expect(screen.getByTestId('history-list').scrollTop).toBe(0)
 })

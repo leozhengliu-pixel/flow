@@ -69,3 +69,16 @@ it.each(['mouse', 'keyboard'])('opens the refreshed target quarter on first %s u
   }
   expect(screen.getByRole('textbox')).toHaveValue('Q3 2027')
 })
+
+it('keeps the owner trigger in sync with its open picker after a directory rename', async () => {
+  const show = (user: typeof viewer) => <I18nProvider>
+    <InitiativeProperties initiative={initiative} compact only="owner" users={[user]} onUpdate={vi.fn()}/>
+  </I18nProvider>
+  const { rerender } = render(show(viewer))
+  await userEvent.click(screen.getByRole('button', { name: viewer.displayName }))
+  rerender(show({ ...viewer, displayName: 'New lead', avatarUrl: '/new.png' }))
+  expect(screen.getByRole('option', { name: /New lead/ })).toHaveAttribute('aria-checked', 'true')
+  const button = document.querySelector('button[data-property=owner]')!
+  expect(button).toHaveTextContent('New lead')
+  expect(button.querySelector('img')).toHaveAttribute('src', '/new.png')
+})

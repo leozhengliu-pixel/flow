@@ -11,6 +11,7 @@ vi.hoisted(() => {
 })
 
 const api = vi.hoisted(() => ({
+  updateRelease: vi.fn().mockResolvedValue({}),
   addFavorite: vi.fn(),
   removeFavorite: vi.fn(),
   listIssueRecords: vi.fn().mockResolvedValue({ items: [], hasMore: false, total: 0 }),
@@ -27,6 +28,7 @@ import { makeBootstrap, viewer } from '@/test/fixtures'
 import { zhCN } from '@/i18n/translations'
 import type { BootstrapData, Favorite, ReleasePipeline } from '@/types/flow'
 
+import * as menus from './release-menus'
 import { ReleasePipelineView } from './release-pipeline-view'
 
 const pipeline = {
@@ -65,6 +67,52 @@ describe('pipeline tab context menu', () => {
     resetFavoriteIntents()
     api.addFavorite.mockReset()
     api.removeFavorite.mockReset().mockResolvedValue(undefined)
+  })
+
+  const data = makeBootstrap({ documents: [], releaseNotes: [], releasePipelines: [pipeline], favorites: [], releases: [{
+    id: 'ship', slugId: 'ship', name: 'Launch', pipelineId: pipeline.id, stage: 'Planning', status: 'planned',
+    issueCount: 2, completedCount: 0, position: 1, issueIds: [], projectIds: [], resources: [], subscriberIds: [],
+    description: '', version: '1', creator: viewer, createdAt: pipeline.createdAt, updatedAt: pipeline.updatedAt,
+  }] })
+  const list = (snapshot: BootstrapData, onReload = vi.fn().mockResolvedValue(undefined)) =>
+    <I18nProvider><ReleasePipelineView data={snapshot} pipeline={snapshot.releasePipelines[0]} tab="releases"
+      onCreate={vi.fn()} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload}/></I18nProvider>
+
+  it('skips unchanged release rows after an equal refresh', () => {
+    const rows = vi.spyOn(menus, 'ReleaseRowContextMenu')
+    try {
+      const view = render(list(data))
+      expect(rows).toHaveBeenCalledOnce()
+      rows.mockClear()
+      view.rerender(list(structuredClone(data)))
+      expect(rows).not.toHaveBeenCalled()
+    } finally { rows.mockRestore() }
+  })
+
+  it('keeps selection and uses the latest stages and favorite on the first release menu', async () => {
+    const user = userEvent.setup()
+    const view = render(list(data))
+    const select = screen.getByRole('button', { name: 'Select release' })
+    await user.click(select)
+    const next = structuredClone(data)
+    next.releases[0].completedCount = 1
+    next.releases[0].name = 'Updated launch'
+    next.releasePipelines[0].stages.push('Review')
+    next.releasePipelines[0].stageStatuses = { ...pipeline.stageStatuses, Review: 'inProgress' }
+    next.favorites.push(favorite({ tab: undefined, resourceType: 'release', resourceId: 'ship' }))
+    view.rerender(list(next))
+    const reload = vi.fn().mockResolvedValue(undefined)
+    view.rerender(list(structuredClone(next), reload))
+    expect(select).toHaveFocus()
+    expect(select).toHaveAttribute('aria-pressed', 'true')
+    const row = screen.getByText('Updated launch').closest('[role="row"]')!
+    expect(row).toHaveTextContent('50%')
+    fireEvent.contextMenu(row)
+    expect(await screen.findByText('Remove from favorites')).toBeVisible()
+    await user.hover(screen.getByText('Stage'))
+    await user.click(await screen.findByText('Review'))
+    expect(api.updateRelease).toHaveBeenCalledWith('ship', { stage: 'Review', status: 'inProgress' })
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
   })
 
   it('keeps the header star on the root favorite when only a tab is favorited', async () => {

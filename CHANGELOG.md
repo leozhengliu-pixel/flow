@@ -12,6 +12,32 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.
 - Pulse skips unchanged posts while you scroll, receive updates or write a reply.
+- Lists and boards combine repeated checks during teammates’ edits and recheck totals when issues leave a partially loaded view.
+- Issue lists and boards show teammates’ changes to loaded rows and menus while group counts refresh.
+- Issue activity skips unchanged threads and history rows when a comment or reaction arrives.
+- Initiative rows show current owners, project leads and statuses. ArrowDown opens a focused roadmap status menu.
+- Rating an earlier chat reply keeps newer turns visible.
+- Chat replies beginning with lettered or Roman numeral list markers display as ordered lists.
+- Opening the agent panel on the same diff keeps your comment without a discard prompt.
+- If a file leaves a review, you can copy or discard your unsent comment beside its original path.
+- Chat time headers switch from Today to the date at local midnight without redrawing message bodies.
+- Inbox keeps unsent line comments with their reviews across tabs and notifications, and asks before leaving with drafts.
+- Issue lists update elapsed status minutes when the view displays or sorts by them.
+- Display options load on first interaction with the current view settings.
+- Refreshing issue access clears the previous rows in one update.
+- Paged issue lists size the identifier column without redrawing the first page.
+- Sidebar issue shortcuts load when you interact with the link.
+- Breadcrumb hints load on first interaction and follow the current link.
+- Confirmation dialogs wait for the first request before loading their controls.
+- Refreshing the same theme leaves document colours in place.
+- Team issue toolbar hints load when you interact with their controls.
+- Issue labels load their previews when you interact with the badge.
+- Issue rows load their context menus on first interaction.
+- Issue lists skip redrawing unchanged rows when only their action handlers change.
+- Connecting to a workspace with no other viewers skips redundant presence updates.
+- Issue lists keep the toolbar in place while waiting for the first page.
+- Release and loop lists skip redrawing unchanged rows when fresh data arrives.
+- Split view reuses cycle progress as you move between issues on the same team.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.
@@ -23,13 +49,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Initiative and project rows wait until you interact with a property before opening its menu controls.
 - The initiatives list and overview keep unchanged rows in place while project health and selection update.
 - Initiative roadmaps reuse unchanged project controls when you scroll, zoom or drag dates.
-- Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
 - Issue status previews refresh their history when the issue changes.
 - Sub-issue previews and completion counts follow workflow changes on lists and boards.
 - Triage updates the queue, title and sidebar count when snoozes end or you return to the tab.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move or overlap across pages.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
-- Back and Forward remember your place in issue lists, board columns and Projects.
 - Issue lists wait until you open a picker or filter to prepare its choices.
 - My issues shows the current Insights row if its updated preview cannot load.
 - Page Up follows the visible rows in short label menus.

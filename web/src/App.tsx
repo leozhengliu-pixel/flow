@@ -1,4 +1,3 @@
-import { clearListPlaces } from "@/hooks/use-list-place";
 import { syncWorkerWorkspaces } from "@/lib/service-worker";
 import { overlayUserSettings, USER_SETTINGS_OVERRIDES_EVENT } from "@/lib/user-settings-overrides";
 import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, type CommentActionResolution } from '@/lib/comment-actions';
@@ -438,6 +437,7 @@ import { noSyncResets, noteSyncReset, syncResetKey, syncResetWait, type SyncRese
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
+import { CycleProgressContext, usePreviewCycleProgress } from '@/components/cycles/use-cycle-issue-progress'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
@@ -949,7 +949,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     [createContext, setCreateContext] = useState<MyIssuesCreateContext>();
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
-  useLayoutEffect(() => clearListPlaces, [requestedWorkspaceKey]);
   useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const [aboveIssue, setAboveIssue] = useState<"agent" | "release" | "page">();
   const [pageIssueDepth, setPageIssueDepth] = useState(0);
@@ -5375,7 +5374,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const issues = await Promise.all([issue.id, relatedIssueId].filter((id): id is string => Boolean(id)).map(id => fetchIssueRecord(id, undefined, data?.workspace.urlKey)));
       issues.forEach(replaceIssue);
     };
-    return (
+    const details = (
       <IssuePreview
         key={JSON.stringify([data.viewer.id, data.workspace.id, issue.id])}
         openPreviewId={openPreviewId}
@@ -5500,6 +5499,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }}
       />
     );
+    return <PreviewCycleProgress data={data} issue={issue}>{details}</PreviewCycleProgress>;
   };
   const addWorkspace = async (input: {
     name: string;
@@ -7252,7 +7252,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onNavigate={navigateTo}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onSessionChange={(id, session) =>
-              setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id ? withAgentSession(current, id, session) : current)
+              setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
+                ? withAgentSession(current, id, session && mergeAgentSession(current.agentSessions?.find(item => item.id === id), session))
+                : current)
             }
           />
         )}
@@ -8989,6 +8991,12 @@ function triageOrigin(state: unknown, workspace: string) {
   const parsed = parseAppRoute(url.pathname, url.search);
   return parsed.kind === "team-triage" ? parsed : undefined;
 }
+// Keep the detail element stable when a group read finishes. Only the pickers consume it.
+function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; issue: Issue; children: React.ReactNode }) {
+  const progress = usePreviewCycleProgress(data, issue);
+  return <CycleProgressContext.Provider value={progress}>{children}</CycleProgressContext.Provider>;
+}
+
 type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities"> & { historyUnverified?: boolean };
 
 function IssuePreview({ openPreviewId, setData, enabled, checkpoint, ...props }: IssueDetailsProps & {

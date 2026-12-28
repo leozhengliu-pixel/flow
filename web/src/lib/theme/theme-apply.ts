@@ -73,13 +73,15 @@ const APPLIED_VARS_ATTR = "data-flow-theme-generated";
 export function applyGeneratedTheme(
   theme: GeneratedTheme,
   root: HTMLElement = document.documentElement,
+  staticTokens?: readonly string[],
 ): string[] {
   const { color } = theme;
   const applied: string[] = [];
+  const values = new Map<string, string>();
 
   const set = (cssVar: string, value: string | undefined) => {
     if (!value) return;
-    root.style.setProperty(cssVar, value);
+    values.set(cssVar, value);
     applied.push(cssVar);
   };
 
@@ -101,8 +103,14 @@ export function applyGeneratedTheme(
     );
   }
 
-  root.dataset.themeGenerated = theme.hash || "1";
-  root.setAttribute(APPLIED_VARS_ATTR, applied.join(" "));
+  // Several palette keys target the same variable. Write only its final value.
+  for (const [name, value] of values) {
+    if (!staticTokens?.includes(name) && root.style.getPropertyValue(name) !== value) root.style.setProperty(name, value);
+  }
+  const hash = theme.hash || "1";
+  const names = applied.join(" ");
+  if (root.dataset.themeGenerated !== hash) root.dataset.themeGenerated = hash;
+  if (root.getAttribute(APPLIED_VARS_ATTR) !== names) root.setAttribute(APPLIED_VARS_ATTR, names);
   return applied;
 }
 

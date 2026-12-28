@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { editorMarkdown } from '@/components/editor/editor-markdown'
 import { EditorContent, useEditor } from '@tiptap/react'
+import { ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list'
 import { TableKit } from '@tiptap/extension-table'
 import { Link } from '@tiptap/extension-link'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
@@ -11,6 +12,8 @@ import { MathBlock } from '@/components/issue/editor/math-extension'
 import { AgentEntityNode } from './agent-entity-node'
 import styles from './agent-rich-text.module.css'
 import './agent-chat-document.css'
+
+const listPrefix = new RegExp(`^(?:${ORDERED_LIST_MARKER_PATTERN})[.]`)
 
 const UserMessageLink = Link.extend({
   parseMarkdown(token, helpers) {
@@ -24,14 +27,14 @@ const UserMessageLink = Link.extend({
 export function AgentRichText({ ariaLabel = 'AI message', className = 'agent-rich-text', content: text, autoLinkEmails = true }: { ariaLabel?: string; className?: string; content: string | undefined; /** User prompts keep plain email addresses as text, like the reference app. */ autoLinkEmails?: boolean }) {
   // An activity can arrive without a body (an action or an empty reply): show nothing rather than fail.
   const content = text ?? ''
-  // Allow sentence punctuation only at word ends. A leading number and period can start a list.
-  if (/^(?!\d+\.)[\p{L}\p{N}]+(?:[,.!?]? [\p{L}\p{N}]+)*[,.!?]?$/u.test(content)) {
+  // Allow sentence punctuation only at word ends. Leave all ordered list markers to the editor.
+  if (!listPrefix.test(content) && /^[\p{L}\p{N}]+(?:[,.!?]? [\p{L}\p{N}]+)*[,.!?]?$/u.test(content)) {
     return <div><div contentEditable={false} role="document" aria-label={ariaLabel} translate="no" className={`tiptap ProseMirror ${className} ${styles.richText}`}><p>{content}</p></div></div>
   }
   return <MessageEditor ariaLabel={ariaLabel} className={className} content={content} autoLinkEmails={autoLinkEmails}/>
 }
 
-function MessageEditor({ ariaLabel, className, content, autoLinkEmails }: { ariaLabel: string; className: string; content: string; autoLinkEmails: boolean }) {
+export function MessageEditor({ ariaLabel, className, content, autoLinkEmails }: { ariaLabel: string; className: string; content: string; autoLinkEmails: boolean }) {
   const editor = useEditor({
     immediatelyRender: false,
     editable: false,

@@ -39,6 +39,7 @@ import { PulseSummaryView } from './pulse-summary-view'
 import { useStoredState } from '@/hooks/use-stored-state'
 import { useInboxDisplayOptions } from './inbox-display-options'
 import { usePagedInbox } from './use-paged-inbox'
+import { ReviewDraftHost } from '@/components/reviews/review-drafts'
 import { EmbeddedReview } from '@/components/reviews/embedded-review'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import { DocumentInboxView } from './hosts/document-inbox-view'
@@ -368,7 +369,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     ])
   }
 
-  return <InboxPage key={contextScope}
+  return <ReviewDraftHost key={contextScope}><InboxPage
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
@@ -607,7 +608,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
         onCreateRelation: onCreateRelation ? (type, relatedIssueId) => onCreateRelation(issue, type, relatedIssueId) : undefined,
       }
     }}
-  />
+  /></ReviewDraftHost>
 }
 
 function readInboxFilters(): InboxFilterCondition[] {

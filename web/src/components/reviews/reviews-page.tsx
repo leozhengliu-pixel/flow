@@ -42,6 +42,7 @@ import { UserAvatar } from "@/components/ui/user-avatar";
 import { PersonHover } from "@/components/property/person-info";
 import { CodeReviewAccessActions } from "./code-review-access-actions";
 import { resolveCodeReviewAccess } from "@/lib/code-access";
+import { ReviewDraftHost } from "./review-drafts";
 import { DiffView } from "./diff-view";
 import { EditableDiffView } from "./editable-diff-view";
 import { PullRequestHeader } from "./pull-request-header";
@@ -699,10 +700,14 @@ function ReviewDetail({
           />
         ) : tab === "review" ? (
           <ReviewGuide review={review} />
-        ) : editableDiff ? (
-          <EditableDiffView key={review.id} review={review} onReload={onReload} onExit={() => setEditableDiff(false)} splitDisabled={!embedded && !fullWindow} />
         ) : (
-          <DiffView key={review.id} review={review} onReload={onReload} onEditableChange={setEditableDiff} viewer={data.viewer} splitDisabled={!embedded && !fullWindow} />
+          <ReviewDraftHost key={review.id}>
+            {editableDiff ? (
+              <EditableDiffView review={review} onReload={onReload} onExit={() => setEditableDiff(false)} splitDisabled={!embedded && !fullWindow} />
+            ) : (
+              <DiffView review={review} onReload={onReload} onEditableChange={setEditableDiff} viewer={data.viewer} splitDisabled={!embedded && !fullWindow} />
+            )}
+          </ReviewDraftHost>
         )}
       </div>
       {agentSessionId && agentShown && (
