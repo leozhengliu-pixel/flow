@@ -8,6 +8,8 @@ import * as logos from '@/components/customer/customer-logo'
 import * as tooltips from '@/components/ui/tooltip'
 import * as glyphs from '@/components/views/view-icon-picker'
 import { ViewsPage } from '@/components/views-page/views-page'
+import viewStyles from '@/components/views-page/views-page.module.css'
+import { loadStyleRules } from '@/test/localized-styles'
 import type { SavedView } from '@/types/flow'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
@@ -178,6 +180,23 @@ it.each(['unmount', 'window blur'])('removes both row press listeners on %s', en
   if (end === 'unmount') unmount()
   else fireEvent.blur(window)
   expect(signals.map(signal => signal.aborted)).toEqual([true, true])
+})
+
+it('keeps View actions focusable through Escape without a pointer over the row', async () => {
+  const user = userEvent.setup()
+  viewsPage()
+  const row = screen.getAllByTestId('views-row')[0]
+  const button = within(row).getByRole('button', { name: 'View actions' })
+  act(() => row.focus())
+  await user.tab()
+  await user.tab()
+  expect(button).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  loadStyleRules('components/views-page/views-page.module', '.more', viewStyles)
+  expect(button).toHaveStyle({ display: 'grid', opacity: '0', pointerEvents: 'none' })
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
 })
 
 it.each(['{Enter}', 'Space'])('focuses Edit after reverse Tab to View actions and %s', async key => {

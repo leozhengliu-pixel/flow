@@ -101,6 +101,26 @@ beforeEach(() => {
 })
 afterEach(() => { vi.unstubAllGlobals() })
 
+it.each(['Enter', 'c'])('returns focus to the control active before opening New issue with %s', async key => {
+  const user = userEvent.setup()
+  const data = workspace()
+  function Page() {
+    const [open, setOpen] = useState(false)
+    return <Shell data={data}>
+      <button onClick={() => setOpen(true)}>New issue</button>
+      <button onKeyDown={event => { if (event.key === 'c') setOpen(true) }}>Display options</button>
+      <CreateIssueDialog open={open} data={data} onOpenChange={setOpen} onCreate={vi.fn()}/>
+    </Shell>
+  }
+  render(<Page/>)
+  const previous = screen.getByRole('button', { name: key === 'Enter' ? 'New issue' : 'Display options' })
+  act(() => previous.focus())
+  await user.keyboard(key === 'Enter' ? '{Enter}' : key)
+  await settle()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(previous).toHaveFocus())
+})
+
 it('keeps focus on the status field chosen while Create Issue opens', async () => {
   mount()
   const status = statusTrigger()
