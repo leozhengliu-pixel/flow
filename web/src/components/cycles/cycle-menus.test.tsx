@@ -1,3 +1,5 @@
+import * as dropdown from '@radix-ui/react-dropdown-menu'
+vi.mock('@radix-ui/react-dropdown-menu', async load => ({ ...await load<typeof dropdown>() }))
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -248,4 +250,26 @@ it('keeps a changed cycle name until Save or Cancel and reopens with the newest 
   rerender(view('Later'))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Next' }))
+})
+
+it('keeps cycle options idle and uses a remote favorite and the latest action on first open', async () => {
+  const root = vi.spyOn(dropdown, 'Root')
+  try {
+    const data = mentionFixture()
+    const cycle = { ...data.cycles[0], favorite: false }
+    const current = vi.fn().mockResolvedValue(undefined)
+    const menu = (item: Cycle, onUpdate = vi.fn()) =>
+      <MentionShell data={data}><CycleActions cycle={item} onReload={vi.fn()} onUpdate={onUpdate}/></MentionShell>
+    const page = render(menu(cycle))
+    expect(root).toHaveBeenCalled()
+    root.mockClear()
+    page.rerender(menu(cycle))
+    expect.soft(root).not.toHaveBeenCalled()
+    const updated = { ...cycle, favorite: true }
+    page.rerender(menu(updated))
+    page.rerender(menu(updated, current))
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Unfavorite' }))
+    expect(current).toHaveBeenCalledWith({ favorite: false })
+  } finally { root.mockRestore() }
 })
