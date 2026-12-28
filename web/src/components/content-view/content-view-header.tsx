@@ -46,7 +46,7 @@ export function ContentViewHeader({
         </button>
       ) : null}
       {insetRow ? <div className={styles.headerRow} data-header-row="">{children}</div> : children}
-      {onCreateIssue && <button className="phone-create-issue" type="button" aria-label={t('New issue')} title={t('New issue')} onClick={onCreateIssue}><PlusIcon width={14} height={14}/></button>}
+      {onCreateIssue && <button className="phone-create-issue" data-header-new-issue type="button" aria-label={t('New issue')} title={t('New issue')} onClick={onCreateIssue}><PlusIcon width={14} height={14}/></button>}
     </header>
   )
 }

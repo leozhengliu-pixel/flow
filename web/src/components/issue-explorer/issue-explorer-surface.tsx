@@ -202,7 +202,7 @@ export function IssueExplorerSurface({
         </>
       )}
       {scopeTeam && !savedView && teamNotificationsHref ? <DeferredTooltip label="Notification settings"><a className={styles.phoneTeamNotifications} href={teamNotificationsHref} aria-label={t('Setup team notifications')}><FlowBellIcon /></a></DeferredTooltip> : null}
-      {mode === 'view' && onCreateIssue ? <DeferredTooltip label="Create new issue" shortcut="C" align="end"><button className={styles.headerNewIssue} type="button" onClick={onCreateIssue}><PlusIcon width={14} height={14} /><span>{t('New issue')}</span></button></DeferredTooltip> : null}
+      {mode === 'view' && onCreateIssue ? <DeferredTooltip label="Create new issue" shortcut="C" align="end"><button className={styles.headerNewIssue} data-header-new-issue type="button" onClick={onCreateIssue}><PlusIcon width={14} height={14} /><span>{t('New issue')}</span></button></DeferredTooltip> : null}
     </ContentViewHeader>
   )
 

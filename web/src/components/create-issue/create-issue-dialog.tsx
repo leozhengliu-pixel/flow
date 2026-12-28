@@ -726,7 +726,9 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
           if (event.currentTarget.contains(event.target)) returnControl.current = event.target.getAttribute('aria-label')
         }} onOpenAutoFocus={focusTitleOnOpen} onCloseAutoFocus={event => {
           event.preventDefault()
-          if (document.activeElement === document.body && opener.current?.isConnected) opener.current.focus({ preventScroll: true })
+          if (document.activeElement !== document.body || !opener.current?.isConnected) return
+          const buttons = opener.current.matches('[data-header-new-issue]') ? opener.current.closest('header')?.querySelectorAll<HTMLElement>('[data-header-new-issue]') : null
+          ;(Array.from(buttons ?? []).find(button => getComputedStyle(button).display !== 'none') ?? opener.current).focus({ preventScroll: true })
         }} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
           <header className={styles.header}>
