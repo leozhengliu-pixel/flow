@@ -74,7 +74,9 @@ func referenceHistoricalIssueEstimate(events []domain.ActivityEvent, current *fl
 	for index := len(events) - 1; index >= 0; index-- {
 		event := events[index]
 		if utcDay(event.CreatedAt).After(date) && event.Type == "issue.updated" {
-			if before, err := strconv.ParseFloat(strings.TrimSpace(event.Metadata["estimateBefore"]), 64); err == nil {
+			if value, present := event.Metadata["estimateBefore"]; present && value == "" {
+				estimate = unestimated
+			} else if before, err := strconv.ParseFloat(strings.TrimSpace(value), 64); err == nil {
 				estimate = max(before, 0)
 			}
 		}

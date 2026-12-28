@@ -1,0 +1,158 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func settingsRepairFixture(t *testing.T, cfg store.DatabaseConfig, cycles bool) scalePlatformFixture {
+	t.Helper()
+	useProductionAggregateLookups(t)
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, cfg))
+	now := time.Now().UTC()
+	err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.data.Workspace.URLKey, "test.settings_cycles", "", nil, func(d *domain.Bootstrap) error {
+		parent := d.Teams[0].ID
+		team := domain.Team{ID: "planning", Key: "PLN", Name: "Planning"}
+		d.Teams = append(d.Teams, team)
+		settings := teamCascadeSettings(team.ID, parent)
+		settings.InheritWorkflowStatuses = false
+		d.TeamSettings[team.ID] = settings
+		state := domain.WorkflowState{ID: "planning-todo", TeamID: team.ID, Name: "Todo", Type: "unstarted", Default: true}
+		d.States = append(d.States, state)
+		if d.CycleSettings == nil {
+			d.CycleSettings = map[string]domain.CycleSettings{}
+		}
+		d.CycleSettings[parent] = domain.CycleSettings{DurationWeeks: 2}
+		d.CycleSettings[team.ID] = domain.CycleSettings{Enabled: cycles, DurationWeeks: 1}
+		upcoming, current := "planning-next", "planning-now"
+		if cycles {
+			d.Cycles = append(d.Cycles,
+				domain.Cycle{ID: current, TeamID: team.ID, Number: 1, Status: "current", StartsAt: now.AddDate(0, 0, -1), EndsAt: now.AddDate(0, 0, 6), CreatedAt: now, UpdatedAt: now},
+				domain.Cycle{ID: upcoming, TeamID: team.ID, Number: 2, Status: "upcoming", StartsAt: now.AddDate(0, 0, 6), EndsAt: now.AddDate(0, 0, 13), CreatedAt: now, UpdatedAt: now})
+		}
+		for i, id := range []string{"planned", "archived", "deleted", "retained", "unplanned"} {
+			issue := domain.Issue{ID: id, Identifier: fmt.Sprintf("PLN-%d", 900+i), Number: 900 + i, Team: team, State: state, Title: id, Creator: f.data.Viewer, Version: 3, CreatedAt: now, UpdatedAt: now}
+			if cycles {
+				switch id {
+				case "planned", "archived", "deleted":
+					issue.CycleID = &upcoming
+				case "retained":
+					issue.CycleID = &current
+				}
+			}
+			if id == "archived" {
+				issue.ArchivedAt = &now
+			}
+			d.Issues = append(d.Issues, issue)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func settingsRepairRequest(ctx context.Context, f scalePlatformFixture, h http.Handler, method, path, body string) int {
+	r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+	r.Header = scaleSmallReadRequest(f, path).Header
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w.Code
+}
+
+func TestSettingsRepairCycleLocks(t *testing.T) {
+	for _, cycles := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cycles=%t", cycles), func(t *testing.T) {
+			cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+			f := settingsRepairFixture(t, cfg, cycles)
+			h, ws := f.host.Config.Handler, f.data.Workspace.URLKey
+			if status := settingsRepairRequest(t.Context(), f, h, http.MethodDelete, "/api/issue-records/deleted", ""); status != 204 {
+				t.Fatal("delete", status)
+			}
+			var locked []string
+			var mu sync.Mutex
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if !strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records") {
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if cfg.Driver != "sqlite" && !strings.Contains(q, "FOR UPDATE") {
+					t.Error("missing issue lock")
+				}
+				for _, id := range args[1:] {
+					locked = append(locked, fmt.Sprint(id))
+				}
+			})
+			if code := settingsRepairRequest(ctx, f, h, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`); code != 200 {
+				t.Fatal("inherit", code)
+			}
+			var want []string
+			if cycles {
+				want = []string{"archived", "planned"}
+			}
+			mu.Lock()
+			slices.Sort(locked)
+			if !slices.Equal(locked, want) {
+				t.Errorf("cascade loaded %d rows %v, want %v", len(locked), locked, want)
+			}
+			mu.Unlock()
+			for _, id := range []string{"planned", "archived", "retained", "unplanned"} {
+				issue, err := f.repository.IssueRecord(t.Context(), ws, id)
+				version, cycle := int64(3), ""
+				if slices.Contains(want, id) {
+					version++
+				}
+				if cycles && id == "retained" {
+					cycle = "planning-now"
+				}
+				if err != nil || issue.Version != version || optionalID(issue.CycleID) != cycle || (issue.ArchivedAt != nil) != (id == "archived") {
+					t.Errorf("%s version=%d cycle=%q archived=%t err=%v", id, issue.Version, optionalID(issue.CycleID), issue.ArchivedAt != nil, err)
+				}
+			}
+			if _, err := f.repository.IssueRecord(t.Context(), ws, "deleted"); !errors.Is(err, sql.ErrNoRows) {
+				t.Errorf("deleted issue: %v", err)
+			}
+		})
+	}
+}
+
+func TestSettingsRepairConcurrentCycleAssignment(t *testing.T) {
+	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	f := settingsRepairFixture(t, cfg, true)
+	peer := &server{store: openScaleServerTestStore(t, cfg), uploadPath: t.TempDir()}
+	h := newTestHandler(t, peer)
+	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Let the peer finish just before the cycle lock. SQLite serializes
+	// writers, so place the edit at request admission there.
+	var once sync.Once
+	assigned := 0
+	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+		if cfg.Driver == "sqlite" || strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR UPDATE") && len(args) > 1 && args[1] == "cycles" {
+			once.Do(func() {
+				assigned = settingsRepairRequest(t.Context(), f, h, http.MethodPatch, "/api/issue-records/unplanned", `{"cycleId":"planning-next"}`)
+			})
+		}
+	})
+	code := settingsRepairRequest(ctx, f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`)
+	issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, "unplanned")
+	if assigned != 200 || code != 200 || err != nil || issue.Version != 5 || issue.CycleID != nil {
+		t.Fatalf("assignment=%d inheritance=%d version=%d cycle=%q err=%v", assigned, code, issue.Version, optionalID(issue.CycleID), err)
+	}
+}
