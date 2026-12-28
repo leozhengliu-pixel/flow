@@ -277,3 +277,13 @@ func ObserveRefreshWaitForTesting(t testing.TB) <-chan context.Context {
 	t.Cleanup(func() { refreshWaitObserver.Store(old) })
 	return wait
 }
+
+type pointCascadeKey struct{}
+
+// WithPointCascadeForTesting keeps the single-record SQL for comparison.
+func WithPointCascadeForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, pointCascadeKey{}, true)
+}

@@ -453,6 +453,10 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	// A hook can change the next version while this page is being read.
 	// Repair can also rewrite keys. Keep both paths on per-key reads.
 	joinVersions := hook == nil && !tx.journalRepair
+	var checkpoint *catalogCollectionKey
+	if joinVersions && ctx.Value(pointCascadeKey{}) == nil {
+		checkpoint = new(catalogCollectionKey)
+	}
 	defer func() { tx.journalPageStable = false }()
 	batchVersions := tx.batchIssueJournal && joinVersions
 	pageLimit := 128
@@ -541,7 +545,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 						if err := openCollection(dirty); err != nil {
 							return err
 						}
-						if err := tx.flushIssueSuggestionJournal(ctx, dirty.workspace, suggestions, p); err != nil {
+						if err := tx.flushIssueSuggestionJournal(ctx, dirty.workspace, suggestions, p, checkpoint); err != nil {
 							return err
 						}
 						i = end - 1
@@ -570,7 +574,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 					if err := openCollection(dirty); err != nil {
 						return err
 					}
-					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted)
+					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted, checkpoint)
 					if err != nil {
 						return fmt.Errorf("journal summary %s/%s/%s: %w", dirty.workspace, dirty.field, dirty.id, err)
 					}
@@ -796,10 +800,9 @@ func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJourn
 // flushIssueSuggestionJournal reads versions and small canonical payloads
 // together, then maintains their catalog and drains their dirty keys in groups.
 // Oversized or non-object payloads keep the streaming per-record projector.
-func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace string, batch []recordJournalDirty, pending *pendingRecordJournal) error {
+func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace string, batch []recordJournalDirty, pending *pendingRecordJournal, checkpoint *catalogCollectionKey) error {
 	field := batch[0].field
-	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`,
-		tx.journalToken, workspace, field); err != nil {
+	if err := tx.advanceCatalogRevision(ctx, workspace, field, checkpoint); err != nil {
 		return err
 	}
 	keys := make([]string, 0, len(batch))
@@ -902,7 +905,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		}
 	}
 	for _, dirty := range streamed {
-		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted)
+		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted, checkpoint)
 		if err != nil {
 			return fmt.Errorf("journal summary %s/%s/%s: %w", workspace, field, dirty.id, err)
 		}
@@ -924,6 +927,24 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 	return err
 }
 
+// Dirty rows are ordered by workspace and field across page boundaries.
+// Only a matched checkpoint stays locked. Retry a miss on the next key
+// and keep the original byte charge for the journal savepoint.
+func (tx *sqlTx) advanceCatalogRevision(ctx context.Context, workspace, field string, checkpoint *catalogCollectionKey) error {
+	const q = `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`
+	key := catalogCollectionKey{workspace, field}
+	if checkpoint != nil && *checkpoint == key && field != "" {
+		return tx.admitStatementWriteBytes(len(q) + len(tx.journalToken) + len(workspace) + len(field))
+	}
+	result, err := tx.ExecContext(ctx, q, tx.journalToken, workspace, field)
+	if err == nil && checkpoint != nil {
+		if n, e := result.RowsAffected(); e == nil && n == 1 {
+			*checkpoint = key
+		}
+	}
+	return err
+}
+
 // maintainRecordSummary keeps one record's catalog row, relations and
 // collection omission count in step with its canonical row. When the
 // canonical row of a key this transaction did not write is gone although its
@@ -933,7 +954,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 // repair whose key's version is a tombstone while its canonical row exists,
 // such a writer re-created the record: it is revived (reviveCanonicalRecord)
 // and the returned live delta replaces the tombstone.
-func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) (retired *RecordDelta, err error) {
+func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool, checkpoint *catalogCollectionKey) (retired *RecordDelta, err error) {
 	input, written := tx.journalCatalogInputs[dirty]
 	// The scoped patch owns this canonical row. Its projection, including
 	// the hash of the complete stored bytes, cannot change while another
@@ -948,7 +969,7 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 	}
 	// Backfill locks the checkpoint before catalog rows. Use the same order
 	// so a dual write cannot deadlock a backfill installing this record.
-	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`, tx.journalToken, dirty.workspace, dirty.field); err != nil {
+	if err := tx.advanceCatalogRevision(ctx, dirty.workspace, dirty.field, checkpoint); err != nil {
 		return nil, err
 	}
 	var size, order int64
