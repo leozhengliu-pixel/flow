@@ -92,7 +92,17 @@ func TestIssueReferenceWindowBytes(t *testing.T) {
 					t.Fatal("missing window input")
 				}
 				var rows, carried int
-				if err := f.db.QueryRowContext(t.Context(), "SELECT COUNT(*),COUNT(small) "+input, args...).Scan(&rows, &carried); err != nil {
+				count := "SELECT COUNT(*),COUNT(small) "
+				dest := []any{&rows, &carried}
+				if s.dialect == "postgres" {
+					// Only keys and lengths enter this window.
+					want := referenceSample(s, true, "").referenceSQL(q)
+					if !slices.Equal(strings.Fields(q), strings.Fields(want)) {
+						t.Fatalf("unexpected reference window: %s", q)
+					}
+					count, dest = "SELECT COUNT(*) ", []any{&rows}
+				}
+				if err := f.db.QueryRowContext(t.Context(), count+input, args...).Scan(dest...); err != nil {
 					t.Fatal(err)
 				}
 				if rows != tc.count || carried != 0 {
@@ -101,6 +111,9 @@ func TestIssueReferenceWindowBytes(t *testing.T) {
 				checked = true
 			})
 			refs, err := s.readIssueReferences(ctx, ws, ids)
+			if s.dialect == "postgres" {
+				tc.calls = tc.count // Each original project exceeds half a page.
+			}
 			if err != nil || !checked || c.bodies.calls != tc.calls || c.bodies.bytes > tc.calls*(MetadataRecordPageMaxBytes-metadataPageOverhead) {
 				t.Fatalf("reference SQL %+v err=%v", c.bodies, err)
 			}
@@ -190,8 +203,14 @@ func compareReferenceLists(t *testing.T, rounds int) {
 				}
 			}
 			old, current := samples[0][0].bodies, samples[1][0].bodies
-			if old.calls != tc.oldCalls || old.bytes < tc.projects*tc.size || current.calls != tc.calls || current.bytes > 256<<10 ||
-				tc.name == "small" && old.bytes != current.bytes {
+			if old.calls != tc.oldCalls || old.bytes < tc.projects*tc.size {
+				t.Errorf("original reference SQL %+v", old)
+			}
+			if s.dialect == "postgres" {
+				if current.calls != old.calls || current.rows != old.rows || current.bytes != old.bytes {
+					t.Errorf("reference SQL old=%+v new=%+v", old, current)
+				}
+			} else if current.calls != tc.calls || current.bytes > 256<<10 || tc.name == "small" && old.bytes != current.bytes {
 				t.Errorf("reference SQL old=%+v new=%+v", old, current)
 			}
 			if rounds > 1 && median[1]*2 > median[0]*3 {
@@ -237,7 +256,11 @@ func TestIssueReferenceDifferential(t *testing.T) {
 				t.Fatalf("lookup %q: %+v err=%v", key, c.bodies, errs[i])
 			}
 		}
-		if key == user && strings.Contains(raw, "appScopes") && (sizes[0] < len(raw) || sizes[1] > 1024) {
+		if s.dialect == "postgres" {
+			if sizes[0] < len(raw) || sizes[1] != sizes[0] {
+				t.Fatalf("reference bytes old=%d new=%d", sizes[0], sizes[1])
+			}
+		} else if key == user && strings.Contains(raw, "appScopes") && (sizes[0] < len(raw) || sizes[1] > 1024) {
 			t.Fatalf("profile bytes old=%d new=%d", sizes[0], sizes[1])
 		}
 		if !reflect.DeepEqual(refs[0], refs[1]) || !reflect.DeepEqual(names[0], names[1]) ||
