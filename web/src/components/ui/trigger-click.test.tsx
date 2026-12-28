@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import * as Menu from '@radix-ui/react-dropdown-menu'
 import * as Select from '@radix-ui/react-select'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -56,7 +57,7 @@ it('opens a deferred row menu on its first click while keeping the row link inac
   expect(screen.getByText('Assign')).toHaveFocus()
 })
 
-it('opens a nested menu from the first standalone click and returns to its parent on Escape', async () => {
+it('opens a nested menu from the first standalone click and returns to its parent on ArrowLeft', async () => {
   const user = userEvent.setup()
   const change = vi.fn()
   render(<DropdownMenu onOpenChange={change}><DropdownMenuTrigger>Actions</DropdownMenuTrigger>
@@ -70,9 +71,12 @@ it('opens a nested menu from the first standalone click and returns to its paren
   expect(move).toHaveFocus()
   await user.keyboard('{ArrowRight}')
   expect(screen.getByText('Archive')).toHaveFocus()
-  await user.keyboard('{Escape}')
+  await user.keyboard('{ArrowLeft}')
   expect(move).toHaveFocus()
   expect(change).toHaveBeenCalledExactlyOnceWith(true)
+  await user.keyboard('{ArrowRight}{Escape}')
+  await waitFor(() => expect(screen.getByRole('button')).toHaveFocus())
+  expect(change.mock.calls).toEqual([[true], [false]])
 })
 
 it.each(['mouse', 'touch', 'pen', 'Enter', 'Space', 'ArrowDown'])('keeps a single dropdown opening for %s', async input => {
@@ -142,4 +146,46 @@ it('keeps the parent open when a nested select reopens after mouse use', async (
   fireEvent.click(button)
   expect(change.mock.calls).toEqual([[true], [false], [true]])
   await waitFor(() => expect(screen.getByRole('option')).toHaveFocus())
+})
+
+it('does not ask a controlled trigger to open again after its own click opens it', () => {
+  const change = vi.fn()
+  function Actions() {
+    const [open, setOpen] = useState(false)
+    return <Menu.Root open={open} onOpenChange={change}>
+      <Menu.Trigger onPointerDown={event => event.preventDefault()} onClick={() => setOpen(value => !value)}>Actions</Menu.Trigger>
+      <Menu.Content><Menu.Item>Edit</Menu.Item></Menu.Content>
+    </Menu.Root>
+  }
+  render(<Actions/>)
+  fireEvent.click(screen.getByRole('button'))
+  expect(screen.getByRole('menu')).toBeVisible()
+  expect(change).not.toHaveBeenCalled()
+})
+
+it('uses the menu state when a combobox child omits aria-expanded', () => {
+  const change = vi.fn()
+  render(<Menu.Root onOpenChange={change}>
+    <Menu.Trigger asChild><button role="combobox" aria-expanded={undefined}>Ordering</button></Menu.Trigger>
+    <Menu.Content><Menu.Item>Name</Menu.Item></Menu.Content>
+  </Menu.Root>)
+  const button = screen.getByRole('combobox')
+  fireEvent.click(button)
+  expect(screen.getByText('Name')).toHaveFocus()
+  fireEvent.click(button)
+  expect(change).toHaveBeenCalledExactlyOnceWith(true)
+})
+
+it.each(['touch', 'pen', 'mouse'])('preserves the select activation order for %s', pointerType => {
+  const change = vi.fn(), click = vi.fn()
+  render(<Select.Root onOpenChange={change}>
+    <Select.Trigger onClick={click}>Order</Select.Trigger>
+  </Select.Root>)
+  const button = screen.getByRole('combobox')
+  fireEvent.pointerDown(button, { pointerType, button: 0 })
+  expect(change).toHaveBeenCalledTimes(pointerType === 'mouse' ? 1 : 0)
+  fireEvent.pointerUp(button, { pointerType, button: 0 })
+  fireEvent.click(button, { detail: 1 })
+  expect(change).toHaveBeenCalledExactlyOnceWith(true)
+  expect(click).toHaveBeenCalledOnce()
 })
