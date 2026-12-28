@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- The project target date picker keeps your place in the month list when the saved date stays the same.
 - Project progress stays visible while ordinary issue updates refresh the chart.
 - An open status preview keeps the previous history until the updated issue history arrives and clears it when access changes.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
