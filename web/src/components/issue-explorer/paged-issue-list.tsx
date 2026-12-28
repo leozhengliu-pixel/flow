@@ -3,7 +3,7 @@ import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
-import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
 import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@/types/flow'
@@ -798,7 +798,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
           return <VisibleIssueColumn key={group.value} label={columnLabel}>
           <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
           <div className={boardStyles.cards} data-virtualized={group.count > 0 || undefined} style={{ display: 'flex', flexDirection: 'column' }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
-            {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} context={revision} increaseViewportBy={240} itemContent={index => {
+            {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
               if (!issue) return missingPage(group.value, pageIndex)
               const row = rowFor(issue, issuePageHierarchy(page!))
@@ -856,10 +856,16 @@ function LastContent({ content, loading, epoch }: { content: ReactNode; loading:
 function VisibleIssueColumn({ label, children }: { label: string; children: ReactNode }) {
   const ref = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
-  useEffect(() => {
-    if (!ref.current || typeof IntersectionObserver === 'undefined') return
+  useLayoutEffect(() => {
+    const column = ref.current
+    if (!column?.parentElement || typeof IntersectionObserver === 'undefined') return
+    // Start the first card or page placeholder at the board's actual scroll position before observation.
+    const board = column.parentElement.getBoundingClientRect()
+    const rect = column.getBoundingClientRect()
+    if (Math.max(rect.left, board.left, 0) < Math.min(rect.right, board.right, window.innerWidth)
+      && Math.max(rect.top, board.top, 0) < Math.min(rect.bottom, board.bottom, window.innerHeight)) setVisible(true)
     const observer = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting)), { rootMargin: '0px 348px' })
-    observer.observe(ref.current)
+    observer.observe(column)
     return () => observer.disconnect()
   }, [])
   return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={label} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>

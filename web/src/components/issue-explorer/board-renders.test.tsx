@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -7,11 +8,14 @@ import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { backlog, makeBootstrap, makeIssue, started } from '@/test/fixtures'
 import type { TeamSettings } from '@/types/flow'
+import { editorViewport } from '@/test/editor-viewport'
 import { IssueExplorerPage } from './issue-explorer-page'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
+import { PagedIssueList } from './paged-issue-list'
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   clearPagedIssueListCache()
   localStorage.clear()
 })
@@ -69,4 +73,37 @@ it('keeps Display open without another render when only column records arrive', 
   expect(board).toHaveAttribute('aria-selected', 'true')
   fireEvent.click(screen.getByRole('tab', { name: 'List' }))
   expect(icon).toHaveBeenCalled()
+})
+
+it('renders the first card and requests only intersecting columns before the observer reports', async () => {
+  const show = editorViewport()
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+  const items = data.states.map(state => makeIssue({ id: state.id, title: state.name + ' card', state }))
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: data.states.map(state => ({ value: state.id, count: 1 })) })
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async query => ({
+    items: items.filter(item => item.state.id === query?.groupValue), total: 1, hasMore: false,
+  }))
+  const rect = HTMLElement.prototype.getBoundingClientRect
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('[aria-label="Issue board"]')) return new DOMRect(0, 0, 375, 500)
+    if (this.matches('[data-board-column]')) return new DOMRect([...this.parentElement!.children].indexOf(this) * 348, 0, 348, 500)
+    return rect.call(this)
+  })
+  const commits: number[] = []
+  render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 120 }}>
+    <Profiler id="columns" onRender={() => {
+      if (document.querySelector('[data-board-column]')) commits.push(document.querySelectorAll('[data-board-card]').length)
+    }}>
+      <PagedIssueList data={data} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}/>
+    </Profiler>
+  </VirtuosoMockContext.Provider></I18nProvider>)
+  const columns = await screen.findAllByRole('listitem')
+  expect(columns).toHaveLength(3)
+  expect(commits.slice(0, 2)).toEqual([0, 1])
+  await screen.findByText(items[1].title)
+  expect(records.mock.calls.map(([query]) => query?.groupValue)).toEqual(items.slice(0, 2).map(item => item.id))
+  show(columns.slice(1))
+  await screen.findByText(items[2].title)
+  expect(records).toHaveBeenCalledTimes(3)
+  expect(screen.queryByText(items[0].title)).toBeNull()
 })
