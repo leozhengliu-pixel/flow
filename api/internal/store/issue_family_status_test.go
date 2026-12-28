@@ -159,3 +159,69 @@ func TestIssueFamilyStatusWriteDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueFamilyStatusReleasesOptionalRows(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("afterCallback=%t", late), func(t *testing.T) {
+			descriptions := slices.Repeat([]string{strings.Repeat("x", 60<<10)}, 63)
+			view, ws, family := issueStatusFamily(t, true, descriptions)
+			initial := view.MetadataWorkUsedForTesting()
+			var restore func()
+			defer func() {
+				if restore != nil {
+					restore()
+				}
+			}()
+			ctx := context.WithValue(t.Context(), issueFamilyRowsObserverKey{}, func(rows map[string][]byte) {
+				if len(rows) != 64 || cap(rows[family[0].ID]) >= 8<<10 {
+					t.Fatal("expected a small parent and 63 children")
+				}
+				for _, child := range family[1:] {
+					raw := rows[child.ID]
+					if len(raw) == 0 || len(raw) > 64<<10 {
+						t.Fatalf("child bytes=%d", len(raw))
+					}
+					// Give each driver the same capacity for the locked row.
+					rows[child.ID] = append(make([]byte, 0, 64<<10), raw...)
+				}
+				if !late {
+					restore = view.SetMetadataWorkLimitForTesting(view.MetadataWorkUsedForTesting() + (4 << 20))
+				}
+			})
+			calls, upserts := 0, 0
+			ctx = WithSQLStatementObserver(ctx, func(q string) {
+				if strings.HasPrefix(q, issueRecordInsert) {
+					upserts++
+				}
+			})
+			scope := IssueMutationScope{IncludeFamily: true, Payload: domain.IssueUpdateInput{StateID: new("p21-completed")}}
+			got, err := view.UpdateIssueRecord(ctx, ws, family[0].ID, nil, scope, func(data *domain.Bootstrap, target *domain.Issue) error {
+				calls++
+				if err := statePointEdit(data, target); err != nil {
+					return err
+				}
+				if late {
+					held := view.MetadataWorkUsedForTesting()
+					if held < initial+63*(65536+128) {
+						t.Fatal("family not retained")
+					}
+					restore = view.SetMetadataWorkLimitForTesting(held + 1024)
+					for i := range data.Issues {
+						if child := &data.Issues[i]; child.ID == family[1].ID {
+							child.State = target.State
+							child.Version++
+						}
+					}
+				}
+				return nil
+			})
+			want := 1
+			if late {
+				want++
+			}
+			if err != nil || calls != 1 || got.State.ID != "p21-completed" || got.Version != 2 || len(got.AffectedIssues) != want-1 || upserts != want || view.MetadataWorkUsedForTesting() != initial {
+				t.Fatalf("calls=%d state=%s version=%d affected=%d upserts=%d work delta=%d err=%v", calls, got.State.ID, got.Version, len(got.AffectedIssues), upserts, view.MetadataWorkUsedForTesting()-initial, err)
+			}
+		})
+	}
+}

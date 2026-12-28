@@ -148,6 +148,17 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	changed := []domain.Issue{}
 	written := []string{}
 	for _, issue := range issues {
+		// Standalone status groups already proved every version changed.
+		if _, family := ctx.Value(issueFamilyWorkKey{}).(*resourceReadAllowance); family {
+			var before domain.Issue
+			if err := json.Unmarshal(previous[issue.ID], &before); err != nil {
+				return nil, err
+			}
+			addIssueStats(deltas, issueStatsOf(before), -1)
+			addIssueStats(deltas, issueStatsOf(issue), 1)
+			changed, written = append(changed, issue), append(written, issue.ID)
+			continue
+		}
 		err := func() error {
 			admission := issueRecordWriteAdmission(ctx)
 			release, err := reserveIssueRecordColumns(ctx, admission, issue)

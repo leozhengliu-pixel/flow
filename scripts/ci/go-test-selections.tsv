@@ -3487,6 +3487,7 @@ dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
 dialect	./internal/store	TestIssueFamilyLockOrder
 dialect	./internal/store	TestIssueFamilyStatusPreimages
+dialect	./internal/store	TestIssueFamilyStatusReleasesOptionalRows
 dialect	./internal/store	TestIssueFamilyStatusWriteDifferential
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads

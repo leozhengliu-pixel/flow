@@ -22,6 +22,7 @@ var ErrIssueVersion = errors.New("issue version conflict")
 var ErrNoMutation = errors.New("no mutation")
 
 type issueFamilyRowsObserverKey struct{}
+type issueFamilyWorkKey struct{}
 
 type IssueMutationScope struct {
 	archive           *scheduledIssueArchive
@@ -470,7 +471,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 			}
 			if len(keep) > 1 && keep[id] != nil {
 				if _, release, err := s.tryMetadataWork(ctx, size, true); err == nil {
-					defer release()
+					drop := func() { clear(keep); release() }
+					defer drop()
+					ctx = context.WithValue(ctx, issueFamilyWorkKey{}, drop)
 					prior.rows = keep
 				}
 			}

@@ -940,6 +940,8 @@ func (w *issueRowWrite) persistChanges(writeCtx context.Context, tx *sqlTx, prio
 	// can prepare history without another issue lock after the epoch.
 	group := len(changed) > 1 && w.input.StateID != nil && tx.expectedEpoch == nil && prior.writes == tx.metadataWrites &&
 		reflect.DeepEqual(w.input, domain.IssueUpdateInput{StateID: w.input.StateID, ExpectedVersion: w.input.ExpectedVersion})
+	drop, _ := writeCtx.Value(issueFamilyWorkKey{}).(func())
+	var scratch int
 	if group {
 		seen := make(map[string]bool, len(changed))
 		for _, issue := range changed {
@@ -949,10 +951,28 @@ func (w *issueRowWrite) persistChanges(writeCtx context.Context, tx *sqlTx, prio
 				group = false
 				break
 			}
+			if drop != nil {
+				work, err := metadataRecordEncodingWork(writeCtx, reflect.ValueOf(issue))
+				decode, decodeErr := issueRecordDecodeWork(writeCtx, locked[issue.ID])
+				if err != nil || decodeErr != nil || work > metadataWorkBytes()/2 || issue.AgentSessionID != old.AgentSessionID {
+					group = false
+					break
+				}
+				scratch = max(scratch, 2*work, int(decode))
+			}
 			seen[issue.ID] = true
 		}
 	}
-	group = group && s.issueGroupsFitPacket(writeCtx, tx, w.workspace, changed)
+	group = group && s.issueGroupsFitPacket(writeCtx, tx, w.workspace, changed) && len(locked) != 0
+	if drop != nil && group {
+		// Reserve one row before writing history. An upsert can flush between rows.
+		_, release, err := s.tryMetadataWork(writeCtx, scratch, true)
+		group = err == nil
+		if group {
+			defer release()
+			writeCtx = context.WithValue(writeCtx, issueFamilyWorkKey{}, &resourceReadAllowance{owners: 1, available: uint64(scratch)})
+		}
+	}
 	if group {
 		prepared := context.WithValue(writeCtx, legacyIssueHistoryPreparedKey{}, true)
 		for part := range slices.Chunk(changed, 100) {
@@ -963,8 +983,9 @@ func (w *issueRowWrite) persistChanges(writeCtx context.Context, tx *sqlTx, prio
 				return err
 			}
 		}
-	} else if w.authority == nil && len(locked) > 1 {
-		prior = lockedIssueRows{} // Standalone family preimages are for grouped writes only.
+	}
+	if drop != nil {
+		drop()
 	}
 	for _, issue := range changed {
 		if !group {
