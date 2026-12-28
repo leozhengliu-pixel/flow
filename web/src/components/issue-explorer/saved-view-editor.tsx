@@ -53,17 +53,15 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   const [descriptionTouched, setDescriptionTouched] = useState(Boolean(initialDescription))
   const [visual, setVisual] = useState<ViewVisual>({ icon: initialIcon, color: initialColor })
   const [iconTouched, setIconTouched] = useState(initialIcon !== DEFAULT_VIEW_ICON)
-  const [target, setTarget] = useState(initialTarget ?? saveTargets[0])
+  const [destination, setDestination] = useState<string>()
+  const selected = saveTargets.find(option => targetKey(option) === destination)
+  if (destination && !selected) setDestination(undefined)
+  const target = selected ?? initialTarget ?? saveTargets[0]
   const initialKey = JSON.stringify([initialColor, initialIcon])
   const [seenInitialKey, setSeenInitialKey] = useState(initialKey)
   if (seenInitialKey !== initialKey) {
     setSeenInitialKey(initialKey)
     setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
-  }
-  const [seenInitialTarget, setSeenInitialTarget] = useState(initialTarget)
-  if (seenInitialTarget !== initialTarget) {
-    setSeenInitialTarget(initialTarget)
-    if (initialTarget) setTarget(initialTarget)
   }
   const shownDescription = descriptionTouched ? description : (description || suggestedDescription || '')
   const shownIcon = iconTouched || !suggestedIcon ? visual.icon : suggestedIcon, shownColor = visual.color
@@ -106,7 +104,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
               </button>
             </DropdownMenu.Trigger>
             <DropdownMenuContent data-i18n-ignore className={styles.targetMenu} align="end" collisionPadding={8} sideOffset={4}>
-              <DropdownMenu.RadioGroup value={targetKey(target)} onValueChange={value => { const option = saveTargets.find(item => targetKey(item) === value); if (option) setTarget(option) }}>
+              <DropdownMenu.RadioGroup value={targetKey(target)} onValueChange={setDestination}>
                 {saveTargets.map((option, index) => <div key={targetKey(option)}>
                   {option.scope === 'team' && saveTargets[index - 1]?.scope !== 'team' && <DropdownMenu.Separator className={styles.separator}/>}
                   <DropdownMenu.RadioItem value={targetKey(option)} textValue={targetLabel(option)} className={styles.targetItem}>

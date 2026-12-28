@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Renaming a team keeps your Save to choice when editing a view.
 - Saved view descriptions keep your edits when the color or icon changes.
 - Project names stay required and initiative summaries can be cleared.
 - The initiative view shortcut waits for text composition to finish.
