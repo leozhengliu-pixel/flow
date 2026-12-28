@@ -151,6 +151,7 @@ function newViewEditor() {
   const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'new', onTabChange: cancel,
     onOpenView: open, onCreateSavedView: create } as unknown as Parameters<typeof InitiativeDetailPage>[0]
   render(<MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>)
+  Object.assign(document.querySelector('.li-roadmap')!, { scrollTo: vi.fn() })
   return { name: screen.getByLabelText('All projects'), cancel, create, open, data }
 }
 
@@ -165,4 +166,35 @@ it('ignores Enter and Escape during composition in a new initiative view', ({ on
   expect(create).not.toHaveBeenCalled()
   fireEvent.keyDown(name, { key: 'Escape' })
   expect(cancel).toHaveBeenCalledWith('projects')
+})
+
+it('keeps a refused initiative view rename ready for retry', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { open, save, user, data } = viewEditor()
+  save.mockRejectedValueOnce(new Error('Refused'))
+  const name = await open('Original')
+  fireEvent.change(name, { target: { value: 'Retry' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(screen.getByLabelText('View name')).toHaveValue('Retry')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(save).toHaveBeenLastCalledWith(data.savedViews[0].id, expect.objectContaining({ name: 'Retry' }))
+  expect(screen.queryByLabelText('View name')).toBeNull()
+})
+
+it('keeps a refused new initiative view ready for retry', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { name, create, open, data } = newViewEditor()
+  create.mockRejectedValueOnce(new Error('Refused')).mockResolvedValue(data.savedViews[0])
+  fireEvent.change(name, { target: { value: 'Retry' } })
+  const submit = () => act(async () => { fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true }) })
+  await submit()
+  expect(name).toHaveValue('Retry')
+  expect(open).not.toHaveBeenCalled()
+  await submit()
+  expect(create).toHaveBeenCalledTimes(2)
+  expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Retry' }))
+  expect(open).toHaveBeenCalledOnce()
 })

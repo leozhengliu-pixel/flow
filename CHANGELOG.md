@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative view editors handle failed saves and keep the draft available for retry.
 - Escape keeps the initiative view and cycle editors open during text composition.
 - An open cycle date picker checks the current day when the page updates.
 - Cycle navigation follows renames and loads the latest filter choices on first open.
