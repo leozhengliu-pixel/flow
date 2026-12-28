@@ -49,3 +49,15 @@ it('handles a first long press and cancels it on a short tap', () => {
   expect(screen.getByRole('menu')).toBeVisible()
   expect(press.parentElement).toHaveAttribute('data-state', 'open')
 })
+
+it('keeps the row context menu idle while pointing at or focusing a link', () => {
+  render(<MemoryRouter><I18nProvider><Items/></I18nProvider></MemoryRouter>)
+  const link = screen.getByRole('link', { name: 'Inbox' })
+  vi.mocked(ContextMenu.Root).mockClear()
+  fireEvent.pointerEnter(link, { pointerType: 'mouse' })
+  fireEvent.pointerDown(link, { pointerType: 'mouse', button: 0 })
+  act(() => link.focus())
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+  expect(fireEvent.contextMenu(link)).toBe(false)
+  expect(screen.getByRole('menu')).toBeVisible()
+})

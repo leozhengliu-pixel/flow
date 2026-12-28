@@ -167,6 +167,7 @@ export function PropertyMenu({ label, triggerId, value, icon, options: sourceOpt
   const row = useContext(RowMenuContext)
   const saved = row?.moves.get(row.id) ?? row?.local?.moves.get(row.local.id)
   const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label && saved.triggerId === triggerId ? saved : undefined
+  const restoringChip = useRef(Boolean(transfer && triggerId))
   const [localOpen, setLocalOpen] = useState(transfer !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
@@ -257,6 +258,10 @@ export function PropertyMenu({ label, triggerId, value, icon, options: sourceOpt
   // A moving row reads the search before the previous group unmounts it.
   useLayoutEffect(() => {
     if (!row || !open || embedded || controlledOpen !== undefined) return
+    if (restoringChip.current) {
+      restoringChip.current = false
+      onOpenChange?.(true)
+    }
     const state = { label, triggerId, query: command.query, activeId: command.activeId }
     row.moves.set(row.id, state)
     row.local?.moves.set(row.local.id, state)
@@ -264,7 +269,7 @@ export function PropertyMenu({ label, triggerId, value, icon, options: sourceOpt
       if (row.moves.get(row.id) === state) row.moves.delete(row.id)
       if (row.local?.moves.get(row.local.id) === state) row.local.moves.delete(row.local.id)
     }
-  }, [row, open, embedded, controlledOpen, label, triggerId, command.query, command.activeId])
+  }, [row, open, embedded, controlledOpen, label, triggerId, command.query, command.activeId, onOpenChange])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
     if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
@@ -544,7 +549,7 @@ export function PropertyMenu({ label, triggerId, value, icon, options: sourceOpt
     </Popover.Root>{tooltipContent&&<Tooltip.Portal><Tooltip.Content ref={hoverSurface} data-flow-motion="tooltip" className={plainTooltip ? 'flow-tooltip-content' : hoverClassName ?? 'property-hover-tooltip'} side={hoverPlacement === 'above' ? 'top' : plainTooltip || hoverPlacement === 'below' ? 'bottom' : 'left'} align="center" sideOffset={plainTooltip || personCard || hoverPlacement === 'above' || hoverPlacement === 'below' ? 8 : 6} collisionPadding={8} onClick={event => event.stopPropagation()}>{tooltipContent}</Tooltip.Content></Tooltip.Portal>}</Tooltip.Root></TooltipProviderFallback>
   }
   return !customTrigger && typeof sourceOptions === 'function'
-    ? <DeferredMenu trigger={triggerButton} open={open}>{renderMenu}</DeferredMenu>
+    ? <DeferredMenu trigger={triggerButton} open={open} onFirstClick={kind === 'labels' && !tooltipContent ? () => setOpen(true) : undefined}>{renderMenu}</DeferredMenu>
     : renderMenu(triggerButton)
 }
 

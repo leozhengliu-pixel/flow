@@ -582,7 +582,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
         <span aria-hidden="true"/>
       </a>
       </div>
-  return <DeferredMenu trigger={trigger}>{slot => <ContextMenu.Root>
+  return <DeferredMenu contextMenu trigger={trigger}>{slot => <ContextMenu.Root>
     <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
   </ContextMenu.Root>}</DeferredMenu>
@@ -722,6 +722,16 @@ function ContextPropertySub({ label, icon, multi = false, onSelect, options: sou
   // Assignee: number keys on "No assignee" (0) and the rows after it, no "Agent" pill, then "New user / Invite and assign…".
   const items = assignee ? options.map((option, index) => ({ ...option, shortcut: assigneeShortcut(index) })) : options
   const choose = (id: string) => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)
+  return <MenuSubmenu label={label} open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<>{icon ? <span className={styles.menuIcon} aria-hidden="true">{icon}</span> : <ContextMenuIcon label={label}/>}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}<span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5,
+    onKeyDown: assignee ? event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) { const match = items.find(option => option.shortcut === event.key); if (match) { event.preventDefault(); setOpen(false); void choose(match.id) } } } : undefined }}>
+    <ContextPropertyChoices {...{ open, setOpen, items, people, assignee, multi, selectedIds, choose }}/>
+  </MenuSubmenu>
+}
+
+function ContextPropertyChoices({ open, setOpen, items, people, assignee, multi, selectedIds, choose }: {
+  open: boolean; setOpen: (open: boolean) => void; items: MyIssuesContextOption[]
+  people: boolean; assignee: boolean; multi: boolean; selectedIds: string[]; choose: (id: string) => void | Promise<void>
+}) {
   const { inputRef: commandInputRef, ...command } = usePropertyCommand({ open: open && people, options: items, personOptions: people, selectedIds, onSelect: option => choose(option.id), onOpenChange: setOpen })
   const selected = new Set(selectedIds)
   const sections = [{ id: 'all', label: undefined as string | undefined, options: people ? command.filteredOptions : items }, ...(assignee && !command.query && viewerCanInvite() ? [{ id: 'invite', label: 'New user', options: [ASSIGNEE_INVITE_OPTION] }] : [])]
@@ -732,11 +742,10 @@ function ContextPropertySub({ label, icon, multi = false, onSelect, options: sou
     if (option.agent) return <AgentHover key={option.id} agent={{ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }}>{content}</AgentHover>
     return <PersonHover key={option.id || 'none'} userId={people && option.id !== ASSIGNEE_INVITE_ID ? option.id : undefined}>{content}</PersonHover>
   }
-  return <MenuSubmenu label={label} open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<>{icon ? <span className={styles.menuIcon} aria-hidden="true">{icon}</span> : <ContextMenuIcon label={label}/>}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}<span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5,
-    onKeyDown: assignee ? event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) { const match = items.find(option => option.shortcut === event.key); if (match) { event.preventDefault(); setOpen(false); void choose(match.id) } } } : undefined }}>
+  return <>
     {people && <div className="property-command-search"><input ref={commandInputRef} aria-label={assignee ? 'Assign to…' : 'Search people'} placeholder={assignee ? 'Assign to…' : 'Search people…'} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event => { event.stopPropagation(); command.onKeyDown(event) }}/></div>}
     {sections.map(section => <ContextMenu.Group key={section.id}>{section.label && <ContextMenu.Label className={styles.groupLabel}>{section.label}</ContextMenu.Label>}{section.options.map(row)}</ContextMenu.Group>)}
-  </MenuSubmenu>
+  </>
 }
 
 function MyIssuesMenuItem({ action, danger, label, onAction, shortcut, submenu = true }: { action: MyIssuesContextAction; danger?: boolean; label: string; onAction: (action: MyIssuesContextAction) => void; shortcut?: string; submenu?: boolean }) {
@@ -773,7 +782,7 @@ function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[numbe
   if ('label' in props) {
     const { label } = props
     const badge = <span className={styles.badge}><i style={{ backgroundColor: labelColors.dot(label.color) }}/><span data-i18n-ignore>{label.name}</span></span>
-    return <DeferredMenu trigger={badge}>{slot =>
+    return <DeferredMenu hintOnly trigger={badge}>{slot =>
       <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start">{slot}</LabelHoverPreview>
     }</DeferredMenu>
   }

@@ -107,8 +107,36 @@ async function openField(label: string) {
     await waitFor(() => expect(screen.getByLabelText((initiative ? 'Initiative ' : 'Project ') + marker)).toHaveValue('Latest'))
     if (!restore) await waitFor(() => expect(read()).toBe('Teammate'))
   }
-  return { save, read, error, remote, saves, at }
+  return { save, read, error, remote, saves, at, project, stream }
 }
+
+it('keeps a saved milestone across a delayed project rename and accepts later edits and removal', async () => {
+  const renders = vi.spyOn(overview, 'ProjectOverview')
+  const { save, at, project, stream } = await openField('Milestone description')
+  const reply = await save('Confirmed')
+  await act(async () => reply())
+  const child = () => renders.mock.lastCall![0].project.milestones[0]
+  expect(child()).toMatchObject({ description: 'Confirmed', updatedAt: at(1) })
+  const send = async (revision: number, milestones: typeof project.milestones) => {
+    const name = 'Rename ' + revision
+    const entity = { ...project, name, updatedAt: at(revision), milestones }
+    const event = { id: String(10 + revision), type: 'project.updated', actorId: teammate.id,
+      aggregateId: project.id, createdAt: entity.updatedAt, payload: { entity } }
+    stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>())
+    await waitFor(() => expect(screen.getByLabelText('Project name')).toHaveValue(name))
+  }
+  const original = { ...project.milestones[0], updatedAt: project.updatedAt }
+  await send(0, [original])
+  expect(child()).toMatchObject({ description: 'Confirmed', updatedAt: at(1) })
+  fireEvent.click(screen.getByLabelText('Collapse'))
+  fireEvent.click(screen.getByLabelText('Expand'))
+  await waitFor(() => expect(screen.getByLabelText('Milestone description')).toHaveTextContent('Confirmed'))
+  await send(3, [{ ...original, description: 'Newer', updatedAt: at(2) }])
+  await waitFor(() => expect(screen.getByLabelText('Milestone description')).toHaveTextContent('Newer'))
+  await send(4, [])
+  expect(child()).toBeUndefined()
+  await waitFor(() => expect(screen.queryByLabelText('Milestone description')).toBeNull())
+})
 
 it('keeps the saved project summary and properties on reopening when the lead reply arrives last', async () => {
   const renders = vi.spyOn(overview, 'ProjectOverview')

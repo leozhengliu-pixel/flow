@@ -123,12 +123,13 @@ export function ProjectDatePicker({ ariaLabel, buttonClassName = '', children, c
   </Popover.Content>
 
   const trigger = <button aria-haspopup="dialog" aria-expanded={open} aria-label={t(ariaLabel ?? `Change project ${label.toLowerCase()}`)} className={`lp-project-property-trigger ${buttonClassName}`} ref={triggerRef} role={triggerRole === 'combobox' ? 'combobox' : undefined} type="button">{children}</button>
-  const menu = (slot: React.ReactElement) => <Popover.Root open={open} onOpenChange={next => { setOpen(next); onOpenChange?.(next) }}>
+  const changeOpen = (next: boolean) => { setOpen(next); onOpenChange?.(next) }
+  const menu = (slot: React.ReactElement) => <Popover.Root open={open} onOpenChange={changeOpen}>
     {externalAnchor ? <Popover.Anchor virtualRef={externalAnchor}/> : <FlowTooltip disabled={open} label={tooltip ? t(tooltip) : undefined} shortcut={tooltipShortcut}><Popover.Trigger asChild>{slot}</Popover.Trigger></FlowTooltip>}
     {portalled ? <Popover.Portal>{content}</Popover.Portal> : content}
   </Popover.Root>
   return compactPeriods && !externalAnchor && !triggerRef && !tooltip
-    ? <DeferredMenu trigger={trigger} open={open}>{menu}</DeferredMenu>
+    ? <DeferredMenu trigger={trigger} open={open} onFirstClick={tooltipShortcut ? undefined : () => changeOpen(true)}>{menu}</DeferredMenu>
     : menu(trigger)
 }
 
