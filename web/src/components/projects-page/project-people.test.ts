@@ -56,3 +56,16 @@ describe('projectPeopleChoices', () => {
     expect(choices[0]).toMatchObject({ active: true, online: false, end: 'Invited' })
   })
 })
+
+it('allows a pending invite with a directory id while keeping email-only choices disabled', () => {
+  const person = { ...user('member@example.com'), active: false }
+  const choices = projectPeopleChoices([person], [invitation(person.email), invitation('other@example.com', 'other')])
+  expect(choices[0].disabled).toBeFalsy()
+  expect(choices[1].disabled).toBe(true)
+})
+
+it.each(['suspended', 'departed'] as const)('keeps a %s member unavailable even with a pending invitation', status => {
+  const person = { ...user('member@example.com'), active: false }
+  const choices = projectPeopleChoices([person], [invitation(person.email)], undefined, [{ user: person, status, role: 'member', joinedAt: '' }])
+  expect(choices[0].disabled).toBe(true)
+})

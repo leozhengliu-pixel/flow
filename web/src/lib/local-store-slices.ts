@@ -102,7 +102,7 @@ function readIssueHistory(id: string, scope?: LocalSliceScope, signal?: AbortSig
 
 export type IssueVisit = ReturnType<typeof preloadIssueVisit>
 
-export function preloadIssueVisit(issue: Issue, scope: LocalSliceScope, retained: boolean, syncClient?: SyncClient) {
+export function preloadIssueVisit(issue: Issue, scope: LocalSliceScope, retained: boolean, syncClient?: SyncClient, onRecord?: (issue: Issue) => void) {
   const { viewerId, workspaceId, workspaceKey } = scope
   const authorityToken = () => retained ? retainedLocalAuthority(viewerId, workspaceId, workspaceKey)?.token : undefined
   const token = authorityToken()
@@ -129,6 +129,7 @@ export function preloadIssueVisit(issue: Issue, scope: LocalSliceScope, retained
       return value
     })
   }
+  if (onRecord) record = record?.then(value => { onRecord(value); return value })
   // Route rendering may wait for a lazy chunk. The loaders can run during that
   // wait, with the same viewer and workspace checks as a direct navigation.
   void Promise.allSettled([record, history])

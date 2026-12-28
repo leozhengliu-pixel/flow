@@ -2250,6 +2250,10 @@ func (s *SQLiteStore) publishMutation(ctx context.Context, workspaceKey string, 
 		return
 	}
 	defer telemetry.Begin(ctx, telemetry.Realtime).End()
+	plan, _ := ctx.Value(postCommitPlanKey{}).(*PostCommitPlan)
+	if event.Type == "issue.deleted" && plan != nil && plan.DeleteRoot != "" {
+		event.AggregateID = plan.DeleteRoot
+	}
 	s.invalidateHotCache(ctx, workspaceKey, event.Type, event.AggregateID)
 	if sink := s.webhook(); sink != nil {
 		sink(workspaceKey, webhookEvent(ctx, event, realtimePayload))
@@ -2260,6 +2264,12 @@ func (s *SQLiteStore) publishMutation(ctx context.Context, workspaceKey string, 
 			realtimePayload = event.Payload
 		}
 		sink(workspaceKey, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: realtimePayload, CreatedAt: event.CreatedAt})
+	}
+	if event.Type == "issue.deleted" && plan != nil && len(plan.ExtraDeletes) > 0 {
+		ctx, _ = WithPostCommitPlan(ctx, "")
+		for _, e := range plan.ExtraDeletes {
+			s.publishMutation(ctx, workspaceKey, e.DomainEvent, e.realtime)
+		}
 	}
 }
 
@@ -2798,6 +2808,11 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 		}
 	}
 	if event != nil {
+		if before != nil && (event.Type == "team.archived" || event.Type == "team.updated" || event.Type == "team.unarchived") {
+			if err := tx.queueEstimateChanges(ctx, workspaceKey, before.TeamSettings, target.TeamSettings); err != nil {
+				return err
+			}
+		}
 		previous, err := storedEventPreviousValues(ctx, tx, workspaceKey, event.Type, event.AggregateID, event.PreviousValues)
 		if err != nil {
 			return err

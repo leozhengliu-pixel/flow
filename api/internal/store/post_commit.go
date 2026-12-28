@@ -62,13 +62,16 @@ type PostCommitPlan struct {
 	BatchChannel            bool
 	BatchLoops              bool
 	BatchID, BatchWorkspace string
-
-	Revocations    []domain.WebhookDelivery
-	projectDisplay projectDisplayReceipt
-	event          string
-	jobs           []PostCommitJob
-	projectBarrier *projectJournalReceipt
-	occurrences    map[contentRecordKey][32]byte
+	DeleteRoot              string
+	ExtraDeletes            []*issueDeleteEvent
+	encodeDelete            func(*issueDeleteEvent, any) error
+	issueTrash              func(*domain.Bootstrap, any, domain.TrashLinks, func() error) error
+	Revocations             []domain.WebhookDelivery
+	projectDisplay          projectDisplayReceipt
+	event                   string
+	jobs                    []PostCommitJob
+	projectBarrier          *projectJournalReceipt
+	occurrences             map[contentRecordKey][32]byte
 }
 
 func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *PostCommitPlan) {
@@ -77,6 +80,7 @@ func WithPostCommitPlan(ctx context.Context, event string) (context.Context, *Po
 }
 
 func (p *PostCommitPlan) Reset() {
+	p.DeleteRoot, p.ExtraDeletes = "", nil
 	p.Revocations = nil
 	p.jobs = p.jobs[:0]
 	p.projectDisplay = projectDisplayReceipt{}

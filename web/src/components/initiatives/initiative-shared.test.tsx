@@ -149,3 +149,13 @@ it('shows the assigned owner profile before opening the initiative menu', async 
   expect(await screen.findByRole('tooltip')).toHaveTextContent('EMP-1001')
   expect(scans).not.toHaveBeenCalled()
 })
+
+it('keeps suspended people out of new initiative owner selections', async () => {
+  const onUpdate = vi.fn()
+  const users = [{ ...viewer, active: false }, { ...viewer, id: 'other', displayName: 'Other' }]
+  render(<I18nProvider><InitiativeProperties only="owner" initiative={{ ...initiative, status: 'active' }} users={users} onUpdate={onUpdate}/></I18nProvider>)
+  await userEvent.click(screen.getByRole('button', { name: 'Owner' }))
+  expect(screen.queryByText('Invited')).toBeNull()
+  await userEvent.keyboard('{ArrowDown}{Enter}')
+  expect(onUpdate).not.toHaveBeenCalledWith({ ownerId: viewer.id })
+})

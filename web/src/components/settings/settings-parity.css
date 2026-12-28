@@ -1139,8 +1139,8 @@ html:root body .menu-content.settings-members-menu[role="menu"] .settings-member
   html:root .settings-app .settings-main .settings-workspace-members .settings-member-role { margin-left: 1px; }
 }
 /* The reference app leaves a 2px gap between a group header and its rows (header y203 → row y237 → header y289); rows within a group are contiguous (y417 → y467 → y517). */
-html:root .settings-app .settings-main .settings-workspace-members .settings-members-group + :is(.settings-member-directory-row, .settings-member-window),
-html:root .settings-app .settings-main .settings-workspace-members :is(.settings-member-directory-row, .settings-member-window) + .settings-members-group { margin-top: 2px; }
+html:root .settings-app .settings-main .settings-workspace-members .settings-members-group + .settings-rows > :first-child,
+html:root .settings-app .settings-main .settings-workspace-members .settings-rows + .settings-members-group { margin-top: 2px; }
 
 /* Member and guest statuses sit in a neutral pill (the reference app's bgShade, the group bar's color); admins keep the purple one. */
 html:root .settings-app .settings-main .settings-workspace-members .settings-member-role:not(.is-admin) { background: var(--settings-members-group-bg); color: var(--theme-text-secondary); }

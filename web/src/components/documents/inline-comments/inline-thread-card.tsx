@@ -8,7 +8,7 @@ import { ArrowUp, Bell, BellOff, Check, CircleDot, Copy, FilePlus2, Link2, MoreH
 import { forwardRef, useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
 
-import { RichComment } from '@/components/activity/rich-comment'
+import { ActivityComment } from '@/components/activity/rich-comment'
 import { Composer } from '@/components/editor/composer'
 import { EmojiPicker, ReactionPills } from '@/components/reactions/emoji-picker'
 import { FlowTooltip, TooltipProvider } from '@/components/ui/tooltip'
@@ -153,7 +153,7 @@ function ThreadComment({ comment, viewer, users, canComment, canModerate, action
     <div className="document-thread-body">
       {editing
         ? <Composer compact users={users} initialValue={comment.body} initialData={comment.bodyData} placeholder={t('Edit comment…')} onCancel={() => setEditing(false)} onSubmit={async (body, bodyData) => { await actions.edit(comment, body, bodyData); setEditing(false) }}/>
-        : <RichComment body={comment.body} data={comment.bodyData} version={comment.version}/>}
+        : <ActivityComment body={comment.body} data={comment.bodyData} version={comment.version}/>}
     </div>
     <ReactionPills reactions={comment.reactions} viewerId={viewer.id} onToggle={emoji => canComment ? actions.react(comment, emoji) : undefined}/>
   </div>

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -449,11 +450,17 @@ func TestProjectDirectoryDeltaCapacity(t *testing.T) {
 }
 
 func TestProjectDirectoryDeltaCumulativeWork(t *testing.T) {
-	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 150)
+	// Keep the changed set patchable and each row below the directory page threshold.
+	const changed = 128
+	f, view, projects := projectDeltaFixture(t, journalScaleDatabaseConfig(t), 2*changed)
 	ws := f.data.Workspace.URLKey
 	tx := projectFixtureTx(t, f)
-	for _, project := range projects[140:] {
-		project.Description = project.ID + strings.Repeat("x", 512<<10)
+	for _, project := range projects[changed:] {
+		project.Description = project.ID + strings.Repeat("x", 40<<10)
+		raw, err := json.Marshal(project)
+		if err != nil || len(raw) > projectDirectoryBatchRowBytes {
+			t.Fatalf("cumulative work requires individually readable rows, got %d bytes: %v", len(raw), err)
+		}
 		journalScalePut(t, tx, ws, "projects", project.ID, project)
 	}
 	if err := tx.Commit(); err != nil {

@@ -77,7 +77,7 @@ export function issueActivityEntries(event: ActivityEvent, context?: ActivityCon
     }
     if (has('estimate')) {
       const points = (input: string) => value(/^\d+(\.\d+)?$/.test(input) ? t(Number(input) === 1 ? '{count} point' : '{count} points').replace('{count}', asIs(input)) : input)
-      add('estimate', !m.estimate || Number(m.estimate) <= 0 ?[t('removed estimate')] : phrase(Number(m.estimateBefore) > 0 ? Number(m.estimate) > Number(m.estimateBefore) ? 'increased estimate from {from} to {to}' : 'lowered estimate from {from} to {to}' : 'estimated complexity as {to}', { from: points(m.estimateBefore ?? ''), to: points(m.estimate) }))
+      add('estimate', !m.estimate || Number(m.estimate) < 0 ? [t('removed estimate')] : phrase(m.estimateBefore && Number(m.estimateBefore) >= 0 ? Number(m.estimate) > Number(m.estimateBefore) ? 'increased estimate from {from} to {to}' : 'lowered estimate from {from} to {to}' : 'estimated complexity as {to}', { from: points(m.estimateBefore ?? ''), to: points(m.estimate) }))
     }
     const added = activityIds(m.addedLabelIds), removed = activityIds(m.removedLabelIds)
     for (const [type, ids, limit] of [['label-added', added.filter(id => !removed.includes(id)), 5], ['label-removed', removed.filter(id => !added.includes(id)), 3]] as const) {

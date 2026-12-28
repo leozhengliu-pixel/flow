@@ -404,8 +404,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		transferred := false
 		defer func() {
 			// The next attempt must not wait for room this lost one still holds.
-			rebind := deleting && errors.Is(err, ErrResourceAccessChanged)
-			if !transferred || !written && (rebind || errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
+			if !transferred || !written && (deleting || errors.Is(err, ErrConcurrentWrite) || databaseDeadlock(err) || sqliteBusy(err) || MetadataWorkContended(err)) {
 				attempt.Close()
 			}
 		}()
@@ -679,6 +678,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			return err
 		}
 		defer beforeImage.Release()
+		if deleting {
+			// The framed preimage now owns independent copies of the content.
+			attempt.content.Close()
+		}
 		prepared := beforeImage
 		if !pointDocument {
 			display, err := s.refreshLegacyDisplayImage(ctx, beforeImage)
@@ -754,6 +757,33 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}
 		for _, name := range []string{"issues", "comments", "activities", "notifications", "notificationDeliveries"} {
 			index, _, _ := metadataLogicalField(name)
+			if deleting && len(keys) > 1 && (name == "issues" || name == "comments" || name == "activities") {
+				// Discovery covers the containers. Decode one issue or discussion
+				// at a time and keep only its native storage charged.
+				parts := &bootstrapBodyProjection{owner: attempt.owner}
+				attempt.owner.release = append(attempt.owner.release, parts.releaseLeases)
+				out := reflect.ValueOf(&attempt.data).Elem().Field(index)
+				if name == "issues" {
+					out.Set(reflect.MakeSlice(out.Type(), len(order), len(order)))
+				} else {
+					out.Set(reflect.MakeMapWithSize(out.Type(), len(keys)))
+				}
+				if err := prepared.fields[index].Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
+					value, err := parts.decode(ctx, node)
+					if err != nil {
+						return err
+					}
+					if name == "issues" {
+						out.Index(int(key.Int())).Set(value)
+					} else {
+						out.SetMapIndex(key, value)
+					}
+					return nil
+				}); err != nil {
+					return err
+				}
+				continue
+			}
 			value, err := attempt.value(ctx, prepared.fields[index])
 			if err != nil {
 				return err
@@ -904,15 +934,10 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		// Large checkpoint events are projected from the authorized document
 		// by the realtime reader. The raw Yjs update has already been sent.
 		if deleting {
-			// The deletion callback stores the audience and deleted IDs in the
-			// payload. Its issue has no postimage, so never look for a matching
-			// nested ID in the rest of the workspace.
-			publication, err := s.prepareMetadataAggregateResolvedOutputs(ctx, func(bool) (metadataAggregateNode, error) { return nil, ctx.Err() }, aggregate, false, payloadRaw, eventType, true)
+			nextRealtime, err = attempt.owner.issueDeleteRealtime(ctx, aggregate, payloadRaw)
 			if err != nil {
 				return fmt.Errorf("issue delete publication: %w", err)
 			}
-			attempt.owner.release = append(attempt.owner.release, publication.Close)
-			nextRealtime = publication.RealtimePayload
 		} else if attemptWebhook || !largeDocumentInput && (fold == nil || fold.options.Streams == nil && len(fold.options.Rich) < packedDocumentMin) {
 			var eventPublication *metadataAggregatePublication
 			if createFence != nil {
@@ -1091,7 +1116,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		if noticesOnly {
 			traceMark(ctx, "records")
 		} else {
-			persistData, err := attempt.persistenceInputs(ctx, requested)
+			// Only surviving issues and content need the directory for compression.
+			persistData := attempt.data
+			if !deleting || len(persistData.Issues)+len(persistData.Comments)+len(persistData.Activities) != 0 {
+				persistData, err = attempt.persistenceInputs(ctx, requested)
+			}
 			if err != nil {
 				return err
 			}
@@ -1429,6 +1458,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			continue
 		}
 		if written || !errors.Is(err, ErrMetadataWorkBudget) || !s.awaitMetadataWork(ctx, demand, deadline) {
+			if !written && deleting && len(deletion.recordIDs) > 1 && MetadataWorkContended(err) && s.metadataResidency.work.needsReserve(demand) {
+				// Waiting did not make room for a selection of this size.
+				// Another try would end the same way; a smaller one can fit.
+				err = ErrMetadataWorkBudget
+			}
 			break
 		}
 		if updatingDocument && document.request.InstalledCopy {

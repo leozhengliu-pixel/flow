@@ -13,6 +13,7 @@ const streams = vi.hoisted(() => ({ streamNewAgentSession: vi.fn(), streamAgentS
 vi.mock('@/lib/api', () => api)
 vi.mock('@/lib/agent-stream', () => streams)
 
+import { agentPageDraftKey } from './agent-drafts'
 import { AgentPage } from './agent-page'
 import { applyAgentStreamEvent } from './agent-stream-state'
 import { clearLiveAgentSession, setLiveAgentSession } from './agent-live-sessions'
@@ -20,7 +21,7 @@ import { pushAgentSession } from './use-agent-reply-follow'
 import { finishedReplySession, runningReplySession } from '@/test/agent-running-reply'
 
 describe('agent page composer', () => {
-  afterEach(() => localStorage.removeItem(`flow:agent-draft:${makeBootstrap().workspace.id}`))
+  afterEach(() => localStorage.removeItem(agentPageDraftKey(makeBootstrap())))
 
   beforeEach(() => {
     Object.values(api).forEach(mock => mock.mockReset())
@@ -30,10 +31,29 @@ describe('agent page composer', () => {
     api.stopAgentSession.mockResolvedValue(undefined)
   })
 
+  it('keeps a new chat draft when a reply finishes in an existing chat', async () => {
+    const session = finishedReplySession(runningReplySession({ location: 'page' }))
+    const data = makeBootstrap({ agentSessions: [session], agentSkills: [] })
+    const key = agentPageDraftKey(data)
+    const draft = JSON.stringify({ input: 'Leave this for later' })
+    localStorage.setItem(key, draft)
+    api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'model' })
+    api.getAgentSession.mockResolvedValue(session)
+    streams.streamAgentSessionMessage.mockImplementation(async (_id, _message, onEvent) => {
+      onEvent({ type: 'session.completed', session })
+    })
+    render(<I18nProvider><AgentPage chatSlug={session.slugId} data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
+    const user = userEvent.setup()
+    await user.type(await screen.findByRole('textbox', { name: 'Send a message to Flow AI' }), 'Follow up')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(streams.streamAgentSessionMessage).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBe(draft)
+  })
+
   it('does not restore a sent draft when starting a new chat', async () => {
     const session = finishedReplySession(runningReplySession({ location: 'page' }))
     const data = makeBootstrap({ agentSessions: [session], agentSkills: [] })
-    const key = `flow:agent-draft:${data.workspace.id}`
+    const key = agentPageDraftKey(data)
     localStorage.setItem(key, JSON.stringify({ input: 'Ready to send' }))
     api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'model' })
     api.getAgentSession.mockResolvedValue(session)
@@ -68,7 +88,7 @@ describe('agent page composer', () => {
       fireEvent.input(editor)
       expect(editor).toHaveTextContent('Last')
       view.unmount()
-      expect(JSON.parse(localStorage.getItem(`flow:agent-draft:${data.workspace.id}`) ?? 'null')).toMatchObject({ input: 'Last' })
+      expect(JSON.parse(localStorage.getItem(agentPageDraftKey(data)) ?? 'null')).toMatchObject({ input: 'Last' })
     } finally { vi.useRealTimers() }
   })
 

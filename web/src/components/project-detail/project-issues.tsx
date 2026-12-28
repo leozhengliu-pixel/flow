@@ -1,3 +1,4 @@
+import { agentsAvailable } from "@/lib/agent-members";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { REMOVE_ALL_LABELS } from "@/lib/labels";
@@ -28,7 +29,8 @@ import {
   applyExplorerFilters,
   createExplorerRowCache,
   explorerFilterOptions,
-  executeExplorerBulkAction,
+  explorerDueDateOptions,
+  deleteIssueSelection, executeExplorerBulkAction,
   readBulkIssues,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
@@ -89,8 +91,8 @@ export function ProjectIssueFilterMenu({
 }) {
   const [open, setOpen] = useState(false);
   const options = useMemo(
-    () => (issueData ? explorerPropertyOptions(issueData, issues) : undefined),
-    [issueData, issues],
+    () => (open && issueData ? explorerPropertyOptions(issueData, issues) : undefined),
+    [open, issueData, issues],
   );
   const toggle = (field: MyIssuesFilterKey, option: MyIssuesFilterOption) => {
     const label = ISSUE_FILTER_LABELS[field];
@@ -185,8 +187,8 @@ export function ProjectIssueFilterBar({
   onChange: (filters: ProjectIssueFilters) => void;
 }) {
   const options = useMemo(
-    () => (issueData ? explorerPropertyOptions(issueData, issues) : undefined),
-    [issueData, issues],
+    () => (filters.length && issueData ? explorerPropertyOptions(issueData, issues) : undefined),
+    [filters.length, issueData, issues],
   );
   return (
     <MyIssuesFilterBar
@@ -399,12 +401,13 @@ export function ProjectIssues({
     () => scopedDisplay ? scoped.issues : applyExplorerFilters(projectIssues, filters, issueData),
     [scopedDisplay, scoped.issues, filters, issueData, projectIssues],
   );
+  const sourceStates = useMemo(() => workflowStates ?? issues.map((issue) => issue.state), [workflowStates, issues]);
   const allStates = useMemo(
     () =>
-      uniqueById(workflowStates ?? issues.map((issue) => issue.state)).filter(state => !state.teamId || project.teamIds.includes(state.teamId)).sort(
+      uniqueById(sourceStates).filter(state => !state.teamId || project.teamIds.includes(state.teamId)).sort(
         (left, right) => left.position - right.position,
       ),
-    [issues, workflowStates, project.teamIds],
+    [sourceStates, project.teamIds],
   );
   const allGroups = useMemo(() => {
     const cycleNames = new Map((cycles ?? []).map(cycle => [cycle.id, cycle.name]));
@@ -436,7 +439,10 @@ export function ProjectIssues({
       ),
     [labelGroups],
   );
-  const propertyOptions = useMemo<MyIssuesRowPropertyOptions>(
+  const dueDate = dueDateOptions();
+  const propertyOptions = useDepsSnapshot<MyIssuesRowPropertyOptions>(
+    [allStates, cycles, labelGroupNames, labelGroups, labels, projects, users, dueDate[1].id,
+      issueData?.viewerRole, issueData?.workspaceSettings?.invitePermission, issueData?.workspaceSettings?.preventGuestAgents, issueData?.sync?.authzEpoch],
     () => ({
       status: allStates.map((state) => ({
         id: state.id,
@@ -452,8 +458,8 @@ export function ProjectIssues({
         kind: "priority" as const,
         priority: priority as 0 | 1 | 2 | 3 | 4,
       })),
-      assignee: assigneeContextOptions(users.filter((user) => user.active)),
-      dueDate: dueDateOptions(),
+      assignee: assigneeContextOptions(users.filter((user) => user.active), { allowAgents: !issueData || agentsAvailable(issueData) }),
+      dueDate,
       cycle: [{ id: '', label: 'No cycle', kind: 'cycle' as const }, ...(cycles ?? []).map(cycle => ({ id: cycle.id, teamId: cycle.teamId, label: cycle.name, kind: 'cycle' as const }))],
       labels: labels.map((label) => ({
         id: label.id,
@@ -482,7 +488,6 @@ export function ProjectIssues({
         })),
       ],
     }),
-    [allStates, cycles, labelGroupNames, labelGroups, labels, projects, users],
   );
   const changeProperty = async (
     row: MyIssuesRowData,
@@ -672,7 +677,7 @@ export function ProjectIssues({
           loading={editingLists}
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
-          onAction={async (action, _issues, value) => {
+          onAction={async (action, deleteRows, value) => {
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
             const clearActed = () => setSelected(current => { const next = new Set(current); ids.forEach(id => next.delete(id)); return next; });
@@ -683,9 +688,10 @@ export function ProjectIssues({
             const track = (write: Promise<Issue>) => { writes.push(write); return write; };
             if (listEdit) setEditingLists(true);
             let records = rowIssues;
-            const readSelection = async () => {
+            const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
+            if (issueData.issueCollectionPaged && needsLists) {
               try {
-                const missing = ids.map(id => rowIssues.get(id)!).filter(row => action === "delete" || row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
+                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !(action === "labels" ? row.labels : row.subscriberIds).length));
                 records = new Map(rowIssues);
                 await readBulkIssues(missing.map(row => row.id), issueData.workspace.urlKey, session, issue => {
                   const { id, labels, subscriberIds, version } = issue;
@@ -693,7 +699,7 @@ export function ProjectIssues({
                   const moved = project.id !== issue.project?.id || row.team.id !== issue.team.id ||
                     (milestoneScope && issue.projectMilestoneId !== milestoneScope.id) || (display.nestedSubIssues && issue.parentId !== row.parentId);
                   if (moved || version < row.version) return records.delete(id);
-                  if (action === "delete" || version !== row.version) {
+                  if (version !== row.version) {
                     const updated = issueToExplorerRow(issue, issueData.workspace.urlKey, loadedIssues, issueData);
                     const shown = buildIssueGroups([updated], display, { data: issueData }).some(group =>
                       group.issues.length && (usesPagedList ? visibleGroup(updated) : !display.hiddenGroupIds.includes(group.parentGroupId ?? group.id)));
@@ -708,25 +714,20 @@ export function ProjectIssues({
                 ids = ids.filter(id => records.has(id));
                 setSelected(new Set(ids));
               }
-              return true;
-            };
-            const needsLists = action === "subscribers" || (action === "labels" && value !== REMOVE_ALL_LABELS);
-            if (issueData.issueCollectionPaged && needsLists && !await readSelection()) return;
+            }
             void executeExplorerBulkAction({
-              action, ids,
+              action, ids, deleteRows,
               value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
               onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
-              onDeleteIssues: async () => {
-                if (session.aborted) return;
-                if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return; }
-                if (issueData.issueCollectionPaged && !await readSelection()) return;
-                if (ids.length) await onDeleteIssues(ids);
-                if (!session.aborted) clearActed();
+              onDeleteIssues: async (targets, versions) => {
+                if (session.aborted) return null;
+                if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return null; }
+                return onDeleteIssues(targets, versions);
               },
-            }).then(result => { if (action !== "delete" && result !== null && !session.aborted) clearActed(); }, () => {})
+            }).then(result => { if (result !== null && !session.aborted) clearActed(); }, () => {})
               .finally(async () => { if (listEdit) { await Promise.allSettled(writes); setEditingLists(false); } });
           }}
           onClear={() => setSelected(new Set())}
@@ -740,9 +741,7 @@ export function ProjectIssues({
           <button
             className="is-danger"
             onClick={() =>
-              void onDeleteIssues([...selected]).then(() =>
-                setSelected(new Set()),
-              )
+              void deleteIssueSelection(selectedRows, onDeleteIssues).then(result => { if (result !== null) setSelected(new Set()); }, () => {})
             }
             type="button"
           >
@@ -799,24 +798,14 @@ function filterSnapshot(filter: MyIssuesAppliedFilter): MyIssuesAppliedFilter {
   return { ...filter, ...values[0], values };
 }
 function dueDateOptions() {
-  const today = new Date();
-  const iso = (date: Date) => date.toISOString().slice(0, 10);
-  return [
-    { id: "", label: "No due date", kind: "dueDate" as const },
-    { id: iso(today), label: "Today", kind: "dueDate" as const },
-    {
-      id: iso(new Date(today.getTime() + 86_400_000)),
-      label: "Tomorrow",
-      kind: "dueDate" as const,
-    },
-  ];
+  return explorerDueDateOptions().slice(0, 3).map(({ id, label }) => ({ id, label, kind: "dueDate" as const }));
 }
 function uniqueById<T extends { id: string }>(items: T[]) {
   return [...new Map(items.map((item) => [item.id, item])).values()];
 }
 function toRowData(issue: Issue, issues: Issue[]): MyIssuesRowData {
   return {
-    id: issue.id,
+    id: issue.id, version: issue.version,
     teamId: issue.team.id,
     cycleId: issue.cycleId,
     identifier: issue.identifier,

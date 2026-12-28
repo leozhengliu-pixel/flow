@@ -2695,7 +2695,9 @@ func applySLARules(data *domain.Bootstrap, issue *domain.Issue, now time.Time) {
 		if index >= 0 && data.IssueSLAs[index].Status == "removed" {
 			// The issue matches again after its SLA was taken away (for example it was
 			// escalated back), so the clock starts over.
-			data.IssueSLAs[index] = newIssueSLA(data, *issue, rule, now)
+			restarted := newIssueSLA(data, *issue, rule, now)
+			restarted.ID = data.IssueSLAs[index].ID
+			data.IssueSLAs[index] = restarted
 			recordSLAEvent(data, issue.ID, data.IssueSLAs[index].ID, "started", now)
 			if data.IssueSLAs[index].Status == "paused" {
 				recordSLAEvent(data, issue.ID, data.IssueSLAs[index].ID, "paused", now)

@@ -359,6 +359,8 @@ type AgentChange struct {
 	Fields []string        `json:"fields,omitempty"`
 	Before json.RawMessage `json:"before,omitempty"`
 	After  json.RawMessage `json:"after,omitempty"`
+	// TeamChanged compares the issue teams at capture. Older cards omit it.
+	TeamChanged *bool `json:"teamChanged,omitempty"`
 	// Undoable is false when the change cannot be reverted (unsupported entity or snapshots over the size cap).
 	Undoable bool `json:"undoable"`
 	// State is "" while the change is applied and "undone" after Undo (the card then offers Restore).

@@ -1,3 +1,4 @@
+import { positionMigration } from './position-migration.ts'
 import { defineConfig, type HtmlTagDescriptor, type Plugin, type UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -31,6 +32,8 @@ function preloadAppEntry(): Plugin {
         modules.add(file)
         const chunk = bundle[file]
         if (chunk?.type !== 'chunk') continue
+        const editor = chunk.moduleIds.find(id => /\/(?:@tiptap\/|issue-description-editor\.|rich-comment\.|rich-text-body\.)/.test(id))
+        if (editor) throw new Error('Keep editors and comment bodies out of the app preload: ' + editor)
         add(file, { rel: 'modulepreload', crossorigin: true })
         for (const css of chunk.viteMetadata?.importedCss ?? []) add(css, { rel: 'stylesheet', crossorigin: true })
         pending.push(...chunk.imports)
@@ -101,7 +104,7 @@ function chunkSizeBudget() {
 export default defineConfig(async ({ command }): Promise<UserConfig> => ({
   // tourMedia: docs/media/*.gif → /tour/ (dev server and build output) for the Getting started issues.
   // releaseManifest: dist/asset-manifest.json, which lets other releases' servers find this build's assets.
-  plugins: [layoutMedia(), snapFloatingPositions(), react(), tailwindcss(), inlineIconSprites(),
+  plugins: [positionMigration(), layoutMedia(), snapFloatingPositions(), react(), tailwindcss(), inlineIconSprites(),
     asyncStartupEntry(), preloadAppEntry(),
     command === 'serve' && process.env.FLOW_E2E_AGENT_PANEL_SEED === '1'
       ? (await import('./e2e/agent-panel-seed-plugin.ts')).agentPanelSeedPlugin(apiProxyTarget)
@@ -109,7 +112,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => ({
     chunkSizeBudget(), tourMedia(), releaseManifest()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, './src') } },
   // Radix is pre-bundled in dev with its own copy of floating-ui; route that copy through the same module.
-  optimizeDeps: { rolldownOptions: { plugins: [snapFloatingPositions()] } },
+  optimizeDeps: { rolldownOptions: { plugins: [positionMigration(), snapFloatingPositions()] } },
   // Bundle the SPA route parser into the classic worker at the existing registration URL.
   worker: { rolldownOptions: { output: {
     entryFileNames: chunk => chunk.name === 'sw' ? 'sw.js' : 'assets/[name]-[hash].js',

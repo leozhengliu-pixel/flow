@@ -39,6 +39,26 @@ export class PagedIssueCache {
   key(group: string, page: number) { return JSON.stringify([group, page]) }
   clear() { this.pages.clear(); this.owners.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
   contains(id: string) { return this.owners.has(id) }
+  remove(ids: string[]) {
+    const keys = new Set(ids.flatMap(id => [...this.owners.get(id) ?? []]))
+    const removed = new Map<string, number>()
+    for (const id of ids) this.owners.delete(id)
+    const keep = (issue: Issue) => this.owners.has(issue.id)
+    for (const key of keys) {
+      const page = this.pages.get(key)!
+      const before = page.items.length
+      page.items = page.items.filter(keep)
+      page.related = page.related?.filter(keep)
+      const size = blockBytes(page)
+      this.bytes += size - this.sizes.get(key)!
+      this.sizes.set(key, size)
+      const [group, index] = JSON.parse(key) as [string, number]
+      const delta = before - page.items.length, starts = this.starts.get(group)!
+      for (let i = index + 1; i < starts.length; i++) starts[i] -= delta
+      removed.set(group, (removed.get(group) ?? 0) + delta)
+    }
+    return removed
+  }
   private drop(key: string) {
     const block = this.pages.get(key)
     if (!block) return
@@ -150,21 +170,28 @@ export class PagedIssueCache {
   update(issue: Issue): Issue | undefined {
     issue = listIssue(issue)
     let previous: Issue | undefined
+    const owners = this.owners.get(issue.id)
+    if (!owners) return
     for (const [key, page] of this.pages) {
+      if (!owners.has(key)) continue
       const index = page.items.findIndex(item => item.id === issue.id)
       const relativeIndex = page.related?.findIndex(item => item.id === issue.id) ?? -1
-      if (index < 0 && relativeIndex < 0) continue
+      // Replacing a row leaves the array length and page metadata unchanged.
+      let delta = 0
+      const replace = (before: Issue, after: Issue) => {
+        delta += (JSON.stringify(after).length - JSON.stringify(before).length) * 2
+        return after
+      }
       if (index >= 0 && (!issue.version || (page.items[index].version ?? 0) <= issue.version)) {
         previous = page.items[index]
-        page.items = page.items.map((item, i) => i === index ? { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt } : item)
+        page.items = page.items.map((item, i) => i === index ? replace(item, { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt }) : item)
       }
       if (relativeIndex >= 0 && page.related && (!issue.version || (page.related[relativeIndex].version ?? 0) <= issue.version)) {
         previous ??= page.related[relativeIndex]
-        page.related = page.related.map((item, i) => i === relativeIndex ? issue : item)
+        page.related = page.related.map((item, i) => i === relativeIndex ? replace(item, issue) : item)
       }
-      this.bytes -= this.sizes.get(key) ?? 0
-      const size = blockBytes(page)
-      this.sizes.set(key, size); this.bytes += size
+      this.sizes.set(key, this.sizes.get(key)! + delta)
+      this.bytes += delta
     }
     while (this.bytes > this.maxBytes && this.pages.size > 1) this.drop(this.pages.keys().next().value!)
     return previous

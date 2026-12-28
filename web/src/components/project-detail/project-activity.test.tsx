@@ -1,3 +1,5 @@
+import { editorViewport } from '@/test/editor-viewport'
+import { Editor } from '@tiptap/core'
 import type { ComponentProps } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -10,7 +12,7 @@ import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mentio
 import type { AuditLogEntry, Comment, ProjectUpdate } from '@/types/flow'
 import { ProjectActivity } from './project-activity'
 import { projectUpdateChanges } from './project-update-changes'
-import { resetDraftAutosaves } from '@/lib/draft-autosave'
+import { DRAFT_AUTOSAVE_DELAY, resetDraftAutosaves } from '@/lib/draft-autosave'
 import { writeComposerDraft } from '@/lib/composer-drafts'
 import { announceSessionChange } from '@/lib/local-store-db'
 import { beginSessionFlush } from '@/lib/session-cache-registry'
@@ -262,7 +264,7 @@ describe('ProjectActivity', () => {
     expect(screen.getByRole('button', { name: 'Comment' })).toBeEnabled()
   })
 
-  describe.each(['comment', 'project_update'])('%s draft during posting', type => {
+  describe.each(['comment', 'project_update'] as const)('%s draft during posting', type => {
     beforeEach(() => sessionStorage.clear())
     const [current, other] = type === 'comment' ? ['Comment', 'Update'] : ['Update', 'Comment']
     const tab = (name: string) => fireEvent.click(screen.getByRole('tab', { name }))
@@ -291,6 +293,70 @@ describe('ProjectActivity', () => {
         unmount: page.unmount,
       }
     }
+
+    it('clears the saved draft when only unsendable content remains', async ({ onTestFinished }) => {
+      vi.useFakeTimers()
+      announceSessionChange(viewer.id)
+      onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+      const data = makeBootstrap()
+      writeComposerDraft(draft, data.workspace.id)
+      const fromStorage = () => render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      apiMocks.deleteDraft.mockClear()
+      apiMocks.updateDraft.mockClear()
+      const page = fromStorage()
+      expect(field()).toHaveTextContent(draft.body)
+      if (type === 'project_update') {
+        fireEvent.change(document.querySelector('input[type=file]')!, { target: { files: [new File(['text'], 'notes.txt')] } })
+        expect(screen.getByText('notes.txt')).toBeInTheDocument()
+      }
+      write('')
+      expect(screen.getByRole('button', { name: type === 'comment' ? 'Comment' : 'Post update' })).toBeDisabled()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      act(() => { vi.advanceTimersByTime(DRAFT_AUTOSAVE_DELAY) })
+      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String), draft.updatedAt)
+      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+      page.unmount()
+      const returning = fromStorage()
+      expect(field()).toHaveTextContent(/^$/)
+      returning.unmount()
+      await act(() => vi.advanceTimersByTimeAsync(0))
+      resetDraftAutosaves()
+      fromStorage()
+      tab(current)
+      expect(field()).toHaveTextContent(/^$/)
+    })
+
+    it('leaves an untouched whitespace draft alone on mount', () => {
+      apiMocks.deleteDraft.mockClear()
+      open([{ ...draft, body: '   ' }]).unmount()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+    })
+
+    it('keeps the same draft when typing again during the clear delay', () => {
+      apiMocks.deleteDraft.mockClear()
+      const page = open()
+      write('')
+      write('Replacement')
+      page.unmount()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+      expect(apiMocks.updateDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ body: 'Replacement' }), expect.any(String))
+    })
+
+    it('posts new text while the previous clear is waiting for a reply', async () => {
+      const page = open()
+      let finish!: () => void
+      apiMocks.deleteDraft.mockClear().mockImplementationOnce(() => new Promise<undefined>(resolve => { finish = () => resolve(undefined) }))
+      write('')
+      window.dispatchEvent(new PageTransitionEvent('pagehide'))
+      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String), draft.updatedAt, true)
+      page.submit()
+      await page.finish(true)
+      await act(async () => { finish() })
+      expect(field()).toHaveTextContent(/^$/)
+      expect(apiMocks.deleteDraft).toHaveBeenCalledOnce()
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+    })
 
     it.each([true, false])('flushes on leaving and keeps newer typing after reopening (post succeeds %s)', async success => {
       const first = open()
@@ -863,6 +929,36 @@ describe('ProjectActivity comment cards', () => {
     }
   })
 
+  it('reveals comment 250 and accepts the first reaction and edit without replacing a focused draft', async () => {
+    stubEditorEnvironment()
+    const show = editorViewport()
+    const user = userEvent.setup()
+    const props = commentProps([root, { ...root, id: '250', body: 'Linked **note**' }])
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    window.history.replaceState(null, '', '#comment-250')
+    try {
+      render(<I18nProvider><ProjectActivity {...props}/></I18nProvider>)
+      const card = document.getElementById('comment-250')!
+      expect(card.querySelector('.project-activity__comment-body strong')).toHaveTextContent('note')
+      await waitFor(() => expect(scroll.mock.contexts).toContain(card))
+      show([card])
+      await user.click(within(card).getByRole('button', { name: /👍/ }))
+      expect(props.onReactProjectComment).toHaveBeenCalledWith(project.id, '250', '👍')
+      await user.click(within(card).getByRole('button', { name: 'Comment options' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+      const box = await within(card).findByRole('textbox', { name: 'Edit comment…' })
+      await user.click(box)
+      await user.keyboard('unsent')
+      show([])
+      expect(box).toHaveFocus()
+      expect(box).toHaveTextContent('unsent')
+    } finally {
+      scroll.mockRestore()
+      vi.unstubAllGlobals()
+      window.history.replaceState(null, '', '/')
+    }
+  })
+
   it('toggles reactions through the reaction pills', async () => {
     const user = userEvent.setup()
     const props = commentProps([root])
@@ -878,6 +974,21 @@ describe('ProjectActivity mentions in update edits and update comments', () => {
   const projectUpdate = (props: ReturnType<typeof activityProps>, body: string): ProjectUpdate => ({ id: 'update-1', projectId: props.project.id, body, health: 'onTrack', createdAt: new Date().toISOString(), user: props.viewer, comments: [], reactions: {}, attachments: [] })
   beforeEach(() => { stubEditorEnvironment() })
   afterEach(() => { vi.unstubAllGlobals() })
+
+  it('opens just the visible update editors and keeps the rest searchable', async () => {
+    const show = editorViewport()
+    const props = activityProps()
+    const updates = Array.from({ length: 20 }, (_, i) => ({ ...projectUpdate(props, `Progress **report ${i}**`), id: String(i) }))
+    const mounts = vi.spyOn(Editor.prototype, 'mount')
+    try {
+      const { container } = render(<I18nProvider><ProjectActivity {...props} projectUpdates={updates}/></I18nProvider>)
+      const first = container.querySelector('.project-activity__update')!
+      show([first])
+      await waitFor(() => expect(first.querySelector('[contenteditable="false"] strong')).toBeInTheDocument())
+      expect(container).toHaveTextContent('Progress report 19')
+      expect(mounts.mock.contexts.filter(editor => editor instanceof Editor && !editor.isEditable)).toHaveLength(1)
+    } finally { mounts.mockRestore() }
+  })
 
   it('edits a project update in the dialog with a mention and keeps the chip when the dialog is reopened', async () => {
     const user = userEvent.setup()

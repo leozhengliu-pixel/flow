@@ -6,7 +6,7 @@ import { InboxDetailError, InboxDetailLoading, InboxDetailPreview } from './inbo
 import { InboxListBoundary, InboxListFilteredEmpty } from './inbox-list-state'
 import { InboxNotificationList } from './notification-list'
 import { InboxPageShell, type InboxDisplayOptions, type InboxTab } from './inbox-page-shell'
-import { useInboxController, type InboxPersistenceAdapter } from './inbox-controller'
+import { InboxUpdates, useInboxController, type InboxPersistenceAdapter } from './inbox-controller'
 import type { InboxFilterCondition, InboxFilterOptions } from './inbox-filter-builder'
 import type { InboxNotificationRowData } from './notification-row'
 import type { PulseFrequency } from './pulse-summary-model'
@@ -62,6 +62,7 @@ export interface InboxPageProps {
   loadError?: boolean
   onRetryLoad: () => void
   onShowAllNotifications?: () => void
+  fill?: import('./use-paged-inbox').InboxFill
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -88,7 +89,7 @@ export function InboxPage(props: InboxPageProps) {
     const id = selected?.id
     controller.actions.close()
     window.requestAnimationFrame(() => {
-      if (!id) return
+      if (!id || document.activeElement !== document.body) return
       compositionRef.current?.querySelector<HTMLElement>(`[data-notification-id="${escapeSelector(id)}"] [role="link"]`)?.focus()
     })
   }
@@ -132,7 +133,7 @@ export function InboxPage(props: InboxPageProps) {
       pulseFrequency={props.pulseFrequency}
       onPulseFrequencyChange={props.onPulseFrequencyChange}
     >
-      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : detail.content}
+      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : <InboxUpdates value={controller.updates}>{detail.content}</InboxUpdates>}
     </InboxDetailPreview>
   ) : undefined
 
@@ -159,16 +160,17 @@ export function InboxPage(props: InboxPageProps) {
         onDeleteAllReadCompleted={() => void runPageAction('completed', props.adapter.deleteAllReadCompleted)}
         onMarkAllRead={() => void runPageAction('mark-read', props.adapter.markAllRead)}
       >
-        {(props.filterHiddenCount ?? 0) > 0 && !props.notifications.length ? (
+        {(props.filterHiddenCount ?? 0) > 0 && !props.hasMore && !props.notifications.length ? (
           <InboxListFilteredEmpty hiddenCount={props.filterHiddenCount ?? 0} onClear={() => props.onFiltersChange?.([])} />
         ) : (
-          <InboxListBoundary loading={Boolean(props.loading)} error={props.loadError} empty={!props.notifications.length} emptyTitle={props.displayOptions.showRead ? 'No notifications' : 'No unreads'} onShowAll={props.onShowAllNotifications} retry={props.onRetryLoad}>
+          <InboxListBoundary loading={Boolean(props.loading)} error={props.loadError} empty={!props.hasMore && !props.notifications.length} emptyTitle={props.displayOptions.showRead ? 'No notifications' : 'No unreads'} onShowAll={props.onShowAllNotifications} retry={props.onRetryLoad}>
             <InboxNotificationList
               notifications={props.notifications}
               filterHiddenCount={props.filterHiddenCount}
               onClearFilters={() => props.onFiltersChange?.([])}
               selectedId={props.selectedId}
               pending={controller.pending}
+              fill={props.fill}
               hasMore={props.hasMore}
               loadingMore={props.loadingMore}
               onLoadMore={props.onLoadMore}

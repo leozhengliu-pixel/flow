@@ -150,7 +150,8 @@ func (s *SQLiteStore) RecordRecent(ctx context.Context, workspaceID, userID, res
 	}
 	defer telemetry.Begin(ctx, telemetry.RecentUpsert).End()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO recently_viewed(user_id,workspace_id,resource_type,resource_id,last_viewed_at) VALUES(?,?,?,?,?)
-		ON CONFLICT(user_id,workspace_id,resource_type,resource_id) DO UPDATE SET last_viewed_at=excluded.last_viewed_at`,
+		ON CONFLICT(user_id,workspace_id,resource_type,resource_id) DO UPDATE SET
+		last_viewed_at=CASE WHEN recently_viewed.last_viewed_at > excluded.last_viewed_at THEN recently_viewed.last_viewed_at ELSE excluded.last_viewed_at END`,
 		userID, workspaceID, resourceType, resourceID, formatStoredTime(time.Now()))
 	return err
 }

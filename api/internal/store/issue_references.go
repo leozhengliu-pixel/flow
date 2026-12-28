@@ -2,9 +2,12 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -234,10 +237,20 @@ func refreshIssueReferences(data *domain.Bootstrap) {
 	}
 }
 
+// IssueMilestoneNames collects names by project and milestone ID in the existing reference read.
+type IssueMilestoneNames map[[2]string]string
+
+func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueMilestoneNamesKey{}, names)
+}
+
+type issueMilestoneNamesKey struct{}
+
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
 	if len(issues) == 0 {
 		return nil
 	}
+	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	ids := []string{}
 	for _, issue := range issues {
 		ids = append(ids, issue.Team.ID, issue.State.ID, issue.Creator.ID)
@@ -252,6 +265,9 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 		}
 		if issue.Project != nil {
 			ids = append(ids, issue.Project.ID)
+			if names != nil && issue.ProjectMilestoneID != nil {
+				names[[2]string{issue.Project.ID, *issue.ProjectMilestoneID}] = ""
+			}
 		}
 		for _, label := range issue.Labels {
 			ids = append(ids, label.ID)
@@ -282,52 +298,92 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			seen[id] = true
 		}
 	}
-	for start := 0; start < len(unique); start += 250 {
-		where, args := bindList("record_key", unique[start:min(start+250, len(unique))])
+	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
+	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
+	length := metadataByteLength(s.dialect, "data")
+	var pending []issueCandidateReferenceRow
+	read := func(where string, args []any) error {
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		rows, err := s.db.QueryContext(ctx, "SELECT field,data FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND "+where+filter, args...)
+		// Sort only keys and lengths. Join the smallest rows that fit, even
+		// when a key belongs to more than one collection.
+		rows, err := s.db.QueryContext(ctx, `SELECT p.field,p.record_key,p.size_bytes,m.data FROM (
+			SELECT workspace_key,field,record_key,`+length+` AS size_bytes,
+			SUM(`+length+`) OVER (ORDER BY `+length+`,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+`
+		) p LEFT JOIN workspace_metadata_records m ON p.page_bytes<=`+strconv.Itoa(budget)+`
+			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`, args...)
 		if err != nil {
-			return refs, err
+			return err
 		}
+		defer rows.Close()
 		for rows.Next() {
-			var field string
-			var raw []byte
-			if err := rows.Scan(&field, &raw); err != nil {
-				rows.Close()
-				return refs, err
+			var row issueCandidateReferenceRow
+			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
+				return err
 			}
-			switch field {
-			case "teams":
-				var v domain.Team
-				err = json.Unmarshal(raw, &v)
-				refs.teams[v.ID] = v
-			case "states":
-				var v domain.WorkflowState
-				err = json.Unmarshal(raw, &v)
-				refs.states[v.ID] = v
-			case "users":
-				var v domain.User
-				err = json.Unmarshal(raw, &v)
-				refs.users[v.ID] = v
-			case "labels":
-				var v domain.IssueLabel
-				err = json.Unmarshal(raw, &v)
-				refs.labels[v.ID] = v
-			case "projects":
-				var v domain.ProjectSummary
-				err = json.Unmarshal(raw, &v)
-				refs.projects[v.ID] = v
-			}
-			if err != nil {
-				rows.Close()
-				return refs, err
+			if row.raw == nil {
+				pending = append(pending, row)
+			} else if err := refs.decodeReference(row.field, names, func(target any) error {
+				return json.Unmarshal(row.raw, target)
+			}); err != nil {
+				return err
 			}
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		return rows.Err()
+	}
+	for ids := range slices.Chunk(unique, MetadataRecordBatchMaxKeys) {
+		where, args := bindList("record_key", ids)
+		if err := read("field IN ('teams','states','users','labels','projects') AND "+where, args); err != nil {
 			return refs, err
+		}
+		// Pack only omitted field/key pairs. The query rechecks the budget
+		// in case a record grew between statements.
+		for len(pending) > 0 {
+			slices.SortFunc(pending, func(a, b issueCandidateReferenceRow) int { return cmp.Compare(b.size, a.size) })
+			if row := pending[0]; row.size > budget {
+				if err := refs.decodeReference(row.field, names, func(target any) error {
+					held := &ResourceRead{store: s}
+					defer held.Close()
+					return s.issueCandidateReferenceValue(ctx, s.db, workspace, held, row, target)
+				}); err != nil {
+					return refs, err
+				}
+				pending = pending[1:]
+				continue
+			}
+			group := map[string][]string{}
+			left := int64(budget)
+			pending = slices.DeleteFunc(pending, func(row issueCandidateReferenceRow) bool {
+				if row.size > left {
+					return false
+				}
+				left -= row.size
+				group[row.field] = append(group[row.field], row.key)
+				return true
+			})
+			var clauses []string
+			var bindings []any
+			for _, field := range sortedKeys(group) {
+				keys, values := bindList("record_key", group[field])
+				clauses = append(clauses, "(field=? AND "+keys+")")
+				bindings = append(append(bindings, field), values...)
+			}
+			if err := read(strings.Join(clauses, " OR "), bindings); err != nil {
+				return refs, err
+			}
 		}
 	}
 	return refs, nil
+}
+
+type issueReferenceMilestone struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type issueReferenceProject struct {
+	ID         string                    `json:"id"`
+	Name       string                    `json:"name"`
+	Icon       string                    `json:"icon"`
+	Color      string                    `json:"color"`
+	Milestones []issueReferenceMilestone `json:"milestones"`
 }

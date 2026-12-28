@@ -7,6 +7,103 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
+- Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
+- The issue title stays in the editor when a save fails, so Retry shows the text it will save.
+- Opening an issue from a paged list keeps the workspace directory ready for Projects.
+- Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
+- Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
+- Cleared project and initiative comments and updates stay empty after reload.
+- Cycle progress shows a notice when the chart covers only 10,000 issues.
+- Cycle charts filtered by release count only cycle members toward the issue limit.
+- Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
+- Project progress history distinguishes an unset estimate from zero and follows each team's inherited setting for counting unestimated issues.
+- Bulk actions, agent chat, the release editor and the PDF viewer appear as soon as their code loads.
+- Pending comment and update drafts start saving as soon as the tab is hidden or closed.
+- Flow opens with the default language when browser storage is unavailable.
+- When the last label in an open group is removed, keyboard focus returns to the label search.
+- Ask Flow focuses the message field when opened from New issue.
+- Insights combines edits during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
+- Printing stays light across system theme changes and restores screen colors when focus returns.
+- Printed issue discussions omit empty reply prompts.
+- Mention and property menus wait for text composition to finish before accepting a choice.
+- Replies in an existing Agent chat keep the unsent text of a new chat.
+- Commands opened from New issue return to the draft and its previous control when closed.
+- A new issue opened from a customer dialog takes focus above the customer draft.
+- Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
+- Agent Undo and Restore report a conflict when team settings would change the requested estimate or cycle.
+- Issue boards, lists, and details show current label, project, status, and assignee names as they change.
+- Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
+- Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
+- Printing issue activity shows published comments and replies and keeps unsent text private.
+- Project previews keep new comments and reactions visible while earlier updates load.
+- Inbox shows posted project and initiative updates right away and lets you retry loading earlier updates.
+- Start dates in project update previews use the full space beside the label.
+- Printing an issue from its page or Inbox and printing a project overview or activity feed use the full page without the navigation sidebar.
+- Escape cancels the command menu while it loads.
+- The command menu focuses its search field when opened over another dialog and returns focus on dismissal.
+- The chat message field keeps focus and stays read-only while a reply is running.
+- Unsent chat text stays with the person and workspace that wrote it.
+- The command menu opens as soon as its code finishes loading.
+- Moving through the Inbox no longer recalculates the styles of the whole page at every step.
+- Narrow notification and review pages include a Back to Inbox control.
+- Open issue filters, including Subscribers, group live edits into one count refresh per second.
+- Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.
+- Inbox links follow Back and Forward and retain the notification on reload after a failed lookup or deletion.
+- Inbox keeps the order of opened notifications as read receipts arrive.
+- Inbox keeps navigation available and queues row actions while read receipts are pending.
+- Moving focus through Inbox leaves notifications unread. Row shortcuts follow focus and leave keys to open menus, dialogs and editors.
+- Long Diary pages scroll to their last entry.
+- Undo and Restore recognize same-team agent edits made with an issue’s former identifier.
+- Issue lists read related records in fewer database queries and reuse records that already fit on the page.
+- When a bulk deletion exceeds the content limit, the issue list shows the server’s explanation.
+- Bulk issue deletion counts stored comments, trash entries and events toward its memory limit.
+- Issue deletion events include viewers who inherit access through a grandparent issue.
+- Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
+- Initiatives load project update indicators together and fetch the full history when you open a project’s updates.
+- The command menu waits for a direct choice before clearing labels, projects or assignees.
+- Past chat groups follow local calendar days across clock changes.
+- Release date suggestions keep the current year for dates entered late on a long day.
+- Issue due date shortcuts and filters use the same local calendar dates across daylight saving changes.
+- Show all notifications returns to the full Inbox from an empty tab.
+- Priority notification settings and counts follow edits from other tabs.
+- Project menus scroll to the highlighted option during keyboard navigation.
+- Sub-issues keep their indentation in long project lists with grouping turned off.
+- Copying or updating issues grouped by label includes each selected issue once.
+- Choosing a label with Enter applies just the highlighted label in its group.
+- Project, assignee and status pickers wait for another choice when the highlighted option disappears.
+- The bulk deletion limit appears in Chinese when that language is selected.
+- Inbox remembers display choices during a visit when browser storage is unavailable.
+- My Issues shows a pending bulk deletion until the server responds.
+- Issue pickers and Inbox snooze fields keep their text when lists change size.
+- Settings lists keep the active editor or menu open when the number of rows changes.
+- Editing a template issue keeps its saved estimate when the team scale has changed.
+- Bulk menus keep your search and highlighted choice as options change. Clearing labels, projects or assignees requires an explicit choice.
+- Long bulk command menus keep the keyboard selection in sync when you open a filtered action or clear a search.
+- Long project and label menus open faster and keep every option available for search and keyboard navigation.
+- While the filter menu is open, list updates reuse choices for inactive fields.
+- Project overviews keep the description editor in place and prepare lead and member choices when their pickers open.
+- Splitting paragraphs, pasting and undoing edits take less time in long shared documents.
+- Activity keeps rich comments in place and opens resolved replies when a thread is expanded or printed.
+- Long issue conversations open faster and keep unsent replies and edits when threads collapse or earlier comments arrive.
+- Long review threads open faster while keeping comments searchable.
+- The floating initiative updates panel opens faster with long lists.
+- Opening updates from the initiative list keeps distant text available without starting every editor.
+- Long document comment threads open faster while keeping all replies searchable.
+- Project update previews open faster, including updates with long comment threads.
+- Pulse opens faster and keeps post and comment text available while scrolling.
+- Browsers can download smaller scripts and styles using Brotli or gzip files prepared at build time.
+- Cycle pages and insights open faster by calculating each date filter's cutoff once for all issues.
+- The status history of an issue includes the type of each status for members too.
+- After somebody changes their name or picture, older project updates, initiative updates and replies show the new one. Pulse search finds it too.
+- The Priority inbox switch stays in sync between Notifications settings and the Inbox across browser tabs. Each edited rule applies only to its own notification types.
+- The Inbox loads more notifications when filters leave the list short.
+- Deleting selected issues sends one request and checks the versions you saw. If an issue changed, nothing moves to trash and the selection stays available for review. If the issues contain too much data to delete together, Flow asks you to select fewer issues.
+- Recents keeps the latest visit when two tabs open the same project.
+- Agents can request the project milestone and active customer request count in issue lists. Issue details include the milestone when available.
+- Sub-teams use the inherited estimate scale in menus, edits, project templates and cycle charts. A saved zero stays distinct from an unset estimate. Moving an issue to a team without estimates clears the estimate. Agent edits that move an issue to another team cannot be undone from chat.
+- Large member, label and personal API key lists open faster in settings and keep the focused row available while you scroll.
+- Large reviews open faster and keep unchanged lines in place while you type a comment.
 - Project lists read large project descriptions in pages while a workspace refreshes.
 - While a workspace refreshes, the project list compares record versions only for projects and the data used to display them.
 - Project pages opened through a compatibility view use the same read budget and status data as the main project list.
@@ -169,7 +266,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - In large workspaces, you can create and reorder project milestones and comment on projects and initiatives.
 - If the database is unavailable, workflow retries and dashboard counts can now return HTTP 503 where clients previously saw 404. You can reuse the request key if reading the previous run fails before the retry starts.
 - Bulk copy from paged lists includes full descriptions in Markdown and prompts. On browsers that require it, copying starts during the click. A failed read leaves the clipboard and selection unchanged.
-- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection. After you confirm a bulk deletion, Flow rechecks the selection and skips issues that no longer match.
+- Project issue lists keep selections across pages and check nested issues against the group shown for their top-level issue. An incomplete update can clear an offscreen selection.
 - Adding a subscriber in bulk keeps existing subscribers, including on paged team lists, unless two additions to the same issue overlap. In project issue lists, adding a label keeps other labels except when it replaces a choice in a single-select group.
 - Workspaces with paged issues check for local copy updates less often during bursts of remote issue edits.
 - Open issues can combine history refreshes for repeated edits by other people. Comment events bypass this delay. If the history refresh fails, you can retry it.

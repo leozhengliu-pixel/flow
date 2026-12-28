@@ -2,7 +2,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { matchesSearch } from '@/lib/search-match'
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
-import { projectHasUpdates } from '@/lib/project-has-updates'
+import { useProjectHasUpdates } from './project-update-indicators'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import * as Popover from '@radix-ui/react-popover'
 import { BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot, Clock3, HeartPulse, ListFilter, MoreHorizontal, Plus, Send, Tags, Trash2, UserRound, Users, X } from 'lucide-react'
@@ -39,7 +39,7 @@ import { initiativeGraph, initiativeTreeRows, initiativesForTeam } from './initi
 import { InitiativesEmptyStateIcon } from './initiatives-empty-state-icon'
 import { InitiativeListTitle } from './initiative-list-title'
 import { teamInitiativesPath } from '@/lib/app-routes'
-import { RichComment } from '@/components/activity/rich-comment'
+import { ActivityComment } from '@/components/activity/rich-comment'
 import { labelsForResource } from '@/lib/labels'
 import type { TeamSettings } from '@/types/flow'
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
@@ -73,6 +73,7 @@ type Props = {
   onCreateReminder: (id: string, remindAt: string) => Promise<unknown>
   onOpenSidebar?: () => void
   createOnMount?: boolean
+  onCloseCreate?: () => void
   displayDefault?: { grouping?: string; ordering?: string; properties?: string[]; showTeamInitiatives?: boolean; showNestedInitiatives?: boolean; showParentInitiatives?: boolean }
   onSetDefault: (value: { grouping: string; ordering: string; properties: string[]; showTeamInitiatives: boolean; showNestedInitiatives?: boolean; showParentInitiatives?: boolean }) => Promise<void>
 }
@@ -202,6 +203,11 @@ export function InitiativesPage(props: Props) {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
+  const closeCreate = () => {
+    setCreating(false)
+    setCreatingParentId(undefined)
+    if (createOnMount) props.onCloseCreate?.()
+  }
   // Opening the page with `createOnMount` starts the create row.
   const [createRequested, setCreateRequested] = useState(false)
   if (Boolean(createOnMount) !== createRequested) {
@@ -245,7 +251,7 @@ export function InitiativesPage(props: Props) {
     <div className={`li-list-body${showDetails ? ' has-details' : ''}`}>
       <div className={`li-table${showDetails ? ' has-details' : ''}${(remote.enabled ? pageEntries : listEntries).length > INITIATIVE_VIRTUALIZATION_THRESHOLD ? ' is-virtualized' : ''}`} style={{ '--li-extra-columns': columns.length } as React.CSSProperties}>
         {pageEntries.length <= INITIATIVE_VIRTUALIZATION_THRESHOLD && tableHeader}
-        {creating && <InitiativeCreateRow initialLeadTeamId={props.teamContext?.id} labels={labels} teams={teams} users={users} viewer={viewer} view={view} onCancel={() => { setCreating(false); setCreatingParentId(undefined) }} onCreate={async input => { await onCreate(creatingParentId ? { ...input, parentInitiativeIds: [creatingParentId] } : input); setCreating(false); setCreatingParentId(undefined) }} onCreateLabel={onCreateLabel}/>}
+        {creating && <InitiativeCreateRow initialLeadTeamId={props.teamContext?.id} labels={labels} teams={teams} users={users} viewer={viewer} view={view} onCancel={closeCreate} onCreate={async input => { await onCreate(creatingParentId ? { ...input, parentInitiativeIds: [creatingParentId] } : input); closeCreate() }} onCreateLabel={onCreateLabel}/>}
         {pageEntries.length > INITIATIVE_VIRTUALIZATION_THRESHOLD ? <VirtualColumnList
           header={tableHeader}
           scrollerClassName="li-virtual-list"
@@ -311,6 +317,7 @@ export function InitiativeRow({ phoneCompact = false, contextOnly, depth, childC
   const phone = phoneCompact && phoneLayout
   const { t } = useI18n()
   const completed = aggregate?.completed ?? linked.filter(project => project.status.type === 'completed').length
+  const projectHasUpdates = useProjectHasUpdates()
   const needingUpdate = aggregate?.needingUpdate ?? linked.filter(project => !['completed', 'canceled'].includes(project.status.type) && !projectHasUpdates(project, projectUpdates)).length
   const selectedLabels = labels.filter(label => initiative.labelIds.includes(label.id))
   return <InitiativeRowMenu onSelect={phone ? onSelect : undefined} selected={selected} canParent={canParent} href={href} initiative={initiative} initiatives={initiatives} labels={labels} teams={teams} users={users} onCreateLabel={onCreateLabel} onCreateReminder={onCreateReminder} onCreateSubInitiative={onCreateSubInitiative} onDelete={() => void onDelete(initiative.id)} onEdit={() => onOpen(initiative)} onNewComment={() => onOpen(initiative, 'activity')} onNewUpdate={onNewUpdate} onUpdate={onUpdate} onUpdateInitiative={onUpdateInitiative}><a aria-selected={selected} className={`li-row${contextOnly ? " is-context-only" : ""}`} data-flow-menu-row="" data-selected={selected} href={href} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); onOpen(initiative) }} onKeyDown={event => { if (event.target !== event.currentTarget) return; if (event.key === ' ') { event.preventDefault(); onSelect?.() } }} style={{ gridTemplateColumns: grid }}><InitiativeRowContent phone={phone}>
@@ -498,7 +505,7 @@ function InitiativeUpdatesPanel({ composeOnOpen = false, initiative, updates: le
   return <div className="li-update-panel-backdrop" onMouseDown={event => { if (event.currentTarget === event.target) onClose() }}><aside className="li-update-panel" aria-label="Initiative updates">
     <header><button data-i18n-ignore onClick={onOpen} type="button"><ViewGlyph color={initiative.color} icon={initiative.icon || 'Initiative'}/>{initiative.name}</button><button aria-pressed={initiative.subscribed} onClick={() => void onUpdate({ subscribed: !initiative.subscribed })} type="button">{initiative.subscribed ? 'Subscribed' : 'Subscribe'}</button><button onClick={() => setComposing(true)} type="button">New update</button><button aria-label="Close initiative updates" onClick={onClose} type="button"><X size={15}/></button></header>
     {composing && <div className="li-update-panel-composer"><div><Avatar id={viewer.id} name={viewer.displayName || viewer.name}/><strong>{viewer.displayName || viewer.name}</strong><SelectControl label="Update health" value={health} onChange={value => setHealth(value as Project['health'])} options={[{value:'onTrack',label:'On track'},{value:'atRisk',label:'At risk'},{value:'offTrack',label:'Off track'}]}/></div><MentionTextField autoFocus ariaLabel="Initiative update" placeholder="Write an initiative update…" value={body} onChange={setBody} onSubmit={() => void submit()}/><footer><button onClick={() => setComposing(false)} type="button">Cancel</button><button disabled={!body.trim() || saving} onClick={() => void submit()} type="button">Post update</button></footer></div>}
-    {window.loading ? <div role="status">{t('Loading…')}</div> : window.error ? <button type="button" onClick={() => { void window.reload() }}>{t('Retry')}</button> : !updates.length && !composing ? <div className="li-update-panel-empty"><span><Send size={22}/></span><strong>Initiative updates</strong><p>Write a short status report to keep everyone up-to-date on the progress and health of this initiative</p><button onClick={() => setComposing(true)} type="button">New initiative update <kbd>N</kbd><span>then</span><kbd>U</kbd></button><a href="https://flow.app/docs/initiative-and-project-updates" rel="noreferrer" target="_blank">Documentation</a></div> : <div className="li-update-panel-list">{updates.map(update => <article key={update.id}><header><Avatar id={update.user.id} name={update.user.displayName}/><strong data-i18n-ignore>{update.user.displayName}</strong><time>{new Date(update.createdAt).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</time><span className={`li-update-health is-${update.health}`}/>{healthLabel(update.health)}</header><div className="li-rich-text" data-i18n-ignore><RichComment body={update.body} data={update.bodyData}/></div></article>)}</div>}
+    {window.loading ? <div role="status">{t('Loading…')}</div> : window.error ? <button type="button" onClick={() => { void window.reload() }}>{t('Retry')}</button> : !updates.length && !composing ? <div className="li-update-panel-empty"><span><Send size={22}/></span><strong>Initiative updates</strong><p>Write a short status report to keep everyone up-to-date on the progress and health of this initiative</p><button onClick={() => setComposing(true)} type="button">New initiative update <kbd>N</kbd><span>then</span><kbd>U</kbd></button><a href="https://flow.app/docs/initiative-and-project-updates" rel="noreferrer" target="_blank">Documentation</a></div> : <div className="li-update-panel-list">{updates.map(update => <article key={update.id}><header><Avatar id={update.user.id} name={update.user.displayName}/><strong data-i18n-ignore>{update.user.displayName}</strong><time>{new Date(update.createdAt).toLocaleDateString('en', { month: 'short', day: 'numeric' })}</time><span className={`li-update-health is-${update.health}`}/>{healthLabel(update.health)}</header><div className="li-rich-text" data-i18n-ignore><ActivityComment body={update.body} data={update.bodyData}/></div></article>)}</div>}
     {window.enabled && <ProjectWindowPager label="Initiative updates" page={window.page} loading={window.loading} onPage={index => { void window.onPage(index) }}/ >}
   </aside></div>
 }

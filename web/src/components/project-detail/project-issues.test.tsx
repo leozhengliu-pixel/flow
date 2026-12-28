@@ -1,11 +1,15 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project } from '@/test/fixtures'
+import * as paged from '@/components/issue-explorer/paged-issue-list'
+import { MyIssuesRow } from '@/components/my-issues/my-issues-list'
+import * as model from '@/components/issue-explorer/issue-explorer-model'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
-import { ProjectIssueFilterMenu, ProjectIssues } from './project-issues'
+import { ProjectIssueFilterBar, ProjectIssueFilterMenu, ProjectIssues } from './project-issues'
 
 vi.mock('@/components/issue-explorer/paged-issue-list', () => ({ PagedIssueList: () => <div data-testid="paged-issue-list"/> }))
 
@@ -115,4 +119,60 @@ it('shows the project intro in paged mode only when the project summary reports 
   expect(screen.getByTestId('paged-issue-list')).toBeInTheDocument()
   rerender(<I18nProvider><ProjectIssues {...emptyStateProps({ issueData: paged } as Partial<ComponentProps<typeof ProjectIssues>>)}/></I18nProvider>)
   expect(screen.queryByText('Add issues to the project')).not.toBeInTheDocument()
+})
+
+it('keeps mounted project pickers on an edit and offers the workflow when a team joins', async () => {
+  const issue = makeIssue({ team: { ...makeIssue().team, id: 'added' } })
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [] })
+  const row = issueToExplorerRow(issue, data.workspace.urlKey)
+  let reads = 0
+  const watched = { ...row, get title() { reads++; return row.title } }
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(({ propertyOptions }) =>
+    <MyIssuesRow issue={watched} propertyOptions={propertyOptions}/>)
+  onTestFinished(() => list.mockRestore())
+  const props = emptyStateProps({ issueData: data, workflowStates: [...data.states, { ...issue.state, id: 'new', teamId: 'added', name: 'New workflow' }] })
+  const view = (next = props) => <I18nProvider><ProjectIssues {...next}/></I18nProvider>
+  const { rerender } = render(view())
+  expect(reads).toBeGreaterThan(0)
+  reads = 0
+  rerender(view({ ...props, issues: [makeIssue()] }))
+  expect(reads).toBe(0)
+  await userEvent.setup().click(screen.getByRole('combobox', { name: /Change status/ }))
+  expect(screen.queryByRole('option', { name: /New workflow/ })).toBeNull()
+  rerender(view({ ...props, project: { ...project, teamIds: [...project.teamIds, 'added'] } }))
+  expect(await screen.findByRole('option', { name: /New workflow/ })).toBeVisible()
+})
+
+it('refreshes project assignee choices when guest agent permissions change', () => {
+  const list = vi.spyOn(paged, 'PagedIssueList')
+  onTestFinished(() => list.mockRestore())
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [] })
+  const agent = { ...data.viewer, id: 'agent', app: true, appScopes: ['app:assignable'] }
+  const props = emptyStateProps({ users: [data.viewer, agent] })
+  const view = (preventGuestAgents: boolean) => <I18nProvider><ProjectIssues {...props} issueData={{
+    ...data, viewerRole: 'guest', workspaceSettings: { ...data.workspaceSettings, preventGuestAgents },
+  }}/></I18nProvider>
+  const assignees = () => list.mock.calls.at(-1)![0].propertyOptions!.assignee.map(option => option.id)
+  const { rerender } = render(view(false))
+  expect(assignees()).toContain(agent.id)
+  rerender(view(true))
+  expect(assignees()).not.toContain(agent.id)
+})
+
+it('builds filter and bulk options only for a visible consumer', async () => {
+  const build = vi.spyOn(model, 'explorerPropertyOptions')
+  onTestFinished(() => build.mockRestore())
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [] })
+  const props = emptyStateProps({ issueData: data })
+  const view = (issueData: typeof data) => <I18nProvider>
+    <ProjectIssueFilterMenu issueData={issueData} issues={issueData.issues} filters={[]} onChange={vi.fn()}/>
+    <ProjectIssueFilterBar issueData={issueData} issues={issueData.issues} filters={[]} onChange={vi.fn()}/>
+    <ProjectIssues {...props} issueData={issueData}/>
+  </I18nProvider>
+  const { rerender } = render(view(data))
+  rerender(view({ ...data, issues: [makeIssue()] }))
+  expect(build).not.toHaveBeenCalled()
+  await userEvent.setup().click(screen.getByRole('button', { name: 'Add filter' }))
+  expect(build).toHaveBeenCalledTimes(1)
+  expect(screen.getByRole('option', { name: 'Status' })).toBeVisible()
 })

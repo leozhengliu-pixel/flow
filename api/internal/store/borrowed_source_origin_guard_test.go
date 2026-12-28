@@ -39,7 +39,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// that owns its source. The filter consumes the grant header in place.
 	// The deletion profile declares field names only. The point planner
 	// checks frame origins within the retained before and requested images.
-	// Family checks use the current attempt's policy, issue rows and trash
+	// All selected families use the current attempt's policy, issue rows and trash
 	// headers. Neither a reader nor a source passes to the deletion callback.
 	// Relation removal checks the other issue in the same loaded set.
 	// The shared delivery age check compares only creation and claim times.
@@ -209,7 +209,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_field_history.go": "08cd07f3957a7e8010380e195120614066ee4c0d614d1174fe3649b5eed12879",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "d9d13ca64e2f545447d8123811215bcb25086ce91c622230838756930f9def0e",
+		"issue_query.go": "059ce859bb34fe089630c83913fb6764af0a332a60b60a09050c88f86e1f3fc2",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -244,17 +244,17 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "67a254ce3dae6adccd91c34a5f9b91c58c88785cb780e200430c2a974dbfe618",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "deefc5171c9810febd9b0cb2c4bf63034c66f78d3d8e36e74821b67199a29412",
+		"auth.go":                               "7d20e9456b689c6af0bb9511097617640c8b5e3ccf7ff6bfb39f8ed465f66e4b",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "3c3e762d887e2c74fa4d0c944fe10e55603c91590edd0162a97279de46ccdee7",
+		"../../cmd/server/advanced_features.go": "c3adea858d2b48fd70a5010828c5b3955e47bf9d133806074f3b1301ecb59377",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "2a68e36b25110e2ce91be00d789b052b2495012be018dd8214e44c024f24de31",
+		"../../cmd/server/main.go":               "e870c557643bf8550a5e05274c38bdb3a2feeebb04b71f77a0da11c2abbf63c5",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "f925e80669b8623514f0c6380017e770d63ff2ae7dbf5ab2bc783b498667150a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -287,7 +287,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "ffcde06819fd6dceca89a5b6582dd68bbdfa7e752c9d21055b576d522b0f0282",
 		"database.go":                                         "13dbb2b0dfd9f79d37835d7737d825d1b1e4c7d58a482a74db94cdc17046a67c",
-		"issue_access_metadata.go":                            "719a52bbd06adb8e2f3c050c489162df0434afc678ee3d690bc5f07edb2f95f7",
+		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
 		"metadata_delta.go":                                   "4fe6a020987504c63b12cd7a476b71418eb76ed734b4821120828f9a23ab5bbd",
 		"account_collection_read.go":                          "12cfbb5bcd76d3df10a53c938a0cd67931b82abbad2b788ea05e3620156a96b2",
@@ -304,7 +304,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":           "301e8a9817eff89f29fb6ee74929c294856583f42c2e3f7df901338f0fef318c",
-		"issue_authorization_read.go": "73548d17dbae944e4f22449bc06dcd95a9142709c6d73ed2fc80a0fdcee8395a",
+		"issue_authorization_read.go": "efe904501fb0cf6e57a1c0eb0ffc84020cbea7abe3e78ab1281df6bd9b2eae86",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
 		// A missing epoch is distinguished from a removed workspace by a separate identity read before the transaction.
 		// Session target IDs are copied by value. Project checks use retained inputs and live team scope. The early session lock reads only the bound actor, token and expiry.
@@ -334,7 +334,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "227dae8abdd13eb50a1e1e008cac4513b3f8411c70bede5c6096d7932dd351e5",
-		"cycle_schedule_write.go":        "d0370ff840c3517f3ea8bed7d1ade08f28609fae3920e307e3ae0fe3db3b2bcc",
+		"cycle_schedule_write.go":        "46a0160a2b1a76ed9936f57cf4977cbbd2db2bcd224a30e25725f669c30d84f9",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -370,7 +370,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"snapshot_read.go": "93bc0a664a4edc48fd6c0085c32c3c6bd403b96feeec948ea1b8fc3acb86e05b",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
-		"project_directory_query.go": "1c9d08afb0e1646e034adb17753c1da0a97cd3d5add29171c00d4f9be3e11de5",
+		"project_directory_query.go": "80e88f0979e241dfc55522c713c5522f3939300cce297c3e55790a005cc061b3",
 		// Issue filters keep copied project headers and validate the lookup policy.
 		// The MCP project reader binds its own SQL transaction for the page
 		// and linked-document ACLs. It closes SQL before validating access.
@@ -407,7 +407,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "7c837877a7b03b99bc5c10f529c0e4f848d10f80ecbe71d94f2cc5eb7df215a2",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "f97dd3debab942b46aed6601b51870d006b06cdb59b0cc26bbceda295d8e614f",
+		"bounded_issue_lifecycle.go": "55ca25ffd7a54684192abb9fafa37c13b4e5fc649b5e899f8b7dcad54ac96790",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",
@@ -502,7 +502,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"fenced_webhook.go": "20ae46f783dce7cda1889a8a2049c036bd9b1ae247be000b89afed690b9e39a1",
 		// Team settings credential checks use only the writer's SQL reader.
 		// The metadata callback never receives that context.
-		"team_mutation.go": "eeab916749ea8239f6597c5db3e86eae60ffb33dd4a77c29c6458ab20803c7ee",
+		"team_mutation.go": "5c35e96bcb3b8eb2152a37a10c659405be59adfeaba266d84c8eec8d5ac7509a",
 		// Borrows policy from the same database and workspace, then returns
 		// an owned copy of the viewer and team settings required by the route.
 		"legacy_comment_action_read.go": "aaa7405d4c4e7d493a72bde40bd3f575a2ac8aa08274b75998b1f787cbad11ed",

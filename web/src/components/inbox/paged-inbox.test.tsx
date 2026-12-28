@@ -9,6 +9,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { INBOX_ACTIVITY_EVENT, inboxUnread, useInboxUnread } from '@/lib/inbox-unread'
 import { mergeIssueRecords } from '@/lib/issue-detail-cache'
+import { ApiError } from '@/lib/api-client'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, IssueQueryPage, Notification, NotificationList } from '@/types/flow'
 
@@ -26,7 +27,7 @@ vi.mock('@/lib/api', async original => ({
   updateUserSettings: vi.fn(),
 }))
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
-vi.mock('@/components/detail/detail-pane', () => ({ DetailPane: ({ issue }: { issue: { title: string; isSummary?: boolean } }) => <div data-testid="issue-detail">{issue.isSummary ? 'Loading issue' : issue.title}</div> }))
+vi.mock('@/components/detail/detail-pane', () => ({ DetailPane: ({ issue, descriptionFallback }: { issue: { title: string; isSummary?: boolean }; descriptionFallback?: React.ReactNode }) => <div data-testid="issue-detail">{issue.isSummary ? descriptionFallback ?? 'Loading issue' : issue.title}</div> }))
 
 const flowActor = { id: 'flow', name: 'Flow', displayName: 'Flow', email: '', active: true } as unknown as Notification['actor']
 
@@ -132,6 +133,27 @@ describe('paged inbox', () => {
     await waitFor(() => expect(onLoadIssueContext).toHaveBeenCalledWith('issue-9'))
   })
 
+  it('shows the missing issue state when context returns 404 after the summary', async () => {
+    const load = vi.fn(async () => undefined).mockRejectedValueOnce(new ApiError('Not found', 404))
+    renderInbox(pagedData({ issues: [pagedIssue] }), load)
+    await userEvent.click(await screen.findByText('Paged issue'))
+    expect(await screen.findByText('Issue is no longer available')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(load).toHaveBeenCalledOnce()
+  })
+
+  it('offers a retry in the open issue when its context request fails', async () => {
+    const load = vi.fn(async () => undefined).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const { rerenderInbox } = renderInbox(pagedData({ issues: [pagedIssue] }), load)
+    await userEvent.click(await screen.findByText('Paged issue'))
+    const retry = await within(screen.getByTestId('issue-detail')).findByRole('button', { name: 'Retry' })
+    expect(load).toHaveBeenCalledTimes(1)
+    await userEvent.click(retry)
+    expect(load).toHaveBeenCalledTimes(2)
+    rerenderInbox(pagedData({ issues: [{ ...pagedIssue, isSummary: false }] }))
+    expect(screen.getByTestId('issue-detail')).toHaveTextContent('Paged issue')
+  })
+
   it.each([1, 2])('shows the full issue when a newer summary arrives before context version %i', async firstVersion => {
     const initial = { ...pagedIssue, version: 1 }
     const latest = { ...initial, title: 'Updated issue', version: 2 }
@@ -213,6 +235,7 @@ describe('paged inbox', () => {
     renderInbox(pagedData())
     await screen.findByText('Paged issue')
     expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
+    row('Daily Pulse').focus()
     fireEvent.keyDown(row('Daily Pulse'), { key: 'ArrowDown' })
     expect.soft(row('Paged issue')).toHaveAttribute('data-read', 'true')
     await act(async () => fail())
@@ -550,4 +573,23 @@ describe('usePagedInbox', () => {
     renderHook(() => usePagedInbox({ enabled: false, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
     expect(fetchInboxNotifications).not.toHaveBeenCalled()
   })
+})
+
+it.each(['first page', 'next page'])('remembers a linked row found on the %s before the lookup returns', async source => {
+  history.replaceState(null, '', desktopInboxLink('workspace', dailyPulse.id))
+  let refresh = false
+  vi.mocked(fetchInboxNotifications).mockImplementation(async query => {
+    const params = new URLSearchParams(query)
+    if (params.has('id')) return refresh ? list([dailyPulse]) : new Promise<NotificationList>(() => {})
+    if (refresh) return list([assignment], { hasMore: true, nextCursor: 'next' })
+    if (source === 'first page') return list([dailyPulse, assignment])
+    return params.has('cursor') ? list([dailyPulse]) : list([assignment], { hasMore: true, nextCursor: 'first' })
+  })
+  renderInbox(pagedData())
+  await screen.findByText('Paged issue')
+  fireEvent.scroll(screen.getByRole('list'))
+  await screen.findByRole('heading', { name: 'Daily Pulse' })
+  refresh = true
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(screen.getByRole('heading', { name: 'Daily Pulse' })).toBeVisible()
 })

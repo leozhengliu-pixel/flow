@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cancelPendingReads, currentReadSession } from '@/lib/api-client'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import * as api from '@/lib/api'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { toast } from '@/lib/toast'
 import type { Issue } from '@/types/flow'
 import type { MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-types'
@@ -10,6 +12,8 @@ import {
   applyExplorerFilters,
   buildExplorerIssueGroups,
   createExplorerRowCache,
+  currentIssueDisplay,
+  deleteIssueSelection,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
   executeExplorerBulkAction,
@@ -21,6 +25,7 @@ import {
   issueToExplorerRow,
   matchesExplorerFilter,
   nestedIssueProjection,
+  noteIssueReply,
   optimisticExplorerRow,
   replaceExplorerRow,
   stateIdForExplorerGroup,
@@ -37,6 +42,45 @@ function filter(field: MyIssuesAppliedFilter['field'], values: string[], operato
 }
 
 describe('issue explorer workflow model', () => {
+  it('retains the issue and label array until its own display values change', () => {
+    const issue = makeIssue({ labels: [{ ...label }], state: { ...started }, assignee: { ...viewer } })
+    const data = makeBootstrap()
+    expect.soft(currentIssueDisplay(issue, data)).toBe(issue)
+    const person = { ...viewer, displayName: 'Ari' }
+    const assigned = currentIssueDisplay(issue, { ...data, users: [person] })
+    expect.soft(assigned.labels).toBe(issue.labels)
+    expect.soft(assigned.assignee).toBe(person)
+    const berry = { ...label, name: 'Berry' }
+    const renamed = currentIssueDisplay(issue, { ...data, labels: [berry] })
+    expect(renamed.labels[0]).toBe(berry)
+    expect.soft(currentIssueDisplay(issue, { ...data, labels: [berry, { ...label, id: 'other' }] })).toBe(renamed)
+    expect.soft(currentIssueDisplay(issue, data)).toBe(issue)
+    expect(issue.labels[0].name).toBe(label.name)
+  })
+
+  it('keeps unrelated rows when a label or a person changes in the full list', () => {
+    const data = makeBootstrap({ issues: [makeIssue(), makeIssue({ id: 'other', labels: [], assignee: undefined })] })
+    const rows = createExplorerRowCache()
+    const before = rows(data.issues, data)
+    const next = rows(data.issues, { ...data, labels: [{ ...label, name: 'Berry' }], users: [{ ...viewer, displayName: 'Ari' }, teammate] })
+    expect(next[0]).toMatchObject({ labels: [{ name: 'Berry' }], assignee: { name: 'Ari' } })
+    expect(next[1]).toBe(before[1])
+  })
+
+  it('uses an edit response only over unchanged directory entries and keeps its version and label ids', () => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const reply = makeIssue({ version: 4, labels: [{ ...label, name: 'Berry' }], state: { ...started, type: 'completed' },
+      project: { ...project, name: 'Winter' }, assignee: { ...viewer, displayName: 'Ari' } })
+    noteIssueReply(reply, data)
+    const row = (snapshot: typeof data) => issueToExplorerRow(reply, 'workspace', [], snapshot)
+    expect(currentIssueDisplay(reply, data)).toBe(reply)
+    expect(row(data)).toMatchObject({ version: 4, project: { name: 'Winter' }, labels: [{ name: 'Berry' }], state: { type: 'completed' }, assignee: { name: 'Ari' } })
+    const next = row({ ...data, labels: [{ ...label, name: 'Blueberry' }], projects: [{ ...project, name: 'Spring' }] })
+    expect(next).toMatchObject({ version: 4, labels: [{ name: 'Blueberry' }], state: { type: 'completed' }, project: { name: 'Spring' } })
+    expect(explorerUpdateForProperty('labels', next.labels!.map(item => item.id))).toEqual({ labelIds: [label.id] })
+    expect(reply.labels[0].name).toBe('Berry')
+  })
+
   it('projects hierarchy, release, project, and status-history data into rows', () => {
     const parent = makeIssue({ id: 'parent', identifier: 'TST-1', parentId: 'grandparent', subIssueIds: ['child', 'archived-child'] })
     const grandparent = makeIssue({ id: 'grandparent', identifier: 'TST-0', parentId: 'parent' })
@@ -412,4 +456,140 @@ it('uses the chosen branch and prompt formats for bulk copies', async () => {
     await executeExplorerBulkAction({ action, ids: issues.map(issue => issue.id), data, issuesById: new Map(issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
     expect(writeText).toHaveBeenLastCalledWith(issues.map(issue => (action === 'copyPrompt' ? 'Fix ' : '') + issue.identifier.toLowerCase()).join('\n\n'))
   }
+})
+
+describe('paged explorer row sources', () => {
+  it('projects only the edited page record when the detail collection starts empty', () => {
+    const rows = createExplorerRowCache()
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const page = Array.from({ length: 200 }, (_, i) => makeIssue({ id: String(i) }))
+    const before = rows(page, data)
+    const title = { ...page[0], title: 'Incoming' }
+    const patched = { ...data, issues: [title] }
+    const pending = rows(page, patched)
+    expect(pending.filter((row, i) => row !== before[i])).toHaveLength(0)
+    const loaded = [{ ...title }, ...page.slice(1)]
+    const next = rows(loaded, patched)
+    expect(next.filter((row, i) => row !== before[i]).map(row => row.title)).toEqual(['Incoming'])
+    const closed = rows([{ ...title, state: completed }, ...page.slice(1)], patched)
+    expect(closed[0].state).toBe(completed)
+    expect(closed[1]).toBe(next[1])
+  })
+
+  it('tracks a sub-issue arriving on a page and closing in details', () => {
+    const rows = createExplorerRowCache()
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const parent = makeIssue({ id: 'parent', subIssueIds: ['child'] })
+    const child = makeIssue({ id: 'child', parentId: parent.id, version: 1 })
+    expect(rows([parent], data)[0].subIssueProgress).toBeUndefined()
+    const page = [parent, child]
+    expect(rows(page, data)[0].subIssueProgress).toEqual({ completed: 0, total: 1 })
+    const closed = { ...child, state: completed, version: 2 }
+    expect(rows(page, { ...data, issues: [closed] })[0].subIssueProgress).toEqual({ completed: 1, total: 1 })
+    expect(rows([parent], data)[0].subIssueProgress).toBeUndefined()
+  })
+
+  it('updates the milestone when paging changes or a sibling closes', () => {
+    const rows = createExplorerRowCache()
+    const item = makeIssue({ project, projectMilestoneId: 'm' })
+    const sibling = { ...item, id: 'sibling' }
+    const data = makeBootstrap({ issues: [item, sibling] })
+    expect(rows([item], data)[0].milestoneProgress).toBe(0)
+    expect(rows([item], { ...data, issueCollectionPaged: true })[0].milestoneProgress).toBeUndefined()
+    expect(rows([item], data)[0].milestoneProgress).toBe(0)
+    expect(rows([item], { ...data, issues: [item, { ...sibling, state: completed }] })[0].milestoneProgress).toBe(50)
+  })
+
+  it('refreshes elapsed minutes at the status entry boundary and reads new activity', () => {
+    const rows = createExplorerRowCache()
+    const item = makeIssue({ statusChangedAt: '2026-08-03T12:00:30Z' })
+    const data = makeBootstrap({ issues: [item] })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    try {
+      expect(rows([item], data)[0].timeInStatusMinutes).toBe(0)
+      now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+      expect(rows([item], data)[0].timeInStatusMinutes).toBe(1)
+      const event = { id: 'a', actor: viewer, type: 'issue.updated', createdAt: item.updatedAt, metadata: {} }
+      expect(rows([item], { ...data, activities: { [item.id]: [event] } })[0].myActivityAt).toBe(item.updatedAt)
+    } finally { now.mockRestore() }
+  })
+
+  it('refreshes cycle, project milestone, estimate settings and review status with stable issues', () => {
+    const rows = createExplorerRowCache()
+    const item = makeIssue({ cycleId: 'c', project, projectMilestoneId: 'm' })
+    const page = [item]
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    expect(rows(page, data)[0].cycleName).toBeUndefined()
+    const withCycle = { ...data, cycles: [{ id: 'c', name: 'Sprint' }] as never }
+    expect(rows(page, withCycle)[0].cycleName).toBe('Sprint')
+    const moved = { ...withCycle, projects: [{ ...project, milestones: [{ id: 'm', name: 'Beta' }] }] as never }
+    const milestone = rows(page, moved)[0]
+    expect(milestone.milestoneName).toBe('Beta')
+    const settings = { ...moved, teamSettings: { 'team-1': { estimateType: 'fibonacci' } } as never }
+    expect(rows(page, settings)[0]).not.toBe(milestone)
+    const review = { issueIds: [item.id], status: 'open' }
+    expect(rows(page, { ...settings, reviews: [review] as never })[0].pullRequestLifecycle).toBe('open')
+    expect(rows(page, { ...settings, reviews: [{ ...review, status: 'merged' }] as never })[0].pullRequestLifecycle).toBe('merged')
+  })
+})
+
+it('refuses any overlap with a pending deletion and allows disjoint issues and later retries', async () => {
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  const remove = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+  const confirm = vi.fn().mockResolvedValue(true)
+  const start = (...ids: string[]) => deleteIssueSelection(ids.map(id => ({ id, version: 1 })), remove, confirm)
+  const first = start('one', 'two')
+  await Promise.resolve()
+  try {
+    expect(remove).toHaveBeenCalledOnce()
+    expect.soft(await start('two', 'three')).toBeNull()
+    expect.soft(await start('two')).toBeNull()
+    expect(await start()).toBeNull()
+    await start('three')
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(remove.mock.calls.map(([ids]) => ids)).toEqual([['one', 'two'], ['three']])
+  } finally { finish(); await first }
+  await start('two')
+  expect(remove).toHaveBeenLastCalledWith(['two'], { two: 1 })
+})
+
+it.each([1, 2])('explains trash retention before deleting a selection of %i', async count => {
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(false)
+  const remove = vi.fn()
+  const rows = [makeIssue({ id: 'one', identifier: 'ISS-1' }), makeIssue({ id: 'two' })].slice(0, count)
+  try {
+    await executeExplorerBulkAction({ action: 'delete', ids: rows.map(row => row.id), data: makeBootstrap(),
+      issuesById: new Map(rows.map(row => [row.id, row])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: remove })
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(count === 1 ? 'Delete ISS-1?' : 'Delete 2 issues?', {
+      description: issueDeleteDescription(), confirmLabel: 'Delete',
+    })
+    expect(remove).not.toHaveBeenCalled()
+  } finally { confirm.mockRestore() }
+})
+
+it('refuses an oversized deletion before reading or writing any issue', async () => {
+  const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const read = vi.spyOn(api, 'fetchIssueRecord')
+  const onDeleteIssues = vi.fn()
+  try {
+    await executeExplorerBulkAction({ action: 'delete', ids: Array.from({ length: 1001 }, (_, i) => String(i)),
+      data: makeBootstrap(), issuesById: new Map(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues })
+    expect(onDeleteIssues).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('1,000'))
+  } finally { confirm.mockRestore(); error.mockRestore(); read.mockRestore() }
+})
+
+it('reuses unchanged rows when an unpaged filter hides or shows relatives and milestone siblings', () => {
+  const rows = createExplorerRowCache()
+  const item = makeIssue({ project, projectMilestoneId: 'm' })
+  const sibling = { ...item, id: 'sibling', state: completed }
+  const child = makeIssue({ id: 'child', parentId: item.id })
+  const data = makeBootstrap({ issues: [item, sibling, child], issueCollectionPaged: false })
+  const first = rows(data.issues, data)[0]
+  expect(first.milestoneProgress).toBe(50)
+  expect(rows([item], data)[0]).toBe(first)
+  expect(rows(data.issues, data)[0]).toBe(first)
 })

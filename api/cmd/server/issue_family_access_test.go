@@ -613,7 +613,7 @@ func TestIssueDeleteDescendantEndpointBatches(t *testing.T) {
 	ws, team := f.data.Workspace.URLKey, f.data.Teams[0]
 	issue := func(n int) domain.Issue {
 		return domain.Issue{ID: fmt.Sprintf("issue_%d", n), Number: n, Identifier: fmt.Sprintf("%s-%d", team.Key, n),
-			Version: 1, Title: fmt.Sprintf("Issue %d", n), Team: team, State: f.data.States[0], Creator: f.data.Viewer}
+			SubscriberIDs: []string{f.data.Viewer.ID}, Version: 1, Title: fmt.Sprintf("Issue %d", n), Team: team, State: f.data.States[0], Creator: f.data.Viewer}
 	}
 	parent, child := issue(1), issue(2)
 	parent.SubIssueIDs = []string{child.ID}
@@ -631,6 +631,16 @@ func TestIssueDeleteDescendantEndpointBatches(t *testing.T) {
 	if err := f.repo.ImportIssues(t.Context(), ws, append(endpoints, child)); err != nil {
 		t.Fatal(err)
 	}
+	// A child named explicitly or discovered through its parent counts once.
+	for _, ids := range [][]string{{parent.ID}, {parent.ID, child.ID}} {
+		authRequest[any](t, f.admin, http.MethodPost, f.host.URL+deleteSelectionPath, map[string]any{"issueIds": ids}, ws, http.StatusRequestEntityTooLarge)
+	}
+	refusal := authRequest[struct{ Error string }](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+parent.ID, nil, ws, http.StatusRequestEntityTooLarge)
+	if refusal.Error != "Issue deletion is limited to 1000 records" {
+		t.Fatalf("single deletion limit: %q", refusal.Error)
+	}
+	// Remove one endpoint so the family and all remaining links fit exactly.
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+endpoints[997].ID, nil, ws, http.StatusNoContent)
 	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+parent.ID, nil, ws, http.StatusNoContent)
 	for _, id := range []string{parent.ID, child.ID} {
 		if _, err := f.repo.IssueRecord(t.Context(), ws, id); !errors.Is(err, sql.ErrNoRows) {

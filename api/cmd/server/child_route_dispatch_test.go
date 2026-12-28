@@ -110,6 +110,7 @@ func TestChildRouteDispatch(t *testing.T) {
 		"POST /api/issue-records",
 		"PATCH /api/issue-records/{id}",
 		"POST /api/issue-records/batch",
+		"POST /api/issue-records/batch/delete",
 		"GET /api/issue-records/bootstrap",
 		"POST /api/issue-records/bootstrap",
 		"POST /api/issue-records/{id}/unknown",

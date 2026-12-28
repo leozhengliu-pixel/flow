@@ -108,6 +108,7 @@ func agentChangeTarget(tool string, args map[string]any) (entity, action string,
 }
 
 type agentEntitySnapshot struct {
+	teamID   string
 	ID       string
 	ParentID string
 	Label    string
@@ -123,6 +124,7 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
+type agentIssueReplayKey struct{}
 type agentViewReplayKey struct{}
 
 type agentViewReplay struct {
@@ -220,6 +222,8 @@ func agentToolResultParts(part domain.AgentMessagePart) []domain.AgentMessagePar
 	return parts
 }
 
+const agentMoveNote = "An issue team change cannot be replayed in full, so the move was left alone."
+
 func finishAgentChange(workspace string, capture *agentChangeCapture, result []byte) *domain.AgentChange {
 	var receipt map[string]any
 	_ = json.Unmarshal(result, &receipt)
@@ -251,6 +255,14 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 		after := capture.after
 		if capture.before == nil || after == nil {
 			break
+		}
+		if capture.entity == "issue" {
+			moved := capture.before.teamID != after.teamID
+			change.TeamChanged = &moved
+			if moved {
+				change.Note = agentMoveNote
+				break
+			}
 		}
 		change.Label = firstNonEmpty(after.Label, change.Label)
 		before, next := map[string]any{}, map[string]any{}
@@ -416,7 +428,7 @@ func agentSnapshotOf(record any, parentID string) (agentEntitySnapshot, bool) {
 		if issue.Estimate != nil {
 			estimate = *issue.Estimate
 		}
-		snapshot = agentEntitySnapshot{ID: issue.ID, Label: issue.Identifier, Fields: map[string]any{
+		snapshot = agentEntitySnapshot{ID: issue.ID, teamID: issue.Team.ID, Label: issue.Identifier, Fields: map[string]any{
 			"title": issue.Title, "description": issue.Description, "state": issue.State.ID, "priority": issue.Priority,
 			"assignee": userIDOf(issue.Assignee), "project": projectID, "cycle": derefString(issue.CycleID), "labels": labels,
 			"parentId": derefString(issue.ParentID), "dueDate": derefString(issue.DueDate), "estimate": estimate,
@@ -758,6 +770,35 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	ctx, finish := beginIndependentMetadataOutputReads(store.WithColdTool(store.WithAuxiliaryWrite(ctx)))
 	defer finish()
 	change := *call.Change
+	if change.EntityType == "issue" && change.Action == "updated" {
+		moved := change.Note == agentMoveNote || slices.Contains(change.Fields, "team")
+		if change.TeamChanged != nil {
+			moved = moved || *change.TeamChanged
+		}
+		// Only earlier cards need to infer a move from the identifier or its effects.
+		var args, after map[string]any
+		if change.TeamChanged == nil && !moved && json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" && json.Unmarshal(change.After, &after) == nil {
+			id := normalizeAgentReference(stringArg(args, "id"), true)
+			moved = issueIdentifierPattern.MatchString(id) && issueIdentifierPattern.MatchString(change.Label) && !strings.EqualFold(id, change.Label)
+			for _, field := range []string{"estimate", "cycle", "project", "labels"} {
+				implicit := slices.Contains(change.Fields, field) && !hasAnyArg(args, field)
+				moved = moved || implicit && (field == "labels" || after[field] == nil || after[field] == "")
+			}
+			var before struct{ State string }
+			if !moved && slices.Contains(change.Fields, "state") && json.Unmarshal(change.Before, &before) == nil {
+				catalog, err := s.issueWorkflowCatalog(ctx, actor.WorkspaceKey)
+				if err != nil {
+					return change, err
+				}
+				from := findWorkflowState(catalog.States, before.State, "")
+				to := findWorkflowState(catalog.States, stringArg(after, "state"), "")
+				moved = from != nil && to != nil && from.TeamID != to.TeamID
+			}
+		}
+		if moved {
+			return change, agentChangeConflict{agentMoveNote}
+		}
+	}
 	ctx = context.WithValue(ctx, agentReplayKey{}, change.EntityID)
 	var err error
 	switch {
@@ -827,12 +868,18 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(change.Fields, ", "))}
 	}
 	var replay *agentViewReplay
+	var normalized bool
 	if change.EntityType == "view" {
 		replay = &agentViewReplay{fields: written, expected: expected}
 		ctx = context.WithValue(ctx, agentViewReplayKey{}, replay)
+	} else if change.EntityType == "issue" {
+		ctx = context.WithValue(ctx, agentIssueReplayKey{}, &normalized)
 	}
 	if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
 		// The internal PATCH returns only the public error message.
+		if normalized {
+			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(written, ", "))}
+		}
 		if replay != nil && replay.conflict != "" {
 			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), replay.conflict)}
 		}

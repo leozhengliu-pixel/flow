@@ -705,3 +705,292 @@ func TestAgentChangeRequestedSteps(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentChangeIssueReplayTargets(t *testing.T) {
+	for _, field := range []string{"estimate", "cycle"} {
+		t.Run(field, func(t *testing.T) {
+			f, r, session, reply := agentViewChangeReply(t)
+			ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			path := f.host.URL + "/api/teams/" + team
+			create := map[string]any{"title": "Original", "teamId": team}
+			args := map[string]any{}
+			var changeRules func()
+			if field == "estimate" {
+				child := authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]string{"name": "Child", "key": "CHD"}, ws, http.StatusCreated)
+				settings := func(zero bool) {
+					authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, path+"/settings", map[string]any{"estimateType": "flow", "estimateAllowZero": zero}, ws, http.StatusOK)
+				}
+				settings(true)
+				childPath := f.host.URL + "/api/teams/" + child.ID + "/settings"
+				authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, childPath, map[string]any{"estimateAllowZero": true}, ws, http.StatusOK)
+				authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, childPath, map[string]any{"parentTeamId": team}, ws, http.StatusOK)
+				create["teamId"], create["estimate"], args[field] = child.ID, 0, 3.0
+				changeRules = func() { settings(false) }
+			} else {
+				settings := func(auto bool) {
+					authRequest[domain.CycleSettings](t, f.admin, http.MethodPatch, path+"/cycle-settings", map[string]any{"enabled": true, "autoCreate": true, "autoAddDueDate": auto}, ws, http.StatusOK)
+				}
+				settings(false)
+				data := authRequest[domain.Bootstrap](t, f.admin, http.MethodGet, f.host.URL+"/api/bootstrap", nil, ws, http.StatusOK)
+				cycle := currentCycle(&data, team)
+				if cycle == nil {
+					next := earliestUpcomingCycle(&data, team)
+					if next == nil {
+						t.Fatal("missing upcoming cycle")
+					}
+					started := authRequest[domain.Cycle](t, f.admin, http.MethodPost, f.host.URL+"/api/cycles/"+next.ID+"/start", nil, ws, http.StatusOK)
+					cycle = &started
+				}
+				create["dueDate"], args[field] = cycle.EndsAt.Format("2006-01-02"), cycle.ID
+				changeRules = func() { settings(true) }
+			}
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", create, ws, http.StatusCreated)
+			args["id"] = issue.ID
+			before, _ := agentSnapshotOf(issue, "")
+			capture := &agentChangeCapture{entity: "issue", action: "updated", before: &before, args: args}
+			actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+			ctx := context.WithValue(mcpRouteContext(t.Context(), actor), agentChangeCaptureKey{}, capture)
+			if _, err := f.service.callFlowTool(ctx, actor, "save_issue", args); err != nil {
+				t.Fatal(err)
+			}
+			change := finishAgentChange(ws, capture, nil)
+			if !change.Undoable || !slices.Contains(change.Fields, field) || field == "estimate" && !sameEstimate(issue.Estimate, 0) {
+				t.Fatalf("unexpected change: %+v", change)
+			}
+			raw, _ := json.Marshal(args)
+			call := &domain.AgentToolCall{ID: field, Name: "save_issue", Status: "completed", Arguments: raw, Change: change}
+			reply.Parts = append(reply.Parts[:1], domain.AgentMessagePart{ID: field, Type: "toolCall", ToolCall: call})
+			if _, err := f.service.persistAgentCompletion(r, session, reply); err != nil {
+				t.Fatal(err)
+			}
+			changeRules()
+			read := func() domain.Issue {
+				return authRequest[domain.Issue](t, f.admin, http.MethodGet, f.host.URL+"/api/issue-records/"+issue.ID, nil, ws, http.StatusOK)
+			}
+			saved := read()
+			undo := f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/undo"
+			answer := authRequest[changeAnswer](t, f.admin, http.MethodPost, undo, map[string]any{}, ws, http.StatusOK)
+			want := agentChangeName(*change) + " changed after the agent's edit (" + strings.Join(change.Fields, ", ") + "), so nothing was changed"
+			if answer.Outcomes["saved"] != "Undone" || answer.Outcomes[field] != "Conflict" || answer.ConflictReasons[field] != want {
+				t.Errorf("outcomes %v, reasons %v", answer.Outcomes, answer.ConflictReasons)
+			}
+			if got := read(); got.Version != saved.Version || got.State.ID != saved.State.ID || optionalID(got.CycleID) != optionalID(saved.CycleID) || field == "estimate" && !sameEstimate(got.Estimate, 3) {
+				t.Error("refused undo changed the issue")
+			}
+			refused := authRequest[changeRefusal](t, f.admin, http.MethodPost, undo, map[string]any{"partIds": []string{field}}, ws, http.StatusConflict)
+			if refused.Error != want {
+				t.Error(refused.Error)
+			}
+		})
+	}
+}
+
+func TestAgentTeamMoveLeftAlone(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	createTeam := func(key string) string {
+		return authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]any{"name": key, "key": key}, ws, http.StatusCreated).ID
+	}
+	source, parent, child := createTeam("ESTA"), createTeam("ESTB"), createTeam("ESTC")
+	settings := func(id string, body map[string]any) {
+		authRequest[domain.TeamSettings](t, f.admin, http.MethodPatch, f.host.URL+"/api/teams/"+id+"/settings", body, ws, http.StatusOK)
+	}
+	settings(source, map[string]any{"estimateType": "flow"})
+	settings(parent, map[string]any{"estimateType": "notUsed"})
+	settings(child, map[string]any{"estimateType": "flow"})
+	settings(child, map[string]any{"parentTeamId": parent})
+	path := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, path, map[string]any{"title": "Move", "teamId": source, "estimate": 3}, ws, http.StatusCreated)
+	before, _ := agentSnapshotOf(issue, "")
+	capture := &agentChangeCapture{entity: "issue", action: "updated", before: &before, args: map[string]any{"id": issue.ID, "team": child}}
+	if _, err := f.service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, "save_issue", capture.args); err != nil {
+		t.Fatal(err)
+	}
+	call := domain.AgentToolCall{Name: "save_issue", Change: finishAgentChange(ws, capture, nil)}
+	if call.Change.Undoable || !strings.Contains(call.Change.Note, "so the move was left alone") || len(call.Change.Before)+len(call.Change.After)+len(call.Change.Fields) != 0 {
+		t.Fatalf("move card: %+v", call.Change)
+	}
+	moved, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+	if err != nil || moved.Team.ID != child || moved.Estimate != nil {
+		t.Fatal(moved.Team.ID, err)
+	}
+	// Older cards kept the team argument but recorded only the estimate change.
+	call.Arguments, _ = json.Marshal(capture.args)
+	call.Change = &domain.AgentChange{Action: "updated", EntityType: "issue", EntityID: issue.ID, Undoable: true, Fields: []string{"estimate"}, Before: json.RawMessage(`{"estimate":3}`), After: json.RawMessage(`{"estimate":null}`)}
+	for _, undo := range []bool{true, false} {
+		if _, err := f.service.applyAgentChange(ctx, actor, call, undo); err == nil || !strings.Contains(err.Error(), "so the move was left alone") {
+			t.Fatalf("undo=%v: %v", undo, err)
+		}
+		got, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+		if err != nil || got.Version != moved.Version || got.Team.ID != child || got.Estimate != nil {
+			t.Fatal("move changed", err)
+		}
+	}
+}
+
+func TestAgentTeamArgumentUndoRestore(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(key, name, source, parent string) domain.Team {
+		return authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]any{
+			"name": name, "key": key, "copyFromTeamId": source, "parentTeamId": parent,
+		}, ws, http.StatusCreated)
+	}
+	a := create("TMA", "Same name", f.data.Teams[0].ID, "")
+	b := create("TMB", a.Name, f.data.Teams[0].ID, "")
+	named, err := f.service.callFlowTool(ctx, actor, "get_team", map[string]any{"query": a.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.(domain.Team).ID == b.ID {
+		a, b = b, a
+	}
+	child := create("TMC", "Shared workflow", "", a.ID)
+	for _, tc := range []struct {
+		name         string
+		from         domain.Team
+		arg          string
+		byIdentifier bool
+	}{
+		{"id", a, a.ID, false}, {"key", a, a.Key, false}, {"name", a, a.Name, true},
+		{"different workflow", b, a.Name, false}, {"shared workflow", child, a.Key, true},
+		{"shared workflow without old identifier", child, a.ID, false},
+		{"same team with inherited status edit", child, child.Key, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Before", "teamId": tc.from.ID}, ws, http.StatusCreated)
+			before, _ := agentSnapshotOf(issue, "")
+			args := map[string]any{"id": issue.ID, "team": tc.arg, "title": "After"}
+			target := a.ID
+			if tc.arg == child.Key {
+				target = child.ID
+				states, err := f.service.issueWorkflow(store.WithColdTool(ctx), ws, child.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, state := range states {
+					if !state.Reserved && state.Type == "started" && state.ID != issue.State.ID {
+						args["state"] = state.ID
+						break
+					}
+				}
+			}
+			if tc.byIdentifier {
+				args["id"] = issue.Identifier
+			}
+			capture := &agentChangeCapture{entity: "issue", action: "updated", before: &before, args: args}
+			raw, _ := json.Marshal(args)
+			if _, err := f.service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, "save_issue", args); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+			if err != nil || saved.Team.ID != target || saved.Title != "After" || (saved.State.ID != issue.State.ID) != (tc.from.ID == b.ID || target == child.ID) {
+				t.Fatalf("saved team=%s state=%s original=%s err=%v", saved.Team.ID, saved.State.ID, issue.State.ID, err)
+			}
+			moved := tc.from.ID != saved.Team.ID
+			card := finishAgentChange(ws, capture, nil)
+			if card.Undoable == moved || moved && !strings.Contains(card.Note, "so the move was left alone") {
+				t.Fatalf("unexpected move decision: %+v", card)
+			}
+			// The earlier card stored the new identifier and only changed issue fields.
+			old := &domain.AgentChange{Action: "updated", EntityType: "issue", EntityID: issue.ID, Label: saved.Identifier, Undoable: true, Fields: []string{"title"}}
+			left, right := map[string]string{"title": issue.Title}, map[string]string{"title": saved.Title}
+			if issue.State.ID != saved.State.ID {
+				old.Fields = []string{"state", "title"}
+				left["state"], right["state"] = issue.State.ID, saved.State.ID
+			}
+			old.Before, _ = json.Marshal(left)
+			old.After, _ = json.Marshal(right)
+			if !moved && (!slices.Equal(card.Fields, old.Fields) || string(card.Before) != string(old.Before) || string(card.After) != string(old.After)) {
+				t.Fatal("same-team card format changed")
+			}
+			for _, record := range []*domain.AgentChange{card, old} {
+				call := domain.AgentToolCall{Name: "save_issue", Arguments: raw, Change: record}
+				block := moved && (record == card || tc.byIdentifier || saved.State.ID != issue.State.ID)
+				for _, undo := range []bool{true, false} {
+					change, err := f.service.applyAgentChange(ctx, actor, call, undo)
+					if block {
+						if err == nil || !strings.Contains(err.Error(), "so the move was left alone") {
+							t.Fatalf("undo=%v move: %v", undo, err)
+						}
+					} else if err != nil || (change.State == "undone") != undo {
+						t.Fatalf("undo=%v state=%q err=%v", undo, change.State, err)
+					}
+					call.Change = &change
+					want, state := "After", saved.State.ID
+					if undo && !block {
+						want, state = "Before", issue.State.ID
+					}
+					got, err := repo.IssueRecord(t.Context(), ws, issue.ID)
+					if err != nil || got.Title != want || got.Team.ID != saved.Team.ID || got.State.ID != state || block && got.Version != saved.Version {
+						t.Fatalf("undo=%v title=%q team=%s state=%s version=%d err=%v", undo, got.Title, got.Team.ID, got.State.ID, got.Version, err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestAgentTeamFormerIdentifierUndoRestore(t *testing.T) {
+	repo, f := toolWaitDatabase(t)
+	ws := f.data.Workspace.URLKey
+	actor := mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}}
+	ctx := mcpRouteContext(t.Context(), actor)
+	create := func(key string) domain.Team {
+		return authRequest[domain.Team](t, f.admin, http.MethodPost, f.host.URL+"/api/workspaces/"+ws+"/teams", map[string]any{"key": key, "name": key}, ws, http.StatusCreated)
+	}
+	from, to := create("SRC"), create("DST")
+	path := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, path, map[string]any{"teamId": from.ID, "title": "Before"}, ws, http.StatusCreated)
+	moved := authRequest[domain.Issue](t, f.admin, http.MethodPatch, path+"/"+issue.ID, map[string]any{"teamId": to.ID}, ws, http.StatusOK)
+	if moved.Identifier == issue.Identifier || !slices.Contains(moved.PreviousIdentifiers, issue.Identifier) {
+		t.Fatal("move did not keep the former identifier")
+	}
+
+	args := map[string]any{"id": issue.Identifier, "team": to.Key, "title": "After"}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := domain.AgentToolCall{Name: "save_issue", Arguments: raw}
+	capture := f.service.captureAgentToolChange(httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil), f.data, call)
+	if capture == nil || capture.before == nil || capture.before.teamID != to.ID {
+		t.Fatal("former identifier did not resolve to the current team")
+	}
+	if _, err := f.service.callFlowTool(context.WithValue(ctx, agentChangeCaptureKey{}, capture), actor, call.Name, args); err != nil {
+		t.Fatal(err)
+	}
+	call.Change = finishAgentChange(ws, capture, nil)
+	if !call.Change.Undoable || call.Change.Label != moved.Identifier || !slices.Equal(call.Change.Fields, []string{"title"}) {
+		t.Fatalf("same-team edit: %+v", call.Change)
+	}
+
+	legacy := call
+	legacy.Change = &domain.AgentChange{Action: "updated", EntityType: "issue", EntityID: issue.ID, Label: moved.Identifier,
+		Undoable: true, Fields: call.Change.Fields, Before: call.Change.Before, After: call.Change.After}
+	if _, err := f.service.applyAgentChange(ctx, actor, legacy, true); err == nil || !strings.Contains(err.Error(), agentMoveNote) {
+		t.Fatalf("legacy card move check: %v", err)
+	}
+	for _, step := range []struct {
+		undo  bool
+		title string
+	}{{true, "Before"}, {false, "After"}} {
+		var stored domain.AgentToolCall
+		if err := jsonClone(call, &stored); err != nil {
+			t.Fatal(err)
+		}
+		change, err := f.service.applyAgentChange(ctx, actor, stored, step.undo)
+		if err != nil || (change.State == "undone") != step.undo {
+			t.Fatalf("undo=%v state=%q err=%v", step.undo, change.State, err)
+		}
+		call.Change = &change
+		got, err := repo.IssueRecord(ctx, ws, issue.ID)
+		if err != nil || got.Title != step.title || got.Team.ID != to.ID || got.Identifier != moved.Identifier {
+			t.Fatalf("undo=%v title=%q team=%s identifier=%s err=%v", step.undo, got.Title, got.Team.ID, got.Identifier, err)
+		}
+	}
+}

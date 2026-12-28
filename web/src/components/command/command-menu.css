@@ -1,3 +1,6 @@
+.dialog-overlay.command-overlay { z-index: var(--layer-nested-dialog-overlay); }
+.dialog-content.command-dialog { z-index: var(--layer-nested-dialog); }
+
 /* ⌘K context: the issue(s)/project the menu acts on, then the nested page trail. */
 .command-dialog .command-context {
   display: flex;

@@ -2,7 +2,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, ArrowUp, ChevronsUpDown, CircleCheck, LoaderCircle, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { MentionBody } from "@/components/editor/mentions/mention-body";
+import { ActivityComment } from "@/components/activity/rich-comment";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { useI18n } from "@/i18n/i18n";
 import { commentOnReview, resolveReviewThread, syncReview } from "@/lib/api";
@@ -175,7 +175,7 @@ export function ReviewCommentBody({ body, target, className = "review-thread-bod
     <>
       {splitSuggestionBody(body).map((part, index) =>
         part.kind === "text" ? (
-          <MentionBody key={index} className={className} body={part.text} />
+          <div key={index} className={className} data-i18n-ignore data-mention-body><ActivityComment body={part.text} /></div>
         ) : (
           <div key={index} className="review-suggestion">
             <div className="review-suggestion-title">{t("Suggested change")}</div>

@@ -101,15 +101,17 @@ function ChatHistoryDialog({
   if (status === "more" && (related || query.trim())) setStatus("loading");
   useEffect(() => {
     if (status !== "loading") return;
-    let active = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     void readAgentHistory(items => {
-      if (active) setListed(previous => (previous ?? []).concat(items));
-      if (active) emptyPage.current = !items.length;
-      return active;
-    }, progress.current, pause)
-      .then(() => active && setStatus(progress.current.cursor ? "more" : "done"))
-      .catch(() => active && setStatus("failed"));
-    return () => { active = false; };
+      if (signal.aborted) return false;
+      setListed(previous => (previous ?? []).concat(items));
+      emptyPage.current = !items.length;
+      return true;
+    }, progress.current, pause, signal)
+      .then(() => !signal.aborted && setStatus(progress.current.cursor ? "more" : "done"))
+      .catch(() => !signal.aborted && setStatus("failed"));
+    return () => controller.abort();
   }, [status]);
   // A chat removed from live data stays removed even if an earlier request returns it.
   const [observed, setObserved] = useState(() => new Set(sessions?.map(item => item.id)));

@@ -1563,11 +1563,13 @@ func (s *server) saveMCPDocument(ctx context.Context, actor mcpActor, data domai
 			return result, nil
 		}
 	}
+	// The receipt uses current metadata. Undo also needs the current text,
+	// icon and color. Neither consumes earlier revision bodies.
 	var result any
 	if id == "" {
 		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPost, "/api/documents", nil, input, s.createPortfolioDocument)
 	} else {
-		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/documents/"+pathID(current.ID), map[string]string{"id": current.ID}, input, s.updateDocument)
+		result, err = s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/documents/"+pathID(current.ID)+"?history=summary", map[string]string{"id": current.ID}, input, s.updateDocument)
 	}
 	if err != nil {
 		return nil, err

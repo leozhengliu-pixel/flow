@@ -1,3 +1,4 @@
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -32,6 +33,32 @@ function setup(selected = false, properties = new Set<'status' | 'id' | 'cycle' 
 describe('issue board cards', () => {
   beforeEach(() => localStorage.clear())
 
+  it('keeps a visible card through a viewport update and follows the latest open handler', async () => {
+    const title = vi.fn(() => row.title)
+    const items = Array.from({ length: 60 }, (_, i) => ({
+      ...row, id: String(i), identifier: `FLOW-${i}`, get title() { return i === 4 ? title() : row.title },
+    }))
+    const board = (open: () => void) => <I18nProvider>
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 120 }}>
+        <IssueBoard groups={[{ id: 'started', label: 'In progress', issues: items }]} properties={new Set(['id'])} selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={open} onSelectIssue={vi.fn()} propertyOptions={options}/>
+      </VirtuosoMockContext.Provider>
+    </I18nProvider>
+    const first = vi.fn(), next = vi.fn()
+    const { container, rerender } = render(board(first))
+    const card = await screen.findByRole('link', { name: 'FLOW-4 Inspect card behavior' })
+    const list = container.querySelector<HTMLElement>('[data-virtuoso-scroller]')!
+    Object.defineProperties(list, { scrollHeight: { value: 7200 }, offsetHeight: { value: 480 } })
+    title.mockClear()
+    fireEvent.scroll(list, { target: { scrollTop: 480 } })
+    await waitFor(() => expect(container.querySelector('[data-item-index="0"]')).toBeNull())
+    expect(card).toBeInTheDocument()
+    expect(title).not.toHaveBeenCalled()
+    rerender(board(next))
+    fireEvent.click(card)
+    expect(first).not.toHaveBeenCalled()
+    expect(next).toHaveBeenCalledWith(items[4])
+  })
+
   it('keeps empty columns in the hidden panel and reveals them on request', async () => {
     render(<I18nProvider><IssueBoard groups={[{ id: 'started', label: 'In progress', issues: [row] }, { id: 'backlog', label: 'Backlog', issues: [] }]} showEmptyGroups={false} properties={new Set()} selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/></I18nProvider>)
     const panel = screen.getByRole('region', { name: 'Hidden columns' })
@@ -45,6 +72,11 @@ describe('issue board cards', () => {
     const { container } = render(<I18nProvider><IssueBoardGroupHeader group={{ id: state.id, label: state.name, state, stateType: state.type, issues: [] }}/></I18nProvider>)
     expect(container.querySelector('[stroke="#6B6F76"]')).not.toBeNull()
     expect(container.querySelector('[stroke="#bec2c8"]')).toBeNull()
+  })
+
+  it('displays a stored zero on a standalone card', () => {
+    render(<I18nProvider><IssueBoard groups={[{ id: 'started', label: 'In progress', issues: [{ ...row, estimate: 0 }] }]} properties={new Set(['estimate'])} selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/></I18nProvider>)
+    expect(screen.getByLabelText('Estimate 0')).toBeInTheDocument()
   })
 
   it.each([true, false])('summarizes real estimate points only for teams using estimates (%s)', enabled => {

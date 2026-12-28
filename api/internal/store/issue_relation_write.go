@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"flow/api/internal/domain"
 )
@@ -85,11 +86,21 @@ func lockDiscoveredIssues(ctx context.Context, rows *issueMutationRows, records 
 	if rows.tx.dialect == "sqlite" {
 		return nil
 	}
-	raw := make(map[string][]byte, len(records))
-	for id, record := range records {
-		raw[id] = record.raw
+	// The transaction keeps the locks. Only this comparison needs the
+	// second copy of each row, so release it at the existing SQL boundary.
+	for part := range slices.Chunk(sortedKeys(records), recordFenceBatch) {
+		raw := make(map[string][]byte, len(part))
+		for _, id := range part {
+			raw[id] = records[id].raw
+		}
+		scratch := &ResourceRead{store: rows.owner.store}
+		err := lockIssuePreimages(ctx, rows.tx, rows.workspace, raw, scratch.reserve, noWait)
+		scratch.Close()
+		if err != nil {
+			return err
+		}
 	}
-	return lockIssuePreimages(ctx, rows.tx, rows.workspace, raw, rows.owner.reserve, noWait)
+	return nil
 }
 
 func lockIssuePreimages(ctx context.Context, tx *sqlTx, workspace string, raw map[string][]byte, reserve func(context.Context, uint64) error, noWait bool) error {

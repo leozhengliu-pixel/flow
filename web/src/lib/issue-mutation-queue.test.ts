@@ -308,6 +308,17 @@ describe('issue writes from one tab', () => {
     }
   })
 
+  it.each(['priority', 'status'])('explains the batch limit before sending %s for 1,001 issues', async field => {
+    const ids = Array.from({ length: 1001 }, (_, i) => 'issue-' + i)
+    const versions = Object.fromEntries(ids.map(id => [id, 1]))
+    const input = field === 'priority' ? { priority: 2 as const } : { stateId: 'done' }
+    server.fetch.mockResolvedValueOnce(Response.json({ error: 'invalid issue query' }, { status: 400 }))
+    await expect(batchUpdateIssues(ids, input, 'workspace', versions)).rejects.toMatchObject({
+      status: 400, message: 'batch updates are limited to 1000 issues',
+    })
+    expect(server.fetch).not.toHaveBeenCalled()
+  })
+
   it('orders a bulk edit between single edits of the same issues', async () => {
     server.seed('issue-1', { priority: 0 })
     server.seed('issue-2', { priority: 0 })

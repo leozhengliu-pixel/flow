@@ -202,10 +202,11 @@ func teamSettingsActorRole(policy domain.Bootstrap, teamID string) string {
 func teamSettingsChain(all map[string]domain.TeamSettings, id string, visible, inKey func(string) bool) map[string]domain.TeamSettings {
 	settings := make(map[string]domain.TeamSettings)
 	for id != "" && visible(id) {
-		row, found := all[id]
+		_, found := all[id]
 		if _, seen := settings[id]; seen || !found {
 			break
 		}
+		row := domain.EffectiveEstimates(all, id)
 		if row.ParentTeamID != "" && !inKey(row.ParentTeamID) {
 			row.ParentTeamID = ""
 		}

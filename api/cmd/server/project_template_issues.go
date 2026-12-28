@@ -279,7 +279,7 @@ func createProjectTemplateIssues(data *domain.Bootstrap, template domain.Project
 		if item.AssigneeID != "" {
 			issue.Assignee = userByID(data, item.AssigneeID)
 		}
-		if item.Estimate != nil && templateEstimateOnTeamScale(settings, *item.Estimate) {
+		if item.Estimate != nil && templateEstimateOnTeamScale(domain.EffectiveEstimates(data.TeamSettings, team.ID), *item.Estimate) {
 			estimate := *item.Estimate
 			issue.Estimate = &estimate
 		}
@@ -302,7 +302,7 @@ func createProjectTemplateIssues(data *domain.Bootstrap, template domain.Project
 	data.Issues = append(slices.Clone(created), data.Issues...)
 	data.NextIssueNumber = number
 	for _, issue := range created {
-		appendActivity(data, issue.ID, "issue.created", data.Viewer, map[string]string{"stateId": issue.State.ID, "state": issue.State.Name})
+		appendActivity(data, issue.ID, "issue.created", data.Viewer, map[string]string{"stateId": issue.State.ID, "state": issue.State.Name, "stateType": issue.State.Type})
 	}
 	return created, nil
 }

@@ -5,7 +5,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n/i18n'
+import { I18nProvider, useAccountLanguage } from '@/i18n/i18n'
 import { loadChineseDictionary } from '@/i18n/translate'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
@@ -39,6 +39,34 @@ it('renders only the changed row while using the latest list actions', async () 
   await user.click(screen.getAllByRole('checkbox')[0])
   expect(select).toHaveBeenCalledWith(first.id, true, false)
   expect(initial).not.toHaveBeenCalled()
+})
+
+it('redraws a stable row for language and estimate settings', async () => {
+  await loadChineseDictionary()
+  const data = makeBootstrap()
+  let reads = 0
+  const issue = { ...issueToExplorerRow(makeIssue({ estimate: 3 }), 'flow'), get title() { reads++; return 'Estimate test' } }
+  function Language({ locale }: { locale: string }) {
+    useAccountLanguage(locale)
+    return null
+  }
+  const list = (locale: string, enabled: boolean) =>
+    <I18nProvider><Language locale={locale}/><IssueRowActionsProvider value={{ onUpdateIssue: vi.fn(),
+      data: enabled ? { ...data, teamSettings: { 'team-1': { estimateType: 'fibonacci' } } as never } : data }}>
+      <MyIssuesRow issue={issue}/>
+    </IssueRowActionsProvider></I18nProvider>
+  const view = render(list('en-US', false))
+  expect(screen.queryByLabelText('Estimate 3')).toBeNull()
+  reads = 0
+  view.rerender(list('en-US', true))
+  expect(reads).toBeGreaterThan(0)
+  expect(screen.getByLabelText('Estimate 3')).toBeVisible()
+  view.rerender(list('en-US', false))
+  reads = 0
+  view.rerender(list('zh-CN', false))
+  await waitFor(() => expect(document.documentElement.lang).toBe('zh-CN'))
+  expect(reads).toBeGreaterThan(0)
+  view.rerender(list('en-US', false))
 })
 
 it('builds no project options for 30 closed issue badges', async () => {
@@ -255,4 +283,32 @@ describe('MyIssuesList activity labels in Chinese', () => {
     expect(labels.map(label => label.textContent)).toEqual(['今天', '昨天', '2 天前', '更早'])
     expect(labels.every(label => !label.hasAttribute('data-i18n-ignore'))).toBe(true)
   })
+})
+
+it('keeps project search while the issue count crosses the window boundary', async () => {
+  const user = userEvent.setup()
+  const project = { id: 'p', name: 'Project one', color: '#444444' }
+  const issues = Array.from({ length: 81 }, (_, i) => issueToExplorerRow(makeIssue({ id: String(i), project }), 'flow'))
+  const list = (count: number) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+    <MyIssuesList hideGroupHeaders groups={[{ id: 'all', label: 'All', issues: issues.slice(0, count) }]} displayProperties={new Set(['project'])}
+      propertyOptions={explorerPropertyOptions(makeBootstrap())} onPropertyChange={vi.fn()}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+  const { rerender } = render(list(80))
+  await user.click(document.querySelector<HTMLElement>('[data-property=project]')!)
+  const input = await screen.findByRole('textbox', { name: 'Set project...' })
+  await user.type(input, 'Quartz')
+  rerender(list(81))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Quartz')
+})
+
+it.each([30, 200, 201, 3000])('shows the same nested guide with hidden headers at %i issues', async count => {
+  const base = issueToExplorerRow(makeIssue(), 'flow')
+  const issues = Array.from({ length: count }, (_, i) => ({ ...base, id: String(i), parentId: i === 1 ? '0' : undefined }))
+  const { container } = render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+    <MyIssuesList hideGroupHeaders nestedSubIssues groups={[{ id: 'all', label: 'All', issues }]} displayProperties={new Set(['id'])}/>
+  </VirtuosoMockContext.Provider></I18nProvider>)
+  await waitFor(() => expect(container.querySelector('[data-issue-row-id="1"]')).toBeInTheDocument())
+  expect(container.querySelector('[data-issue-row-id="1"]')).toHaveAttribute('data-nested', 'true')
+  expect(container.querySelector('[data-issue-row-id="2"]')).toHaveAttribute('data-nested', 'false')
 })

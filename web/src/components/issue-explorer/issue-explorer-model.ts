@@ -1,6 +1,6 @@
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
-import { abortableDelay, currentReadSession } from '@/lib/api-client'
+import { abortableDelay, ApiError, currentReadSession } from '@/lib/api-client'
 import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
@@ -13,7 +13,7 @@ import type { MyIssuesFilterKey, MyIssuesFilterOption } from '@/components/my-is
 import type { MyIssuesDisplayOptions, MyIssuesGrouping } from '@/components/my-issues/my-issues-surface'
 import type { TeamIssuesRouteView } from '@/lib/app-routes'
 import { defaultDateOperator, filterValues, isComparableDateValue, type AdvancedFilterGroup } from '@/components/my-issues/my-issues-filter-types'
-import { compareDateFilter, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
+import { compareDateFilter, localDay, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
 import { advancedFilterTree, conditionAsFilter, isAdvancedGroup } from './advanced-filter'
 import { labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
 import { teamStateChanges, teamWorkflowStates, workflowStatusOptions } from '@/lib/team-workflow'
@@ -24,6 +24,7 @@ import { statusGroupIndex, type StatusGroupIndex } from '@/lib/status-groups'
 import { milestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { buildIssueGroups, groupMoveUpdate, nestIssueRows } from './issue-grouping'
 import { confirmAction } from '@/components/ui/action-dialog-service'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { AGENT_SESSION_STATE_FILTERS, agentSessionStatesFor, agentsAvailable, assigneeCandidates, assigneeUpdate, isAssignableAgent } from '@/lib/agent-members'
 import { CUSTOMER_NUMBER_PREFIXES, isCustomerNumberComparison, matchesCustomerNumberValues, matchesCustomerValues } from './customer-filter'
 import { countTriageSuggestions, emptyTriageCounts, matchesTriageIntelligence, triageIntelligenceFilterOptions } from './triage-intelligence-filter'
@@ -39,7 +40,34 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
 
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
+// An issue reply supersedes only the entries present when the request started.
+const beforeRequest = new WeakMap<object, object | undefined>()
+export function noteIssueReply(issue: Issue, data: BootstrapData) {
+  const { states, users, labels, projectsById } = explorerDataIndex(data)
+  beforeRequest.set(issue.state, states.get(issue.state.id))
+  if (issue.project) beforeRequest.set(issue.project, projectsById.get(issue.project.id))
+  for (const person of [issue.creator, issue.assignee, issue.delegate]) if (person) beforeRequest.set(person, users.get(person.id))
+  for (const label of issue.labels ?? []) beforeRequest.set(label, labels.get(label.id))
+}
+const displays = new WeakMap<Issue, Issue>()
+function displayEntry<T extends { id: string; name: string; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
+  const next = directory.get(item.id)
+  return !next || next === item || beforeRequest.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
+}
+export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
+  const { labels, users, states } = explorerDataIndex(data)
+  const state = displayEntry(issue.state, states), creator = displayEntry(issue.creator, users)
+  const assignee = issue.assignee && displayEntry(issue.assignee, users), delegate = issue.delegate && displayEntry(issue.delegate, users)
+  const cached = displays.get(issue) ?? issue
+  const sameLabels = (other: Issue) => !issue.labels?.some((item, i) => displayEntry(item, labels) !== other.labels[i])
+  const matches = (other: Issue) => state === other.state && creator === other.creator && assignee === other.assignee && delegate === other.delegate && sameLabels(other)
+  if (matches(cached)) return cached
+  const current = cached !== issue && matches(issue) ? issue : { ...issue, state, creator, assignee, delegate, labels: sameLabels(issue) ? issue.labels : issue.labels.map(item => displayEntry(item, labels)) }
+  displays.set(issue, current)
+  return current
+}
 export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: Issue[] = [], data?: BootstrapData): MyIssuesRowData {
+  if (data) issue = currentIssueDisplay(issue, data)
   const issuesById = issueIndex(issues)
   const index = data ? explorerDataIndex(data) : undefined
   const fullProject = index?.projectsById.get(issue.project?.id ?? '')
@@ -61,7 +89,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     priority: clampPriority(issue.priority),
     state: issue.state,
     labels: issue.labels??[],
-    project: issue.project,
+    project: fullProject && issue.project && beforeRequest.get(issue.project) !== fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
     assignee: issue.assignee ? { id: issue.assignee.id, name: issue.assignee.displayName, avatarUrl: issue.assignee.avatarUrl } : undefined,
     delegate: issue.delegate ? { id: issue.delegate.id, name: issue.delegate.displayName, avatarUrl: issue.delegate.avatarUrl } : undefined,
     creatorId: issue.creator.id,
@@ -146,8 +174,8 @@ function resolveExplorerPullRequestLifecycle(
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
-function explorerRowDependencies(data: BootstrapData): unknown[] {
-  return [data.workspace?.urlKey, data.viewer?.id, data.projects, data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states]
+export function explorerRowDependencies(data: BootstrapData, perRow = false): unknown[] {
+  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -161,39 +189,45 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
  * main cost of every realtime event. Rows of untouched issues are reused as long as the metadata
  * they read is unchanged and no changed issue is hierarchy/milestone related to them.
  */
-export function createExplorerRowCache() {
-  let previous: { dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, MyIssuesRowData> } | undefined
+export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[], data: BootstrapData) => MyIssuesRowData =
+  (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
+  type Entry = { source: Issue; display: Issue; row: MyIssuesRowData }
+  let previous: { users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
   return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
-    const byId = new Map(data.issues.map(issue => [issue.id, issue]))
+    const byId = issueIndex(data.issues)
     let reusable = Boolean(previous) && dependencies.every((value, index) => value === previous!.dependencies[index])
-    if (reusable && previous!.byId.size === byId.size && data.issues.every(issue => previous!.byId.get(issue.id) === issue)) {
-      // Nothing changed in the collection itself.
-    } else if (reusable) {
-      const parentIds = new Set<string>()
-      for (const issue of data.issues) if (issue.parentId) parentIds.add(issue.parentId)
-      for (const [id, old] of previous!.byId) { const next = byId.get(id); if (next !== old && (issueRowIsRelated(old, parentIds) || issueRowIsRelated(next, parentIds))) { reusable = false; break } }
-      if (reusable) for (const [id, next] of byId) if (!previous!.byId.has(id) && issueRowIsRelated(next, parentIds)) { reusable = false; break }
+    const parentIds = new Set<string>()
+    for (const collection of data.issueCollectionPaged ? [data.issues, visible] : [data.issues]) for (const issue of collection) {
+      if (issue.parentId) parentIds.add(issue.parentId)
+      for (const id of issue.subIssueIds ?? []) parentIds.add(id)
     }
-    const rows = new Map<string, MyIssuesRowData>()
+    if (reusable) {
+      const changed = (old?: Issue, next?: Issue) => old !== next && (issueRowIsRelated(old, parentIds) || issueRowIsRelated(next, parentIds))
+      for (const [id, old] of previous!.byId) if (changed(old, byId.get(id))) { reusable = false; break }
+      if (reusable) for (const [id, next] of byId) if (changed(previous!.byId.get(id), next)) { reusable = false; break }
+      if (reusable && data.issueCollectionPaged) for (const issue of visible) if (changed(previous!.rows.get(issue.id)?.source, issue)) { reusable = false; break }
+      if (reusable && data.issueCollectionPaged) for (const [id, old] of previous!.rows) if (issueRowIsRelated(old.source, parentIds) && !issueIndex(visible).has(id)) { reusable = false; break }
+    }
+    // A relative may only be loaded in a page. Prefer a newer detail when both contain it.
+    const hierarchy = data.issueCollectionPaged && parentIds.size
+      ? [...data.issues, ...visible.filter(issue => (byId.get(issue.id)?.version ?? -1) < issue.version || !byId.has(issue.id))] : data.issues
+    const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
       const cached = reusable ? previous!.rows.get(issue.id) : undefined
-      const row = cached && previous!.byId.get(issue.id) === issue ? cached : issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
-      rows.set(issue.id, row)
+      const display = cached?.source === issue && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
+      const row = cached && cached.display === display && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
+      rows.set(issue.id, { source: issue, display, row })
       return row
     })
     // Rows are cached for the visible subset only; a filter change just rebuilds the rows it newly shows.
-    previous = { dependencies, byId, rows }
+    previous = { users: data.users, labels: data.labels, dependencies, byId, rows }
     return result
   }
 }
 
-function explorerDataIndex(data: BootstrapData) {
-  const cached = DATA_INDEX_CACHE.get(data)
-  if (cached) return cached
-  const index = buildExplorerDataIndex(data)
-  DATA_INDEX_CACHE.set(data, index)
-  return index
+export function explorerDataIndex(data: BootstrapData) {
+  return DATA_INDEX_CACHE.get(data) ?? DATA_INDEX_CACHE.set(data, buildExplorerDataIndex(data)).get(data)!
 }
 
 function buildExplorerDataIndex(data: BootstrapData) {
@@ -202,6 +236,7 @@ function buildExplorerDataIndex(data: BootstrapData) {
   const reviewsByIssueId = new Map<string, BootstrapData['reviews']>()
   for (const review of data.reviews ?? []) for (const issueId of review.issueIds ?? []) pushToArrayMap(reviewsByIssueId, issueId, review)
   return {
+    labels: new Map(data.labels?.map(item => [item.id, item])), users: new Map(data.users?.map(item => [item.id, item])), states: new Map(data.states?.map(item => [item.id, item])),
     projectsById: new Map(data.projects.map(project => [project.id, project])),
     cyclesById: new Map(data.cycles.map(cycle => [cycle.id, cycle])),
     releasesByIssueId,
@@ -258,6 +293,10 @@ function pushToArrayMap<T>(values: Map<string, T[]>, key: string, value: T) {
   values.set(key, current)
 }
 
+export function currentStatusTime(row: MyIssuesRowData) {
+  return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
+}
+
 function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>) {
   const current = intervals.at(-1)
   if (!current?.enteredAt || current.exitedAt) return undefined
@@ -302,14 +341,18 @@ export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issue
   }
 }
 
+export function explorerOptionStates(data: BootstrapData, issues: Issue[]) {
+  const issueTeamIds = [...new Set(issues.map(issue => issue.team.id))]
+  // One team's issues offer its effective workflow; issues of several teams can be in any of their statuses.
+  const teamStates = issueTeamIds.length === 1 ? teamWorkflowStates(data, issueTeamIds[0]) : []
+  return teamStates.length ? teamStates : data.states
+}
+
 export function explorerPropertyOptions(data: BootstrapData, issues = data.issues) {
   const issueLabels = labelsForResource(data.labels, 'issue', data.labelGroups)
   const labelGroupNames = new Map(data.labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.name]))
   const labelGroupColors = new Map(data.labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.color]))
-  const issueTeamIds = [...new Set(issues.map(issue => issue.team.id))]
-  // One team's issues offer its effective workflow; issues of several teams can be in any of their statuses.
-  const teamStates = issueTeamIds.length === 1 ? teamWorkflowStates(data, issueTeamIds[0]) : []
-  const scopedStates = teamStates.length ? teamStates : data.states
+  const scopedStates = explorerOptionStates(data, issues)
   const projectsById = new Map(data.projects.map(project => [project.id, project]))
   const statusCounts = new Map<string, number>(), priorityCounts = new Map<string, number>(), estimateCounts = new Map<string, number>(), teamCounts = new Map<string, number>(), assigneeCounts = new Map<string, number>(), creatorCounts = new Map<string, number>(), agentCounts = new Map<string, number>(), labelCounts = new Map<string, number>(), projectCounts = new Map<string, number>(), initiativeCounts = new Map<string, number>(), cycleCounts = new Map<string, number>(), addedToCycleCounts = new Map<string, number>(), subscriberCounts = new Map<string, number>(), externalSourceCounts = new Map<string, number>(), templateCounts = new Map<string, number>(), suggestedLabelCounts = new Map<string, number>()
   const agentSessionStateCounts = new Map<string, number>(), triageCounts = emptyTriageCounts()
@@ -410,7 +453,8 @@ export function assigneeContextOptions(users: BootstrapData['users'], { teamId, 
 
 export type ExplorerPropertyOptions = ReturnType<typeof explorerPropertyOptions>
 
-export function explorerFilterOptions(field: MyIssuesFilterKey, options: ExplorerPropertyOptions): MyIssuesFilterOption[] | undefined {
+export function explorerFilterOptions(field: MyIssuesFilterKey, source: ExplorerPropertyOptions | (() => ExplorerPropertyOptions)): MyIssuesFilterOption[] | undefined {
+  const options = typeof source === 'function' ? source() : source
   if (field === 'ai') return [{id:'assigned-to-me',label:'assigned to me'},{id:'completed-last-month',label:'completed in the last month'},{id:'due-next-two-weeks',label:'due in the next 2 weeks'}]
   if (field === 'labels') return [{ id: '', label: 'No labels', kind: 'labels' as const }, ...options.labels]
   if (field === 'assignee') return options.assigneeFilter
@@ -456,21 +500,43 @@ export function teamEstimateChanges(data: BootstrapData, issues: { id: string; t
   return [...changes].map(([estimate, ids]) => ({ ids, estimate }))
 }
 
-export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined) {
+export async function readBulkIssues<T>(ids: string[], workspace: string, session: AbortSignal, pick: (issue: Issue) => T, cached?: (id: string) => Issue | undefined, onGone?: (id: string) => T) {
   const timer = new AbortController(), signal = AbortSignal.any([session, timer.signal])
   const deadline = abortableDelay(30_000, signal).then(() => { throw new Error('Issue read timed out') })
   const load = async () => {
     const results: T[] = []
     for (let i = 0; i < ids.length; i += 6) {
       signal.throwIfAborted()
-      results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)))))
+      results.push(...await Promise.all(ids.slice(i, i + 6).map(async id => {
+        try { return pick(cached?.(id) ?? await fetchIssueRecord(id, signal, workspace)) }
+        catch (error) { if (onGone && error instanceof ApiError && error.status === 404) return onGone(id); throw error }
+      })))
     }
     return results
   }
   return Promise.race([load(), deadline]).finally(() => timer.abort())
 }
 
-export async function executeExplorerBulkAction({ action, ids, value, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export const deleteLimitMessage = 'Selection too large. Delete up to 1,000 issues at a time, including sub-issues.'
+const confirming = new WeakSet<AbortSignal>()
+/** Issues whose deletion is still on its way; other issues may be deleted meanwhile. */
+const deleting = new Set<string>()
+type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void | null>
+export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
+  const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
+  if (!versions.size || confirming.has(session) || [...versions.keys()].some(id => deleting.has(id))) return null
+  if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
+  confirming.add(session)
+  let accepted: boolean
+  try {
+    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: issueDeleteDescription(), confirmLabel: 'Delete' }))
+  } finally { confirming.delete(session) }
+  if (!accepted || session.aborted) return null
+  const ids = [...versions.keys()]
+  ids.forEach(id => deleting.add(id))
+  try { return await remove(ids, Object.fromEntries(versions)) } finally { ids.forEach(id => deleting.delete(id)) }
+}
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
   subscribersLoaded?: boolean
@@ -480,13 +546,13 @@ export async function executeExplorerBulkAction({ action, ids, value, selectLabe
   issuesById: Map<string, Issue>
   onUpdateIssue: (id: string, input: IssueUpdateInput, record?: Issue) => Promise<Issue>
   onUpdateIssues: (ids: string[], input: IssueUpdateInput) => Promise<Issue[]>
-  onDeleteIssues?: (ids: string[]) => Promise<void>
+  deleteRows?: MyIssuesRowData[]
+  onDeleteIssues?: DeleteIssues
 }): Promise<Issue[] | void | null> {
+  // A single issue can appear in several visible label groups.
+  ids = [...new Set(ids)]
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
-  if (action === 'delete') {
-    if (onDeleteIssues && await confirmAction(ids.length === 1 ? `Delete ${issuesById.get(ids[0])?.identifier ?? 'issue'}?` : `Delete ${ids.length} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })) await onDeleteIssues(ids)
-    return
-  }
+  if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
@@ -626,7 +692,7 @@ export function matchesExplorerFilter(issue: MyIssuesRowData, filter: MyIssuesAp
   else if (filter.field === 'externalSource') matched = values.includes(issue.externalSource ?? '')
   else if (filter.field === 'autoClosed') matched = values.includes(String(Boolean(issue.autoClosed)))
   else if (filter.field === 'template') matched = values.includes(issue.templateId ?? '')
-  else if (filter.field === 'ai') matched = matchesAIFilter(issue, values)
+  else if (filter.field === 'ai') matched = matchesAIFilter(issue, values, now)
   return filter.operator === 'isNot' ? !matched : matched
 }
 
@@ -661,14 +727,14 @@ function matchesDateFilter(issue: MyIssuesRowData, value: string, comparison?: D
   if (value === 'has-due-date') return Boolean(issue.dueDate)
   if (value === 'no-due-date') return !issue.dueDate
   if (!issue.dueDate) return false
-  const due = Date.parse(`${issue.dueDate.slice(0, 10)}T00:00:00`); const today = new Date(now); today.setHours(0, 0, 0, 0)
-  if (value === 'overdue') return due < today.getTime()
-  if (value === 'today') return due === today.getTime()
-  if (value === 'next-week') return due >= today.getTime() && due <= today.getTime() + 7 * 86_400_000
+  const due = issue.dueDate.slice(0, 10), today = localDay(now)
+  if (value === 'overdue') return due < today
+  if (value === 'today') return due === today
+  if (value === 'next-week') return due >= today && due <= localDay(now, 7)
   return false
 }
-function matchesAIFilter(issue: MyIssuesRowData, values: string[]) {
-  return values.some(value => value === 'assigned-to-me' ? Boolean(issue.isAssignedToViewer) : value === 'completed-last-month' ? Boolean(issue.completedAt && Date.parse(issue.completedAt) >= Date.now() - 30 * 86_400_000) : value === 'due-next-two-weeks' ? Boolean(issue.dueDate && Date.parse(`${issue.dueDate.slice(0, 10)}T00:00:00`) <= Date.now() + 14 * 86_400_000) : value.startsWith('query:') ? `${issue.title} ${issue.description ?? ''}`.toLocaleLowerCase().includes(value.slice(6).toLocaleLowerCase()) : false)
+function matchesAIFilter(issue: MyIssuesRowData, values: string[], now: number) {
+  return values.some(value => value === 'assigned-to-me' ? Boolean(issue.isAssignedToViewer) : value === 'completed-last-month' ? Boolean(issue.completedAt && Date.parse(issue.completedAt) >= now - 30 * 86_400_000) : value === 'due-next-two-weeks' ? Boolean(issue.dueDate && issue.dueDate.slice(0, 10) <= localDay(now, 14)) : value.startsWith('query:') ? `${issue.title} ${issue.description ?? ''}`.toLocaleLowerCase().includes(value.slice(6).toLocaleLowerCase()) : false)
 }
 export function buildExplorerIssueGroups(issues: MyIssuesRowData[], display: MyIssuesDisplayOptions, data: BootstrapData, view: TeamIssuesRouteView = 'all', manualOrder: string[] = []): MyIssuesGroupData[] {
   // Active / Backlog tabs already exclude closed issues; the completed window only applies to "All".
@@ -686,8 +752,8 @@ function stateVisibleInView(type: string, view: TeamIssuesRouteView, completedWi
 }
 
 export function explorerDueDateOptions(): MyIssuesBulkActionOption[] {
-  const date = new Date(), day = 86_400_000
-  return [{ id: '', label: 'No due date' }, { id: isoDate(date), label: 'Today' }, { id: isoDate(new Date(date.getTime() + day)), label: 'Tomorrow' }, { id: isoDate(new Date(date.getTime() + day * 7)), label: 'In one week' }]
+  const now = Date.now()
+  return [{ id: '', label: 'No due date' }, { id: localDay(now), label: 'Today' }, { id: localDay(now, 1), label: 'Tomorrow' }, { id: localDay(now, 7), label: 'In one week' }]
 }
 
 function releaseFilterCategories(data:BootstrapData,issues:Issue[]):MyIssuesFilterOption[]{const issueIds=new Set(issues.map(issue=>issue.id)),releaseCounts=new Map<string,number>(),pipelineIssues=new Map<string,Set<string>>(),stageIssues=new Map<string,Set<string>>(),statusIssues=new Map<string,Set<string>>(),releasedIssueIds=new Set<string>();for(const release of data.releases){for(const issueId of release.issueIds){if(!issueIds.has(issueId))continue;incrementCount(releaseCounts,release.id);releasedIssueIds.add(issueId);addToSetMap(pipelineIssues,release.pipelineId,issueId);addToSetMap(stageIssues,release.stage,issueId);addToSetMap(statusIssues,release.status,issueId)}}return[
@@ -825,8 +891,7 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
   } catch (error) { if (!readFailed) throw error; return null }
 }
 
-function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
-function isoDate(date: Date) { return date.toISOString().slice(0, 10) }
+export function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
 
 /**
  * Agent Session filter: `state:<id>` is the reference app's Active, Error, Dismissed or Merged (legacy saved state values map

@@ -1,3 +1,4 @@
+import { listIssueRecords } from '@/lib/api'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -45,6 +46,38 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('insights over a team and its sub-teams', () => {
+  it('counts paged statuses without reading issue links and restores full rows when drilling', async () => {
+    const readLinks = vi.fn(() => [] as Issue['relations'])
+    const items = issues.slice(0, 5).map(item => ({ ...item, get relations() { return readLinks() } }))
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items, total: items.length, hasMore: false })
+    const onDrillChange = vi.fn()
+    const view = { id: 'status-merge', name: 'Parent issues', insights: { slice: 'status', segment: 'none' } } as unknown as SavedView
+    const panel = (snapshot: BootstrapData) => <MemoryRouter><I18nProvider><SavedViewInsightsPanel data={snapshot} allRows={[]} rows={[]} query={{}} view={view} onSave={vi.fn()} onClose={vi.fn()} onDrillChange={onDrillChange}/></I18nProvider></MemoryRouter>
+    // Keep both drills in the same status minute while advancing the refresh deadline.
+    const now = Date.parse('2026-08-04T12:00:00Z')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const expected = issues.map(item => issueToExplorerRow(item, 'workspace', issues, data))
+    const { rerender } = render(panel(data))
+    const done = await screen.findByRole('button', { name: 'Done, Issue count: 3' })
+    expect(tableLines()).toEqual([['Todo', '2'], ['Done', '3']])
+    expect(readLinks).not.toHaveBeenCalled()
+    fireEvent.click(done)
+    expect(onDrillChange.mock.calls.at(-1)?.[0]).toEqual(expected.slice(0, 3))
+    expect(listIssueRecords).toHaveBeenCalledTimes(1)
+
+    const updated = items.map(item => item.id === '3' ? { ...item, state: subTodo, title: 'Moved' } : item)
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: updated, total: updated.length, hasMore: false })
+    clock.mockRestore()
+    vi.useFakeTimers({ now })
+    try {
+      rerender(panel({ ...data, issues: updated }))
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    } finally { vi.useRealTimers() }
+    await screen.findByRole('button', { name: 'Done, Issue count: 2' })
+    expect(onDrillChange.mock.calls.at(-1)?.[0]).toEqual(expected.slice(0, 2))
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
   it('shows one row per status name and type, and drills into every team’s issues in it', () => {
     const onDrillChange = vi.fn()
     setup({ slice: 'status' }, onDrillChange)

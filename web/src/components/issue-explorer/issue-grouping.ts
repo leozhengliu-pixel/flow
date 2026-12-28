@@ -556,12 +556,14 @@ export function nestIssueRows<T extends { id: string; parentId?: string }>(rows:
   return { rows: ordered, roots }
 }
 
+export const EMPTY_LINES: readonly boolean[] = []
+
 /** Nesting guides of a parent-before-children list: one entry per level, true where that level's row is its parent's last child. */
 export function nestedLinesByIssue<T extends { id: string; parentId?: string }>(issues: readonly T[]) {
   const byId = new Map(issues.map(item => [item.id, item])), children = new Map<string, T[]>()
   for (const item of issues) { if (!item.parentId || !byId.has(item.parentId)) continue; const siblings = children.get(item.parentId) ?? []; siblings.push(item); children.set(item.parentId, siblings) }
   const result = new Map<string, readonly boolean[]>()
-  for (const issue of issues) { const path: T[] = []; let child = issue; while (child.parentId) { const parent = byId.get(child.parentId); if (!parent) break; path.unshift(child); child = parent } result.set(issue.id, path.map(item => children.get(item.parentId!)?.at(-1)?.id === item.id)) }
+  for (const issue of issues) { const path: T[] = []; let child = issue; while (child.parentId) { const parent = byId.get(child.parentId); if (!parent) break; path.unshift(child); child = parent } result.set(issue.id, path.length ? path.map(item => children.get(item.parentId!)?.at(-1)?.id === item.id) : EMPTY_LINES) }
   return result
 }
 

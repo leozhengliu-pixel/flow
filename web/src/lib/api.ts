@@ -1,3 +1,4 @@
+import { localDay } from '@/lib/calendar-day'
 import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
@@ -643,8 +644,10 @@ export function fetchProjectIssueSummary(projectId: string, signal?: AbortSignal
 }
 
 export { updateIssue as updateIssueRecord }
+const withWorkspace = (workspace: string, init: RequestInit) =>
+  ({ ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
 const workspaceRequest = (workspace = currentWorkspaceKey()) => <T>(url: string, init: RequestInit) =>
-  request<T>(url, { ...init, headers: { ...init.headers, "X-Workspace-Key": workspace } });
+  request<T>(url, withWorkspace(workspace, init));
 
 export function fetchIssueRecordContext(id: string, signal?: AbortSignal, cursors?: { commentsCursor?: string; activitiesCursor?: string }): Promise<{ issue: Issue; relatedIssues: Issue[]; comments: Comment[]; activities: BootstrapData['activities'][string]; commentsCursor?: string; activitiesCursor?: string }> {
   const query = cursors ? `?${new URLSearchParams({ commentsCursor: cursors.commentsCursor || '-', activitiesCursor: cursors.activitiesCursor || '-' })}` : ''
@@ -2380,7 +2383,8 @@ export function updateProjectUpdateSettings(
 ): Promise<Record<string, unknown>> {
   return request("/api/project-update-settings", jsonRequest("PUT", input));
 }
-export function createDraft(input: {
+export function createDraft({ creationKey = crypto.randomUUID(), ...input }: {
+  creationKey?: string;
   type?: string;
   resourceId?: string;
   title?: string;
@@ -2389,19 +2393,21 @@ export function createDraft(input: {
   metadata?: Record<string, unknown>;
   /** Makes the create idempotent: the server returns (and updates) the viewer's draft of the same type and resource with this key. */
   clientKey?: string;
-}, workspace?: string): Promise<Draft> {
-  return workspaceRequest(workspace)("/api/drafts", jsonRequest("POST", input));
+}, workspace?: string, keepalive?: boolean): Promise<Draft> {
+  const init = jsonRequest("POST", input);
+  return workspaceRequest(workspace)("/api/drafts", { ...init, keepalive, headers: { ...init.headers, "Idempotency-Key": creationKey } });
 }
 export function updateDraft(
   id: string,
   input: Partial<Omit<Draft, "id" | "userId" | "createdAt" | "updatedAt">>,
   workspace?: string,
+  keepalive?: boolean,
 ): Promise<Draft> {
-  return workspaceRequest(workspace)(`/api/drafts/${id}`, jsonRequest("PATCH", input));
+  return workspaceRequest(workspace)(`/api/drafts/${id}`, { ...jsonRequest("PATCH", input), keepalive });
 }
-export function deleteDraft(id: string, workspace?: string, updatedAt?: string): Promise<void> {
+export function deleteDraft(id: string, workspace?: string, updatedAt?: string, keepalive?: boolean): Promise<void> {
   const query = updatedAt === undefined ? "" : "?updatedAt=" + encodeURIComponent(updatedAt);
-  return workspaceRequest(workspace)(`/api/drafts/${id}${query}`, { method: "DELETE" });
+  return workspaceRequest(workspace)(`/api/drafts/${id}${query}`, { method: "DELETE", keepalive });
 }
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
@@ -2881,8 +2887,8 @@ export function sendAgentMessage(input: {
   return request("/api/agent/chat", jsonRequest("POST", input));
 }
 type AgentHistory = import("@/types/flow").AgentSession[];
-export function listAgentSessions(cursor = ""): Promise<AgentHistory | { items: AgentHistory; nextCursor: string }> {
-  return request(`/api/agent/sessions?cursor=${encodeURIComponent(cursor)}`);
+export function listAgentSessions(cursor = "", signal?: AbortSignal): Promise<AgentHistory | { items: AgentHistory; nextCursor: string }> {
+  return request(`/api/agent/sessions?cursor=${encodeURIComponent(cursor)}`, { signal });
 }
 export function getAgentSession(
   id: string,
@@ -3159,6 +3165,7 @@ export type CycleGraphTotals = {
 export type CycleGraphDay = CycleGraphTotals & { date: string; future?: boolean };
 export type CycleGraphBreakdownRow = CycleGraphTotals & { id: string };
 export type CycleGraphData = {
+  truncated?: boolean;
   cycleId: string;
   timezone: string;
   startDate: string;
@@ -3398,6 +3405,9 @@ export function deleteLoop(id: string, workspace?: string, expectedStatus?: "dra
   return workspaceRequest(workspace)(`/api/loops/${encodeURIComponent(id)}${expectedStatus ? "?expectedStatus=draft" : ""}`, { method: "DELETE" });
 }
 
+export const batchDeleteIssues = (issueIds: string[], expectedVersions: Record<string, number>, workspace: string) =>
+  requestRetryingBusy<void>("/api/issues/batch/delete", { ...withWorkspace(workspace, jsonRequest("POST", { issueIds, expectedVersions })),
+    onResponse: response => { if (response.ok && response.status !== 204) throw new Error("Could not delete issues"); } }, 1);
 export function batchUpdateIssues(
   issueIds: string[],
   update: IssueUpdateInput,
@@ -3405,6 +3415,7 @@ export function batchUpdateIssues(
   versions?: Record<string, number>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
+  if (issueIds.length > 1000) return Promise.reject(new PulseApiError("batch updates are limited to 1000 issues", 400));
   return queueIssuesWrite(issueIds, update, expectedVersions => send("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions })), workspace, versions);
 }
 
@@ -4716,7 +4727,7 @@ export function deleteMeeting(id: string): Promise<void> {
 export type AIFilterVocabulary = Record<string, { id: string; label: string }[]>
 /** LLM filter parsing via the Flow Agent; 503 when no Agent is configured. */
 export function aiIssueFilter(query: string, fields: AIFilterVocabulary, signal?: AbortSignal): Promise<{ filters: { field: string; option: { id: string; label: string } }[] }> {
-  return request("/api/ai/issue-filter", { ...jsonRequest("POST", { query, fields, today: new Date().toISOString().slice(0, 10) }), signal });
+  return request("/api/ai/issue-filter", { ...jsonRequest("POST", { query, fields, today: localDay() }), signal });
 }
 export function semanticSearch(
   query: string,

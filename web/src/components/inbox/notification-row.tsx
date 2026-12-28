@@ -1,3 +1,4 @@
+import { inboxOwnsKey } from './inbox-shortcuts'
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as Popover from '@radix-ui/react-popover'
@@ -119,7 +120,8 @@ export function InboxNotificationRow(props: InboxNotificationRowProps) {
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (disabled || event.currentTarget !== event.target) return
+    if (event.currentTarget !== event.target || event.target !== document.activeElement || !inboxOwnsKey(event.target)) return
+    if (disabled && !(pending && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))) return
     const key = event.key.toLowerCase()
     if (event.altKey || event.ctrlKey || event.metaKey) {
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.code === 'KeyF' || key === 'f')) {

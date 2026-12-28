@@ -34,6 +34,24 @@ describe('bounded issue page cache', () => {
     if (overlaps) expect(cache.peek('a', 1)!.items[99].version).toBe(2)
   })
 
+  it('removes every cached copy and accepts a later return at the same cursor', () => {
+    const cache = new PagedIssueCache()
+    const moved = makeIssue({ id: 'moved' }), other = makeIssue({ id: 'other' })
+    cache.put('a', 0, { items: [moved], hasMore: true, nextCursor: 'next' })
+    cache.put('a', 1, { items: [other], related: [moved], hasMore: false }, 'next')
+    cache.put('b', 0, { items: [moved, other], hasMore: false })
+    const bytes = cache.retainedBytes
+    expect(cache.remove([moved.id, moved.id])).toEqual(new Map([['a', 1], ['b', 1]]))
+    expect(cache.records(true).map(row => row.id)).toEqual([other.id])
+    expect(cache.contains(moved.id)).toBe(false)
+    expect(cache.retainedBytes).toBeLessThan(bytes)
+    expect(cache.pageAt('a', 0)).toBe(1)
+    expect(cache.cursors.get(cache.key('a', 1))).toBe('next')
+    cache.put('a', 1, { items: [moved, other], hasMore: false }, 'next')
+    expect(cache.sequence('a', other.id)).toEqual([moved.id, other.id])
+    expect(cache.contains(moved.id)).toBe(true)
+  })
+
   it('tracks relatives through page replacement, eviction and clearing', () => {
     const cache = new PagedIssueCache(2)
     const parent = makeIssue({ id: 'parent', version: 1 })
@@ -87,6 +105,26 @@ describe('bounded issue page cache', () => {
     expect(cache.cursors.get(cache.key('started', 400))).toBe('cursor-400')
     expect(cache.get('started', 9999)?.items.length).toBe(100)
   }, 20000)
+
+  it('accounts for a batch of edits without serializing the whole page for each row', () => {
+    const cache = new PagedIssueCache()
+    const items = Array.from({ length: 100 }, (_, i) => makeIssue({ id: String(i), version: 1 }))
+    const page = cache.put('a', 0, { items, related: [items[0]], hasMore: true, nextCursor: 'next' })
+    const other = cache.put('b', 0, { items: [items[1]], related: [items[2]], hasMore: false })
+    const stringify = vi.spyOn(JSON, 'stringify')
+    try {
+      for (const issue of items.slice(0, 30)) cache.update({ ...issue, title: 'Edited ' + issue.id, version: 2 })
+      expect(stringify.mock.calls.filter(([value]) => value?.items).length).toBe(0)
+    } finally { stringify.mockRestore() }
+    const bytes = [page, other].reduce((sum, block) => sum + JSON.stringify(block).length * 2 +
+      (block.items.length + (block.related?.length ?? 0)) * 512, 0)
+    expect(cache.retainedBytes).toBe(bytes)
+    expect(other.related?.[0].title).toBe('Edited 2')
+    expect(page.items[0].title).toBe('Edited 0')
+    expect(page.related?.[0].title).toBe('Edited 0')
+    cache.truncateAfter('a', -1)
+    expect(cache.retainedBytes).toBe(JSON.stringify(other).length * 2 + 2 * 512)
+  })
 
   it('keeps newer rows and relatives when an older page arrives, including across groups', () => {
     const cache = new PagedIssueCache()

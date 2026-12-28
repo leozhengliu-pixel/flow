@@ -1,3 +1,5 @@
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import * as board from './issue-board'
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
@@ -11,6 +13,7 @@ import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { BootstrapData, Issue } from '@/types/flow'
 import { listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
+import * as explorer from './issue-explorer-model'
 import { issueToExplorerRow } from './issue-explorer-model'
 import { PagedIssueList } from './paged-issue-list'
 import { PagedIssueCache, nestedIssuePage, nestedPageLines } from './paged-issue-cache'
@@ -20,10 +23,14 @@ import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
+const viewport = vi.hoisted(() => ({ cards: 10 }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
-    Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => <>{Array.from({ length: Math.min(totalCount, 10) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>,
+    Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => {
+      const [, refresh] = React.useReducer(n => n + 1, 0)
+      return <><button onClick={refresh}>Refresh board viewport</button>{Array.from({ length: Math.min(totalCount, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>
+    },
     GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     const [start, setStart] = React.useState(0)
     let offset = 0
@@ -42,6 +49,208 @@ afterEach(() => clearPagedIssueListCache())
 
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('redraws only the five cards using a renamed label across 300 mounted cards', async () => {
+    const card = vi.spyOn(board, 'IssueBoardCard'), projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const dependencies = vi.spyOn(explorer, 'explorerRowDependencies')
+    const original = { ...label, groupId: undefined }, other = { ...original, id: 'other', name: 'Other' }
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, labels: [original, other] })
+    const pages = data.states.map(state => Array.from({ length: 100 }, (_, i) => makeIssue({
+      state, id: state.id + i, title: state.name + i, labels: state === backlog && i < 5 ? [original] : [other],
+    })))
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: data.states.map(state => ({ value: state.id, count: 100 })) })
+    vi.mocked(listIssueRecords).mockImplementation(async query => ({
+      items: pages[data.states.findIndex(state => state.id === query?.groupValue)], hasMore: false, total: 100,
+    }))
+    const open = vi.fn()
+    const view = (snapshot: BootstrapData, onOpen = vi.fn()) => <I18nProvider>
+      <ApplicationStoreContext.Provider value={{ data: snapshot, account: null, session: null, userSettings: undefined, workspaceSettings: snapshot.workspaceSettings }}>
+        <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" displayProperties={new Set(['labels'])}
+          propertyOptions={explorer.explorerPropertyOptions(snapshot)} onOpenIssueRecord={onOpen}/>
+      </ApplicationStoreContext.Provider>
+    </I18nProvider>
+    viewport.cards = 100
+    try {
+      const { container, rerender } = render(view(data))
+      await waitFor(() => expect(container.querySelectorAll('[data-board-card]')).toHaveLength(300))
+      expect(screen.getAllByText(label.name)).toHaveLength(5)
+      card.mockClear()
+      projectRow.mockClear()
+      dependencies.mockClear()
+      rerender(view({ ...data, labels: [{ ...original, name: 'Cerulean', color: '#007ba7' }, other] }, open))
+      expect.soft(card.mock.calls.map(([props]) => props.issue.id)).toEqual(pages[0].slice(0, 5).map(issue => issue.id))
+      expect.soft(projectRow.mock.calls.length).toBe(5)
+      expect.soft(dependencies).toHaveBeenCalledTimes(1)
+      expect(screen.queryAllByText('Cerulean')).toHaveLength(5)
+      fireEvent.click(screen.getByText(pages[0][6].title))
+      expect(open.mock.calls[0][0].id).toBe(pages[0][6].id)
+      fireEvent.click(screen.getAllByText('Other')[0])
+      expect(await screen.findByRole('option', { name: /Cerulean/ })).toBeVisible()
+    } finally {
+      dependencies.mockRestore()
+      viewport.cards = 10
+      card.mockRestore()
+      projectRow.mockRestore()
+    }
+  })
+
+  it('refreshes the mounted list from directory changes and keeps the embedded fallback', async () => {
+    const record = makeIssue({ project, cycleId: 'c', assignee: teammate, delegate: teammate })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [record], hasMore: false, total: 1 })
+    const view = (snapshot: BootstrapData) => <I18nProvider><PagedIssueList data={snapshot} query={{ groupBy: 'none' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    try {
+      const { rerender } = render(view(data))
+      await screen.findByText(record.title)
+      const renamed = { ...data, users: [{ ...teammate, displayName: 'Ari' }] }
+      rerender(view(renamed))
+      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ assignee: { name: 'Ari' }, delegate: { name: 'Ari' }, creatorName: 'Ari' })
+      rerender(view({ ...renamed, projects: [{ ...project, name: 'Winter', icon: 'Moon' }], states: [{ ...started, name: 'Active' }],
+        labels: [{ ...label, name: 'Blueberry', color: '#334455' }], cycles: [{ id: 'c', name: 'Autumn' }] as never }))
+      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ project: { name: 'Winter', icon: 'Moon' }, state: { name: 'Active' },
+        labels: [{ name: 'Blueberry', color: '#334455' }], cycleName: 'Autumn' })
+      rerender(view({ ...data, projects: [], labels: [], users: [], states: [] }))
+      expect(projectRow.mock.results.at(-1)?.value).toMatchObject({ project, labels: [label], assignee: { name: teammate.displayName }, state: started })
+    } finally { projectRow.mockRestore() }
+  })
+
+  it('updates a retained card across midnight on the next render', async () => {
+    const issue = makeIssue({ state: backlog, dueDate: '2026-08-03', statusChangedAt: '2026-08-02T23:59:00' })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], total: 1, hasMore: false })
+    const properties = new Set(['timeInStatus', 'dueDate'] as const)
+    const view = () => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} layout="board" displayProperties={properties} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-02T23:59:30'))
+    try {
+      const { rerender } = render(view())
+      expect(await screen.findByText('0m')).toBeVisible()
+      now.mockReturnValue(Date.parse('2026-08-03T00:00:30'))
+      rerender(view())
+      expect(screen.getByText('1m')).toBeVisible()
+      expect(screen.getByText('Aug 3')).toBeVisible()
+    } finally { now.mockRestore() }
+  })
+
+  it('uses current selection, drag target and delegate on a retained board', async () => {
+    const agent = { ...teammate, id: 'agent', app: true, displayName: 'Agent' }
+    const first = makeIssue({ state: backlog, delegate: agent, agentSessionState: 'active' })
+    const second = makeIssue({ id: 'second', title: 'Second', state: started, sortOrder: 4 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, users: [viewer, teammate, agent] })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [backlog, started].map(state => ({ value: state.id, count: 1 })) })
+    vi.mocked(listIssueRecords).mockImplementation(async query => ({ items: [query?.groupValue === backlog.id ? first : second], total: 1, hasMore: false }))
+    const move = vi.fn().mockResolvedValue(undefined), select = vi.fn()
+    const view = (snapshot: BootstrapData, selected = false) => <I18nProvider>
+      <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}
+        selectedIds={new Set(selected ? [first.id] : [])} onSelectIssue={select} onMoveIssueRecord={move}
+        displayProperties={new Set(selected ? ['id','assignee','status'] : ['assignee'])} propertyOptions={explorer.explorerPropertyOptions(snapshot)}/>
+    </I18nProvider>
+    const { rerender } = render(view(data))
+    const source = (await screen.findByText(first.title)).closest('a')!
+    const target = (await screen.findByText(second.title)).closest('a')!
+    rerender(view({ ...data, users: [viewer, teammate, { ...agent, displayName: 'New agent' }] }, true))
+    expect(source).toHaveTextContent(first.identifier)
+    expect(source.querySelector('[data-delegated]')).toHaveTextContent('NA')
+    fireEvent.keyDown(source, { key: 'Enter', shiftKey: true })
+    expect(select).toHaveBeenCalledWith(first.id, false, true)
+    const dataTransfer = { setData: vi.fn() }
+    fireEvent.dragStart(source, { dataTransfer })
+    expect(source).toHaveAttribute('aria-grabbed', 'true')
+    fireEvent.dragOver(target, { dataTransfer })
+    expect(target).toHaveAttribute('data-drop-before', 'false')
+    fireEvent.drop(target, { dataTransfer })
+    fireEvent.dragEnd(source)
+    expect(source).toHaveAttribute('aria-grabbed', 'false')
+    expect(move).toHaveBeenCalledWith({ ...first, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [] }, { stateId: started.id, sortOrder: 3.5 })
+  })
+
+  it.each([['s','Status','Ready'], ['a','Assignee','Ari'], ['l','Labels','Berry'], ['p','Priority','High']])('opens the current board menu with %s and ArrowRight', async (key, menu, option) => {
+    const issue = makeIssue({ state: backlog, labels: [] })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], total: 1, hasMore: false })
+    const view = (snapshot: BootstrapData) => <I18nProvider>
+      <ApplicationStoreContext.Provider value={{ data: snapshot, account: null, session: null, userSettings: undefined, workspaceSettings: snapshot.workspaceSettings }}>
+        <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()} propertyOptions={explorer.explorerPropertyOptions(snapshot)}/>
+      </ApplicationStoreContext.Provider>
+    </I18nProvider>
+    const { rerender } = render(view(data))
+    const card = (await screen.findByText(issue.title)).closest('a')!
+    rerender(view({ ...data, users: [viewer, { ...teammate, displayName: 'Ari' }], labels: [{ ...label, groupId: undefined, name: 'Berry' }], states: [backlog, { ...started, name: 'Ready' }] }))
+    fireEvent.contextMenu(card)
+    const item = await screen.findByRole('menuitem', { name: new RegExp('^' + menu) })
+    await userEvent.keyboard(key)
+    await waitFor(() => expect(item).toHaveFocus())
+    await userEvent.keyboard('{ArrowRight}')
+    expect(await screen.findByText(option)).toBeVisible()
+  })
+
+  it('does not redraw retained board cards on viewport updates and still handles new selections', async () => {
+    const card = vi.spyOn(board, 'IssueBoardCard')
+    const issues = [makeIssue({ state: backlog }), makeIssue({ id: 'second', title: 'Second', state: backlog })]
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: issues, hasMore: false, total: 2 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const view = (selectedIds: Set<string>) => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} layout="board" selectedIds={selectedIds} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(view(new Set()))
+      const second = (await screen.findByText('Second')).closest('[data-board-card]')
+      expect(card).toHaveBeenCalled()
+      card.mockClear()
+      fireEvent.click(screen.getByText('Refresh board viewport'))
+      expect(card).not.toHaveBeenCalled()
+      rerender(view(new Set(['second'])))
+      expect(second).toHaveAttribute('data-selected', 'true')
+    } finally { card.mockRestore() }
+  })
+
+  it('rebuilds only the changed mounted model and shares empty nesting guides', async () => {
+    const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const first = makeIssue({ version: 1 }), second = makeIssue({ id: 'other', title: 'Other', version: 1 })
+    const page = [first, second]
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: page, hasMore: false, total: 2 })
+    const view = (snapshot: BootstrapData) => <I18nProvider><PagedIssueList data={snapshot} query={{ groupBy: 'none' }} nestedSubIssues onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(view(data))
+      expect(await screen.findByText(second.title)).toBeVisible()
+      expect(projectRow.mock.calls.some(([issue]) => issue.id === second.id)).toBe(true)
+      projectRow.mockClear()
+      const edited = { ...first, title: 'Edited', version: 2 }
+      const next = { ...data, issues: [edited] }
+      rerender(view(next))
+      expect(await screen.findByText('Edited')).toBeVisible()
+      expect(projectRow.mock.calls.map(([issue]) => issue.id)).toEqual([first.id])
+      expect(nestedPageLines(page).get(second.id)).toBe(nestedPageLines([edited, second]).get(second.id))
+      projectRow.mockClear()
+      rerender(view({ ...next, reviews: [{ issueIds: [second.id], status: 'merged' }] as never }))
+      expect(projectRow.mock.results.map(result => result.value)).toContainEqual(expect.objectContaining({ id: second.id, pullRequestLifecycle: 'merged' }))
+    } finally { projectRow.mockRestore() }
+  })
+
+  it('refreshes mounted progress and the child trail when a relative changes', async () => {
+    const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const parent = makeIssue({ id: 'parent', subIssueIds: ['child'], version: 1 })
+    const child = makeIssue({ id: 'child', title: 'Child', parentId: 'parent', version: 1 })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [parent, child], hasMore: false, total: 2 })
+    const view = (issues: Issue[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'none' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    try {
+      const { rerender } = render(view([]))
+      expect(await screen.findByText('Child')).toHaveAttribute('data-parent', parent.title)
+      projectRow.mockClear()
+      const closed = { ...child, state: completed, version: 2 }
+      rerender(view([closed]))
+      expect(projectRow.mock.results.map(result => result.value)).toContainEqual(expect.objectContaining({ id: parent.id, subIssueProgress: { completed: 1, total: 1 } }))
+      rerender(view([closed, { ...parent, title: 'Renamed', version: 2 }]))
+      expect(screen.getByText('Child')).toHaveAttribute('data-parent', 'Renamed')
+    } finally { projectRow.mockRestore() }
+  })
+
   it('removes applied and proposed labels from a mounted list as soon as deletion is acknowledged', async () => {
     const issue = makeIssue({ labels: [label], suggestedLabelIds: [label.id] })
     const data = makeBootstrap({ issues: [] }), records = vi.fn()
@@ -394,6 +603,23 @@ describe('server-backed issue groups', () => {
     expect(screen.getByText('New detail')).toBeVisible()
   })
 
+  it('does not reopen a removed first preview while its page reloads', async () => {
+    const issue = makeIssue({ state: backlog })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const open = vi.fn()
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], hasMore: false, total: 1 })
+    const view = (id?: string) => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }}
+      activeIssueId={id} keyboardPreview onOpenIssueRecord={open}/></I18nProvider>
+    const { rerender } = render(view())
+    await waitFor(() => expect(open).toHaveBeenCalledOnce())
+    rerender(view(issue.id))
+    open.mockClear()
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: [issue.id] } })) })
+    rerender(view())
+    expect(open).not.toHaveBeenCalled()
+  })
+
   it('selects the newest row and excludes a removal during the group read', async () => {
     const issue = makeIssue({ version: 2, state: backlog })
     const gone = makeIssue({ id: 'gone', state: backlog })
@@ -666,6 +892,30 @@ describe('server-backed issue groups', () => {
     expect(listIssueRecords).toHaveBeenLastCalledWith(expect.objectContaining({ groupValue: 'state-backlog', cursor: 'page-2', limit: 100 }), expect.any(AbortSignal), expect.any(String))
     await userEvent.click(screen.getByRole('button', { name: 'Issue 100' }))
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'issue-100' }), expect.arrayContaining(['issue-100', 'issue-101']), expect.objectContaining({ index: 0 }))
+  })
+
+  it('keeps the second viewport when rows leave both pages before group counts return', async () => {
+    const rows = Array.from({ length: 110 }, (_, i) => makeIssue({ id: String(i), title: `Row ${i}`, state: backlog }))
+    vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: backlog.id, count: rows.length }] })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: rows.slice(0, 100), hasMore: true, nextCursor: 'next', total: -1 })
+      .mockResolvedValueOnce({ items: rows.slice(100), hasMore: false, total: -1 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const loaded = vi.fn()
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()} onLoadedIssuesChange={loaded}/></I18nProvider>)
+    await screen.findByText('Row 0')
+    fireEvent.click(screen.getByText('Next page viewport'))
+    await screen.findByText('Row 100')
+    const list = screen.getByTestId('paged-list')
+    list.scrollTop = 4400
+    const detail = { workspaceKey: data.workspace.urlKey, removedIssueIds: ['0', '103'] }
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail })) })
+    await waitFor(() => expect(listIssueRecordGroups).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Row 103')).toBeNull()
+    expect(screen.getByText('Row 101')).toBeVisible()
+    expect(screen.getByTestId('paged-list').scrollTop).toBe(4400)
+    expect(loaded.mock.lastCall?.[0]).toHaveLength(108)
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
   })
 
   it('sizes the identifier column to the longest loaded identifier', async () => {

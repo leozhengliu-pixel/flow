@@ -8,6 +8,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -24,7 +25,7 @@ import { setRuntimePreferences, setWorkspaceRuntimePreferences } from '@/lib/run
 import { AuthenticationPolicyPage } from '@/components/auth/authentication-policy-page';
 import {
   addSubscription,
-  batchUpdateIssues,
+  batchDeleteIssues, batchUpdateIssues,
   createComment,
   createCustomer,
   createCustomerRequest,
@@ -221,6 +222,7 @@ import type {
 } from "@/components/projects-page/projects-page";
 import type { NewProjectDraft } from "@/components/projects-page/new-project-dialog";
 import { LabelActions } from "@/components/workspace/label-page-toolbar";
+import { lazyPage } from "@/lib/lazy-page";
 import { WorkspaceOnboarding, WelcomeOnboarding, WorkspaceDirectoryPage, MemberProfilePage, TeamOverviewPage, SettingsPage, AuthPage, AuthTokenPage, AuthErrorPage, AuthGoogleCallbackPage, MobileAuthPage, InviteLinkAccept, OAuthAuthorizePage, CompleteOAuthView, CompleteFigmaAuthView, CompleteSentryAuthView, AuthDesktopRedirectFigma, WorkspaceSearchPage, WorkspaceOperationsPage, DocumentPage, WorkspaceSecondaryPage, AnalyticsDashboardPage, DashboardsPage, CustomerDetailPage, InboxAppPage, ProjectsPage, ProjectDetailPage, MyIssuesPage, IssueExplorerPage, ViewsPage, InitiativesPage, InitiativeDetailPage, CyclesPage, CycleDetailPage, PulsePage, TeamArchivePage, ReviewsPage, AgentPage, CodingSessionPage, AgentChatPanel, LoopsPage, DetailPane, CommandMenu, BulkActionBar, CreateIssueDialog } from "@/lib/route-pages";
 import { AgentChatHistoryPopover } from "@/components/agent/agent-chat-history-popover";
 import { FlowTooltip } from "@/components/ui/tooltip";
@@ -229,7 +231,7 @@ import { CREATE_ISSUE_INLINE_EVENT, type InlineIssueInput, type InlineIssueReque
 import { AGENT_PAGE_ASK_EVENT } from "@/components/agent/agent-ask-request";
 import { pushAgentSession } from "@/components/agent/use-agent-reply-follow";
 import { documentsRedirectPath } from "@/lib/documents-redirect";
-import { issueToExplorerRow } from "@/components/issue-explorer/issue-explorer-model";
+import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, noteIssueReply, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
@@ -378,7 +380,7 @@ import { applyProjectBody, documentContentPending, loadProjectBody, projectDescr
 import { useProjectBody } from '@/hooks/use-project-body';
 import { isPulseRealtimeEvent, pulseSidebarPath, pulseUnread } from "@/components/pulse/pulse-unread";
 import { beginProjectEdit, confirmProjectReads, retiredProjectRead } from "@/lib/project-journal";
-import { projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
+import { ProjectUpdateDates, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, requestEntityUpdates, useEntityUpdatesLoader, useRequestEntityUpdates } from "@/lib/entity-updates";
 import { applyFavoriteDelta, FAVORITES_CHANGED, overlayPendingFavoriteIntents, toggleFavoriteFor } from '@/lib/favorites';
 import { applyTeamResourcesChange, onTeamResourcesChange, refreshTeamResourcesForEvent } from '@/lib/team-resource-sync';
 import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCES_UPDATED, type ResourcePreferences } from '@/lib/resource-preferences';
@@ -453,7 +455,7 @@ function authReturnPath(value?: string | null) {
 
 // Realtime metadata reloads: one at a time per workspace, spread across tabs (realtime-bootstrap-coalescer).
 const realtimeMetadataBootstrap = createRealtimeCoalescer(fetchBootstrap)
-const ReleaseEditorDialog = lazy(() => import('@/components/releases/release-editor-dialog').then(module => ({default:module.ReleaseEditorDialog})))
+const ReleaseEditorDialog = lazyPage(() => import('@/components/releases/release-editor-dialog'), 'ReleaseEditorDialog', { emptyWhileLoading: true, loadingEscape: ({ onClose }) => onClose })
 const IssueLoadingPreview = lazy(() => import('@/components/detail/detail-pane').then(module => ({default:module.IssueLoadingPreview})))
 
 type SettingsAnswers = { user: number; workspace: number; name: number };
@@ -791,13 +793,18 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[]) => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal) => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500);
-      const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, undefined, workspaceKey);
+      const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
+        const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
+        window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (removedIssueIds.length) dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId ? deriveResourceCounts({ ...current, issues: current.issues.filter(issue => !removedIssueIds.includes(issue.id)) }) : current);
+      }
       dispatchData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId
-        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, page.items) }) : mergeScopedIssues(current, page.items)
+        ? current.issueCollectionPaged ? deriveResourceCounts({ ...current, issues: mergeIssueRecords(current.issues, reconcile ? page.items.map(row => ({ ...row, project: row.project })) : page.items) }) : mergeScopedIssues(current, page.items)
         : current);
     }
   }, []);
@@ -941,10 +948,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const createStateRef = useRef<string | undefined>(undefined);
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
   useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
+  const [aboveIssue, setAboveIssue] = useState<"agent" | "release" | "page">();
+  const [pageIssueDepth, setPageIssueDepth] = useState(0);
+  const [issueLayers, setIssueLayers] = useState<{ context?: MyIssuesCreateContext; expanded: boolean }[]>([]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
     setCreateOpen(open);
     if (open) return;
+    setAboveIssue(undefined);
+    setIssueLayers([]);
     setCreateExpanded(false);
     setCreateDraftId(undefined);
     setCreateContext(undefined);
@@ -1509,12 +1521,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return reuse();
     // Reuse keeps the loaded request key so Back can keep the same directory.
     if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return reuse();
+    // The paged fallback has no retained journal to catch up a disconnected directory.
+    const refreshDirectory = bootstrapProjection === 'issue-detail' && loadedBootstrapRequestKey.current.endsWith(':local-store') && !directoryConnected();
     const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
       viewerId: account.viewer.id,
       projection: bootstrapProjection,
-      loadedRequestKey: loadedBootstrapRequestKey.current,
+      loadedRequestKey: refreshDirectory ? undefined : loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
     });
     if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return reuse();
@@ -1715,6 +1729,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
   }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
+  const changeCommandOpen = useCallback((open: boolean) => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }, []);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -1724,7 +1739,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
-      const targetEditable = isEditableTarget(e.target);
+      const inComposer = route.kind === "agent" && e.target instanceof Element && e.target.closest("[data-agent-composer]");
+      const targetEditable = inComposer ? !(e.metaKey || e.ctrlKey || e.altKey) : isEditableTarget(e.target);
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandOpen((open) => !open);
@@ -1733,7 +1749,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // "Ask Flow" (⌘J, the reference app's "Ask the reference app"): open or close the floating agent chat. The Agent page is the chat already.
       if ((e.metaKey || e.ctrlKey) && !targetEditable && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (route.kind !== "agent") setFloatingAgentOpen((open) => !open);
+        if (route.kind !== "agent" && !hasOpenShortcutScope(true)) setFloatingAgentOpen((open) => !open);
         return;
       }
       // The router index excludes visits before the user opened Flow in this tab.
@@ -2051,13 +2067,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = `${detailWorkspaceKey}:${recordIdentifier}`;
     const controller = new AbortController();
     const signal = syncClient?.requestSignal(controller.signal) ?? controller.signal;
-    const workspaceId = dataRef.current?.workspace.id;
+    const directory = dataRef.current;
+    const workspaceId = directory?.workspace.id;
     const warmRecord = workspaceId && detailVersion !== undefined
       ? issueVisit.current?.takeRecord(detailLookupId, { viewerId, workspaceId, workspaceKey: detailWorkspaceKey }, detailVersion, syncClient)
       : undefined;
     if (!warmRecord) setIssueContextLoading(true);
     void (warmRecord ?? fetchIssueRecord(detailLookupId, signal, detailWorkspaceKey)).then(issue => {
       if (signal.aborted || !syncScopeMatches(dataRef.current, syncClient) || sessionViewerRef.current!==viewerId) return;
+      if (!warmRecord && directory?.workspace.urlKey === detailWorkspaceKey && directory.viewer.id === viewerId) noteIssueReply(issue, directory);
       if (warmRecord && localCheckpointRef.current) performance.mark('flow:local-store:detail-record-ready');
       issueContextKey.current = key;
       initialIssueRef.current={key,viewerId,issue};
@@ -2307,15 +2325,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       ? findBySlugRef(data?.initiatives, route.initiativeSlugId) || null
       : null;
   // Paged workspaces load project/initiative updates per entity on demand.
-  useEntityUpdatesLoader(data, setData);
+  const updateDates = useEntityUpdatesLoader(data, setData);
   useRequestEntityUpdates("project", selectedProject ? [selectedProject.id] : []);
   useRequestEntityUpdates("initiative", selectedInitiative ? [selectedInitiative.id] : []);
-  useRequestEntityUpdates(
-    "project",
-    selectedInitiative && data
-      ? data.projects.filter((project) => project.initiatives.includes(selectedInitiative.id) || selectedInitiative.projectIds?.includes(project.id)).map((project) => project.id)
-      : [],
-  );
   const cycleTeam =
     "teamKey" in route &&
     (route.kind === "team-cycles" ||
@@ -2823,6 +2835,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
+  const directoryConnected = useEffectEvent(() => realtime.connected);
   useEffect(() => {
     // A resumed workspace has already checked the journal. Its stream starts
     // at the confirmed domain cursor and wakes the store for subsequent events.
@@ -3379,6 +3392,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         };
         const acknowledged = durable.acknowledged.then(confirmation => {
           if ('issue' in confirmation) {
+            if (data) noteIssueReply(confirmation.issue, data);
             apply(confirmation.issue);
             return confirmation.issue;
           }
@@ -3430,6 +3444,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     try {
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
+      if (data) noteIssueReply(updated, data);
       burst.settled = updated;
       if (finish()) replaceIssue(updated);
       return updated;
@@ -4147,13 +4162,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not post initiative update",
     );
     if (owner.aborted) return update;
+    if (page === "inbox" && dataRef.current?.issueCollectionPaged && !dataRef.current.initiativeUpdates[id]) requestEntityUpdates("initiative", [id], "refresh");
     setData((current) =>
       current
         ? {
             ...current,
-            initiativeUpdates: {
+            initiativeUpdates: page === "inbox" && current.issueCollectionPaged && !current.initiativeUpdates[id] ? current.initiativeUpdates : {
               ...current.initiativeUpdates,
-              [id]: [update, ...(current.initiativeUpdates[id] ?? [])],
+              [id]: [update, ...(current.initiativeUpdates[id] ?? []).filter(item => item.id !== update.id)],
             },
             initiatives: current.initiatives.map((item) =>
               item.id === id
@@ -4454,6 +4470,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!owner.aborted) replaceInitiativeUpdate(initiativeId, update);
     return update;
   };
+  const refreshMissingHistory = (id: string) => {
+    const current = dataRef.current;
+    if (sameWorkspace(current) && current.issueCollectionPaged && !current.projectUpdates?.[id]) requestEntityUpdates("project", [id], "refresh");
+  };
   const addProjectUpdate = async (
     id: string,
     input: {
@@ -4468,11 +4488,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not post project update",
     );
     if (owner.aborted) return update;
+    refreshMissingHistory(id);
     setData((current) =>
       current
         ? {
             ...current,
-            projectUpdates: {
+            projectUpdates: current.issueCollectionPaged && !current.projectUpdates?.[id] ? current.projectUpdates : {
               ...(current.projectUpdates ?? {}),
               [id]: [update, ...(current.projectUpdates?.[id] ?? []).filter(item => item.id !== update.id)],
             },
@@ -4503,13 +4524,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => updateProjectUpdate(projectId, updateId, input),
       "Could not edit project update",
     );
+    refreshMissingHistory(projectId);
     setData((current) =>
-      current
+      current?.projectUpdates?.[projectId]
         ? {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [projectId]: (current.projectUpdates?.[projectId] ?? []).map(
+              [projectId]: current.projectUpdates[projectId].map(
                 (item) => (item.id === updateId ? update : item),
               ),
             },
@@ -4533,9 +4555,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => deleteProjectUpdate(projectId, updateId),
       "Could not delete project update",
     );
+    refreshMissingHistory(projectId);
     setData((current) => {
-      if (!current) return current;
-      const remaining = (current.projectUpdates?.[projectId] ?? []).filter(
+      if (!current?.projectUpdates?.[projectId]) return current;
+      const remaining = current.projectUpdates[projectId].filter(
         (update) => update.id !== updateId,
       );
       return {
@@ -4558,12 +4581,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const replaceProjectUpdate = (projectId: string, update: ProjectUpdate) =>
     setData((current) =>
-      current
+      current?.projectUpdates?.[projectId]
         ? {
             ...current,
             projectUpdates: {
               ...(current.projectUpdates ?? {}),
-              [projectId]: (current.projectUpdates?.[projectId] ?? []).map(
+              [projectId]: current.projectUpdates[projectId].map(
                 (item) => (item.id === update.id ? update : item),
               ),
             },
@@ -5081,6 +5104,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         ),
       "Could not update selected issue labels",
     );
+    for (const issue of updated) noteIssueReply(issue, data);
     setData((current) =>
       current
         ? {
@@ -5095,20 +5119,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const batchDelete = async () => {
     const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
-    if (!(await confirmAction(title, { description, confirmLabel: "Delete" }))) return;
-    await run(
-      () => Promise.all([...selected].map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
-      "Could not delete selected issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issues: current.issues.filter((i) => !selected.has(i.id)),
-          }
-        : current,
-    );
-    setSelected(new Set());
+    const rows = new Map(data?.issues.map(issue => [issue.id, issue.version]));
+    await deleteIssueSelection([...selected].map(id => ({ id, version: rows.get(id) })), (ids, versions) => deleteIssuesFromPage(ids, versions, "Could not delete selected issues"),
+      () => confirmAction(title, { description, confirmLabel: "Delete" })).then(result => { if (result !== null && sameWorkspace(dataRef.current)) setSelected(new Set()); }, () => {});
   };
   const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
     const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
@@ -5191,24 +5204,41 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
       throw error;
     });
+    if (data) for (const issue of issues) noteIssueReply(issue, data);
     apply(issues);
     return issues;
   };
-  const deleteIssuesFromPage = async (ids: string[]) => {
-    await run(
-      // A selected sub-issue may already be gone with its selected parent.
-      () => Promise.all(ids.map((id) => deleteIssue(id).catch((error) => { if (!(error instanceof ApiError && error.status === 404)) throw error; }))),
-      "Could not delete issues",
-    );
-    setData((current) =>
-      current
-        ? {
-            ...current,
-            issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1,
-            issues: current.issues.filter((issue) => !ids.includes(issue.id)),
-          }
-        : current,
-    );
+  const deleteIssuesFromPage = async (ids: string[], selectedVersions?: Record<string, number>, message = "Could not delete issues") => {
+    const workspaceKey = data!.workspace.urlKey, session = currentReadSession();
+    const bulk = selectedVersions !== undefined || ids.length > 1;
+    const versions = selectedVersions ?? {};
+    const drop = (removed: Set<string>) => {
+      if (bulk) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [...removed] } }));
+      setData(current => current && deriveResourceCounts({ ...current, issueCollectionRevision: (current.issueCollectionRevision ?? 0) + 1, issues: current.issues.filter(issue => !removed.has(issue.id)) }));
+    };
+    if (locationKey.current !== location.key || sessionViewerRef.current !== data!.viewer.id || !sameWorkspace(dataRef.current)) throw new Error("Workspace changed");
+    if (!bulk) await run(() => deleteIssue(ids[0]).catch(error => { if (!(error instanceof ApiError && error.status === 404)) throw error; }), message);
+    else {
+      const invalid = (id: string) => !Number.isSafeInteger(versions[id]) || versions[id] <= 0, missing = ids.filter(invalid);
+      if (missing.length) try {
+        const gone = new Set<string>();
+        await readBulkIssues(missing, workspaceKey, session, issue => { versions[issue.id] = issue.version; }, undefined, id => { gone.add(id); delete versions[id]; });
+        if (gone.size) { drop(gone); ids = ids.filter(id => !gone.has(id)); }
+        if (ids.some(invalid)) throw new Error("Missing issue version");
+      } catch (error) { if (!session.aborted) toast.error(translateTitle("Could not load issue")); throw error; }
+      if (session.aborted || locationKey.current !== location.key || !sameWorkspace(dataRef.current)) throw new Error("Workspace changed");
+      if (ids.length) await batchDeleteIssues(ids, versions, workspaceKey).catch(async error => {
+        if (!sameWorkspace(dataRef.current) || session.aborted) throw error;
+        const status = error instanceof ApiError ? error.status : 0, uncertain = status >= 500 || isConnectivityError(error);
+        const reason = status === 413 && error instanceof ApiError
+          ? error.missingErrorBody || error.message === "Issue deletion is limited to 1000 records" ? deleteLimitMessage : error.message
+          : message;
+        toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved." : status === 409 ? "Issue changed in another session" : reason));
+        if (uncertain || status === 409 || (status === 404 && error instanceof ApiError && !error.missingErrorBody)) await refreshIssuesById(workspaceKey, status === 409 && error.staleIds?.length ? error.staleIds : ids, session);
+        throw error;
+      });
+    }
+    if (ids.length) drop(new Set(ids));
   };
   const addSavedView = async (input: SavedViewMutationInput) => {
     const view = await run(
@@ -6086,14 +6116,77 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     selectedSavedView,
     selectedReview,
   ]);
+  const creatingFromRoute = (route.kind === "projects" || route.kind === "workspace-customers" || route.kind === "initiatives") &&
+    new URLSearchParams(location.search).get("create") === "1";
+  const closeRouteCreate = () => {
+    if (locationKey.current !== location.key) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get("create") !== "1") return;
+    params.delete("create");
+    params.delete("template");
+    const search = params.toString();
+    navigateTo(
+      { pathname: location.pathname, search: search ? `?${search}` : "", hash: location.hash },
+      { replace: true, state: location.state },
+    );
+  };
+  const commandIssue = (context?: MyIssuesCreateContext, expanded = false) => {
+    if (!isCreateOpen()) return openCreateIssue(context, { expanded });
+    setIssueLayers(layers => [...layers, { context, expanded }]);
+  };
+  const commandCreatePage = (path: string) => {
+    if (createOpen) {
+      setAboveIssue("page");
+      setPageIssueDepth(issueLayers.length);
+    }
+    navigateTo(path);
+  };
+  // Keep each draft mounted across route loads. Only the front dialog owns a focus trap.
+  const covered = route.kind === "settings" || route.kind === "new-team"
+    || (aboveIssue === "page" && issueLayers.length <= pageIssueDepth && (creatingFromRoute || route.kind === "workspace-views-new"))
+    || (aboveIssue === "release" && !!releaseComposer) || (aboveIssue === "agent" && !!floatingAgentOpen);
+  const issueComposer = (
+    <Suspense fallback={null}>
+      {createPresent && data && [undefined, ...issueLayers].map((layer, index) => (
+        <CreateIssueDialog
+          key={index}
+          open={createOpen}
+          suspended={covered || index < issueLayers.length}
+          initialExpanded={layer ? layer.expanded : createExpanded}
+          initialContext={layer ? layer.context : createContext}
+          draftId={layer ? undefined : createDraftId}
+          initialTeamId={layer ? undefined : createTeamId}
+          initialProjectId={layer ? undefined : createProjectId}
+          initialProjectMilestoneId={layer ? undefined : createProjectMilestoneId}
+          initialStateId={layer ? undefined : createStateId ?? createStateRef.current}
+          initialTemplateId={layer || route.kind === "new-issue" ? undefined : new URLSearchParams(location.search).get("template") ?? undefined}
+          onOpenChange={layer ? open => { if (!open) setIssueLayers(layers => layers.filter(item => item !== layer)) } : changeCreateOpen}
+          data={data}
+          onCreate={addIssue}
+          onCreateLabel={addIssueLabel}
+          onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
+          onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
+          onUploadError={error => toast.error("Could not upload attachment", { description: error instanceof Error ? error.message : undefined })}
+          onUpload={async (issueId, file) => {
+            const owner = currentWriteSession();
+            const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });
+            if (owner.aborted) return;
+            updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
+            refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
+          }}
+        />
+      ))}
+    </Suspense>
+  );
   const withStore = (node: ReactNode) => (
     <WorkspaceStoreProvider data={data} session={session} account={account}>
-      {node}
+      <ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider>
     </WorkspaceStoreProvider>
   );
   const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode) => withStore(
     <PeopleProvider users={snapshot?.users ?? []} viewerId={snapshot?.viewer.id} workspaceName={snapshot?.workspace.name} workspaceKey={snapshot?.workspace.urlKey} presence={snapshot && realtime.connected ? realtime.presence : undefined} members={snapshot?.members} teams={snapshot?.teams} teamMembers={snapshot?.teamMembers} projects={snapshot?.projects} documents={snapshot?.documents} teamSettings={snapshot?.teamSettings}>
       <ActiveTeamProvider><div className="app"><SkipToContent />{children}</div></ActiveTeamProvider>
+      {issueComposer}
     </PeopleProvider>
   );
   const workspaceMain = (issues: ReactNode, other?: ReactNode) => (
@@ -6541,7 +6634,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             refreshAfterConfirmedWrite(() => refreshWorkspace(data.workspace.urlKey, team ? teamIssueScope(team.id) : undefined));
           }}
         />
-      </Suspense></PeopleProvider>
+      </Suspense>
+      {issueComposer}</PeopleProvider>
     );
   }
   const workspaceValid = routeBelongsToWorkspace(route, data.workspace.urlKey);
@@ -6684,7 +6778,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const retained = Boolean(localCheckpointRef.current && localSliceScope(data));
     issueVisit.current?.abort();
     issueVisit.current = viewerId === sessionViewerRef.current && (retained || issue.isSummary || issue.needsDetailRefresh)
-      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient) : undefined;
+      ? preloadIssueVisit(issue, { viewerId, workspaceId, workspaceKey }, retained, syncClient, record => noteIssueReply(record, data)) : undefined;
     if (!retained) rememberResult("issue", issue.id);
     // Install the selected summary in the same transition as its route.
     // Updating it first would render the list we are about to leave again.
@@ -7062,6 +7156,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {page === "agent" && route.kind === "agent" && (
           <AgentPage
+            key={`${data.workspace.id}:${data.viewer.id}`}
             chatSlug={route.chatSlug}
             data={data}
             onNavigate={navigateTo}
@@ -7337,6 +7432,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               page === "members" &&
               new URLSearchParams(location.search).get("invite") === "1"
             }
+            onCloseCreate={closeRouteCreate}
             customerOnOpen={
               page === "customers" &&
               new URLSearchParams(location.search).get("create") === "1"
@@ -7493,6 +7589,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             route.kind === "team-initiatives") && (
             <InitiativesPage
               key={route.kind === 'team-initiatives' ? route.teamKey : 'workspace-initiatives'}
+              onCloseCreate={closeRouteCreate}
               createOnMount={
                 new URLSearchParams(location.search).get("create") === "1"
               }
@@ -8235,18 +8332,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                   new URLSearchParams(location.search).get("template") ??
                   undefined
                 }
-                onCloseCreate={() => {
-                  if (locationKey.current !== location.key) return;
-                  const params = new URLSearchParams(location.search);
-                  if (params.get("create") !== "1") return;
-                  params.delete("create");
-                  params.delete("template");
-                  const search = params.toString();
-                  navigateTo(
-                    { pathname: location.pathname, search: search ? `?${search}` : "", hash: location.hash },
-                    { replace: true, state: location.state },
-                  );
-                }}
+                onCloseCreate={closeRouteCreate}
                 projects={data.projects}
                 projectUpdates={data.projectUpdates}
                 projectStatuses={data.projectStatuses}
@@ -8590,17 +8676,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         {commandOpen && (
           <CommandMenu
             open={commandOpen}
-            onOpenChange={open => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }}
+            onOpenChange={changeCommandOpen}
             initialPage={commandPage}
             initialCustomerPicker={commandCustomerPicker}
             initialDocumentPicker={commandDocumentPicker}
             initialIssuePicker={commandIssuePicker}
             initialReleasePicker={commandReleasePicker}
-            releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: setReleaseComposer } : undefined}
+            releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: pipeline => { if (createOpen) setAboveIssue("release"); setReleaseComposer(pipeline); } } : undefined}
             onReleasesChanged={() => refreshBehindWrite(data.workspace.urlKey)}
             documentHost={{ reload: () => refreshBehindWrite(data.workspace.urlKey), navigate: navigateTo }}
-            onCreateIssue={() => openCreateIssue()}
-            onCreateIssueFullscreen={() => openCreateIssue(undefined, { expanded: true })}
+            onCreateIssue={() => commandIssue()}
+            onCreateIssueFullscreen={() => commandIssue(undefined, true)}
             onCreateLabel={() =>
               navigateTo(`${settingsPath(data.workspace.urlKey, "issue-labels")}?create=1`)
             }
@@ -8608,16 +8694,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               navigateTo(newIssueTemplatePath(data.workspace.urlKey))
             }
             onCreateProject={() =>
-              navigateTo(`${projectsPath(data.workspace.urlKey)}?create=1`)
+              commandCreatePage(`${projectsPath(data.workspace.urlKey)}?create=1`)
             }
             onCreateProjectTemplate={() =>
               navigateTo(newProjectTemplatePath(data.workspace.urlKey))
             }
             onCreateView={() =>
-              navigateTo(workspaceViewsNewPath(data.workspace.urlKey, "issues"))
+              commandCreatePage(workspaceViewsNewPath(data.workspace.urlKey, "issues"))
             }
             onCreateInitiative={() =>
-              navigateTo(`${initiativesPath(data.workspace.urlKey)}?create=1`)
+              commandCreatePage(`${initiativesPath(data.workspace.urlKey)}?create=1`)
             }
             onSearchWorkspace={() =>
               navigateTo(searchPath(data.workspace.urlKey))
@@ -8652,15 +8738,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             }}
             onCreateTeam={() => navigateTo(newTeamPath(data.workspace.urlKey))}
             onNavigateCustomers={() =>
-              navigateTo(`${customersPath(data.workspace.urlKey)}?create=1`)
+              commandCreatePage(`${customersPath(data.workspace.urlKey)}?create=1`)
             }
             onGoToCustomers={data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "customer-requests") ? () => navigateTo(customersPath(data.workspace.urlKey)) : undefined}
             onOpenCustomer={(customer) => navigateTo(customerPath(data.workspace.urlKey, customer))}
             onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
-            onAskAgent={() => { if (route.kind !== "agent") setFloatingAgentOpen(true) }}
+            onAskAgent={() => { if (route.kind !== "agent") { if (createOpen) setAboveIssue("agent"); setFloatingAgentOpen(true); } }}
             onAskAgentQuery={(question) => {
               if (route.kind === "agent") window.dispatchEvent(new CustomEvent(AGENT_PAGE_ASK_EVENT, { detail: { prompt: question } }));
-              else { setFloatingAgentRequest({ id: Date.now(), prompt: question }); setFloatingAgentOpen(true); }
+              else { if (createOpen) setAboveIssue("agent"); setFloatingAgentRequest({ id: Date.now(), prompt: question }); setFloatingAgentOpen(true); }
             }}
             agentSessions={data.agentSessions}
             onOpenAgentSession={(session) => navigateTo(agentPath(data.workspace.urlKey, session.slugId))}
@@ -8679,7 +8765,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               await run(() => createRelation(issueId, type, relatedIssueId), "Could not add relation");
               refreshAfterConfirmedWrite(() => refreshActivity(issueId, { relatedIssueId }));
             }}
-            onCreateIssueWith={openCreateIssue}
+            onCreateIssueWith={commandIssue}
           />
         )}
       </Suspense>
@@ -8694,43 +8780,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           />
         )}
       </Suspense>
-      <Suspense fallback={null}>
-        {createPresent && (
-          <CreateIssueDialog
-            open={createOpen}
-            initialExpanded={createExpanded}
-            draftId={createDraftId}
-            initialContext={createContext}
-            initialTeamId={createTeamId}
-            initialProjectId={createProjectId}
-            initialProjectMilestoneId={createProjectMilestoneId}
-            initialStateId={createStateId ?? createStateRef.current}
-            initialTemplateId={
-              route.kind === "new-issue"
-                ? undefined
-                : new URLSearchParams(location.search).get("template") ?? undefined
-            }
-            onOpenChange={changeCreateOpen}
-            data={data}
-            onCreate={addIssue}
-            onCreateLabel={addIssueLabel}
-            onDraftSaved={() => refreshBehindWrite(data.workspace.urlKey)}
-            onDraftDeleted={() => refreshBehindWrite(data.workspace.urlKey)}
-            onUploadError={error => toast.error("Could not upload attachment", { description: error instanceof Error ? error.message : undefined })}
-            onUpload={async (issueId, file) => {
-              const owner = currentWriteSession();
-              const attachment = await uploadAttachment(issueId, file, { workspace: data.workspace.urlKey });
-              if (owner.aborted) return;
-              updateIssueAttachments(issueId, attachments => [...attachments.filter(item => item.id !== attachment.id), attachment]);
-              refreshAfterConfirmedWrite(async () => replaceIssue(await fetchIssueRecord(issueId, undefined, data.workspace.urlKey)));
-            }}
-          />
-        )}
-      </Suspense>
       {data.resourceDetailsOmitted && (page === 'project-detail' || page === 'document-detail' && !pageDocument && !openingSearchDocument) && <main className="main-panel" aria-busy="true"><div role="status">Loading…</div></main>}
       <Suspense fallback={null}>
       {toolbarAgentSession && (
         <AgentChatPanel
+          key={`${data.workspace.id}:${data.viewer.id}`}
           data={data}
           initialSession={toolbarAgentSession}
           issues={toolbarAgentIssues}
@@ -8785,7 +8839,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const issue = floatingAgentRequest?.issueId ? floatingAgentIssue : selectedIssue;
           return issue ? [issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)] : [];
         })()}
-        key={floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}
+        key={`${data.workspace.id}:${data.viewer.id}:${floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}`}
         initialSession={floatingAgentSession}
         initialPrompt={floatingAgentRequest?.prompt}
         initialQuote={floatingAgentRequest?.quote}
@@ -8802,6 +8856,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 : undefined
         }
         open={floatingAgentOpen}
+        focusComposer={createOpen && aboveIssue === "agent"}
         onSessionChange={(next) => setClosedAgentSessionIds((current) => new Set(current).add(next.id))}
         onSessionDeleted={removeAgentSession}
         onSessionRestored={restoreAgentSessionInUi}
@@ -8995,6 +9050,11 @@ function IssueDetails(
   const callbacks = useLatestRef({ onIssueUpdated, onIssueAccessLost });
   const { id: issueId, isSummary, needsDetailRefresh } = issue;
   const workspaceKey = data.workspace.urlKey;
+  useEffect(() => {
+    const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose(); };
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
+  }, [issueId, workspaceKey, props]);
   useEffect(() => hydrateSummary ? retainOpenIssueDetail(issueId) : undefined, [hydrateSummary, issueId]);
   useEffect(() => {
     if (!hydrateSummary || !(isSummary || needsDetailRefresh)) return;
@@ -9055,8 +9115,9 @@ function isEditableTarget(target: EventTarget | null) {
     (target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest('select,[contenteditable="true"],[role="textbox"],[role="searchbox"]'))))
   );
 }
-function hasOpenShortcutScope() {
+function hasOpenShortcutScope(ignoreFloatingChat = false) {
   const visible = (element: HTMLElement) => {
+    if (ignoreFloatingChat && element.hasAttribute('data-agent-panel')) return false;
     const style = getComputedStyle(element);
     return style.display !== 'none' && style.visibility !== 'hidden' && element.getBoundingClientRect().width > 0;
   };
@@ -9082,15 +9143,18 @@ function applyOptimisticIssue(
       ["No priority", "Urgent", "High", "Medium", "Low"][input.priority] ??
       "No priority";
   }
-  if (input.estimate !== undefined) {
+  const moved = next.team.id !== issue.team.id;
+  if (input.estimate !== undefined || moved) {
     const settings = data
       ? resolvedTeamSettings(data.teamSettings, next.team.id)
       : undefined;
-    next.pendingEstimate = true;
-    next.estimate =
-      input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero)
-        ? undefined
-        : input.estimate;
+    if (moved && settings?.estimateType === "notUsed") {
+      next.pendingEstimate = true;
+      next.estimate = undefined;
+    } else if (input.estimate !== undefined) {
+      next.pendingEstimate = true;
+      next.estimate = input.estimate < 0 || (input.estimate === 0 && !settings?.estimateAllowZero) ? undefined : input.estimate;
+    }
   }
   if (input.stateId !== undefined)
     next.state =

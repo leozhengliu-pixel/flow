@@ -46,6 +46,7 @@ describe('editing a saved view', () => {
     const finish = vi.fn()
     render(page(data, { savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: finish }))
     const card = screen.getByRole('region', { name: 'Edit view' })
+    expect(card.closest('[data-issue-explorer]')).not.toHaveAttribute('data-creating-view')
     expect(screen.queryByRole('button', { name: /view details/ })).not.toBeInTheDocument()
     expect(screen.getByText('1 issue')).toBeInTheDocument()
     // The card has its own filter / display buttons and the view's chips.
@@ -147,6 +148,7 @@ describe('temporary filters on a saved view (the reference app band)', () => {
     await user.click(screen.getByRole('button', { name: 'Save view options' }))
     await user.click(screen.getByRole('menuitem', { name: /Create new view/ }))
     const card = await screen.findByRole('region', { name: 'New view' })
+    expect(card.closest('[data-issue-explorer]')).toHaveAttribute('data-creating-view', 'true')
     expect(within(card).getAllByRole('button', { name: 'Priority values' }).map(button => button.textContent)).toEqual(['High', 'Urgent'])
     expect(within(card).getByRole('button', { name: 'Save to Personal' })).toBeInTheDocument()
     await user.click(within(card).getByRole('button', { name: 'Create view' }))

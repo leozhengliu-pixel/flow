@@ -36,9 +36,9 @@ describe('cycle model', () => {
     expect(Math.floor(stats.capacityRatio * 100)).toBe(26)
   })
 
-  it('counts unestimated issues as 1 point unless turned off, and zero estimates only when allowed', () => {
+  it('counts unestimated issues as 1 point unless turned off, and stored zero as zero', () => {
     const issues = [issue('a', 'unstarted', { estimate: 3 }), issue('none', 'unstarted'), issue('zero', 'unstarted', { estimate: 0 })]
-    expect(cycleStats(cycle, issues, { estimateType: 'fibonacci' }).scope).toBe(5)
+    expect(cycleStats(cycle, issues, { estimateType: 'fibonacci' }).scope).toBe(4)
     expect(cycleStats(cycle, issues, { estimateType: 'fibonacci', estimateAllowZero: true }).scope).toBe(4)
     expect(cycleStats(cycle, issues, { estimateType: 'fibonacci', estimateAllowZero: true, estimateCountUnestimated: false }).scope).toBe(3)
     expect(cycleStats(cycle, issues, { estimateType: 'notUsed' }).scope).toBe(3)

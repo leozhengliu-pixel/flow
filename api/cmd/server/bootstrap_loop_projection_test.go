@@ -393,3 +393,19 @@ func TestBootstrapLoopTextScratchBound(t *testing.T) {
 		t.Logf("%s: 3KiB text allocations=%d; 12MiB text allocations=%d; required loop output count=1", input.name, small, large)
 	}
 }
+
+func TestBootstrapInheritedEstimatesWithoutParent(t *testing.T) {
+	data := domain.Bootstrap{
+		TeamParents: map[string]string{"child": "parent"},
+		Teams:       []domain.Team{{ID: "child"}, {ID: "parent", ArchivedAt: new(time.Now())}},
+		TeamSettings: map[string]domain.TeamSettings{
+			"parent": {TeamID: "parent", EstimateType: "fibonacci", EstimateExtended: true},
+			"child":  {TeamID: "child", ParentTeamID: "parent", InheritIssueEstimation: true},
+		},
+	}
+	sanitizeBootstrap(&data)
+	got := data.TeamSettings["child"]
+	if len(data.TeamSettings) != 1 || got.ParentTeamID != "parent" || got.EstimateType != "fibonacci" || !got.EstimateExtended {
+		t.Fatal("expected the inherited scale and the parent reference without the parent")
+	}
+}

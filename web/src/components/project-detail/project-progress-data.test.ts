@@ -6,6 +6,11 @@ import { buildProgressData } from './project-progress-data'
 const day = (offset: number) => format(addDays(startOfDay(new Date()), offset), 'yyyy-MM-dd')
 
 describe('buildProgressData', () => {
+  it('keeps a stored zero distinct from a missing estimate', () => {
+    const issue = { createdAt: day(-1), state: { type:'unstarted' } } as Issue
+    expect(buildProgressData([{ ...issue, estimate: 0 }, issue], day(-7), day(7)).totalEstimate).toBe(1)
+  })
+
   // Paged deployments don't load the project's issues on the detail page;
   // the chart must still fit the persisted history instead of a 0–1 axis.
   it('fits persisted history when no issues are loaded locally', () => {

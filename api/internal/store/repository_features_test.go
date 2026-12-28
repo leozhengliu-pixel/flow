@@ -175,3 +175,19 @@ func TestOAuthApplicationAndAPIKeyLookup(t *testing.T) {
 		t.Fatal("missing API key was accepted")
 	}
 }
+
+func TestRecentProjectKeepsLatestVisit(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws, user := t.Context(), f.data.Workspace.ID, f.data.Viewer.ID
+	later := time.Now().UTC().Add(time.Hour)
+	if _, err := f.db.ExecContext(ctx, "INSERT INTO recently_viewed(user_id,workspace_id,resource_type,resource_id,last_viewed_at) VALUES(?,?,'project','roadmap',?)", user, ws, formatStoredTime(later)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.RecordRecent(ctx, ws, user, "project", "roadmap"); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := f.RecentResources(ctx, ws, user, 1)
+	if err != nil || len(recent) != 1 || recent[0].ResourceID != "roadmap" || !recent[0].LastViewedAt.Equal(later) {
+		t.Fatalf("latest visit = %+v, want %v, err=%v", recent, later, err)
+	}
+}

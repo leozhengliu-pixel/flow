@@ -18,11 +18,11 @@ import styles from './agent-answer.module.css'
 /**
  * Assistant markdown with every resource reference (issues, projects, initiatives, documents, people, teams, cycles,
  * labels, milestones, customers, releases, views, reviews, updates and comments) rendered as inline entity chips.
- * Accepts raw markdown or markdown already linked by `parseAgentAnswer`; linking is idempotent.
+ * Pass alreadyLinked for markdown returned by `parseAgentAnswer`.
  */
-export function AgentAnswerText({ ariaLabel, className, data, markdown: text }: { ariaLabel?: string; className: string; data?: BootstrapData; markdown: string | undefined }) {
+export function AgentAnswerText({ ariaLabel, className, data, markdown: text, alreadyLinked }: { alreadyLinked?: boolean; ariaLabel?: string; className: string; data?: BootstrapData; markdown: string | undefined }) {
   const markdown = text ?? ''
-  const linked = useMemo(() => data ? linkAgentEntities(markdown, data, { all: true }).markdown : markdown, [data, markdown])
+  const linked = useMemo(() => data && !alreadyLinked ? linkAgentEntities(markdown, data, { all: true }).markdown : markdown, [alreadyLinked, data, markdown])
   return (
     <AgentEntityDataContext.Provider value={data}>
       <AgentRichText ariaLabel={ariaLabel} className={className} content={linked} />

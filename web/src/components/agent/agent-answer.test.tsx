@@ -43,6 +43,18 @@ describe('splitAgentSuggestions', () => {
 })
 
 describe('linkAgentEntities', () => {
+  it('indexes names once per people list and picks up replacements', () => {
+    const users = [{ ...data.viewer, displayName: 'Court West' }, { ...data.users[1], displayName: 'Court' }]
+    const scans = vi.spyOn(users, Symbol.iterator)
+    for (let i = 0; i < 200; i++) {
+      const answer = parseAgentAnswer('Ask @Court West and @court', { ...data, users })
+      expect(answer.references.map(ref => ref.id)).toEqual([users[0].id, users[1].id])
+    }
+    expect(scans).toHaveBeenCalledTimes(1)
+    const renamed = [{ ...users[0], displayName: 'New name' }, { ...users[1], active: false }]
+    expect(parseAgentAnswer('@Court West and @New name', { ...data, users: renamed }).references.map(ref => ref.label)).toEqual(['New name'])
+  })
+
   it('turns known identifiers and Flow links into entity chips and lists referenced issues', () => {
     const origin = window.location.origin
     const { markdown, issues } = linkAgentEntities(

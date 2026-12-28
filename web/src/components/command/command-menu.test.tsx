@@ -1,9 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import * as dialogs from '@/components/ui/action-dialog-service'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
 import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
@@ -14,6 +16,7 @@ import { MyIssuesBulkActionBar } from '@/components/my-issues/my-issues-bulk-act
 import { getCommandContext, resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
 
 const api = vi.hoisted(() => ({
+  fetchIssueRecord: vi.fn(),
   searchWorkspace: vi.fn(),
   listIssueRecords: vi.fn(),
 }))
@@ -29,6 +32,7 @@ function Register({ context }: { context?: CommandContext }) {
 }
 
 function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = {}, bootstrap = data, navigate?: (path: string) => void) {
+  const onDeleteIssues = vi.fn().mockResolvedValue(undefined)
   const onAskAgent = vi.fn()
   const onAskAgentQuery = vi.fn()
   const onOpenAgentSession = vi.fn()
@@ -41,7 +45,7 @@ function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = 
     const [open, setOpen] = useState(true)
     return <>
       <Register context={context}/>
-      <CommandMenu open={open} onOpenChange={value => { onOpenChange(value); setOpen(value) }} data={bootstrap} onUpdateIssue={onUpdateIssue} onUpdateIssues={onUpdateIssues}
+      <CommandMenu open={open} onOpenChange={value => { onOpenChange(value); setOpen(value) }} data={bootstrap} onUpdateIssue={onUpdateIssue} onUpdateIssues={onUpdateIssues} onDeleteIssues={onDeleteIssues}
         documentHost={navigate ? { reload: async () => undefined, navigate } : undefined}
         onCreateIssue={noop} onCreateIssueTemplate={noop} onCreateProject={noop} onCreateView={noop} onCreateInitiative={noop} onSearchWorkspace={noop}
         onNavigateInbox={noop} onNavigateMyIssues={noop} onNavigateProjects={noop} onNavigateInitiatives={noop} onNavigateViews={noop} onNavigateMembers={noop}
@@ -50,7 +54,7 @@ function setup(context?: CommandContext, agent: { sessions?: AgentSession[] } = 
     </>
   }
   render(<MemoryRouter><I18nProvider><Harness/></I18nProvider></MemoryRouter>)
-  return { onUpdateIssue, onUpdateIssues, onOpenChange, onOpenResult, onAskAgent, onAskAgentQuery, onOpenAgentSession, user: userEvent.setup() }
+  return { onDeleteIssues, onUpdateIssue, onUpdateIssues, onOpenChange, onOpenResult, onAskAgent, onAskAgentQuery, onOpenAgentSession, user: userEvent.setup() }
 }
 
 const input = () => document.querySelector<HTMLInputElement>('[cmdk-input]')!
@@ -63,6 +67,54 @@ describe('context-aware command menu', () => {
     api.listIssueRecords.mockResolvedValue({ items: [] })
   })
   afterEach(() => { resetCommandContext(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+  it('takes focus above a dialog and returns it when dismissed', async () => {
+    render(<Dialog open><DialogContent><DialogTitle>Labels</DialogTitle><button>Back to actions</button></DialogContent></Dialog>)
+    const back = screen.getByRole('button', { name: 'Back to actions' })
+    back.focus()
+    const { user } = setup()
+    expect(input()).toHaveFocus()
+    await user.keyboard('zz')
+    expect(input()).toHaveValue('zz')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(back).toHaveFocus())
+  })
+
+  it.each([
+    ['Add labels…', 'Remove all labels'],
+    ['Move to project…', 'No project'],
+    ['Assign to…', 'No assignee'],
+  ])('waits for deliberate navigation to %s clearing choices', async (page, clearing) => {
+    const { user, onUpdateIssue, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    await user.click(screen.getByRole('option', { name: new RegExp(page) }))
+    await user.type(input(), clearing)
+    const clear = screen.getByRole('option', { name: new RegExp(clearing) })
+    expect(clear).not.toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onUpdateIssues).not.toHaveBeenCalled()
+    await user.keyboard('{Home}')
+    expect(clear).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('option', { name: new RegExp(page) }))
+    const reopened = screen.getByRole('option', { name: new RegExp(clearing) })
+    expect(reopened).not.toHaveAttribute('aria-selected', 'true')
+    await user.hover(reopened)
+    expect(reopened).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(onUpdateIssue.mock.calls.length + onUpdateIssues.mock.calls.length).toBeGreaterThan(0))
+  })
+
+  it('selects only the searched label in a keyboard-opened command subgroup', async () => {
+    const { user, onUpdateIssue } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+    await user.hover(screen.getByRole('option', { name: /Type/ }))
+    await user.keyboard('{Enter}')
+    expect(input()).toHaveAttribute('placeholder', 'Type')
+    await user.keyboard('Feature{Enter}')
+    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
+    expect(onUpdateIssue.mock.calls.map(([, value]) => value.labelIds)).toEqual([['label-1'], ['label-1']])
+  })
 
   it('shows only global actions without a context', () => {
     setup()
@@ -143,6 +195,22 @@ describe('context-aware command menu', () => {
     expect(onUpdateIssues).toHaveBeenCalledWith(['issue-1', 'issue-2'], { priority: 1 })
   })
 
+  it.each(['cycle', 'list', 'repeated'])('deletes through the global command with one selection confirmation (%s)', async page => {
+    const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+    onTestFinished(() => { confirm.mockRestore() })
+    const rows = [first, second].map((issue, index) => issueToExplorerRow({ ...issue, version: index + 3 }, 'workspace'))
+    const onAction = vi.fn()
+    render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={page === 'repeated' ? [...rows, rows[0]] : rows}
+      destructiveActions={page === 'cycle' ? ['archive'] : ['archive', 'delete']} onClear={vi.fn()} onAction={onAction}/></I18nProvider>)
+    expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+    const { user, onDeleteIssues } = setup(getCommandContext())
+    expect(screen.getByRole('option', { name: /^Archive/ })).toBeVisible()
+    await user.click(screen.getByRole('option', { name: /^Delete/ }))
+    expect(onDeleteIssues).toHaveBeenCalledExactlyOnceWith(['issue-1', 'issue-2'], { 'issue-1': 3, 'issue-2': 4 })
+    expect(onAction).not.toHaveBeenCalled()
+    expect(confirm).toHaveBeenCalledExactlyOnceWith('Delete 2 issues?', expect.objectContaining({ description: expect.stringContaining('Recently deleted') }))
+  })
+
   it('keeps the displayed selection versions when the command menu has newer details', async () => {
     const issues = [{ ...first, version: 3 }, { ...second, version: 8 }]
     render(<I18nProvider><MyIssuesBulkActionBar selectedIssues={issues.map(issue => issueToExplorerRow(issue, 'workspace'))} onClear={vi.fn()} onAction={vi.fn()}/></I18nProvider>)
@@ -192,6 +260,43 @@ describe('context-aware command menu', () => {
       expect(onUpdateIssues).toHaveBeenCalledWith([first.id], { stateId: 'state-started' })
       expect(onUpdateIssues).toHaveBeenCalledWith(['issue-c'], { stateId: 'custom-doing' })
     })
+  })
+
+  it.each(['labels', 'subscribers'])('waits for the whole paged selection and retries missing issues for %s', async action => {
+    const a = { ...first, subscriberIds: [] }
+    const b = { ...second, labels: [{ ...first.labels[0], groupId: undefined, id: 'other' }], subscriberIds: [teammate.id] }
+    const refs = [a, b].map(({ id, identifier, title }) => ({ id, identifier, title }))
+    let fail!: (error: Error) => void
+    const pending = new Promise<Issue>((_, reject) => { fail = reject })
+    api.fetchIssueRecord.mockImplementation((id: string) => id === a.id ? Promise.resolve(a) : pending)
+    const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: refs }, {}, { ...data, issueCollectionPaged: true, issues: [] })
+    await waitFor(() => expect(api.fetchIssueRecord).toHaveBeenCalledTimes(2))
+    if (action === 'labels') {
+      await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+      const group = screen.queryByRole('option', { name: /Type/ })
+      if (group) {
+        await user.click(group)
+        await user.click(screen.getByRole('option', { name: /Feature/ }))
+      }
+    } else await user.click(screen.getByRole('option', { name: /Subscribe/ }))
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByText('Loading…')).toBeVisible()
+    await act(async () => fail(new Error('Unavailable')))
+    api.fetchIssueRecord.mockImplementation(async (id: string) => id === a.id ? a : b)
+    await user.click(await screen.findByText('Retry'))
+    if (action === 'labels') {
+      await user.click(await screen.findByRole('option', { name: /Type/ }))
+      await user.click(screen.getByRole('option', { name: /Feature/ }))
+      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { labelIds: ['label-1'] })
+      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { labelIds: ['other', 'label-1'] })
+    } else {
+      await user.click(await screen.findByRole('option', { name: /Subscribe/ }))
+      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { subscriberIds: [viewer.id] })
+      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { subscriberIds: [teammate.id, viewer.id] })
+    }
+    expect(onUpdateIssue).toHaveBeenCalledTimes(2)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('lists a label group as one row (mixed, naming its label) whose step sets the label on every selected issue', async () => {
@@ -349,6 +454,18 @@ describe('context-aware command menu', () => {
     await user.click(screen.getByRole('button', { name: /Ask Flow/ }))
     expect(onAskAgentQuery).toHaveBeenCalledTimes(1)
     expect(onAskAgentQuery).toHaveBeenCalledWith('summarise this')
+  })
+
+  it('groups chats from the short spring day under Yesterday', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 2, 9, 12))
+    onTestFinished(() => { vi.useRealTimers() })
+    const updatedAt = new Date(2026, 2, 8, 15).toISOString()
+    const sessions = [{ id: 'spring', slugId: 'march', title: 'March notes', updatedAt, createdAt: updatedAt, messages: [] } as unknown as AgentSession]
+    const { user } = setup(undefined, { sessions })
+    await user.click(screen.getByRole('option', { name: /Open past agent chat…/ }))
+    expect(screen.getByText('March notes')).toBeInTheDocument()
+    expect(screen.getByText('Yesterday')).toBeInTheDocument()
   })
 
   it('lists past agent chats on "Open past agent chat…", filters them and opens the chosen one', async () => {

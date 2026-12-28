@@ -1,3 +1,5 @@
+import { teammate, viewer } from '@/test/fixtures'
+import { projectPeopleChoices } from './project-people'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -509,4 +511,51 @@ describe('NewProjectDialog', () => {
     )
     expect(screen.getByRole('button', { name: 'Change project teams' })).toBeDisabled()
   })
+})
+
+it('skips suspended members when creating a project', async () => {
+  const user = userEvent.setup()
+  const members = projectPeopleChoices([{ ...teammate, active: false }, viewer])
+  const onCreate = vi.fn().mockResolvedValue(undefined)
+  render(<I18nProvider><NewProjectDialog open members={members} onClose={vi.fn()} onCreate={onCreate}
+    statuses={[{ id: 'Planned', label: 'Planned' }]} teams={[{ id: 'team-eng', label: 'Engineering' }]}/></I18nProvider>)
+  await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'Work')
+  await user.click(screen.getByLabelText('Change project members'))
+  expect(screen.getByRole('option', { name: /Teammate/ })).toBeDisabled()
+  await user.click(screen.getByRole('option', { name: /Viewer/ }))
+  await user.click(screen.getByRole('button', { name: 'Create project' }))
+  await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ memberIds: [viewer.id] })))
+})
+
+it.each(['template', 'live'])('can remove a suspended member from a %s draft', async mode => {
+  const user = userEvent.setup()
+  const onCreate = vi.fn().mockResolvedValue(undefined)
+  const dialog = (active: boolean) => <I18nProvider><NewProjectDialog open onClose={vi.fn()} onCreate={onCreate}
+    teams={[{ id: '1', label: 'Team' }]} initialTemplateId="tpl" templates={[{ id: 'tpl', label: 'Launch', name: 'Launch', memberIds: [teammate.id] }]}
+    members={projectPeopleChoices([{ ...teammate, active }, viewer])}/></I18nProvider>
+  const view = render(dialog(mode === 'live'))
+  if (mode === 'live') view.rerender(dialog(false))
+  const open = () => user.click(screen.getByLabelText('Change project members'))
+  await open()
+  await user.click(screen.getByRole('option', { name: /Teammate/ }))
+  await open()
+  expect(screen.getByRole('option', { name: /Teammate/ })).toBeDisabled()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Create project' }))
+  expect(onCreate.mock.calls[0][0].memberIds).toEqual([])
+})
+
+it('can select an invited project lead and member with a directory id', async () => {
+  const user = userEvent.setup()
+  const people = projectPeopleChoices([{ ...teammate, active: false }, viewer], [{ status: 'pending', email: teammate.email }] as import('@/types/flow').Invitation[])
+  const onCreate = vi.fn().mockResolvedValue(undefined)
+  render(<I18nProvider><NewProjectDialog open leads={people} members={people} onClose={vi.fn()} onCreate={onCreate}
+    statuses={[{ id: 'Planned', label: 'Planned' }]} teams={[{ id: 'team-eng', label: 'Engineering' }]}/></I18nProvider>)
+  await user.type(screen.getByRole('textbox', { name: 'Project name' }), 'Work')
+  for (const label of ['Set project lead', 'Change project members']) {
+    await user.click(screen.getByLabelText(label))
+    await user.click(screen.getByRole('option', { name: /Teammate/ }))
+  }
+  await user.click(screen.getByRole('button', { name: 'Create project' }))
+  await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ leadId: teammate.id, memberIds: [teammate.id] })))
 })

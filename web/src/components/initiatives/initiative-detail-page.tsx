@@ -1,10 +1,10 @@
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
-import { projectHasUpdates } from '@/lib/project-has-updates'
+import { ProjectUpdateIndicators, useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Check, ChevronDown, ChevronRight, Copy, Edit3, Link2, MoreHorizontal, Paperclip, PanelRightClose, PanelRightOpen, Plus, Send, Star, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTimelineViewport } from '@/hooks/use-timeline-viewport'
 import type { Editor } from '@tiptap/react'
 import { EntityInlineComments, EntityResolvedCommentsPanel, type InlineCommentEntity } from '@/components/detail/entity-inline-comments'
@@ -153,7 +153,7 @@ export function InitiativeDetailPage(props: Props) {
     return ids
   }, [props.presence, props.viewer.active, props.viewer.id])
   const dependencyUsers = useMemo(() => firstById(props.users), [props.users])
-  const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds), [onlineUserIds, props.invitations, props.users])
+  const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds, props.data.members), [onlineUserIds, props.data.members, props.invitations, props.users])
   const desktop = useDesktopSettings()
   const [detailsOpen, setDetailsOpen] = useStoredBoolean(`flow:initiative:${initiative.id}:details`, desktop)
   const [updatesOpen, setUpdatesOpen] = useState(false)
@@ -235,7 +235,13 @@ export function InitiativeDetailPage(props: Props) {
     return () => window.removeEventListener('flow:toggle-right-sidebar', toggle)
   }, [setDetailsOpen])
 
-  return <main className="main-panel li-detail">
+  const indicatorIds = useMemo(() => {
+    if (!props.data.issueCollectionPaged) return []
+    const linked = initiativeProjectIds(initiative, props.initiatives)
+    return props.projects.filter(project => linked.has(project.id)).map(project => project.id)
+  }, [initiative, props.data.issueCollectionPaged, props.initiatives, props.projects])
+  const indicators = useProjectUpdateIndicators(props.data, indicatorIds)
+  return <ProjectUpdateIndicators.Provider value={indicators}><main className="main-panel li-detail">
     <div className="li-detail-top" data-testid="initiative-detail-header">
     <header className="li-detail-header">
       <button aria-label="Open sidebar" className="li-mobile-menu" data-sidebar-trigger onClick={props.onOpenSidebar} type="button"><SidebarLeftIcon/></button>
@@ -315,12 +321,13 @@ export function InitiativeDetailPage(props: Props) {
       teams={props.teams.map(team => ({ id: team.id, label: team.name, color: team.color, icon: <ViewGlyph color={team.color} icon={team.icon || 'Team'} /> }))}
       workspaceName={props.teams[0]?.name ?? 'Team'}
     />
-  </main>
+  </main></ProjectUpdateIndicators.Provider>
 }
 
 function InitiativeOverview(props: Props & { update: (input: InitiativeMutationInput) => Promise<Initiative>; creatingSubParentId?: string; onCreatingSubParentIdChange: (parentId?: string) => void; onCreateNewProject: () => void; /** A side panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen: boolean; resolvedCommentsOpen: boolean; onResolvedCommentsClose: () => void }) {
   const { initiative, projects, projectUpdates, users, update, onOpenProject, onTabChange } = props
   const { t } = useI18n()
+  const projectHasUpdates = useProjectHasUpdates(undefined, !props.data.issueCollectionPaged)
   // Inline comments on the description ("Comment" on its selection toolbar), shown beside it.
   const inlineComments = useEntityInlineComments(initiative.comments)
   const { attachShell: overviewShellRef } = inlineComments
@@ -356,7 +363,7 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
         onCreateReminder={props.onCreateReminder} onDelete={props.onDelete} onUpdate={props.onUpdate}/>
       <section aria-labelledby="initiative-projects" className="li-overview-list li-initiative-projects">
         <header><h2 id="initiative-projects">{t('Projects')}</h2>{linked.length > 0 && <><OverviewProjectDisplayMenu properties={projectProperties} onChange={setProjectProperties}/><AddProjectMenu initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button aria-label={t('Add a project')} className="li-overview-add" type="button"><Plus size={14}/></button>}/></>}</header>
-        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><span>{group.name}</span><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <button className="li-detail-project-row" key={project.id} onClick={() => onOpenProject(project)} style={projectGrid} type="button"><span className="li-project-primary"><i><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/></i><strong data-i18n-ignore>{project.name}</strong>{!initiative.projectIds.includes(project.id) && <small title="Included through a sub-initiative">Inherited</small>}</span>{projectColumns.map(property => property === 'health' ? <span className={`li-health is-${project.health}`} key={property}><i/>{projectUpdates[project.id]?.length ? healthLabel(project.health) : 'No updates'}</span> : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span> : property === 'lead' ? <span key={property}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span> : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}</button>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
+        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><span>{group.name}</span><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <button className="li-detail-project-row" key={project.id} onClick={() => onOpenProject(project)} style={projectGrid} type="button"><span className="li-project-primary"><i><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/></i><strong data-i18n-ignore>{project.name}</strong>{!initiative.projectIds.includes(project.id) && <small title="Included through a sub-initiative">Inherited</small>}</span>{projectColumns.map(property => property === 'health' ? <span className={`li-health is-${project.health}`} key={property}><i/>{projectHasUpdates(project, projectUpdates) ? healthLabel(project.health) : 'No updates'}</span> : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span> : property === 'lead' ? <span key={property}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span> : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}</button>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
       </section>
     </div>
     <EntityInlineComments state={inlineComments} entity={commentEntity} data={props.data} railOpen={props.sidePanelOpen || props.resolvedCommentsOpen} onReload={reloadComments}/>
@@ -407,7 +414,7 @@ export function InitiativeActivity(props: Props & { display: { updates: boolean;
     const next = { ...current, body, health }
     edits.current[mode] = next
     setCurrent(next)
-    if (!body.trim()) return autosave.cancelPending()
+    if (!body.trim()) return autosave.schedule(null)
     autosave.schedule({ type: mode === 'comment' ? 'comment' : 'initiative_update', resourceId: initiative.id, title: initiative.name, body: body.trim(), metadata: { resourceType: 'initiative', health } })
   }
   const submit = async () => {
@@ -431,7 +438,7 @@ const ROADMAP_ROW_HEIGHT = 48
 const ROADMAP_PRIORITY_VALUES = ['none', 'urgent', 'high', 'medium', 'low']
 const ROADMAP_PRIORITIES: ProjectPropertyOption[] = ['No priority', 'Urgent', 'High', 'Medium', 'Low'].map((label, index) => ({ label, shortcut: String(index), value: ROADMAP_PRIORITY_VALUES[index] }))
 
-function InitiativeRoadmap({ initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom }: Props & { healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
+function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom }: Props & { healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
   const { locale, t } = useI18n()
   const root = useRef<HTMLDivElement>(null)
   const { viewport } = useTimelineViewport(root)
@@ -496,6 +503,10 @@ function InitiativeRoadmap({ initiatives, initiative, projects, projectUpdates, 
     if (index !== undefined && index >= 0 && index < linked.length && (index < first || index >= end)) visibleRows.push(index)
   }
   visibleRows.sort((a, b) => a - b)
+  const shared = useContext(ProjectUpdateIndicators)
+  const rowIndicators = useProjectUpdateIndicators(data, !shared && data.issueCollectionPaged && properties.health
+    ? linked.slice(Math.floor(first / 100) * 100, Math.ceil(end / 100) * 100).map(project => project.id) : [])
+  const projectHasUpdates = useProjectHasUpdates(rowIndicators, !data.issueCollectionPaged)
   const statusOptions = useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.name })), [projectStatuses])
   const leadOptions = useMemo<ProjectPropertyOption[]>(() => [{ label: 'No lead', shortcut: '0', value: '' }, ...users.filter(user => user.active).map(user => ({ avatarUrl: user.avatarUrl, group: 'Users from the project team', keywords: `${user.name} ${user.email}`, label: user.displayName || user.name, value: user.id }))], [users])
   const todayOffset = (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - start.getMonth() + (today.getDate() - 1) / 31
@@ -538,7 +549,7 @@ function InitiativeRoadmap({ initiatives, initiative, projects, projectUpdates, 
         {linked.length ? <div className="li-roadmap-projects" style={{ height: 12 + linked.length * ROADMAP_ROW_HEIGHT }}>
           {visibleRows.map(index => {
             const project = linked[index]
-            const hasUpdates = Boolean(projectUpdates[project.id]?.length)
+            const hasUpdates = projectHasUpdates(project, projectUpdates)
             const pin = (event: React.SyntheticEvent) => { if (event.currentTarget.contains(event.target as Node)) setFocusedId(project.id) }
             return <div className="li-roadmap-row" key={project.id} onFocus={pin} onPointerDownCapture={pin} style={{ position: 'absolute', inset: `${12 + index * ROADMAP_ROW_HEIGHT}px 0 auto` }}>
               <div className="li-roadmap-project-cell">
@@ -640,6 +651,7 @@ function InitiativeSidebar({ initiatives, initiative, initiativeUpdates, users, 
   const [activityOpen, setActivityOpen] = useState(true)
   const effectiveProjects = initiativeProjectIds(initiative, initiatives)
   const linked = projects.filter(project => effectiveProjects.has(project.id))
+  const projectHasUpdates = useProjectHasUpdates()
   const updateMissing = linked.filter(project => !['completed', 'canceled'].includes(project.status.type) && !projectHasUpdates(project, projectUpdates)).length
   return <aside className="li-detail-sidebar"><section><button aria-expanded={propertiesOpen} className="li-sidebar-heading" onClick={() => setPropertiesOpen(open => !open)} type="button">Properties <DisclosureTriangle open={propertiesOpen}/></button>{propertiesOpen && <dl><dt>Status</dt><dd><InitiativeProperties compact only="status" initiative={initiative} teams={teams} users={users} onUpdate={update}/></dd><dt>Priority</dt><dd><InitiativeProperties compact only="priority" initiative={initiative} teams={teams} users={users} onUpdate={update}/></dd><dt>Owner</dt><dd><InitiativeProperties compact only="owner" initiative={initiative} teams={teams} users={users} onUpdate={update}/></dd><dt>Lead team</dt><dd><InitiativeProperties compact only="leadTeam" initiative={initiative} teams={teams} users={users} onUpdate={update}/></dd><dt>Contributing teams</dt><dd><InitiativeProperties compact only="contributingTeams" initiative={initiative} teams={teams} users={users} onUpdate={update}/></dd><dt>Target date</dt><dd><InitiativeProperties compact only="target" initiative={initiative} teams={teams} users={users} onUpdate={update}/></dd><dt>Labels</dt><dd><InitiativeLabelsPicker initiative={initiative} labels={labels} labelGroups={labelGroups.filter(group => group.resourceType === 'initiative')} onCreateLabel={onCreateLabel} onUpdate={update}/></dd></dl>}</section><section><button aria-expanded={progressOpen} className="li-sidebar-heading" onClick={() => setProgressOpen(open => !open)} type="button">Progress <DisclosureTriangle open={progressOpen}/></button>{progressOpen && <div className="li-sidebar-progress"><div role="tablist">{(['health','status','leads'] as const).map(item => <button aria-selected={progressTab === item} key={item} onClick={() => setProgressTab(item)} role="tab" type="button">{titleCase(item)}</button>)}</div><ProgressBreakdown linked={linked} projectUpdates={projectUpdates} tab={progressTab} updateMissing={updateMissing}/></div>}</section><ActivitySidebarSection
     entityId={initiative.id}
@@ -652,6 +664,7 @@ function InitiativeSidebar({ initiatives, initiative, initiativeUpdates, users, 
 }
 
 function ProgressBreakdown({ linked, projectUpdates, tab, updateMissing }: { linked: Project[]; projectUpdates: Record<string, ProjectUpdate[]>; tab: 'health'|'status'|'leads'; updateMissing: number }) {
+  const projectHasUpdates = useProjectHasUpdates()
   if (!linked.length) return <span className="li-progress-empty">No projects</span>
   if (tab === 'health') {
     const counts = (['onTrack', 'atRisk', 'offTrack'] as Project['health'][]).map(value => ({ key: value, label: healthLabel(value), count: linked.filter(project => projectHasUpdates(project, projectUpdates) && project.health === value).length })).filter(item => item.count)

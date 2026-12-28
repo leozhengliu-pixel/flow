@@ -278,3 +278,47 @@ func containsString(items []string, target string) bool {
 	}
 	return false
 }
+
+func (s TeamSettings) EstimateParent() (string, bool) {
+	return s.ParentTeamID, s.InheritIssueEstimation
+}
+
+// EstimateSource follows the same chain for full settings and compact group totals.
+// A missing link or a cycle leaves the original team in charge.
+func EstimateSource[T interface{ EstimateParent() (string, bool) }](all map[string]T, id string) (T, bool) {
+	own, found := all[id]
+	seen := map[string]bool{}
+	for id != "" && !seen[id] {
+		row, ok := all[id]
+		if !ok {
+			break
+		}
+		parent, inherit := row.EstimateParent()
+		if !inherit {
+			return row, true
+		}
+		seen[id] = true
+		id = parent
+	}
+	return own, found
+}
+
+// EffectiveEstimates keeps unrelated settings, including the timezone, local.
+func EffectiveEstimates(all map[string]TeamSettings, id string) TeamSettings {
+	local := all[id]
+	if local.InheritIssueEstimation {
+		source, _ := EstimateSource(all, id)
+		local.EstimateType, local.EstimateExtended = source.EstimateType, source.EstimateExtended
+		local.EstimateAllowZero, local.EstimateCountUnestimated = source.EstimateAllowZero, source.EstimateCountUnestimated
+	}
+	return local
+}
+
+// ProjectEstimates fills the viewer's copy before parent rows are filtered.
+func (data *Bootstrap) ProjectEstimates() {
+	for id, row := range data.TeamSettings {
+		if row.InheritIssueEstimation {
+			data.TeamSettings[id] = EffectiveEstimates(data.TeamSettings, id)
+		}
+	}
+}

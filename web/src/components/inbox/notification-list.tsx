@@ -1,4 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useWindowedRows } from '@/hooks/use-windowed-rows'
+import { useCallback, useEffect, useRef } from 'react'
+import { useOptionalTranslate } from '@/i18n/i18n'
+import { useInboxContinuation, type InboxFill } from './use-paged-inbox'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 
@@ -10,26 +13,31 @@ export interface InboxNotificationListProps extends Pick<InboxNotificationRowPro
   onClearFilters?: () => void
   selectedId?: string | null
   pending?: Record<string, unknown>
+  fill?: InboxFill
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
 }
 
-type InboxListContext = { filterHiddenCount: number; loadingMore: boolean; onClearFilters?: () => void }
+type InboxListContext = { action?: React.ReactNode; filterHiddenCount: number; loadingMore: boolean; onClearFilters?: () => void }
 const INBOX_VIRTUAL_COMPONENTS: Components<InboxNotificationRowData, InboxListContext> = { Header: InboxVirtualHeader, Footer: InboxVirtualFooter }
 
 function InboxVirtualHeader() { return <div aria-hidden style={{ height: 8 }}/> }
 
 function InboxVirtualFooter({ context }: { context: InboxListContext }) {
-  return <>{context.loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}{context.filterHiddenCount > 0 ? <InboxFilterNotice hiddenCount={context.filterHiddenCount} onClear={context.onClearFilters} /> : null}</>
+  return <>{context.action}{context.loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}{context.filterHiddenCount > 0 ? <InboxFilterNotice hiddenCount={context.filterHiddenCount} onClear={context.onClearFilters} /> : null}</>
 }
 
-export function InboxNotificationList({ notifications, selectedId = null, pending, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
+export function InboxNotificationList({ notifications, selectedId = null, pending, fill, hasMore = false, loadingMore = false, onLoadMore, filterHiddenCount = 0, onClearFilters, ...rowActions }: InboxNotificationListProps) {
   const listRef = useRef<HTMLElement | null>(null)
   const virtuosoRef = useRef<VirtuosoHandle | null>(null)
   const loadingRef = useLatestRef(loadingMore)
+  const previousSelection = useRef(selectedId)
   const focusedRowRef = useRef<{ id: string; index: number } | null>(null)
-  const virtualized = notifications.length > 80
+  const { windowed: virtualized, focus } = useWindowedRows(notifications.length > 80)
+  const t = useOptionalTranslate()
+  const label = useInboxContinuation(listRef, fill, notifications.length, hasMore && !loadingMore ? onLoadMore : undefined)
+  const action = label && <div className="flow-inbox-filter-notice"><button type="button" onClick={() => onLoadMore?.()}>{t(label)}</button></div>
 
   useEffect(() => {
     const list = listRef.current
@@ -42,9 +50,13 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
   }, [hasMore, loadingRef, onLoadMore, virtualized])
 
   useEffect(() => {
+    const changed = previousSelection.current !== selectedId
+    previousSelection.current = selectedId
     const focused = focusedRowRef.current
-    if (!focused || notifications.some(notification => notification.id === focused.id)) return
-    const index = Math.min(focused.index, notifications.length - 1)
+    if (!focused) return
+    const current = notifications.findIndex(item => item.id === (changed && selectedId ? selectedId : focused.id))
+    if (current >= 0 && notifications[current].id === focused.id) { focused.index = current; return }
+    const index = current >= 0 ? current : Math.min(focused.index, notifications.length - 1)
     const next = notifications[index]
     if (!next) {
       focusedRowRef.current = null
@@ -52,8 +64,8 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     }
     focusedRowRef.current = { id: next.id, index }
     if (virtualized) virtuosoRef.current?.scrollToIndex({ index, align: 'center' })
-    window.requestAnimationFrame(() => focusRow(listRef.current, next.id))
-  }, [notifications, virtualized])
+    focusRow(listRef.current, next.id)
+  }, [notifications, selectedId, virtualized])
 
   const moveFocus = (direction: -1 | 1, notification: InboxNotificationRowData) => {
     const current = notifications.findIndex(item => item.id === notification.id)
@@ -64,29 +76,32 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     focusedRowRef.current = { id: target.id, index: next }
     // Directional navigation carries the active detail to the adjacent row.
     if (next !== current) rowActions.onOpen(target)
-    if (virtualized) {
-      virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
-      window.requestAnimationFrame(() => window.requestAnimationFrame(() => focusRow(listRef.current, target.id)))
-    } else focusRow(listRef.current, target.id)
+    focusRow(listRef.current, target.id)
+    if (virtualized) virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
   }
 
-  const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id}>
+  const focusMountedRow = useCallback((node: HTMLDivElement | null) => {
+    if (node && focusedRowRef.current?.id === node.dataset.notificationId && document.activeElement === document.body) {
+      node.querySelector<HTMLElement>('[role="link"]')?.focus()
+    }
+  }, [])
+  const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id} ref={focusMountedRow}>
     <InboxNotificationRow
       {...rowActions}
-      notification={notification}
+      notification={pending?.[notification.id] === 'open' ? { ...notification, read: true } : notification}
       active={selectedId === notification.id}
-      disabled={Boolean(pending?.[notification.id])}
+      disabled={Boolean(pending?.[notification.id] && pending[notification.id] !== 'open')}
       pending={Boolean(pending?.[notification.id])}
       onMoveFocus={moveFocus}
       onFocus={(focused) => {
         const index = notifications.findIndex(notification => notification.id === focused.id)
         if (index >= 0) focusedRowRef.current = { id: focused.id, index }
       }}
-      onBlur={() => { focusedRowRef.current = null }}
+      onBlur={() => { if (focusedRowRef.current?.id === notification.id) focusedRowRef.current = null }}
     />
   </div>
 
-  if (virtualized) return <Virtuoso
+  if (virtualized) return <Virtuoso {...focus}
     className="flow-inbox-notification-list"
     role="list"
     ref={virtuosoRef}
@@ -94,15 +109,21 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     data={notifications}
     computeItemKey={(_index, notification) => notification.id}
     components={INBOX_VIRTUAL_COMPONENTS}
-    context={{ filterHiddenCount, loadingMore, onClearFilters }}
+    context={{ action, filterHiddenCount, loadingMore, onClearFilters }}
     increaseViewportBy={{ top: 220, bottom: 550 }}
     itemContent={(_index, notification) => renderNotification(notification)}
     endReached={() => { if (hasMore && !loadingRef.current) onLoadMore?.() }}
   />
 
+  // A short list cannot emit scroll events after the automatic page limit.
+  const resume = (list: HTMLElement) => {
+    if (hasMore && !loadingMore && list.scrollHeight <= list.clientHeight) onLoadMore?.()
+  }
   return (
-    <div className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}>
+    <div {...focus} className="flow-inbox-notification-list" role="list" ref={element => { listRef.current = element }}
+      onWheel={event => { if (event.deltaY > 0) resume(event.currentTarget) }} onTouchMove={event => resume(event.currentTarget)}>
       {notifications.map(renderNotification)}
+      {action}
       {loadingMore ? <div className="flow-inbox-notification-list__loading" role="status">Loading…</div> : null}
       {filterHiddenCount > 0 && notifications.length > 0 ? <InboxFilterNotice hiddenCount={filterHiddenCount} onClear={onClearFilters} /> : null}
     </div>
@@ -117,7 +138,9 @@ function InboxFilterNotice({ hiddenCount, onClear }: { hiddenCount: number; onCl
 }
 
 function focusRow(list: HTMLElement | null, id: string) {
-  list?.querySelector<HTMLElement>(`[data-notification-id="${cssEscape(id)}"] [role="link"]`)?.focus()
+  const target = list?.querySelector<HTMLElement>(`[data-notification-id="${cssEscape(id)}"] [role="link"]`)
+  if (target) target.focus()
+  else list?.querySelector<HTMLElement>('.flow-inbox-row:focus')?.blur()
 }
 
 function cssEscape(value: string) {

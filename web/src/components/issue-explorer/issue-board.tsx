@@ -2,7 +2,7 @@ import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { ProjectGlyph } from '@/components/views/project-glyph'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
@@ -309,6 +309,16 @@ export function HiddenBoardColumns({ groups, onShowGroup }: { groups: MyIssuesGr
     </section>
 }
 
+// The virtual list revisits visible indices as its viewport moves. The
+// renderer changes whenever the column receives new actions or state.
+const VisibleCard = memo(function VisibleCard({ issue, index, renderCard }: {
+  issue: MyIssuesRowData
+  index: number
+  renderCard: (issue: MyIssuesRowData, index: number) => ReactNode
+}) {
+  return renderCard(issue, index)
+})
+
 function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, group, createIssueLabel, properties, propertyOptions, selectedIds, draggingId, over, onCreateIssue, onHideGroup, onSelectIssue, onDragStart, onDragEnd, onSetOver, onDrop, onOpenIssue, onPropertyChange }: {
   /** A row's cell under the shared column header: the cards only. */
   cell?: boolean
@@ -354,7 +364,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
           computeItemKey={(_index, issue) => issue.id}
           defaultItemHeight={CARD_ESTIMATED_SIZE}
           increaseViewportBy={CARD_OVERSCAN}
-          itemContent={(index, issue) => card(issue, index)}
+          itemContent={(index, issue) => <VisibleCard issue={issue} index={index} renderCard={card}/>}
           style={{ flex: '1 1 auto', minHeight: 120, height: '100%' }}
         />
       ) : group.issues.map((issue, index) => card(issue, index))}
@@ -397,6 +407,8 @@ export function IssueBoardGroupHeader({group,estimateSum,createIssueLabel='Add n
     </div>
 }
 
+const BoardPickerOptions = createContext<MyIssuesRowPropertyOptions | undefined>(undefined)
+export const BoardPickerProvider = BoardPickerOptions.Provider
 export function IssueBoardCard({ issue, properties, propertyOptions, selected, dragging, dropBefore, onDragStart, onDragEnd, onDragOver, onDrop, onOpen, onOpenSubIssue, onPropertyChange, onSelect }: {
   issue: MyIssuesRowData; properties: ReadonlySet<MyIssuesProperty>; propertyOptions: MyIssuesRowPropertyOptions; selected: boolean; dragging: boolean; dropBefore: boolean
   onDragStart: () => void; onDragEnd: () => void; onDragOver: (event: DragEvent<HTMLElement>) => void; onDrop: (event: DragEvent<HTMLElement>) => void; onOpen: () => void; onOpenSubIssue:(issue:MyIssuesRowData)=>void; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onSelect: (selected: boolean, range: boolean) => void
@@ -412,33 +424,36 @@ export function IssueBoardCard({ issue, properties, propertyOptions, selected, d
     event.preventDefault(); onOpen()
   }
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange(property, value)
-  const statusOptions = useTeamStatusOptions(propertyOptions.status, issue.teamId)
-  const scopedOptions = { ...propertyOptions, status: statusOptions }
   return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={onDrop}>
     <div className={styles.cardBody}>
     {(properties.has('id') || Boolean(issue.ancestors?.length)) && <div className={styles.cardTop}>
       {properties.has('id') && <span data-board-card-id data-i18n-ignore>{issue.identifier}</span>}
       {issue.ancestors?.length?<IssueParentTrail ancestors={issue.ancestors} board/>:null}
     </div>}
-      {properties.has('assignee') && <IssueAssigneeSlot issue={issue} options={propertyOptions.assignee} onChange={value => change('assignee', value)} label="Assign issue" triggerClassName={styles.assigneeTrigger} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} hoverPlacement="below"/>}
+      {properties.has('assignee') && <BoardPickerOptions.Consumer>{options => <IssueAssigneeSlot issue={issue} options={(options ?? propertyOptions).assignee} onChange={value => change('assignee', value)} label="Assign issue" triggerClassName={styles.assigneeTrigger} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} hoverPlacement="below"/>}</BoardPickerOptions.Consumer>}
     <div className={styles.titleRow} data-has-status={properties.has('status')} data-has-assignee={properties.has('assignee')} data-has-heading={properties.has('id') || Boolean(issue.ancestors?.length)}>
-      {properties.has('status') && <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S" selectedIds={[issue.state.id]} options={scopedOptions.status} onSelect={value => change('status', value)} triggerClassName={styles.status} trigger={<StatusIcon state={issue.state} size={14}/>}/>}
+      {properties.has('status') && <BoardStatus issue={issue} options={propertyOptions} change={change}/>}
       <strong className={styles.title} data-board-card-title data-single-line={Boolean(issue.ancestors?.length) && !properties.has('id')} data-i18n-ignore>{issue.title}</strong>
     </div>
     <CardProperties issue={issue} properties={properties} propertyOptions={propertyOptions} onPropertyChange={change} onOpenSubIssue={onOpenSubIssue}/>
     {(properties.has('created') || properties.has('updated')) && <div className={styles.dateBadges}>{properties.has('created') && <span className={styles.created} data-board-card-date>Created {formatDate(issue.createdAt)}</span>}{properties.has('updated') && <span className={styles.created} data-board-card-date>Updated {formatDate(issue.updatedAt)}</span>}</div>}
     </div>
-  </a></ContextMenu.Trigger><ContextMenu.Portal><IssueContextMenu editable issue={issue} options={scopedOptions} onPropertyChange={change}/></ContextMenu.Portal></ContextMenu.Root>
+  </a></ContextMenu.Trigger><ContextMenu.Portal><BoardPickerOptions.Consumer>{options => <IssueContextMenu editable issue={issue} options={options ?? propertyOptions} onPropertyChange={change}/>}</BoardPickerOptions.Consumer></ContextMenu.Portal></ContextMenu.Root>
+}
+
+function BoardStatus({ issue, options, change }: { issue: MyIssuesRowData; options: MyIssuesRowPropertyOptions; change: (key: 'status', value: string) => void }) {
+  return <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S" selectedIds={[issue.state.id]} options={useTeamStatusOptions((useContext(BoardPickerOptions) ?? options).status, issue.teamId)} onSelect={value => change('status', value)} triggerClassName={styles.status} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
 function CardProperties({ issue, properties, propertyOptions, onPropertyChange, onOpenSubIssue }: { issue: MyIssuesRowData; properties: ReadonlySet<MyIssuesProperty>; propertyOptions: MyIssuesRowPropertyOptions; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onOpenSubIssue: (issue: MyIssuesRowData) => void }) {
+  propertyOptions = useContext(BoardPickerOptions) ?? propertyOptions
   const labels = properties.has('labels') ? issue.labels ?? [] : []
   const chips = labelChips(labels)
   const shownLabels = chips.slice(0, 4)
   const hiddenLabelCount = chips.length - shownLabels.length
   const estimateSettings = useTeamEstimateSettings()(issue.teamId)
   const hasEstimateContext = Boolean(useIssueRowActions())
-  const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (hasEstimateContext ? teamUsesEstimates(estimateSettings) : issue.estimate > 0)
+  const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!hasEstimateContext || teamUsesEstimates(estimateSettings))
   const hasSubIssues = Boolean(issue.subIssueProgress && issue.subIssues?.length)
   const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
   const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={propertyOptions.labels} onSelect={value => onPropertyChange('labels', toggleGroupedLabelIds(labels.map(label => label.id), value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={content}/>

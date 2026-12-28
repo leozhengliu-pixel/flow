@@ -11,7 +11,8 @@ import { I18nProvider } from '@/i18n/i18n'
 import { registerLightboxOpener } from '@/components/editor/lightbox-bridge'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import * as api from '@/lib/coding-sessions-api'
-import { getApplicationTask, type ApplicationActivity, type ApplicationTask } from '@/lib/application-agents'
+import { AgentRichText } from '@/components/agent/agent-rich-text'
+import { AGENT_TASK_ACTIVITY_EVENT, getApplicationTask, type ApplicationActivity, type ApplicationTask } from '@/lib/application-agents'
 import type { BootstrapData } from '@/types/flow'
 import type { CodingSession } from '@/types/coding-sessions'
 import { CodingSessionConversation } from './coding-session-conversation'
@@ -23,7 +24,7 @@ vi.mock('@/lib/coding-sessions-api', () => ({
   fetchCodingSessionArtifacts: vi.fn(async () => []),
 }))
 vi.mock('@/lib/application-agents', async original => ({ ...await original<typeof import('@/lib/application-agents')>(), getApplicationTask: vi.fn() }))
-vi.mock('@/components/agent/agent-rich-text', () => ({ AgentRichText: ({ content }: { content: string }) => <div>{content}</div> }))
+vi.mock('@/components/agent/agent-rich-text', () => ({ AgentRichText: vi.fn(({ content }: { content: string }) => <div>{content}</div>) }))
 
 const task = { id: 'task-1', issueId: 'issue-1', teamId: 'team-1', appUserId: 'app', creatorId: viewer.id, status: 'active', prompt: '', trigger: 'delegation', version: 4, updatedAt: '' } as ApplicationTask
 let seq = 0
@@ -305,6 +306,21 @@ describe('errors', () => {
 })
 
 describe('composer', () => {
+  it('keeps earlier answers out of renders while typing and receiving a response', async () => {
+    stream(activity('prompt', 'Start'), activity('response', 'Earlier'))
+    renderConversation(makeSession())
+    await screen.findByText('Earlier')
+    const renders = vi.mocked(AgentRichText)
+    expect(renders).toHaveBeenCalled()
+    renders.mockClear()
+    await userEvent.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    stream(activity('response', 'Incoming'))
+    act(() => { window.dispatchEvent(new CustomEvent(AGENT_TASK_ACTIVITY_EVENT, { detail: task.id })) })
+    expect(await screen.findByText('Incoming')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Queue message' })).toBeEnabled()
+    expect(renders.mock.calls.map(([props]) => props.content)).toEqual(['Incoming'])
+  })
+
   it('stops an agent from the empty composer and disables Stop while a stop is pending', async () => {
     const user = userEvent.setup()
     vi.mocked(api.stopCodingSession).mockResolvedValue(makeSession({ state: 'stopping', phase: 'stopping' }))

@@ -384,6 +384,39 @@ func TestIssueDeleteSessionInstallFailure(t *testing.T) {
 	f.check(t, 1, 1)
 }
 
+func TestIssueDeleteEventAttemptRelease(t *testing.T) {
+	f := newIssueDeleteFixture(t, nil)
+	ctx, plan := WithPostCommitPlan(f.ctx, "issue.deleted")
+	stop := errors.New("stop after preparing output")
+	f.store.SetWorkspaceCoordinator(scaleColdWriteCoordinator(func(_ context.Context, _ string, run func() error) error {
+		before := f.store.MetadataWorkUsedForTesting()
+		err := run()
+		if held := f.store.MetadataWorkUsedForTesting(); held != before || len(plan.ExtraDeletes) != 0 {
+			t.Errorf("failed attempt retained %d bytes and %d events", held-before, len(plan.ExtraDeletes))
+		}
+		return err
+	}))
+	err := f.remove(ctx, func(*domain.Bootstrap) error {
+		plan.Reset()
+		plan.DeleteRoot = f.selection.ID
+		before := f.store.MetadataWorkUsedForTesting()
+		if err := plan.AddIssueDelete("second", map[string]any{"id": "second", "issueAccess": strings.Repeat("a", 64<<10)}); err != nil {
+			return err
+		}
+		if held := f.store.MetadataWorkUsedForTesting() - before; held < 2*(64<<10) {
+			t.Fatalf("event retained only %d bytes", held)
+		}
+		if f.callbacks == 1 {
+			return ErrConcurrentWrite
+		}
+		return stop
+	})
+	if !errors.Is(err, stop) {
+		t.Fatal(err)
+	}
+	f.check(t, 2, 0)
+}
+
 func TestIssueDeleteScopedReleaseFailure(t *testing.T) {
 	f := newIssueDeleteFixture(t, nil)
 	ctx := WithIssueRecordMutations(ContextWithActor(t.Context(), f.data.Viewer), f.selection.ID)
@@ -481,7 +514,7 @@ func TestIssueDeleteSessionWithoutCoordinator(t *testing.T) {
 }
 
 func TestIssueDeleteDescendantScope(t *testing.T) {
-	for _, tc := range []struct{ stored, missing int }{{0, 0}, {1, 0}, {1, 1000}, {998, 1}, {999, 0}} {
+	for _, tc := range []struct{ stored, missing int }{{0, 0}, {1, 0}, {1, 1000}, {998, 1}, {999, 0}, {999, 25}} {
 		links := tc.stored
 		t.Run(fmt.Sprintf("links=%d/missing=%d", links, tc.missing), func(t *testing.T) {
 			f := journalScaleDatabase(t)
@@ -530,12 +563,23 @@ func TestIssueDeleteDescendantScope(t *testing.T) {
 					}
 					return stop
 				})
-			if !errors.Is(err, stop) {
-				t.Fatal(err)
-			}
 			wantHeaders := 2 + (links+tc.missing+issueMutationRowsBatchSize-1)/issueMutationRowsBatchSize
 			if headers != wantHeaders {
 				t.Errorf("issue header reads=%d, want %d", headers, wantHeaders)
+			}
+			if links+2 > 1000 {
+				if !errors.Is(err, errIssueDeleteScope) || len(locks) != 0 {
+					t.Fatalf("implicit child: locks=%v err=%v", locks, err)
+				}
+				err = f.DeleteIssueScoped(WithIssueRecordMutations(ctx, parent.ID, child.ID), ws, IssueDeleteSelection{ID: parent.ID}, map[string]string{"id": parent.ID}, nil,
+					func(*domain.Bootstrap, []string) error { return stop })
+				if !errors.Is(err, errIssueDeleteScope) || len(locks) != 0 {
+					t.Fatalf("explicit child: locks=%v err=%v", locks, err)
+				}
+				return
+			}
+			if !errors.Is(err, stop) {
+				t.Fatal(err)
 			}
 			ids := []string{child.ID, parent.ID}
 			for _, other := range batch {

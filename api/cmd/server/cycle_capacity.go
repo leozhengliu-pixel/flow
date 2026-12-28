@@ -23,8 +23,7 @@ import (
 //     cycles (fewer when fewer exist). A cycle's completed scope is the sum,
 //     over its unarchived issues in a completed state, of the points each issue
 //     counts for in scope: its estimate; an unestimated issue counts as 1 point
-//     unless "Count unestimated issues" is off (then 0); a 0 estimate counts as
-//     0 only when zero estimates are allowed, else as unestimated. A team
+//     unless "Count unestimated issues" is off. A stored zero remains zero. A team
 //     without estimates counts every completed issue as 1.
 //   - default, when the team has no completed cycle or completed nothing in
 //     them: cycleCapacityPerMember × the team's active members (at least one).
@@ -45,22 +44,12 @@ const (
 // an issue counts for, following estimate inheritance from parent teams.
 type cycleEstimateRules struct {
 	estimates   bool
-	allowZero   bool
 	unestimated float64
 }
 
 func cycleEstimateRulesFor(data *domain.Bootstrap, teamID string) cycleEstimateRules {
-	settings := data.TeamSettings[teamID]
-	seen := map[string]bool{teamID: true}
-	for settings.InheritIssueEstimation && settings.ParentTeamID != "" && !seen[settings.ParentTeamID] {
-		seen[settings.ParentTeamID] = true
-		parent, ok := data.TeamSettings[settings.ParentTeamID]
-		if !ok {
-			break
-		}
-		settings = parent
-	}
-	rules := cycleEstimateRules{estimates: settings.EstimateType != "" && settings.EstimateType != "notUsed", allowZero: settings.EstimateAllowZero, unestimated: 1}
+	settings := domain.EffectiveEstimates(data.TeamSettings, teamID)
+	rules := cycleEstimateRules{estimates: settings.EstimateType != "" && settings.EstimateType != "notUsed", unestimated: 1}
 	if settings.EstimateCountUnestimated != nil && !*settings.EstimateCountUnestimated {
 		rules.unestimated = 0
 	}
@@ -72,7 +61,7 @@ func (rules cycleEstimateRules) weight(estimate *float64) float64 {
 	if !rules.estimates {
 		return 1
 	}
-	if estimate == nil || *estimate < 0 || (*estimate == 0 && !rules.allowZero) {
+	if estimate == nil || *estimate < 0 {
 		return rules.unestimated
 	}
 	return *estimate

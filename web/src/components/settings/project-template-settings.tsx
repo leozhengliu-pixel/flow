@@ -12,7 +12,8 @@ import {
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from "@/lib/labels";
 import { useI18n } from "@/i18n/i18n";
 import { teamDefaultState, teamWorkflowStates } from "@/lib/team-workflow";
-import { estimateLabel, estimatePickerOptions, teamUsesEstimates } from "@/lib/estimates";
+import { resolvedTeamSettings } from "@/lib/team-hierarchy";
+import { estimateLabel, estimatePickerOptions, estimatePoints, estimateValues, NO_ESTIMATE, teamUsesEstimates } from "@/lib/estimates";
 import { EstimateIcon, EstimateValueIcon } from "@/components/issue/estimate-icon";
 import { MentionTextField } from "@/components/editor/mention-text-field";
 import {
@@ -601,7 +602,7 @@ function ProjectTemplateEditor({
                     data={data}
                     issues={draft.issues}
                     milestones={draft.milestones}
-                    defaultTeamId={draft.teamIds[0]}
+                    teamIds={draft.teamIds}
                     composer={issueComposer}
                     onComposer={(state) => (state ? openIssueComposer(state) : setIssueComposer(null))}
                     onChange={(issues) => set("issues", issues)}
@@ -1193,11 +1194,15 @@ function withoutIssue(issues: ProjectTemplateIssue[], id: string) {
   return issues.filter((item) => !removed.has(item.id));
 }
 
+function templateEstimate(estimate: number | undefined, settings: ReturnType<typeof resolvedTeamSettings>) {
+  return estimate != null && estimateValues(settings).includes(estimate) ? estimate : undefined;
+}
+
 function IssuesSection({
   data,
   issues,
   milestones,
-  defaultTeamId,
+  teamIds,
   composer,
   onComposer,
   onChange,
@@ -1205,20 +1210,28 @@ function IssuesSection({
   data: BootstrapData;
   issues: ProjectTemplateIssue[];
   milestones: TemplateMilestone[];
-  defaultTeamId?: string;
+  teamIds: string[];
   composer: IssueComposerState;
   onComposer: (state: IssueComposerState) => void;
   onChange: (issues: ProjectTemplateIssue[]) => void;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(true);
+  const active = new Set(data.teams.filter(team => !team.archivedAt && !team.retiredAt).map(team => team.id));
+  const defaultTeamId = teamIds.find(id => active.has(id));
+  const scale = (id?: string) => resolvedTeamSettings(data.teamSettings ?? {}, id && active.has(id) ? id : defaultTeamId ?? active.values().next().value ?? "");
   const update = (id: string, patch: Partial<ProjectTemplateIssue>) =>
-    onChange(issues.map((item) => (item.id === id ? { ...item, ...patch } : item)));
-  // Total points across issues whose team uses estimates; unestimated issues count as 1 (as the reference shows).
-  const estimateTotal = issues.reduce((sum, item) => {
-    const settings = data.teamSettings?.[item.teamId || data.teams[0]?.id || ""];
-    return teamUsesEstimates(settings) ? sum + (item.estimate ?? 1) : sum;
-  }, 0);
+    onChange(issues.map(item => {
+      if (item.id !== id) return item;
+      const next = { ...item, ...patch };
+      if ("teamId" in patch) next.estimate = templateEstimate(item.estimate, scale(next.teamId));
+      return next;
+    }));
+  let estimateTotal: number | undefined;
+  for (const issue of issues) {
+    const settings = scale(issue.teamId);
+    if (teamUsesEstimates(settings)) estimateTotal = (estimateTotal ?? 0) + estimatePoints(templateEstimate(issue.estimate, settings), settings);
+  }
   if (composer) {
     const editing = composer.id ? issues.find((item) => item.id === composer.id) : undefined;
     return (
@@ -1227,6 +1240,7 @@ function IssuesSection({
         data={data}
         issue={editing}
         milestones={milestones}
+        scale={scale}
         defaultTeamId={defaultTeamId}
         onCancel={() => onComposer(null)}
         onSubmit={(value, more) => {
@@ -1245,7 +1259,7 @@ function IssuesSection({
     );
   return (
     <div className="pt-section pt-issues">
-      <SectionHeader label={t("Issues")} count={issues.length} open={open} onToggle={() => setOpen((value) => !value)} onAdd={() => onComposer({})} addLabel="Add issue" trailing={estimateTotal > 0 ? <span className="pt-section-total" aria-label={`Estimate ${estimateTotal}`}><EstimateIcon size={14} />{estimateTotal}</span> : undefined} />
+      <SectionHeader label={t("Issues")} count={issues.length} open={open} onToggle={() => setOpen((value) => !value)} onAdd={() => onComposer({})} addLabel="Add issue" trailing={estimateTotal !== undefined ? <span className="pt-section-total" aria-label={`Estimate ${estimateTotal}`}><EstimateIcon size={14} />{estimateTotal}</span> : undefined} />
       {open &&
         issueOrder(issues).map(({ issue, depth }) => (
           <IssueRow
@@ -1425,6 +1439,7 @@ function IssueComposer({
   issue,
   milestones,
   defaultTeamId,
+  scale,
   onCancel,
   onSubmit,
 }: {
@@ -1432,6 +1447,7 @@ function IssueComposer({
   issue?: ProjectTemplateIssue;
   milestones: TemplateMilestone[];
   defaultTeamId?: string;
+  scale: (id?: string) => ReturnType<typeof resolvedTeamSettings>;
   onCancel: () => void;
   onSubmit: (value: Omit<ProjectTemplateIssue, "id" | "parentId">, createMore: boolean) => void;
 }) {
@@ -1455,7 +1471,8 @@ function IssueComposer({
     titleRef.current?.focus({ preventScroll: true });
   }, []);
   const team = data.teams.find((item) => item.id === value.teamId);
-  const estimateSettings = data.teamSettings?.[value.teamId || data.teams[0]?.id || ""];
+  const estimateSettings = scale(value.teamId);
+  const estimate = templateEstimate(value.estimate, estimateSettings);
   const estimateType = estimateSettings?.estimateType ?? "notUsed";
   const assignee = data.users.find((item) => item.id === value.assigneeId);
   const milestone = milestones.find((item) => item.id === value.milestoneId);
@@ -1477,7 +1494,7 @@ function IssueComposer({
         assigneeId: value.assigneeId || undefined,
         labelIds: value.labelIds,
         milestoneId: value.milestoneId || undefined,
-        estimate: value.estimate || undefined,
+        estimate: value.estimate,
       },
       createMore,
     );
@@ -1566,7 +1583,7 @@ function IssueComposer({
               triggerClassName={pill(Boolean(team))}
               icon={team ? <TeamIcon team={team} size={14} /> : <FlowGlyph name="leadTeam" width={14} height={14} />}
               options={teamOptions(data)}
-              onChange={(id) => patch({ teamId: id, stateId: "", labelIds: [] })}
+              onChange={(id) => patch({ teamId: id, stateId: "", labelIds: [], estimate: templateEstimate(estimate, scale(id)) })}
             />
             <PropertyMenu
               phonePopover
@@ -1620,16 +1637,16 @@ function IssueComposer({
               label={t("Estimate")}
               ariaLabel={t("Set estimate")}
               searchPlaceholder={t("Set estimate…")}
-              value={value.estimate ? estimateLabel(value.estimate, estimateType) : t("Estimate")}
-              selectedId={value.estimate ? String(value.estimate) : "0"}
-              triggerClassName={pill(Boolean(value.estimate))}
+              value={estimate != null ? estimateLabel(estimate, estimateType) : t("Estimate")}
+              selectedId={String(estimate ?? NO_ESTIMATE)}
+              triggerClassName={pill(estimate != null)}
               icon={<EstimateIcon size={14} />}
               options={
                 teamUsesEstimates(estimateSettings)
-                  ? estimatePickerOptions(estimateSettings).map((option) => ({ id: option.value < 0 ? "0" : option.id, label: t(option.label), icon: <EstimateValueIcon value={option.value} />, i18nIgnore: option.value >= 0 }))
-                  : [{ id: "0", label: t("Estimates are not enabled for this team"), icon: <EstimateIcon none /> }]
+                  ? estimatePickerOptions(estimateSettings).map((option) => ({ id: option.id, label: t(option.label), icon: <EstimateValueIcon value={option.value} />, i18nIgnore: option.value >= 0 }))
+                  : [{ id: String(NO_ESTIMATE), label: t("Estimates are not enabled for this team"), icon: <EstimateIcon none /> }]
               }
-              onChange={(id) => patch({ estimate: Number(id) || undefined })}
+              onChange={(id) => patch({ estimate: Number(id) === NO_ESTIMATE ? undefined : Number(id) })}
             />
             <PropertyMenu
               phonePopover

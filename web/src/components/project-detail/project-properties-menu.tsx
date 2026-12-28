@@ -1,9 +1,9 @@
+import { useProjectMemberOptions } from './project-member-options'
 import { useState } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Send } from 'lucide-react'
 import { FlowOptionsIcon } from '@/components/issue/flow-header-icons'
 import { LabelIcon, MembersIcon, SlackIcon } from '@/components/issue/issue-icons'
-import { Avatar } from '@/components/issue/issue-row'
 import { PropertyMenu, type PropertyOption } from '@/components/property/property-menu'
 import { ProjectLabelMenuContent } from '@/components/property/project-label-menu-content'
 import { projectLabelOptions } from '@/components/property/project-label-menu-model'
@@ -52,8 +52,9 @@ export function ProjectPropertiesMenu({ data, featureFlags, initiatives, labels,
   const visible = (label:string) => !query || `${label} ${t(label)}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())
   const labelIds = (project.labelIds ?? []).filter(id => labels.some(label => label.id === id))
   const memberIds = [...new Set([...(project.memberIds ?? []), ...(project.lead ? [project.lead.id] : [])])]
+  const memberOption = useProjectMemberOptions({ ...project, memberIds })
   const memberOptions: PropertyOption[] = [
-    ...users.map(user => ({id:user.id,label:user.displayName,person:user,icon:<Avatar id={user.id} name={user.displayName}/>,end:project.lead?.id === user.id ? 'Project lead' : user.active ? undefined : 'Invited',i18nIgnore:true})),
+    ...users.flatMap(memberOption),
     ...(viewerCanInvite() ? [{id:'__invite__',label:'Invite and add…',icon:<Send size={16}/>,groupLabel:'New user',action:true}] : []),
   ]
   const updateMember = (id: string) => {

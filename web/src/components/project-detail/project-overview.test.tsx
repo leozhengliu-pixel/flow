@@ -1,7 +1,8 @@
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { parseAppRoute } from '@/lib/app-routes'
 import type { ComponentProps, ReactNode } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -12,12 +13,30 @@ vi.mock('@/components/property/property-menu', () => ({
   PropertyMenu: ({ label, onChange, options, selectedId, value }: { label: string; value: string; selectedId?: string; options: Array<{ id: string }>; onChange: (id: string) => void }) => <button aria-label={`Change ${label}`} onClick={() => onChange(options.find(option => option.id !== selectedId)?.id ?? '')}>{value}</button>,
 }))
 vi.mock('@/components/views/view-icon-picker', () => ({ ViewIconPicker: ({ onChange }: { onChange: (value: { icon: string; color: string }) => void }) => <button aria-label="Change project icon" onClick={() => onChange({ icon: 'Cube', color: '#123456' })}>Icon</button>, ViewGlyph: ({ color, icon }: { color?: string; icon?: string }) => <svg data-team-icon={icon} style={{ color }} /> }))
-vi.mock('@/components/issue/issue-description-editor', () => ({ IssueDescriptionEditor: ({ ariaLabel, onBlur, onChange, value }: { ariaLabel: string; value: string; onBlur: () => void; onChange: (value: { markdown: string }) => void }) => <textarea aria-label={ariaLabel} defaultValue={value} onBlur={onBlur} onChange={event => onChange({ markdown: event.target.value })}/> }))
+const descriptionRender = vi.hoisted(() => vi.fn())
+vi.mock('@/components/issue/issue-description-editor', () => ({ IssueDescriptionEditor: ({ ariaLabel, onBlur, onChange, value }: { ariaLabel: string; value: string; onBlur: () => void; onChange: (value: { markdown: string }) => void }) => { descriptionRender(); return <textarea aria-label={ariaLabel} defaultValue={value} onBlur={onBlur} onChange={event => onChange({ markdown: event.target.value })}/> } }))
 vi.mock('@/components/projects-page/project-target-date-picker', () => ({ ProjectDatePicker: ({ buttonClassName, children, label, onChange }: { buttonClassName?: string; children: ReactNode; label: string; onChange: (value: string) => void }) => <button aria-label={label} className={buttonClassName} onClick={() => onChange('2026-09-01')}>{children}</button> }))
 
 import { ProjectOverview } from './project-overview'
 
 describe('project overview workflow', () => {
+  it('keeps the description editor stable across overview renders and commits the latest draft', () => {
+    const data = makeBootstrap()
+    const save = vi.fn().mockResolvedValue(undefined)
+    const props = { issueData: data, project: { ...project, description: 'Before', milestones: [], resources: [] },
+      projects: [project], initiatives: [], documents: [], projectStatuses: [project.status], projectUpdates: [],
+      users: data.users, teams: data.teams, labels: [], labelGroups: [], projectIssues: [], save: vi.fn(),
+      onTabChange: vi.fn(), integrationConnections: [], viewer: data.viewer } as unknown as ComponentProps<typeof ProjectOverview>
+    const view = render(<I18nProvider><ProjectOverview {...props}/></I18nProvider>)
+    const editor = screen.getByLabelText('Project description')
+    descriptionRender.mockClear()
+    fireEvent.change(editor, { target: { value: 'New text' } })
+    view.rerender(<I18nProvider><ProjectOverview {...props} save={save}/></I18nProvider>)
+    fireEvent.blur(editor)
+    expect(save).toHaveBeenCalledWith({ description: 'New text' })
+    expect(descriptionRender).not.toHaveBeenCalled()
+  })
+
   it('hides disabled initiative and customer features including the properties menu', async () => {
     const data=makeBootstrap()
     data.workspaceSettings.featureFlags={...data.workspaceSettings.featureFlags,initiatives:false,'customer-requests':false}
@@ -243,4 +262,28 @@ it('reveals the milestone addressed by a project link', () => {
   const target = document.getElementById('milestone-' + milestone.id)
   expect(target).toBeTruthy()
   expect(reveal.mock.contexts).toContain(target)
+})
+
+it('offers the first update only after the overview history confirms an empty result', async () => {
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const props = { issueData: data, project, projects: [project], initiatives: [], documents: [],
+    projectStatuses: [project.status], projectUpdates: [], users: data.users, teams: data.teams, labels: [],
+    labelGroups: [], projectIssues: [], save: vi.fn(), onTabChange: vi.fn(), integrationConnections: [],
+    viewer: data.viewer } as unknown as ComponentProps<typeof ProjectOverview>
+  const view = (projectUpdates: typeof data.projectUpdates) =>
+    <WorkspaceStoreProvider data={{ ...data, projectUpdates }} session={null} account={null}>
+      <I18nProvider><ProjectOverview {...props}/></I18nProvider>
+    </WorkspaceStoreProvider>
+  const { rerender } = render(view({}))
+  expect(screen.queryByText('Write first project update')).toBeNull()
+  expect(document.querySelector('.project-overview__latest [role=status]')).toBeVisible()
+  fireEvent(window, new CustomEvent('flow:project-history-failed', { detail: project.id }))
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  retry.focus()
+  await userEvent.keyboard('{Enter}')
+  const latest = document.querySelector('.project-overview__latest')
+  expect(latest).toHaveFocus()
+  rerender(view({ [project.id]: [] }))
+  expect(latest).toHaveFocus()
+  expect(screen.getByText('Write first project update')).toBeVisible()
 })

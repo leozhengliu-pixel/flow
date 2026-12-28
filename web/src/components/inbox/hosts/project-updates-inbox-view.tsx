@@ -32,6 +32,7 @@ export function ProjectUpdatesInboxView({
     <BaseUpdateInboxView
       surfaceId="LS-0493"
       entityKind="project"
+      entityId={project.id}
       entityName={project.name}
       entityColor={project.color}
       entityIcon={project.icon}
@@ -51,13 +52,7 @@ export function ProjectUpdatesInboxView({
       viewer={viewer}
       promptMode={promptMode}
       onOpenEntity={onOpenProject}
-      onCreateUpdate={
-        onCreateUpdate
-          ? async input => {
-              await onCreateUpdate(input)
-            }
-          : undefined
-      }
+      onCreateUpdate={onCreateUpdate}
     />
   )
 }
