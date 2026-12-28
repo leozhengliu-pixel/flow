@@ -784,16 +784,15 @@ func (s *SQLiteStore) sessionIdentity(ctx context.Context, hash string, expiry *
 		FROM auth_sessions s `
 	const account = "JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?"
 	const query = columns + "LEFT " + account
-	dest := append(profile.columns(), &expires, &seen)
 	var err error
 	if separate {
 		err = scanPresenceRow(ctx, s.db, telemetry.PresenceSession, `SELECT user_id,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?`, []any{hash}, &id, &expires, &seen)
 	} else if sqlite {
-		err = s.db.scanCredentialRow(ctx, columns+account, []any{hash}, dest...)
+		err = s.db.scanCredentialRow(ctx, columns+account, []any{hash}, &profile.id, &profile.email, &profile.name, &profile.display, &profile.avatar, &profile.verified, &profile.active, &profile.deleted, &expires, &seen)
 	} else if expiry == nil {
-		err = s.db.scanCredentialRow(ctx, query, []any{hash}, dest...)
+		err = s.db.scanCredentialRow(ctx, query, []any{hash}, append(profile.columns(), &expires, &seen)...)
 	} else {
-		err = scanPresenceRow(ctx, s.db, telemetry.PresenceSession, query, []any{hash}, dest...)
+		err = scanPresenceRow(ctx, s.db, telemetry.PresenceSession, query, []any{hash}, append(profile.columns(), &expires, &seen)...)
 	}
 	if errors.Is(err, sql.ErrNoRows) || err == nil && expiry == nil && !profile.id.Valid {
 		return domain.User{}, "", ErrAuthInvalid
@@ -805,10 +804,11 @@ func (s *SQLiteStore) sessionIdentity(ctx context.Context, hash string, expiry *
 	if err != nil || time.Now().After(until) {
 		return domain.User{}, "", ErrAuthExpired
 	}
-	user := profile.user()
+	var user domain.User
 	if separate {
 		user, err = s.authUserByID(ctx, id)
 	} else {
+		user = profile.user()
 		err = s.decorateAppUser(ctx, &user)
 	}
 	if err != nil && (expiry == nil || !errors.Is(err, sql.ErrNoRows)) {
