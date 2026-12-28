@@ -118,6 +118,29 @@ describe('complete issue grouping', () => {
     expect(Boolean(list.mock.lastCall![0].onGroupSummariesChange)).toBe(!desktop)
   })
 
+  it('draws the waiting toolbar once and uses the incoming issue on the first priority edit', async () => {
+    const item = makeIssue({ version: 1, priority: 2 })
+    const incoming = { ...item, title: 'Incoming edit', version: 2 }
+    const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [item], total: 1, hasMore: false })
+    const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
+    onTestFinished(() => { records.mockRestore(); groups.mockRestore(); toolbar.mockRestore(); clearPagedIssueListCache() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const update = vi.fn().mockResolvedValue({ ...incoming, priority: 1, version: 3 })
+    const view = (issues: BootstrapData['issues']) => page({ ...data, issues }, {
+      defaultDisplayOverrides: { grouping: 'none' }, onUpdateIssue: update,
+    })
+    const { rerender } = render(view([]))
+    expect.soft(toolbar).toHaveBeenCalledTimes(1)
+    await screen.findByText(item.title)
+    rerender(view([incoming]))
+    expect(await screen.findByText(incoming.title)).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: 'High Priority' }))
+    await user.click(await screen.findByText('Urgent'))
+    expect(update.mock.calls[0].slice(0, 2)).toEqual([item.id, expect.objectContaining({ priority: 1 })])
+  })
+
   it('redraws the edited title alone with loaded pages and an initially empty detail collection', async () => {
     const items = [makeIssue({ version: 1 }), makeIssue({ version: 1, id: 'other', identifier: 'TST-2', title: 'Unchanged' })]
     const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items, total: 2, hasMore: false })

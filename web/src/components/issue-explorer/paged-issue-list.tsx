@@ -235,7 +235,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     pointsPending.current = false
     const changed = renderedSignature.current !== signature
     renderedSignature.current = signature
-    if (changed || !cache.retainedEntities) { recordsRef.current?.([]); updateGroups([]); setLoading(true) }
+    if (changed || !cache.retainedEntities) {
+      recordsRef.current?.([])
+      updateGroups(current => current.length ? [] : current)
+      setLoading(true)
+    }
     const initialQuery = queryRef.current
     // A refresh of a list that is already showing rows keeps them (and the scroll position): see `revalidate`.
     const refreshing = !changed && cache.retainedEntities > 0 && groupsRef.current.length > 0
