@@ -9,12 +9,16 @@ type RowMenuState = { label: string; query: string; activeId?: string }
 export type RowMenuMoves = Map<string, RowMenuState>
 export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 
-export function useReloadMenus(scope: string, loading: boolean) {
+export function useReloadMenus(scope: string, loading: boolean, pending?: (id: string) => boolean) {
   const live = useMemo(() => ({ id: '', scope, moves: new Map<string, RowMenuState>() }), [scope])
   const [held, setHeld] = useState<typeof live>()
   if (loading && !held && live.moves.size) setHeld({ ...live, moves: new Map(live.moves) })
-  useEffect(() => loading && held ? watchReloadFocus(() => setHeld(undefined), 'body,[data-row-focus-fallback]') : undefined, [loading, held])
-  useEffect(() => { if (!loading && held) queueMicrotask(() => setHeld(undefined)) }, [loading, held])
+  useEffect(() => held ? watchReloadFocus(() => setHeld(undefined), 'body,[data-row-focus-fallback]') : undefined, [held])
+  useEffect(() => {
+    if (!loading && held) queueMicrotask(() => {
+      if (held.scope !== scope || !pending || ![...held.moves.keys()].some(pending)) setHeld(undefined)
+    })
+  }, [loading, held, scope, pending])
   return !loading && held?.scope === scope && document.activeElement?.matches('body,[data-row-focus-fallback]') ? held : live
 }
 export interface PropertyCommandOption {

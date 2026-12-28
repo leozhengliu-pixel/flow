@@ -11,7 +11,7 @@ import * as menu from '@/components/property/property-menu'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
-import { completed, makeIssue } from '@/test/fixtures'
+import { completed, label, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { IssueExplorerPage } from './issue-explorer-page'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
@@ -148,6 +148,17 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
   expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
 })
 
+function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false) {
+  const update = vi.fn()
+  render(<><button>Elsewhere</button>{cycle ? cyclePage(data) : <MemoryRouter><I18nProvider><TooltipProvider>
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+      <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
+        view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
+    </VirtuosoMockContext.Provider>
+  </TooltipProvider></I18nProvider></MemoryRouter>}</>)
+  return update
+}
+
 it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'blurred', 'moved'] as const)('checks the open picker after a forced reload (%s)', async mode => {
   const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
   const item = makeIssue({ cycleId: data.cycles[0].id, priority: 2 })
@@ -156,13 +167,7 @@ it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'blurred', 'moved']
   vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
   const display = { layout: mode.endsWith('board') ? 'board' : 'list', grouping: 'none', properties: ['priority'] }
   localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
-  const update = vi.fn()
-  render(<><button>Elsewhere</button>{mode.startsWith('cycle') ? cyclePage(data) : <MemoryRouter><I18nProvider><TooltipProvider>
-    <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
-      <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
-        view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
-    </VirtuosoMockContext.Provider>
-  </TooltipProvider></I18nProvider></MemoryRouter>}</>)
+  const update = renderReloadView(data, display, mode.startsWith('cycle'))
   fireEvent.click(await screen.findByRole('combobox', { name: /high priority/i }))
   const search = await screen.findByPlaceholderText('Change priority to...')
   act(() => search.focus())
@@ -187,5 +192,45 @@ it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'blurred', 'moved']
     expect(document.getElementById(restored!.getAttribute('aria-activedescendant')!)).toHaveTextContent('Urgent')
   }
   if (mode === 'moved') expect(screen.getByText('Elsewhere')).toHaveFocus()
+  expect(update).not.toHaveBeenCalled()
+})
+
+it.each(['returned', 'missing', 'blurred'])('restores priority only in the original label group after a delayed reload (%s)', async mode => {
+  const labels = [{ ...label, name: 'A' }, { ...label, id: 'label-2', name: 'B' }]
+  const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ labels })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
+  const update = renderReloadView(data, { layout: 'list', grouping: 'label', properties: ['priority'] })
+  const triggers = () => screen.getAllByRole('combobox', { name: /high priority/i })
+  await waitFor(() => expect(triggers()).toHaveLength(2))
+  fireEvent.click(triggers()[1])
+  const search = await screen.findByPlaceholderText('Change priority to...')
+  act(() => search.focus())
+  fireEvent.change(search, { target: { value: 'urg' } })
+  let finish!: () => void
+  reads.mockClear().mockImplementation(async query => query?.groupValue === labels[1].id
+    ? new Promise<typeof result>(resolve => { finish = () => resolve(mode === 'missing' ? { ...result, items: [makeIssue({ id: 'other' })] } : result) })
+    : result)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await waitFor(() => expect(finish).toBeDefined())
+  expect(triggers()).toHaveLength(1)
+  expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
+  if (mode === 'blurred') {
+    screen.getByText('Elsewhere').focus()
+    screen.getByText('Elsewhere').blur()
+  }
+  await act(async () => finish())
+  await waitFor(() => expect(triggers()).toHaveLength(2))
+  expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
+  if (mode === 'returned') {
+    expect(triggers()[1]).toHaveAttribute('aria-expanded', 'true')
+    const restored = screen.getByPlaceholderText('Change priority to...')
+    expect(restored).toHaveValue('urg')
+    await waitFor(() => expect(restored).toHaveFocus())
+  } else expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
+  expect(reads).toHaveBeenCalledTimes(2)
   expect(update).not.toHaveBeenCalled()
 })

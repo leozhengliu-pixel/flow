@@ -154,7 +154,12 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
   const [error, setError] = useState<string>()
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
-  const { moves: menus } = useReloadMenus(JSON.stringify([viewerId, workspaceKey, data.workspace.id, query, layout]), loading)
+  const { moves: menus } = useReloadMenus(JSON.stringify([viewerId, workspaceKey, data.workspace.id, query, layout]), loading, id => {
+    // Visible placeholders start their reads before the reload transfer retires.
+    const [group] = JSON.parse(id)
+    const key = cache.readKey(group, 0)
+    return layout === 'list' && !cache.peek(group, 0) && !pageErrors.has(key) && !!active.current?.pending.has(key)
+  })
   const loadingRef = useLatestRef(loading)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
     setGroups(current => {
@@ -956,7 +961,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <PagedRow menuMoves={cache.repeated(group.value, pageIndex, issue.id) ? undefined : menus} id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))}
+        return <PagedRow menuId={JSON.stringify([group.value, issue.id])} menuMoves={cache.repeated(group.value, pageIndex, issue.id) ? undefined : menus} id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))}
           revision={revision} run={() => revalidate(group.value, pageIndex)} issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)}
           active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties}
           nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions}
@@ -1067,10 +1072,10 @@ function PagedRow({ id, mounted, stale, revision, run, ...props }: PageProbe & R
   const onOpen = useOptionalAction(props.onOpen), onSelect = useOptionalAction(props.onSelect)
   const onPropertyChange = useOptionalAction(props.onPropertyChange), onContextAction = useOptionalAction(props.onContextAction)
   const onRetryMutation = useOptionalAction(props.onRetryMutation)
-  const { issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuMoves } = props
+  const { issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuId, menuMoves } = props
   return useMemo(() => <MyIssuesRow {...{ issue, active, selected, milestoneOverdue, displayProperties, nestedLines,
-    propertyOptions, mutationError, menuMoves, onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation }}/>,
-  [issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuMoves,
+    propertyOptions, mutationError, menuId, menuMoves, onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation }}/>,
+  [issue, active, selected, milestoneOverdue, displayProperties, nestedLines, propertyOptions, mutationError, menuId, menuMoves,
     onOpen, onSelect, onPropertyChange, onContextAction, onRetryMutation])
 }
 
