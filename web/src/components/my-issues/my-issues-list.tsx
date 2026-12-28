@@ -1,9 +1,11 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
-import { memo, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useI18n } from '@/i18n/i18n'
 import { Virtuoso, type Components } from 'react-virtuoso'
 import * as ContextMenu from '@radix-ui/react-context-menu'
@@ -415,6 +417,10 @@ type RowProps = {
   onSelect?: (issueId: string, selected: boolean, range: boolean) => void
 }
 
+// Menus follow directory changes independently of the memoised row.
+const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
+const RowPickerOptions = createContext<MyIssuesRowPropertyOptions>(EMPTY_OPTIONS)
+
 // List callbacks capture the current page and selection. Keep their presence in the
 // render inputs and dispatch events to the latest committed handlers.
 export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
@@ -427,18 +433,24 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
     onRetryMutation: issue => latest.current.onRetryMutation?.(issue),
   } satisfies Partial<RowProps>), [latest])
   const estimateSettingsFor = useTeamEstimateSettings()
-  const hasEstimateContext = Boolean(useIssueRowActions())
-  const statusOptions = useTeamStatusOptions((props.propertyOptions ?? EMPTY_OPTIONS).status, props.issue.teamId)
-  return <MyIssuesRowView {...props} hasEstimateContext={hasEstimateContext}
+  const data = useIssueRowActions()?.data, index = data && explorerDataIndex(data)
+  const { propertyOptions = EMPTY_OPTIONS, ...row } = props
+  const statusOptions = useTeamStatusOptions(propertyOptions.status, row.issue.teamId)
+  const project = index?.projectsById.get(row.issue.project?.id ?? '')
+  const selection = useDepsSnapshot([data?.viewerRole, data?.workspaceSettings?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
+    project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''), ...(row.issue.labels ?? []).map(label => index?.labels.get(label.id))], () => ({}))
+  const { users } = usePeopleDirectory()
+  const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
+  return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
     estimateSettings={estimateSettingsFor(props.issue.teamId)} statusOptions={statusOptions}
     onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
     onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
     onContextAction={props.onContextAction && handlers.onContextAction}
-    onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/>
+    onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/></RowPickerOptions.Provider>
 })
 
-const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, propertyOptions = EMPTY_OPTIONS, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions }: RowProps & {
-  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions }: RowProps & {
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]; creator?: ReturnType<typeof directoryPerson>; selection: object
 }) {
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -446,8 +458,6 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
   const sessionLabel = phone && issue.delegate && issue.agentSessionState
     ? t(CODING_STATE_LABELS[issue.agentSessionState as keyof typeof CODING_STATE_LABELS] ?? issue.agentSessionState)
     : undefined
-  const { users: directoryUsers } = usePeopleDirectory()
-  const creator = displayProperties.has('creator') && issue.creatorId ? directoryPerson(directoryUsers, issue.creatorId) : undefined
   // The chip shows only for teams that use estimates (any estimate outside an issue page provider).
   const showEstimate = displayProperties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (hasEstimateContext ? teamUsesEstimates(estimateSettings) : true)
   const open = () => onOpen?.(issue)
@@ -464,7 +474,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
       <a className={styles.row} style={{'--row-columns':columns,'--nested-depth':nestedDepth} as CSSProperties} data-issue-row-id={issue.id} data-selected={selected} data-active={active || undefined} aria-current={active || undefined} data-nested={nestedDepth>0} data-context={issue.viewMatch === false || undefined} href={issue.href} aria-label={rowAriaLabel(issue)} onClick={click} onKeyDown={keydown}>
         {nestedDepth>0&&<NestedIssueGuide lines={nestedLines}/>}
         <span aria-hidden="true"/><IssueCheckbox checked={selected} onChange={(checked, range) => onSelect?.(issue.id, checked, range)}/>
-        {displayProperties.has('priority') && <RowCommandPicker
+        {displayProperties.has('priority') && <RowPickerOptions.Consumer>{propertyOptions => <RowCommandPicker
           propertyLabel="Priority"
           label={`${priorityName(issue.priority)} Priority`}
           searchLabel="Change priority to..."
@@ -475,7 +485,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
           onSelect={value => change('priority', value)}
           triggerClassName={`${styles.propertyTrigger} ${styles.priorityTrigger}`}
           trigger={phone && issue.priority === 0 ? <PhoneNoPriorityIcon/> : <PriorityIcon priority={issue.priority} size={16}/>}
-        />}
+        />}</RowPickerOptions.Consumer>}
         {displayProperties.has('id') && <span className={styles.identifier}>{issue.identifier}</span>}
         {displayProperties.has('status') && <RowCommandPicker
           propertyLabel="Status"
@@ -500,9 +510,11 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
             onOpenSubIssue={onOpen}
           />:null}
           <span className={styles.badges}>
+            <RowPickerOptions.Consumer>{propertyOptions => <>
             {displayProperties.has('labels') && issue.labels?.length ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi label={`Change labels. ${issue.labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={issue.labels.map(label => label.id)} options={propertyOptions.labels} onSelect={value => change('labels', toggleGroupedLabelIds(issue.labels?.map(label => label.id) ?? [], value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={<span className={styles.badgeGroup}>{labelChips(issue.labels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={propertyOptions.labels}/>}</span>)}</span>}/> : null}
         {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
             {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
+            </>}</RowPickerOptions.Consumer>
             {displayProperties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.dueDate} releases={issue.releases}/> : null}
             {displayProperties.has('milestone') && issue.milestoneName ? <span className={styles.dueDate} aria-label={`Milestone ${issue.milestoneName}`}><MilestoneProgressIcon overdue={isMilestoneDateOverdue(issue.rawMilestoneDate)} progress={issue.milestoneProgress ?? 0} size={13} /><span data-i18n-ignore>{issue.milestoneName}</span></span> : null}
             {displayProperties.has('customers') && (issue.customerCount ?? issue.customerIds?.length ?? 0) > 0 ? <CustomersRowChip customers={issue.customers ?? []} customerCount={issue.customerCount ?? issue.customerIds?.length ?? 0} importantCustomerIds={issue.importantCustomerIds ?? []} settings={issue.customerRevenueSettings}/> : null}
@@ -520,7 +532,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
             {displayProperties.has('sla') && issue.sla && <IssueSLAIndicator compact sla={issue.sla} ruleName={issue.sla.ruleName}/>}
             {showEstimate && <EstimateChip className={styles.estimateChip} value={issue.estimate!} settings={estimateSettings} label={`Estimate ${issue.estimate}`}/>}
             {displayProperties.has('creator') && issue.creatorId ? <span className={styles.creatorAvatar} data-row-creator aria-label={`Creator ${issue.creatorName ?? creator?.displayName ?? ''}`.trim()}><UserAvatar avatarUrl={creator?.avatarUrl} className={styles.avatar} color={avatarColor(issue.creatorId)} name={issue.creatorName ?? creator?.displayName ?? ''}/></span> : null}
-            {displayProperties.has('assignee') ? <IssueAssigneeSlot issue={issue} options={propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/> : null}
+            {displayProperties.has('assignee') ? <RowPickerOptions.Consumer>{propertyOptions => <IssueAssigneeSlot issue={issue} options={propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/>}</RowPickerOptions.Consumer> : null}
             {mutationError && <button type="button" className={styles.rowError} title={mutationError} onClick={() => onRetryMutation?.(issue)}>Retry</button>}
           </span>
         </div>
@@ -533,7 +545,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
       </a>
       </div>
     </ContextMenu.Trigger>
-    <ContextMenu.Portal><IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/></ContextMenu.Portal>
+    <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
   </ContextMenu.Root>
 })
 
@@ -689,7 +701,6 @@ export function MyIssuesListError({ message, onRetry }: { message: string; onRet
 const EMPTY_SET = new Set<string>()
 const EMPTY_ERRORS = new Map<string, string>()
 const DEFAULT_PROPERTIES = new Set<MyIssuesProperty>(['id', 'status', 'assignee', 'priority', 'project', 'estimate', 'labels', 'created'])
-const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
 function priorityName(priority: number) { return ['No', 'Urgent', 'High', 'Medium', 'Low'][priority] }
 function rowAriaLabel(issue: MyIssuesRowData) { return `Select issue ${priorityName(issue.priority)} Priority ${issue.identifier} ${issue.title}` }
 // Intl.DateTimeFormat construction is expensive (~0.1ms): build each formatter once, not per row render.

@@ -47,6 +47,7 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
+  clearDeviceCopy?: () => void
   prepareClear?: (id?: string, revision?: string) => () => void
   prepareSent?: (id?: string, confirmed?: string) => (body: string) => void
 }
@@ -185,6 +186,7 @@ export class DraftAutosave {
     this.clearDebounce()
     const generation = this.generation
     if (input ? draftFingerprint(input) === (generation.wanted?.fingerprint ?? generation.confirmed) : pristine(generation)) {
+      if (!input) this.hooks.clearDeviceCopy?.()
       this.pending = undefined
       return
     }
@@ -460,6 +462,10 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       local.retire()
     },
     cleared: () => local && local.clear(),
+    // Before the first save there is no server draft to discard. Retire only the copy opened here.
+    clearDeviceCopy: local && resourceType !== 'issue' && persisted && !id && local.value && !local.value.id &&
+      local.value.body === persisted.body && local.value.updatedAt === persisted.updatedAt
+      ? draftCleanup(composerDraftKey(type, resourceId, userId, workspaceId), local.retire, ClientStorage.stringify(local.value)) : undefined,
     prepareClear: local ? (discardedId, revision) => {
       const key = composerDraftKey(type, resourceId, userId, workspaceId)
       const raw = ClientStorage.getString(key)

@@ -1,19 +1,24 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { I18nProvider } from '@/i18n/i18n'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { pulseUnread } from '@/components/pulse/pulse-unread'
+import { inboxUnread } from '@/lib/inbox-unread'
+import { useI18n, I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { asksPath, customersPath, loopsPath } from '@/lib/app-routes'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { backlog, makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { AccountBootstrap, BootstrapData, WorkspaceSettings } from '@/types/flow'
 import { sidebarEntryAvailable, workspaceFeatureEnabled, type SidebarOrder, type SidebarPreferences } from './sidebar-customization-state'
 import { teamIndentPx } from '@/lib/team-hierarchy'
 import { Sidebar, SidebarCustomization, type PageId } from './sidebar'
-import { listDrafts } from '@/lib/api'
+import * as layout from './use-sidebar-layout'
+import { listDrafts, listIssueRecordGroups, updateFavorite } from '@/lib/api'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 
-vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn() }))
+vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn(), listIssueRecordGroups: vi.fn(), updateFavorite: vi.fn() }))
 
 const order: SidebarOrder = {
   personal: ['inbox', 'reviews', 'myIssues', 'pulse', 'drafts', 'agent'],
@@ -387,5 +392,185 @@ describe('sidebar team hierarchy', () => {
     const subs = [...document.querySelectorAll<HTMLElement>('li.sidebar-subteam')]
     expect(subs.map(li => li.style.getPropertyValue('--team-indent'))).toEqual(['19px', '35px', '51px'])
     expect(subs.map(li => li.getAttribute('data-team-depth'))).toEqual(['1', '2', '3'])
+  })
+})
+
+describe('mounted sidebar updates', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.spyOn(pulseUnread, 'refresh').mockResolvedValue()
+    vi.spyOn(inboxUnread, 'refresh').mockResolvedValue()
+    pulseUnread.set({ count: 0 }, '')
+    inboxUnread.set(0, '')
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  const base = sidebarData({})
+  const second = { ...base.teams[0], id: 'team-2', key: 'OPS', name: 'Operations' }
+  const favorite = { id: 'star', userId: viewer.id, resourceType: 'issue', resourceId: base.issues[0].id, position: 0, createdAt: '' }
+  const data = {
+    ...base, favorites: [favorite], teams: [...base.teams, second],
+    teamMembers: [...base.teamMembers, { ...base.teamMembers[0], teamId: second.id }],
+    teamSettings: { 'team-1': { ...base.teamSettings['team-1'], triageEnabled: true } },
+  }
+  function Language() {
+    const { setLocale } = useI18n()
+    return <button onClick={() => setLocale('zh-CN')}>Translate</button>
+  }
+  function mount(initial: BootstrapData = data, localIssues = false) {
+    const props = {
+      account: accountFor(initial), onSearch: vi.fn(), onCreate: vi.fn(), onOpenSettings: vi.fn(),
+      onSwitchWorkspace: vi.fn(), onCreateWorkspace: vi.fn(), onLogout: vi.fn(async () => undefined),
+    }
+    const tree = (patch: Partial<BootstrapData>, page: PageId) => (
+      <MemoryRouter><TooltipProvider><I18nProvider>
+        <Language />
+        <Sidebar {...props} localIssues={localIssues} data={Object.keys(patch).length ? { ...initial, ...patch } : initial} page={page} />
+      </I18nProvider></TooltipProvider></MemoryRouter>
+    )
+    const view = render(tree({}, 'inbox'))
+    return (patch: Partial<BootstrapData>, page: PageId = 'inbox') => view.rerender(tree(patch, page))
+  }
+
+  const cases: [string, Partial<BootstrapData>, string, string, string][] = [
+    ['workspace name', { workspace: { ...data.workspace, name: 'New name' } }, '.workspace-menu-trigger strong', 'Workspace', 'New name'],
+    ['workspace icon', { workspace: { ...data.workspace, icon: 'Z' } }, '.workspace-avatar', 'WO', 'Z'],
+    ['team order', { teams: [...data.teams].reverse() }, '.team-title', 'Test team', 'Operations'],
+    ['team name', { teams: [{ ...data.teams[0], name: 'Support' }, second] }, '.team-title', 'Test team', 'Support'],
+    ['membership', { teamMembers: data.teamMembers.slice(1) }, '.team-title', 'Test team', 'Operations'],
+    ['favorite removal', { favorites: [] }, '.sidebar-favorite-title', 'Test issue', ''],
+    ['favorite title', { issues: [{ ...data.issues[0], title: 'Edited' }] }, '.sidebar-favorite-title', 'Test issue', 'Edited'],
+    ['triage count', { issues: [{ ...data.issues[0], state: backlog }] }, '.team-links .nav-count', '', '1'],
+    ['review count', { reviewCount: 4 }, 'a[href*="/reviews"] .nav-unread', '', '4'],
+    ['review preference', { userSettings: { [viewer.id]: { codeReviewsEnabled: false } } as BootstrapData['userSettings'] }, 'a[href*="/reviews"]', 'Reviews', ''],
+    ['permission', { viewerRole: 'guest' }, 'a[href*="/pulse"]', 'Pulse', ''],
+    ['feature', { workspaceSettings: workspaceSettings({ ai: false }) }, 'a[href*="/agent"]', 'Agent', ''],
+    ['inbox count', { inboxUnreadCount: 3 }, 'a[href*="/inbox"] .nav-unread', '', '3'],
+  ]
+  it.each(cases)('shows a change to %s on the same render', (_, patch, selector, before, after) => {
+    const update = mount()
+    const value = () => document.querySelector(selector)?.textContent?.trim() ?? ''
+    expect(value()).toBe(before)
+    update(patch)
+    expect(value()).toBe(after)
+  })
+
+  it('ignores a list reset without triage or favorites', () => {
+    const renders = vi.spyOn(layout, 'useSidebarLayout')
+    mount({ ...base, issueCollectionPaged: true })
+    renders.mockClear()
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
+    expect(renders).toHaveBeenCalledTimes(0)
+  })
+
+  it('ignores an off-page revision when no team displays triage', () => {
+    const renders = vi.spyOn(layout, 'useSidebarLayout')
+    const update = mount({ ...base, issueCollectionPaged: true, issueCollectionRevision: 1 })
+    renders.mockClear()
+    update({ issueCollectionRevision: 2 })
+    expect(renders).toHaveBeenCalledTimes(0)
+  })
+
+  it.each([false, true])('wakes a rescheduled snooze without another edit (paged %s)', async paged => {
+    vi.useFakeTimers()
+    const read = vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [] })
+      .mockResolvedValue({ groups: [{ value: 'team-1', count: 1 }] })
+    const snoozed = (ms: number) => ({ ...base.issues[0], state: backlog, snoozedUntil: new Date(Date.now() + ms).toISOString() })
+    try {
+      const update = mount({ ...data, favorites: [], issueCollectionPaged: paged, issues: [snoozed(120_000)] })
+      update({ issues: [snoozed(30_000)] })
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(document.querySelector('.team-links .nav-count')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_500) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+      expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('1')
+      expect(read).toHaveBeenCalledTimes(paged ? 2 : 0)
+    } finally { read.mockReset(); vi.useRealTimers() }
+  })
+
+  it('keeps the teammate read window across a local title edit and promptly counts my state change', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [] })
+    const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    let current: BootstrapData = { ...data, favorites: [], issueCollectionPaged: true, issues: [] }
+    const update = mount(current)
+    const edit = (actorId: string, id: string, version: number, state = backlog) => {
+      const issue = { ...base.issues[0], id, identifier: id, version, title: 'Edit ' + version, state }
+      const patch = applyRealtimePatch(current, { type: 'issue.updated', actorId, id, aggregateId: id,
+        createdAt: issue.updatedAt, payload: { issue } })
+      if (!patch.handled) throw Error('Missing issue edit')
+      current = { ...current, issues: patch.data.issues }
+      update({ issues: current.issues })
+    }
+    try {
+      await advance()
+      read.mockClear()
+      edit(teammate.id, 'first', 1)
+      await advance()
+      expect(read).toHaveBeenCalledOnce()
+      edit(viewer.id, 'first', 2)
+      edit(teammate.id, 'second', 1)
+      await advance()
+      expect(read).toHaveBeenCalledOnce()
+      edit(viewer.id, 'first', 3, base.issues[0].state)
+      await advance()
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { read.mockReset(); vi.useRealTimers() }
+  })
+
+  it('counts a local issue when its snooze ends before the next issue update', () => {
+    const until = Date.now() + 60_000
+    const issue = { ...base.issues[0], state: backlog, snoozedUntil: new Date(until).toISOString() }
+    const update = mount({ ...data, favorites: [], issues: [issue] })
+    expect(document.querySelector('.team-links .nav-count')).toBeNull()
+    vi.spyOn(Date, 'now').mockReturnValue(until + 1)
+    update({ issues: [{ ...issue, snoozedUntil: undefined }] })
+    expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('1')
+  })
+
+  it('keeps favorites and triage still when another title changes', () => {
+    const other = { ...data.issues[0], id: 'other', identifier: 'TST-2', state: backlog }
+    const renders = vi.spyOn(layout, 'useSidebarLayout')
+    const update = mount({ ...data, issues: [...data.issues, other] })
+    renders.mockClear()
+    update({ issues: [...data.issues, { ...other, title: 'Revised' }] })
+    expect.soft(renders).toHaveBeenCalledTimes(0)
+    expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('1')
+    update({ issues: data.issues })
+    expect(document.querySelector('.team-links .nav-count')).toBeNull()
+  })
+
+  it('counts renders for parent, badge and route changes and keeps collapsed teams and language live', () => {
+    const renders = vi.spyOn(layout, 'useSidebarLayout')
+    const update = mount(data, true)
+    const team = screen.getByRole('button', { name: 'Test team' })
+    fireEvent.click(team)
+    expect(team).toHaveAttribute('aria-expanded', 'false')
+    renders.mockClear()
+    update({})
+    act(() => inboxUnread.set(0, 'workspace'))
+    act(() => pulseUnread.set({ count: 0 }, 'workspace'))
+    expect.soft(renders).toHaveBeenCalledTimes(0)
+    act(() => inboxUnread.set(7, 'workspace'))
+    expect(screen.getByLabelText('7 unread')).toBeVisible()
+    act(() => pulseUnread.set({ count: 2 }, 'workspace'))
+    expect(screen.getByLabelText('2 new pulse items')).toBeVisible()
+    update({}, 'reviews')
+    expect(screen.getByRole('link', { name: 'Reviews' })).toHaveClass('active')
+    expect(team).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByText('Translate'))
+    expect(screen.getByRole('button', { name: '搜索' })).toBeVisible()
+  })
+
+  it('uses the current folder and favorite when dropping after a parent render', () => {
+    const update = mount()
+    const folder = { id: 'new', userId: viewer.id, name: 'Later', position: 0, createdAt: '', updatedAt: '' }
+    update({ favoriteFolders: [folder] })
+    vi.mocked(updateFavorite).mockResolvedValueOnce({ ...favorite, folderId: folder.id })
+    const transfer = new Map<string, string>()
+    const dataTransfer = { setData: transfer.set.bind(transfer), getData: transfer.get.bind(transfer) }
+    fireEvent.dragStart(document.querySelector('.sidebar-favorite-link')!, { dataTransfer })
+    fireEvent.drop(screen.getByText('Later').closest('.sidebar-favorite-folder')!, { dataTransfer })
+    expect(updateFavorite).toHaveBeenCalledWith('issue', favorite.resourceId, { folderId: folder.id, position: 0 })
   })
 })

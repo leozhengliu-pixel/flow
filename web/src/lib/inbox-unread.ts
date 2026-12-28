@@ -282,11 +282,9 @@ export function useInboxUnread(workspaceKey: string | undefined, enabled: boolea
   return count
 }
 
-const getUnreadState = () => state
 const skipUnreadSubscription = () => () => undefined
 
 export function useInboxUnreadCount(workspaceKey?: string) {
-  const snapshot = useSyncExternalStore(workspaceKey ? inboxUnread.subscribe : skipUnreadSubscription, getUnreadState, getUnreadState)
-  if (!workspaceKey) return undefined
-  return snapshot.workspaceKey === workspaceKey ? snapshot.count : 0
+  const count = () => !workspaceKey ? undefined : state.workspaceKey === workspaceKey ? state.count : 0
+  return useSyncExternalStore(workspaceKey ? inboxUnread.subscribe : skipUnreadSubscription, count, count)
 }

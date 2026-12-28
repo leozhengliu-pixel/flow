@@ -23,6 +23,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Viewers stay present on an issue when its title changes.
 - An open Inbox combines first-page checks during busy periods and keeps your own changes immediate.
 - Project totals combine updates from other people and catch up when the tab becomes visible.
+- Issue property tooltips follow quick focus changes and open promptly when you move between controls.
+- Sidebar triage badges update when a loaded snooze ends and keep teammate updates grouped after your own edits.
+- Issue lists load and scroll with less work by preparing property menus when you first use them.
+- Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
+- Long label menus scroll to the highlighted label when you use the keyboard.
+- In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
+- The sidebar redraws less often during startup, presence updates and live issue edits.
+- Issue lists refresh renamed projects, cycles and open picker choices while keeping unrelated rows in place.
 - Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
 - The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
 - Time in status updates every minute on visible board cards.
@@ -42,7 +50,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Dismissing the Save to drafts prompt with Escape returns focus to the previous issue control.
 - Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
-- Cleared project and initiative comments and updates stay empty after reload.
+- Cleared project and initiative comments and updates stay empty after reload, including drafts saved only on this device.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.
 - Cycle charts use the recorded status type at entry, including the initial status of newly created issues.

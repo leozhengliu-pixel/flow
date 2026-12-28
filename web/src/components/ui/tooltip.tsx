@@ -21,6 +21,10 @@ const TooltipProviderContext = React.createContext(false)
 export function TooltipProvider({ delayDuration = TOOLTIP_DELAY, skipDelayDuration = TOOLTIP_SKIP_DELAY, ...props }: TooltipPrimitive.TooltipProviderProps) {
   return <TooltipProviderContext.Provider value><TooltipPrimitive.Provider delayDuration={delayDuration} skipDelayDuration={skipDelayDuration} {...props}/></TooltipProviderContext.Provider>
 }
+export function TooltipProviderFallback({ children }: { children: React.ReactNode }) {
+  return React.useContext(TooltipProviderContext) ? children : <TooltipProvider>{children}</TooltipProvider>
+}
+
 export const TooltipRoot = TooltipPrimitive.Root
 export const TooltipTrigger = TooltipPrimitive.Trigger
 
