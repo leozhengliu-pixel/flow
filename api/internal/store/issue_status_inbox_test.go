@@ -63,7 +63,7 @@ func statusInboxPeer(t *testing.T, f issueRowsFixture) func(string, string, stri
 
 // Capture probes a page, locks its existing keys, then reads back and
 // journals the written rows. New keys in these fixtures are scalar inserts.
-func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, observe func(string, []any)) (context.Context, func()) {
+func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, observe func(string, []any), newIDs ...string) (context.Context, func()) {
 	t.Helper()
 	if repo.RecordJournalCapture() != RecordJournalCaptureApplication {
 		return WithSQLStatementArgsObserverForTesting(ctx, observe), func() {}
@@ -99,7 +99,7 @@ func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, ob
 		read := prefix + tuples("(?,?,?,?)") + ")"
 		locked := read + " FOR UPDATE"
 		want := []string{read, locked}
-		if args[3] == "fresh" || args[3] == "fresh_delivery" || args[2] == "different" {
+		if slices.Contains(newIDs, args[3].(string)) {
 			want = want[:1]
 		}
 		if !slices.Equal(before, want) {
@@ -186,10 +186,11 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		journal                  string
 		contentBytes, totalBytes int
 	}
-	// Zero keeps the mixed update/insert case. Otherwise use only existing
-	// rows, with each kind independently reaching the same page boundary.
+	// Zero keeps the mixed update/insert case. Positive sizes start with
+	// existing rows, each kind reaching the same page boundary.
 	run := func(mode string, n, bill int) result {
 		t.Helper()
+		scalar := mode == "scalar" || mode == "alias-scalar"
 		ctx, plan := WithPostCommitPlan(withIssueRecordWriteAdmission(f.context(t), f.edit), "issue.updated")
 		if pressure {
 			ctx = withCriticalAdmission(ctx)
@@ -233,15 +234,17 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		if _, err := tx.ExecContext(ctx, "UPDATE workspace_content_records SET data="+f.edit.jsonPatchExpression("readAt")+" WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", stamp, stamp, f.workspace, f.issue.ID, ns[0].ID); err != nil {
 			t.Fatal(err)
 		}
+		var newIDs []string
 		if n == 0 {
 			n := domain.Notification{ID: "fresh", IssueID: f.issue.ID, RecipientID: f.viewer.ID, OccurrenceCount: 1, CreatedAt: at, UpdatedAt: at}
 			ns = append(ns, n)
 			ds = append(ds, domain.NotificationDelivery{ID: "fresh_delivery", NotificationID: n.ID, RecipientID: f.viewer.ID, Status: "pending", Channel: "chat", CreatedAt: at, UpdatedAt: at})
+			newIDs = []string{n.ID, ds[len(ds)-1].ID}
 		} else {
 			ns[1].ReadAt = &at // A changed row that must not signal.
 		}
 		wantNotices, wantDeliveries := len(ns), len(ds)
-		if mode != "scalar" {
+		if !scalar {
 			b.owner = &ResourceRead{store: f.edit}
 			defer b.owner.Close()
 		}
@@ -266,8 +269,23 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		if err != nil || len(ns) != wantNotices || len(ds) != wantDeliveries || ns[0].OccurrenceCount != 1 || !ns[0].CreatedAt.Equal(at) {
 			t.Fatal("status merge", err)
 		}
-		if pressure && mode != "scalar" && (len(b.notices) != count || len(b.channels) != 2*count || f.edit.MetadataWorkUsedForTesting()-beforeLocks != 1328<<10) {
+		if pressure && !scalar && (len(b.notices) != count || len(b.channels) != 2*count || f.edit.MetadataWorkUsedForTesting()-beforeLocks != 1328<<10) {
 			t.Fatal("expected both inbox caches to be admitted")
+		}
+		alias := mode == "alias" || mode == "alias-scalar"
+		if alias {
+			// Keep the full comparison cache, then spell the next row's
+			// key differently after two pending rows. The database decides
+			// whether the two spellings identify the same stored row.
+			ns[2].ID = strings.ToUpper(ns[3].ID)
+			ns[2].OccurrenceCount++
+			var found int
+			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", f.workspace, f.issue.ID, ns[2].ID).Scan(&found); err != nil {
+				t.Fatal(err)
+			}
+			if found == 0 {
+				newIDs = []string{ns[2].ID}
+			}
 		}
 		if mode == "locked" {
 			for _, key := range [][3]string{{"notification", f.issue.ID, ns[0].ID}, {"delivery", "", ds[0].ID}} {
@@ -327,9 +345,12 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 				}
 			}
 			if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
+				if mode == "alias" && reads == 0 && (writes != 1 || tuples != 2 || args[len(args)-1] != ns[2].ID) {
+					t.Fatal("expected a two-row page before the alias lookup")
+				}
 				reads++
 			}
-		})
+		}, newIDs...)
 		defer checkCapture()
 		// Match the exact single-row allowance through the last upsert.
 		// Restore the fixture budget before SQLite selects its journal path.
@@ -337,7 +358,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		if bill > 0 {
 			tx.maxTransactionBytes = bill
 		}
-		if mode == "scalar" {
+		if scalar {
 			// Keep the reference independent of issueInbox.writeChanged.
 			for _, item := range ns {
 				if err := writeContentRecord(writeCtx, tx, f.workspace, "notification", item.IssueID, item); err != nil {
@@ -380,6 +401,16 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		} else {
 			signals--
 			switch mode {
+			case "alias", "alias-scalar":
+				if !scalar {
+					// One prefix page, three point writes, one delivery page.
+					wantReads, wantWrites = 6, 5
+				}
+				if len(newIDs) != 0 {
+					wantReads-- // Only the length probe for the new spelling.
+				} else {
+					signals-- // The following write lowers the same row's count.
+				}
 			case "grouped":
 				wantReads, wantWrites = 0, 2*((n+limit-1)/limit)
 			case "packet", "declined":
@@ -422,11 +453,15 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 	start := f.edit.MetadataWorkUsedForTesting()
 	compare := func(n int, modes ...string) {
 		t.Helper()
-		want := run("scalar", n, 0)
+		reference := run("scalar", n, 0)
 		if n == 5 {
-			run("short", n, want.contentBytes-1)
+			run("short", n, reference.contentBytes-1)
 		}
 		for _, mode := range modes {
+			want := reference
+			if mode == "alias" {
+				want = run("alias-scalar", n, 0)
+			}
 			got := run(mode, n, want.contentBytes)
 			if !reflect.DeepEqual(want, got) {
 				t.Fatalf("%s n=%d content=%t versions=%t signals=%t events=%t journal=%t bytes=%d/%d total=%d/%d", mode, n, reflect.DeepEqual(want.content, got.content), reflect.DeepEqual(want.versions, got.versions), slices.Equal(want.signals, got.signals), reflect.DeepEqual(want.events, got.events), want.journal == got.journal, got.contentBytes, want.contentBytes, got.totalBytes, want.totalBytes)
@@ -442,7 +477,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		compare(limit+1, "grouped")
 	default:
 		compare(0, "locked", "budget")
-		modes := []string{"grouped", "declined"}
+		modes := []string{"grouped", "declined", "alias"}
 		if f.edit.dialect == "mysql" {
 			modes = append(modes, "packet")
 		}
@@ -516,6 +551,10 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 				t.Fatal("comparison", err)
 			}
 			reads, writes, tuples := 0, 0, 0
+			var newIDs []string
+			if strings.HasSuffix(mode, "resource") {
+				newIDs = []string{n.ID}
+			}
 			writeCtx, checkCapture := observeStatusInbox(t, ctx, f.edit, func(q string, args []any) {
 				if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
 					reads++
@@ -524,7 +563,7 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 					writes++
 					tuples += len(args) / 10
 				}
-			})
+			}, newIDs...)
 			defer checkCapture()
 			if err := b.writeChanged(writeCtx, tx, f.workspace, ns, ds); err != nil {
 				t.Fatal(err)
