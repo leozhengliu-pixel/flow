@@ -23,7 +23,7 @@ export function useDescriptionSelectionActions(issue: Issue, data: BootstrapData
     onAskAgent: (selection, editor) => askAgentAboutSelection(selection, editor, { issueId: issue.id }),
     onComment: selection => setComment({ ...selection, issueId: issue.id }),
   }
-  const panels = <Dialog open={Boolean(comment && comment.issueId === issue.id)} onOpenChange={open => { if (!open) setComment(undefined) }}><DialogContent className="description-selection-comment" aria-describedby={undefined}><DialogTitle>{t('Comment on selection')}</DialogTitle>{comment && <><blockquote>{comment.text}</blockquote><Composer key={`${issue.id}:${comment.from}`} users={data.users} placeholder={t('Add a comment…')} onUpload={onUpload} onCancel={() => setComment(undefined)} onCreateComment={async (body, bodyData, key) => { await onComment(body, { ...bodyData, selection: { ...comment } }, undefined, key); setComment(undefined) }}/></>}</DialogContent></Dialog>
+  const panels = <Dialog open={Boolean(comment && comment.issueId === issue.id)} onOpenChange={open => { if (!open) setComment(undefined) }}><DialogContent className="description-selection-comment" aria-describedby={undefined}><DialogTitle>{t('Comment on selection')}</DialogTitle>{comment && <><blockquote>{comment.text}</blockquote><Composer key={`${issue.id}:${comment.from}`} users={data.users} placeholder={t('Add a comment…')} onUpload={onUpload} onCancel={() => setComment(undefined)} onCreateComment={(body, bodyData, key) => onComment(body, { ...bodyData, selection: { ...comment } }, undefined, key)} onSent={() => setComment(current => current === comment ? undefined : current)}/></>}</DialogContent></Dialog>
   return { actions, panels }
 }
 

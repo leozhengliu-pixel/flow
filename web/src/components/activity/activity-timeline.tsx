@@ -382,10 +382,8 @@ const CommentThread = memo(function CommentThread({
               placeholder="Leave a reply…"
               onUpload={onUpload}
               onCancel={() => setReplying(null)}
-              onCreateComment={async (body, data, key) => {
-                await onReply(body, data, item.id, key)
-                setReplying(null)
-              }}
+              onCreateComment={(body, data, key) => onReply(body, data, item.id, key)}
+              onSent={() => setReplying(null)}
             />
           </div>
         ) : replyUser ? (

@@ -41,7 +41,7 @@ import { useI18n } from '@/i18n/i18n'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import { encodeDirectiveUrl } from '@/lib/directive-url'
 
-type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onCreateComment?: (body: string, data: Record<string, unknown> | undefined, creationKey: string) => Promise<void>; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
+type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onSent?: () => void; onCreateComment?: (body: string, data: Record<string, unknown> | undefined, creationKey: string) => Promise<void>; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
 
 export function Composer(props: ComposerProps) {
   // A composer edits one draft context: another issue gets its own editor and draft, so no text or draft crosses over.
@@ -49,7 +49,7 @@ export function Composer(props: ComposerProps) {
   return <ComposerEditor entityData={entityData} key={props.draftType && props.draftResourceId ? `${entityData?.workspace.id}:${props.draftType}:${props.draftResourceId}` : 'composer'} {...props}/>
 }
 
-function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSubmit, onCreateComment, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
+function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSent, onSubmit, onCreateComment, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
   const { t } = useI18n()
   const directory=usePeopleDirectory()
   const mentionUsers=(users??[...directory.users.values()]).filter(user=>user.active&&(!user.app||user.appScopes?.includes('app:mentionable')))
@@ -62,6 +62,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const updateMention=(editor:Editor)=>{const {$from,empty}=editor.state.selection;const match=empty&&!$from.parent.type.spec.code?$from.parent.textBetween(0,$from.parentOffset,' ',' ').match(mentionTriggerBeforeCaret()):null;const next=match?{query:match[1],from:$from.pos-match[1].length-1,to:$from.pos,index:0}:undefined;mentionRef.current=next;setMention(next)}
   const insertMention=(editor:Editor,option:MentionOption)=>{const range=mentionRef.current;if(!range)return;insertMentionOption(editor.view,range,option);editor.commands.focus();mentionRef.current=undefined;setMention(undefined)}
   const [restored] = useState(() => restoreComposerDraft(draftType, draftResourceId, draftMetadata, drafts, entityData?.workspace.id))
+  const revision = useRef(0)
   const touched = useRef(!!restored?.body)
   const autosave = restored?.autosave
   const initialBody = restored?.body ?? initialValue
@@ -84,7 +85,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     content: initialDocument?.type === 'doc' ? initialDocument : initialBody,
     contentType: initialDocument?.type === 'doc' ? 'json' : 'markdown',
     editorProps: { handleTextInput: handleEmoticonInput, attributes: { class: 'comment-prosemirror', role: 'textbox', 'aria-label': t(placeholder), 'aria-multiline': 'true' }, handleKeyDown: (_view, event) => { const current=mentionRef.current;if(current&&!event.isComposing){const options=optionsRef.current;if(event.key==='Escape'){setMention(undefined);mentionRef.current=undefined;return true}if(options.length&&(event.key==='ArrowDown'||event.key==='ArrowUp')){const next={...current,index:(current.index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length};mentionRef.current=next;setMention(next);event.preventDefault();return true}if(options.length&&(event.key==='Enter'||event.key==='Tab')&&editor){event.preventDefault();insertMention(editor,options[current.index]??options[0]);return true}} if (!event.isComposing && !isMathInput(_view.state) && commentShortcutMatches(event)) { event.preventDefault(); void submit(); return true } if (handleSelectionShortcut(event, _view.state.selection, _view.state.doc, selectionActionsRef.current, editorRef.current)) return true; if (event.key === 'Escape' && onCancel) { event.preventDefault(); onCancel(); return true } return false } },
-    onUpdate: ({editor}) => { touched.current = true; const json = editor.getJSON() as Record<string, unknown>; setDraftDocument(json); const text = commentText(editor); setEmpty(!commentSendable(text, json)); setDraftBody(text);updateMention(editor) },
+    onUpdate: ({editor}) => { revision.current++; touched.current = true; const json = editor.getJSON() as Record<string, unknown>; setDraftDocument(json); const text = commentText(editor); setEmpty(!commentSendable(text, json)); setDraftBody(text);updateMention(editor) },
     onSelectionUpdate:({editor})=>updateMention(editor),
   })
   useEffect(() => {
@@ -152,10 +153,12 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     setError('')
     const sentDraft = pending ? pending.draft : autosave?.detach()
     if (immediate) { if (!pending) editor.commands.clearContent() } else { sending.current = true; setSaving(true) }
+    const submitted = revision.current
     try {
       const posted = Promise.resolve(onCreateComment && creationKey ? onCreateComment(body, json, creationKey) : onSubmit?.(body, json))
       await (sentDraft?.trackPost(body, posted) ?? posted)
       if (!immediate) editor.commands.clearContent()
+      else if (!pending && rootRef.current && submitted === revision.current) onSent?.()
     } catch (reason) {
       if (immediate) {
         const restored = editor.isEmpty && json?.type === 'doc'
