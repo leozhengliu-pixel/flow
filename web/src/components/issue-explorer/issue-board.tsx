@@ -1,10 +1,11 @@
+import { workflowStateName } from '@/lib/team-workflow'
 import { RowMenuContext } from '@/components/property/use-property-command'
 import { useLabelPreview } from '@/lib/issue-label-choices'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { ProjectGlyph } from '@/components/views/project-glyph'
-import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
@@ -22,7 +23,7 @@ import type { MyIssuesProperty } from '@/components/my-issues/my-issues-surface'
 import { CalendarIcon, CycleIcon, PriorityIcon, StatusIcon } from '@/components/issue/issue-icons'
 import { DueDatePicker } from '@/components/issue/due-date-picker'
 import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
-import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
+import { useI18n } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
 import { labelChips } from '@/lib/labels'
 import { useStatusTime } from './use-status-time'
@@ -90,7 +91,7 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
  */
 function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, properties, propertyOptions = EMPTY_OPTIONS, selectedIds, createIssueLabel = 'Add new issue', canDrop, onCreateIssue, onHideGroup, onShowGroup, onMove, onOpenIssue, onPropertyChange, onSelectIssue }: IssueBoardProps) {
   const { t } = useI18n()
-  const translate = useOptionalTranslate()
+  const boardId = useId()
   const labelColors = useLabelColors()
   const estimateSettingsFor = useTeamEstimateSettings()
   const { columns, lanes } = useMemo(() => {
@@ -134,22 +135,23 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
   return <div ref={scrollerRef} className={styles.rowsBoard} role="list" aria-label={t('Issue board')} data-dragging={Boolean(draggingId)} style={{ '--rows-viewport': viewportWidth === undefined ? undefined : `${viewportWidth}px` } as CSSProperties}>
     <div className={styles.rowsGrid} style={{ '--rows-columns': visibleColumns.length } as CSSProperties}>
       <div className={styles.rowsHeader}>
-        {visibleColumns.map(column => <div key={column.id} className={styles.rowsColumn} role="listitem" aria-label={column.label} data-board-column>
-          <IssueBoardGroupHeader group={column} estimateSum={columnEstimate(column)} createIssueLabel={createIssueLabel} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={onSelectIssue}/>
+        {visibleColumns.map((column, index) => <div key={column.id} className={styles.rowsColumn} role="listitem" aria-labelledby={`${boardId}-column-${index}`} data-board-column>
+          <IssueBoardGroupHeader titleId={`${boardId}-column-${index}`} group={column} estimateSum={columnEstimate(column)} createIssueLabel={createIssueLabel} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={onSelectIssue}/>
         </div>)}
       </div>
       <div className={styles.rowsBands} aria-hidden="true">{visibleColumns.map(column => <div key={column.id} className={styles.rowsBand}/>)}</div>
-      {lanes.map(lane => {
+      {lanes.map((lane, index) => {
+        const rowTitleId = `${boardId}-row-${index}`
         const issues = laneIssues(lane)
         const estimate = properties.has('estimate') && [...issues.values()].some(issue => teamUsesEstimates(estimateSettingsFor(issue.teamId)))
-        return <section key={lane.id} className={styles.row} aria-label={lane.label}>
+        return <section key={lane.id} className={styles.row} aria-labelledby={rowTitleId}>
           <header className={styles.rowHeader} data-board-row-header data-label-color={lane.group.color ? true : undefined} style={lane.group.color ? { '--group-label-color': labelColors.dot(lane.group.color), '--group-label-tint': labelColors.tint(lane.group.color, 'row'), '--group-label-lane-tint': labelColors.tint(lane.group.color, 'page') } as CSSProperties : undefined}>
             <div className={styles.rowTitle}>
               <span className={styles.rowCaretSlot}><button className={styles.rowCaret} type="button" aria-expanded={!collapsed.has(lane.id)} aria-label={t(collapsed.has(lane.id) ? 'Expand row' : 'Collapse row')} onClick={() => toggle(lane.id)}><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.75194 10.6239C6.41861 10.8183 6 10.5779 6 10.192V5.80802C6 5.42212 6.41861 5.18169 6.75194 5.37613L10.5096 7.56811C10.8404 7.76105 10.8404 8.23895 10.5096 8.43189L6.75194 10.6239Z" fill="currentColor"/></svg></button></span>
               {lane.group.color && <span className={styles.rowDot} aria-hidden="true"/>}
               <span className={styles.rowName}>
                 {lane.group.labelPrefix && <><span data-i18n-ignore className={styles.rowPrefix}>{lane.group.labelPrefix}</span><GroupPathChevron className={styles.rowPathChevron}/></>}
-                <span data-i18n-ignore>{lane.group.translatableLabel || lane.group.state ? translate(lane.label) : lane.label}</span>
+                <span id={rowTitleId} data-i18n-ignore>{boardGroupLabel(lane.group, t)}</span>
               </span>
               <span className={styles.rowCount}>{estimate && <EstimateIcon className={styles.rowEstimate} size={14}/>}{issues.size}</span>
             </div>
@@ -166,7 +168,7 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
           {!collapsed.has(lane.id) && <RowCells>
             {visibleColumns.map(column => <IssueBoardColumn
               key={column.id}
-              cell
+              rowTitleId={rowTitleId}
               group={lane.cells.get(column.id) ?? { id: `${column.id}::${lane.id}`, label: lane.label, issues: [], parentGroupId: column.id, createContext: column.createContext }}
               createIssueLabel={createIssueLabel}
               properties={properties}
@@ -313,7 +315,7 @@ export function HiddenBoardColumns({ groups, onShowGroup }: { groups: MyIssuesGr
           <strong>{t('Hidden columns')}</strong>
         </button>
       </div>
-      {!hiddenCollapsed&&<div className={styles.hiddenList}>{groups.map(group=><button className={styles.hiddenStatus} key={group.id} type="button" data-board-hidden-status onClick={()=>onShowGroup?.(group.id)}><div className={styles.hiddenStatusCard}><StatusIcon state={{...group.state,id:group.id,name:group.state?.name??group.label,type:group.stateType??group.state?.type??'unstarted',color:group.state?.color??'var(--status-neutral)'}} size={14}/><span className={styles.hiddenStatusName} data-i18n-ignore>{group.translatableLabel || group.state ? t(group.label):group.label}</span><b><span className={styles.desktopIcon}><EstimateIcon size={14}/></span><span className={styles.phoneIcon}><BoardWarningIcon size={14}/></span><span>{group.totalCount ?? group.issues.length}</span></b></div></button>)}</div>}
+      {!hiddenCollapsed&&<div className={styles.hiddenList}>{groups.map(group=><button className={styles.hiddenStatus} key={group.id} type="button" data-board-hidden-status onClick={()=>onShowGroup?.(group.id)}><div className={styles.hiddenStatusCard}><StatusIcon state={{...group.state,id:group.id,name:group.state?.name??group.label,type:group.stateType??group.state?.type??'unstarted',color:group.state?.color??'var(--status-neutral)'}} size={14}/><span className={styles.hiddenStatusName} data-i18n-ignore>{boardGroupLabel(group, t)}</span><b><span className={styles.desktopIcon}><EstimateIcon size={14}/></span><span className={styles.phoneIcon}><BoardWarningIcon size={14}/></span><span>{group.totalCount ?? group.issues.length}</span></b></div></button>)}</div>}
     </section>
 }
 
@@ -327,9 +329,9 @@ const VisibleCard = memo(function VisibleCard({ issue, index, renderCard }: {
   return renderCard(issue, index)
 })
 
-function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, group, createIssueLabel, properties, propertyOptions, selectedIds, draggingId, over, onCreateIssue, onHideGroup, onSelectIssue, onDragStart, onDragEnd, onSetOver, onDrop, onOpenIssue, onPropertyChange }: {
+function IssueBoardColumn({ rowTitleId, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, group, createIssueLabel, properties, propertyOptions, selectedIds, draggingId, over, onCreateIssue, onHideGroup, onSelectIssue, onDragStart, onDragEnd, onSetOver, onDrop, onOpenIssue, onPropertyChange }: {
   /** A row's cell under the shared column header: the cards only. */
-  cell?: boolean
+  rowTitleId?: string
   eagerCards?: number
   group: MyIssuesGroupData
   createIssueLabel: string
@@ -349,6 +351,8 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>
 }) {
   const { t } = useI18n()
+  const titleId = useId()
+  const cell = Boolean(rowTitleId)
   const virtualizeCards = !cell && group.issues.length > eagerCards
   const estimateSettingsFor = useTeamEstimateSettings()
   const estimateSum = properties.has('estimate') ? sumEstimatePoints(group.issues, estimateSettingsFor) : undefined
@@ -364,8 +368,8 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
       onOpen={() => onOpenIssue(issue)} onOpenSubIssue={onOpenIssue} onPropertyChange={(property, value) => onPropertyChange?.(issue, property, value)} onSelect={(selected, range) => onSelectIssue(issue.id, selected, range)}
     /></RowMenuContext>
   )
-  return <section className={cell ? styles.rowCell : styles.column} role={cell ? 'group' : 'listitem'} aria-label={group.label} data-board-column={cell ? undefined : true} data-board-cell={cell || undefined} style={virtualizeCards ? { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } : undefined}>
-    {!cell && <IssueBoardGroupHeader group={group} estimateSum={estimateSum} createIssueLabel={createIssueLabel} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={onSelectIssue}/>}
+  return <section className={cell ? styles.rowCell : styles.column} role={cell ? 'group' : 'listitem'} aria-label={!cell && group.translatableLabel ? t(group.label) : undefined} aria-labelledby={rowTitleId ?? titleId} data-board-column={cell ? undefined : true} data-board-cell={cell || undefined} style={virtualizeCards ? { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } : undefined}>
+    {!cell && <IssueBoardGroupHeader titleId={titleId} group={group} estimateSum={estimateSum} createIssueLabel={createIssueLabel} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={onSelectIssue}/>}
     <div className={styles.cards} data-over={over?.groupId === group.id} data-over-end={over?.groupId === group.id && over.index === group.issues.length} data-virtualized={virtualizeCards || undefined} onDragOver={event => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; if (event.target === event.currentTarget) onSetOver({ groupId: group.id, index: group.issues.length }) }} onDrop={event => { event.stopPropagation(); onDrop(event, group, group.issues.length) }} style={virtualizeCards ? { flex: '1 1 auto', minHeight: 0, display: 'flex', flexDirection: 'column' } : undefined}>
       {virtualizeCards ? (
         <Virtuoso
@@ -395,7 +399,12 @@ export function BoardPlusIcon({ size = 14 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8.75 4C8.75 3.58579 8.41421 3.25 8 3.25C7.58579 3.25 7.25 3.58579 7.25 4V7.25H4C3.58579 7.25 3.25 7.58579 3.25 8C3.25 8.41421 3.58579 8.75 4 8.75H7.25V12C7.25 12.4142 7.58579 12.75 8 12.75C8.41421 12.75 8.75 12.4142 8.75 12V8.75H12C12.4142 8.75 12.75 8.41421 12.75 8C12.75 7.58579 12.4142 7.25 12 7.25H8.75V4Z"/></svg>
 }
 
-export function IssueBoardGroupHeader({group,estimateSum,createIssueLabel='Add new issue',onCreateIssue,onHideGroup,onSelectIssue,onSelectAll}:{group:MyIssuesGroupData;estimateSum?:number;createIssueLabel?:string;onCreateIssue?:(group:MyIssuesGroupData)=>void;onHideGroup?:(id:string)=>void;onSelectIssue?:(id:string,selected:boolean,range:boolean)=>void;onSelectAll?:()=>void}){
+export function boardGroupLabel(group: MyIssuesGroupData, t: (source: string) => string) {
+  if (group.translatableLabel) return t(group.label)
+  return group.state ? workflowStateName(group.state, t) : group.label
+}
+
+export function IssueBoardGroupHeader({group,titleId,estimateSum,createIssueLabel='Add new issue',onCreateIssue,onHideGroup,onSelectIssue,onSelectAll}:{group:MyIssuesGroupData;titleId?:string;estimateSum?:number;createIssueLabel?:string;onCreateIssue?:(group:MyIssuesGroupData)=>void;onHideGroup?:(id:string)=>void;onSelectIssue?:(id:string,selected:boolean,range:boolean)=>void;onSelectAll?:()=>void}){
   const {t}=useI18n()
   const labelColors=useLabelColors()
   const count=group.totalCount??group.issues.length
@@ -408,7 +417,7 @@ export function IssueBoardGroupHeader({group,estimateSum,createIssueLabel='Add n
         />}
         {group.color && <span className={styles.columnDot} style={{ '--group-label-color': labelColors.dot(group.color) } as CSSProperties} aria-hidden="true"/>}
         {group.labelPrefix && <><span data-i18n-ignore className={styles.columnPrefix}>{group.labelPrefix}</span><GroupPathChevron className={styles.columnPathChevron}/></>}
-        <strong data-board-column-title data-i18n-ignore>{group.translatableLabel || group.state ? t(group.label) : group.label}</strong><button className={styles.count} data-board-column-count type="button" aria-label={[t(`${count} issues`), pointsLabel].filter(Boolean).join(', ')}>{estimateSum !== undefined && <EstimateIcon className={styles.countEstimate} size={14}/>}<span className={styles.countValue}><span className={styles.issueCount}>{count}</span>{estimateSum !== undefined && <span className={styles.estimateValue} aria-label={pointsLabel}>{formatEstimatePoints(estimateSum)}</span>}</span></button>
+        <strong id={titleId} data-board-column-title data-i18n-ignore>{boardGroupLabel(group, t)}</strong><button className={styles.count} data-board-column-count type="button" aria-label={[t(`${count} issues`), pointsLabel].filter(Boolean).join(', ')}>{estimateSum !== undefined && <EstimateIcon className={styles.countEstimate} size={14}/>}<span className={styles.countValue}><span className={styles.issueCount}>{count}</span>{estimateSum !== undefined && <span className={styles.estimateValue} aria-label={pointsLabel}>{formatEstimatePoints(estimateSum)}</span>}</span></button>
         <div className={styles.columnActions}>
         <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={styles.headerButton} type="button" aria-label={t('Open menu')}><BoardEllipsisIcon/></button></DropdownMenu.Trigger><DropdownMenu.Portal><FlowDropdownMenuContent label={t('Open menu')} align="start" sideOffset={4}><FlowMenuItem label={!onSelectAll && count>group.issues.length?'Select loaded issues':'Select all in column'} onSelect={onSelectAll ?? (()=>group.issues.forEach(issue=>onSelectIssue?.(issue.id,true,false)))}/><FlowMenuItem label="Hide column" onSelect={()=>onHideGroup?.(group.id)}/></FlowDropdownMenuContent></DropdownMenu.Portal></DropdownMenu.Root>
         <button className={styles.headerButton} type="button" aria-label={t(createIssueLabel)} onClick={() => onCreateIssue?.(group)}><BoardPlusIcon/></button>

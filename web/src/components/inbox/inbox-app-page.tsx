@@ -1,3 +1,4 @@
+import { workflowStateName } from '@/lib/team-workflow'
 import { useSubscriberPreview } from '@/lib/issue-label-choices'
 import { sameJsonValue } from '@/lib/same-json-value'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -10,7 +11,7 @@ import { toast } from '@/lib/toast'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { ProjectGlyph } from '@/components/views/project-glyph'
 
-import type { ActivityEvent, Attachment, BootstrapData, CodeReview, Initiative, InitiativeUpdate, Issue, IssueRelationType, IssueUpdateInput, Notification, Presence, Project, ProjectUpdate, User } from '@/types/flow'
+import type { ActivityEvent, Attachment, BootstrapData, CodeReview, Initiative, InitiativeUpdate, Issue, IssueRelationType, IssueUpdateInput, Notification, Presence, Project, ProjectUpdate } from '@/types/flow'
 import { DetailPane } from '@/components/detail/detail-pane'
 import { NoProjectIcon, PriorityIcon, TeamIcon, WorkflowStatusGlyph } from '@/components/issue/issue-icons'
 import type { SubIssueInput } from '@/components/issue/sub-issue-editor'
@@ -890,7 +891,7 @@ function projectInbox(data: BootstrapData, t: (source: string) => string, change
       title: issue.title,
       body: agentReply ?? withOccurrence(comment
         ? `${notification.actor.displayName} ${t('commented: {comment}').replace('{comment}', () => markdownPlainText(comment.body))}`
-        : event ? describeActivity(event, issue, data.viewer, t) : describeNotification(notification, issue, t), notification.occurrenceCount, t),
+        : event ? describeActivity(event, issue, data, t) : describeNotification(notification, issue, t), notification.occurrenceCount, t),
       timeLabel: relativeTime(notification.updatedAt),
       timestamp: notification.updatedAt,
       read: Boolean(notification.readAt),
@@ -974,7 +975,7 @@ function genericNotificationBody(notification: Notification) {
   return category ? `${actor} sent a ${category} notification` : `${actor} sent a notification`
 }
 
-function describeActivity(event: ActivityEvent, issue: Issue, viewer: User, t: (source: string) => string) {
+function describeActivity(event: ActivityEvent, issue: Issue, data: BootstrapData, t: (source: string) => string) {
   const actor = event.actor.displayName
   if (event.type === 'issue.created') return `${actor} ${t('created the issue')}`
   if (event.type === 'comment.created') return `${actor} ${t('commented on the issue')}`
@@ -984,8 +985,13 @@ function describeActivity(event: ActivityEvent, issue: Issue, viewer: User, t: (
   if (event.type === 'attachment.deleted') return `${actor} ${t('removed an attachment')}`
   if (event.type === 'issue.relation_added') return `${actor} ${t('added an issue relation')}`
   if (event.type === 'issue.relation_removed') return `${actor} ${t('removed an issue relation')}`
-  if (event.type === 'issue.updated' && event.metadata.assigneeId === viewer.id) return `${actor} ${t('assigned the issue to you')}`
-  if (event.type === 'issue.updated' && event.metadata.stateId) return `${actor} ${t('moved the issue to {state}').replace('{state}', () => t(issue.state.name))}`
+  if (event.type === 'issue.updated' && event.metadata.assigneeId === data.viewer.id) return `${actor} ${t('assigned the issue to you')}`
+  if (event.type === 'issue.updated' && (event.metadata.state || event.metadata.stateId)) {
+    const { state, stateId, stateType } = event.metadata
+    const recorded = state && stateType ? undefined : data.states.find(item => item.id === stateId)
+    const target = state ? { id: stateId, name: state, type: stateType || recorded?.type || '' } : recorded ?? issue.state
+    return `${actor} ${t('moved the issue to {state}').replace('{state}', () => workflowStateName(target, t))}`
+  }
   if (event.type === 'issue.updated') return `${actor} ${t('updated the issue')}`
   return `${actor} ${event.type.replaceAll('.', ' ').replaceAll('_', ' ')}`
 }

@@ -10,7 +10,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { batchNotifications, fetchInboxNotifications, fetchPulseCapabilities, fetchPulseSummary, listIssueRecords, updateInboxNotification } from '@/lib/api'
 import { INBOX_ACTIVITY_EVENT, inboxUnread } from '@/lib/inbox-unread'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
-import type { CodeReview, Notification, NotificationList } from '@/types/flow'
+import type { BootstrapData, CodeReview, Notification, NotificationList } from '@/types/flow'
 
 import { defaultPriorityInboxRuleState, writePriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, type PriorityInboxRuleId } from './hosts'
 import { InboxAppPage } from './inbox-app-page'
@@ -63,9 +63,9 @@ function list(notifications: Notification[]): NotificationList {
   return { notifications, unreadCount: notifications.filter(item => !item.readAt).length }
 }
 
-function renderInbox(reviews: CodeReview[] = [], onTabChange = vi.fn()) {
+function renderInbox(reviews: CodeReview[] = [], onTabChange = vi.fn(), activities: BootstrapData['activities'] = {}) {
   const noop = vi.fn(async () => undefined)
-  const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
+  const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, activities, comments: {}, userSettings: {} })
   const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey, loaded = issues) => (
     <I18nProvider><TooltipProvider>
       <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, issues: loaded, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
@@ -1319,4 +1319,18 @@ it('renders issue notification summaries in Chinese', async ({ onTestFinished })
   expect.soft(row('Alpha')).toHaveTextContent('Teammate 将事项指派给了你')
   expect.soft(row('Bravo')).toHaveTextContent('Teammate 在 TST-2 中提到了你')
   expect(row('Charlie')).toHaveTextContent('Teammate 更新了该事项 · 2 条更新')
+})
+
+it('uses the recorded workflow name for earlier moves in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list(unread.map(item => ({ ...item, activityId: item.id, type: 'issueUpdated' }))))
+  const moves = [{ state: 'Review', stateType: 'started' }, { state: 'Done', stateType: 'completed' }, { state: 'Done', stateType: 'started' }]
+  renderInbox([], vi.fn(), Object.fromEntries(unread.map((item, i) => [item.issueId, [{
+    id: item.id, type: 'issue.updated', actor: teammate, createdAt: item.createdAt, metadata: { stateId: 'past', ...moves[i] },
+  }]])))
+  await screen.findByText('Alpha')
+  expect.soft(row('Alpha')).toHaveTextContent('将事项移至Review')
+  expect.soft(row('Bravo')).toHaveTextContent('将事项移至完成')
+  expect(row('Charlie')).toHaveTextContent('将事项移至Done')
 })

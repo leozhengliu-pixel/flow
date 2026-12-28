@@ -96,3 +96,10 @@ it('names the group estimate in Chinese', ({ onTestFinished }) => {
   renderHeader({ estimateSum: 8 })
   expect(screen.getByRole('button', { name: '8 估算点数' })).toBeVisible()
 })
+
+it('preserves a custom workflow name in the Chinese list', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderHeader({ group: { ...group, label: 'Review', state: { id: 'custom', type: 'started', name: 'Review', color: '#555' } } })
+  expect(screen.queryByText('Review')).toBeVisible()
+})

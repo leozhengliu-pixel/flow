@@ -320,3 +320,23 @@ it('keeps the same progress icon when a review column is hidden', ({ onTestFinis
   rerender(board([state.id]))
   expect(container.querySelector('[data-board-hidden-status] .status-glyph circle:last-of-type')).toHaveAttribute('stroke-dashoffset', progress)
 })
+
+it('preserves custom workflow names across columns and swimlanes in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const state = { ...row.state, name: 'Review' }
+  const custom = { id: state.id, label: state.name, state, stateType: state.type, issues: [row] }
+  const props = { selectedIds: new Set<string>(), onOpenIssue: vi.fn(), onSelectIssue: vi.fn(), onMove: vi.fn() }
+  const { container, rerender } = render(<I18nProvider><IssueBoard {...props} properties={new Set()} groups={[custom,
+    { ...custom, id: 'other', state: { ...state, name: 'Done' }, label: 'Done' },
+    { ...custom, id: 'default', state: { ...state, name: 'In Progress' }, label: 'In Progress' },
+  ]}/></I18nProvider>)
+  expect.soft(screen.getAllByRole('listitem').map(item => item.querySelector('[data-board-column-title]')?.textContent)).toEqual(['Review', 'Done', '进行中'])
+  expect.soft(screen.getAllByRole('listitem')[0]).toHaveAccessibleName('Review')
+  rerender(<I18nProvider><IssueBoard {...props} properties={new Set()} groups={[custom]} hiddenGroupIds={[state.id]}/></I18nProvider>)
+  expect.soft(container.querySelector('[data-board-hidden-status]')).toHaveTextContent('Review')
+  rerender(<I18nProvider><IssueBoard {...props} properties={new Set()} groups={[{ ...custom, id: 'col::row', parentGroupId: 'col', parentLabel: 'Review', parentGroup: custom }]}/></I18nProvider>)
+  expect.soft(screen.getByRole('listitem')).toHaveAccessibleName('Review')
+  expect.soft(screen.getByRole('region')).toHaveAccessibleName('Review')
+  expect(screen.getByRole('group', { name: 'Review' })).toHaveAttribute('data-board-cell')
+})
