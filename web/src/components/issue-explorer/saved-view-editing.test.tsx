@@ -1,9 +1,11 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
+import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
 import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
@@ -111,6 +113,45 @@ describe('editing a saved view', () => {
       expect(update).toHaveBeenCalledExactlyOnceWith('view-1', {
         display: { ordering, [direction]: 'desc', properties, showEmptyGroups: true },
       })
+    })
+
+    it.each(['view-2', 'view-1'])('keeps the new editor on %s focused when a previous save completes', async next => {
+      const user = userEvent.setup()
+      const { data, savedView } = setup({ resource })
+      const path = resource === 'issues' ? workspaceSavedViewPath : projectsSavedViewPath
+      const url = (id: string) => path(data.workspace.urlKey, id)
+      let release!: (view: SavedView) => void
+      const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+      function RoutedView() {
+        const { pathname } = useLocation()
+        const navigate = useNavigate()
+        const route = parseAppRoute(pathname)
+        if (route.kind !== 'workspace-saved-view' && route.kind !== 'projects-saved-view') throw new Error(pathname)
+        const props = {
+          savedView: { ...savedView, id: route.viewId, slugId: route.viewId }, editingView: route.editing, onUpdateSavedView: update,
+          onFinishEditSavedView: () => void navigate(url(route.viewId)),
+        }
+        return <>
+          <output data-testid="route">{pathname}</output>
+          <Link to={url(next)}>Leave editor</Link>
+          <Link to={url(next) + '/edit'}>Open editor</Link>
+          <div key={pathname}>{resource === 'issues' ? page(data, props) : <I18nProvider>
+            <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
+          </I18nProvider>}</div>
+        </>
+      }
+      render(<MemoryRouter initialEntries={[url(savedView.id) + '/edit']}><RoutedView/></MemoryRouter>)
+      await user.type(screen.getByLabelText('View name'), ' saved{Enter}')
+      expect(update).toHaveBeenCalledOnce()
+      await user.click(screen.getByText('Leave editor'))
+      await user.click(screen.getByText('Open editor'))
+      const name = screen.getByLabelText('View name')
+      await user.type(name, ' draft')
+      await act(async () => release({ ...savedView, name: 'Mine saved' }))
+      expect(screen.getByTestId('route')).toHaveTextContent(url(next) + '/edit')
+      expect(name).toHaveValue('Mine draft')
+      expect(name).toHaveFocus()
+      expect(update).toHaveBeenCalledOnce()
     })
 
     it('sends only a rename after a teammate changes filters and display', async () => {

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.
 - Saving display changes in an issue view keeps your other personal display settings.
 - Saved issue and project views keep the label group you select for grouping or sub-grouping.
 - Editing a saved issue or project list updates only your changes. A teammate’s filter change leaves an empty description alone.

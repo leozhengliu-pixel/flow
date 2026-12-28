@@ -4,7 +4,7 @@ import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } fr
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { ProjectUpdateDates } from '@/lib/entity-updates'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError, singleReadAttempt } from '@/lib/api-client'
@@ -739,6 +739,8 @@ export function ProjectsPage({
   const [updatesProjectId, setUpdatesProjectId] = useState<string>()
   const [scheduleProjectId, setScheduleProjectId] = useState<string>()
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
+  const editVisit = useRef(0)
+  useLayoutEffect(() => () => { editVisit.current++ }, [viewEditor, savedView?.id])
   const [viewSaving, setViewSaving] = useState(false)
   useEffect(() => { const onKey = (event: KeyboardEvent) => { if (!event.altKey || event.metaKey || event.ctrlKey || event.key.toLowerCase() !== 'v' || savedView || creatingView || viewEditor || (event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable=true],[role=textbox]')) return; event.preventDefault(); setViewEditor('create') }; addEventListener('keydown', onKey); return () => removeEventListener('keydown', onKey) }, [creatingView, savedView, viewEditor])
   const projectById = useMemo(() => new Map(projectCollection.map(project => [project.id, project])), [projectCollection])
@@ -841,7 +843,9 @@ export function ProjectsPage({
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: owner and resource stay; scope moves only through "Save to".
         const snapshot = savedViewSnapshot()
+        const visit = editVisit.current
         await onUpdateSavedView(savedView.id, savedViewEdits({ ...savedView, display: { properties: DEFAULT_PROJECTS_DISPLAY.properties, ...savedView.display } }, openedSettings, { ...snapshot, name, description, ...visual }, target === initialSaveTarget ? undefined : target))
+        if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
