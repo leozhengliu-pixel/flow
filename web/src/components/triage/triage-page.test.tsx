@@ -1,3 +1,4 @@
+import * as filters from '@/components/my-issues/my-issues-filter-menu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import * as avatars from '@/components/ui/user-avatar'
 import userEvent from '@testing-library/user-event'
@@ -58,6 +59,25 @@ describe('TriagePage', () => {
     api.listIssueRecords.mockResolvedValue({ items: [], hasMore: false, total: 0 })
   })
   afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
+
+  it('keeps closed triage controls idle and shows a new favorite on first interaction', async () => {
+    const menu = vi.spyOn(filters, 'MyIssuesFilterMenu')
+    try {
+      const data = setup([triageIssue(1)])
+      const page = (next: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider><TriagePage data={next} team={next.teams[0]}/></TooltipProvider></I18nProvider></MemoryRouter>
+      const view = render(page(data))
+      expect(menu).toHaveBeenCalled()
+      menu.mockClear()
+      view.rerender(page({ ...data, issues: [data.issues[0], makeIssue({ title: 'Other change', state: started })] }))
+      expect.soft(menu).not.toHaveBeenCalled()
+      view.rerender(page({ ...data, issues: [triageIssue(1, { title: 'Updated in triage' })],
+        favorites: [{ userId: data.viewer.id, resourceType: 'triage', resourceId: data.teams[0].id } as BootstrapData['favorites'][number]] }))
+      expect(screen.getByLabelText('Remove from favorites')).toBeVisible()
+      fireEvent.contextMenu(screen.getByText('Updated in triage').closest('a')!)
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Decline/ }))
+      expect(await screen.findByText('TST-1 · Updated in triage')).toBeVisible()
+    } finally { menu.mockRestore() }
+  })
 
   it('redraws only the new selection through a queue refresh and removal', () => {
     const draws = vi.spyOn(avatars, 'UserAvatar')

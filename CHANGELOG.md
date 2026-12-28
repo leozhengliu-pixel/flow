@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Triage keeps its header in place while unrelated issues change.
 - Initiative details follow owner changes without redrawing for unrelated issue edits.
 - Cycle menus follow favorite changes without redrawing for unrelated issue edits.
 - My issues keeps the create and details buttons in place during teammate edits.
