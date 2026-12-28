@@ -94,8 +94,9 @@ function optionPerson(option: PropertyOption, label: string, users: ReturnType<t
   return option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(users, option.id) ?? { id: option.id, label: option.label } : undefined)
 }
 
-export function PropertyMenu({ label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
+export function PropertyMenu({ label, triggerId, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
   label: string
+  triggerId?: string
   disabled?: boolean
   value?: string
   icon?: ReactNode
@@ -165,7 +166,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
   const row = useContext(RowMenuContext)
   const saved = row?.moves.get(row.id) ?? row?.local?.moves.get(row.local.id)
-  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label ? saved : undefined
+  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label && saved.triggerId === triggerId ? saved : undefined
   const [localOpen, setLocalOpen] = useState(transfer !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
@@ -177,7 +178,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person } : option
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
   const setOpen = (next: boolean) => {
-    if (!next && row?.moves.get(row.id)?.label === label) row.moves.delete(row.id)
+    const current = row?.moves.get(row.id)
+    if (!next && row && current?.label === label && current.triggerId === triggerId) row.moves.delete(row.id)
     setLocalOpen(next)
     onOpenChange?.(next)
   }
@@ -255,14 +257,14 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // A moving row reads the search before the previous group unmounts it.
   useLayoutEffect(() => {
     if (!row || !open || embedded || controlledOpen !== undefined) return
-    const state = { label, query: command.query, activeId: command.activeId }
+    const state = { label, triggerId, query: command.query, activeId: command.activeId }
     row.moves.set(row.id, state)
     row.local?.moves.set(row.local.id, state)
     return () => {
       if (row.moves.get(row.id) === state) row.moves.delete(row.id)
       if (row.local?.moves.get(row.local.id) === state) row.local.moves.delete(row.local.id)
     }
-  }, [row, open, embedded, controlledOpen, label, command.query, command.activeId])
+  }, [row, open, embedded, controlledOpen, label, triggerId, command.query, command.activeId])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
     if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })

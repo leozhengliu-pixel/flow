@@ -1,6 +1,7 @@
 import * as header from '@/components/content-view'
 import * as filter from '@/components/my-issues/my-issues-filter-menu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -95,9 +96,9 @@ it.each(pages)('ticks only the visible status time in %s and keeps its picker us
   } finally { vi.useRealTimers() }
 })
 
-function cyclePage(snapshot: BootstrapData, navigate = vi.fn()) {
+function cyclePage(snapshot: BootstrapData, navigate = vi.fn(), update = vi.fn()) {
   return <MemoryRouter><I18nProvider><TooltipProvider>
-    <CycleDetailPage data={snapshot} cycle={snapshot.cycles[0]} team={snapshot.teams[0]} onUpdateIssue={vi.fn()} onBack={vi.fn()}
+    <CycleDetailPage data={snapshot} cycle={snapshot.cycles[0]} team={snapshot.teams[0]} onUpdateIssue={update} onBack={vi.fn()}
       onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={navigate}/>
   </TooltipProvider></I18nProvider></MemoryRouter>
 }
@@ -161,7 +162,7 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
 
 function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false) {
   const update = vi.fn()
-  render(<><button>Elsewhere</button>{cycle ? <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{cyclePage(data)}</VirtuosoMockContext.Provider> : <MemoryRouter><I18nProvider><TooltipProvider>
+  render(<><button>Elsewhere</button>{cycle ? <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{cyclePage(data, undefined, update)}</VirtuosoMockContext.Provider> : <MemoryRouter><I18nProvider><TooltipProvider>
     <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
       <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
         view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
@@ -253,6 +254,53 @@ it.each(['list', 'board', 'cycle', 'virtual cycle'].flatMap(surface =>
     expect(restored).toHaveValue('urg')
     await waitFor(() => expect(restored).toHaveFocus())
   } else expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
+  expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
+  expect(update).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['paged', 'chip'], ['paged', 'second chip'], ['paged', 'removed'], ['cycle', 'chip'], ['cycle', 'removed'], ['cycle', 'overflow'],
+])('restores only the original Labels trigger on the %s board (%s)', async (surface, mode) => {
+  const cycle = surface === 'cycle'
+  const labels = (mode === 'overflow' ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B']).map(name => ({ ...label, name, id: 'label-' + name }))
+  const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ labels, cycleId: data.cycles[0].id })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
+  const display = { layout: 'board', grouping: 'label', properties: ['labels'] }
+  if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const update = renderReloadView(data, display, cycle)
+  const chips = () => Array.from(document.querySelectorAll<HTMLElement>('[data-board-column][aria-label="B"] [data-property="labels"]'))
+  const original = () => mode === 'overflow' ? chips().at(-1)! : chips()[mode === 'second chip' ? 1 : 0]
+  await waitFor(() => expect(chips()).toHaveLength(labels.length))
+  expect(original()).toHaveTextContent(mode === 'overflow' ? '+1 labels' : mode === 'second chip' ? 'B' : 'A')
+  fireEvent.click(original())
+  const placeholder = 'Change or add labels...'
+  const search = await screen.findByPlaceholderText(placeholder)
+  act(() => search.focus())
+  fireEvent.change(search, { target: { value: 'B' } })
+  let finish!: () => void
+  const next = mode === 'removed' ? { ...item, labels: labels.slice(1) } : item
+  reads.mockClear().mockImplementation(async query => cycle || query?.groupValue === labels[1].id
+    ? new Promise<typeof result>(resolve => { finish = () => resolve({ ...result, items: [next] }) }) : result)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await waitFor(() => expect(finish).toBeDefined())
+  expect(chips()).toHaveLength(0)
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  await act(async () => finish())
+  await waitFor(() => expect(chips()).toHaveLength(next.labels.length))
+  const expanded = () => document.querySelectorAll('[data-property="labels"][aria-expanded="true"]')
+  expect(expanded()).toHaveLength(mode === 'removed' ? 0 : 1)
+  if (mode !== 'removed') {
+    expect(expanded()[0]).toBe(original())
+    const restored = screen.getByPlaceholderText(placeholder)
+    expect(restored).toHaveValue('B')
+    await waitFor(() => expect(restored).toHaveFocus())
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(original()).toHaveFocus())
+  }
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
   expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
   expect(update).not.toHaveBeenCalled()
 })
