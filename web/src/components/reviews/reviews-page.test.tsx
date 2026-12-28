@@ -846,7 +846,14 @@ it("keeps a draft through file and layout changes, a new suggestion and the firs
   const view = (current: CodeReview, mode: "split" | "unified") =>
     <MemoryRouter><I18nProvider><DiffView review={current} mode={mode} onReload={vi.fn()} /></I18nProvider></MemoryRouter>;
   const { rerender } = renderUI(view(item, "unified"));
-  const start = async () => user.click((await screen.findAllByLabelText("Comment on removed line 2"))[1]);
+  const start = async () => {
+    const buttons = await waitFor(() => {
+      const matches = screen.getAllByLabelText("Comment on removed line 2");
+      expect(matches).toHaveLength(2);
+      return matches;
+    });
+    await user.click(buttons[1]);
+  };
   const draft = () => screen.getByLabelText("Inline comment");
   await start();
   await user.type(draft(), "Keep this");
