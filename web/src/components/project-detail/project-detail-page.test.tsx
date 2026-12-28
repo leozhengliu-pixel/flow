@@ -1,3 +1,4 @@
+import * as menus from './project-header-menus'
 import * as tips from '@/components/ui/tooltip'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -315,4 +316,58 @@ describe('project saved views and the Issues tab', () => {
     expect(screen.getByText('issues body')).toHaveAttribute('data-filter-count', '0')
     expect(localStorage.getItem(`flow:project:${project.id}:issues:filters`)).toBeNull()
   })
+})
+
+it('keeps project menus idle across issue edits and follows live changes while open', async ({ onTestFinished }) => {
+  const actions = vi.spyOn(menus, 'ProjectActionsMenu')
+  const bell = vi.spyOn(menus, 'ProjectNotificationMenu')
+  onTestFinished(() => { actions.mockRestore(); bell.mockRestore() })
+  const user = userEvent.setup()
+  const { props, rerender } = renderPage()
+  const next = { ...props }
+  const refresh = (changes: Partial<Props>) => {
+    Object.assign(next, changes)
+    rerender(<I18nProvider><TooltipProvider delayDuration={0}><ProjectDetailPage {...next}/></TooltipProvider></I18nProvider>)
+  }
+  expect(actions).toHaveBeenCalled()
+  expect(bell).toHaveBeenCalled()
+  actions.mockClear()
+  bell.mockClear()
+  refresh({ issues: [], onTabChange: vi.fn() })
+  expect.soft(actions.mock.calls.length).toBe(0)
+  expect.soft(bell.mock.calls.length).toBe(0)
+
+  const trigger = screen.getByLabelText('Project actions')
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const input = screen.getByLabelText('Filter project actions')
+  await user.type(input, 'fav')
+  const current = { ...project, id: 'new-project', name: 'Revised' }
+  refresh({ project: current })
+  expect(actions.mock.lastCall?.[0].project).toBe(current)
+  const resource = { id: 'record', resourceType: 'project', resourceId: current.id, userId: props.viewer.id, createdAt: '' }
+  refresh({ favorite: { ...resource, position: 1 } })
+  const toggle = vi.fn().mockResolvedValue(undefined)
+  refresh({ issues: [], onToggleFavorite: toggle })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('fav')
+  expect(screen.getByRole('menuitem', { name: /Unfavorite/ })).toBeVisible()
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(toggle).toHaveBeenCalledWith(current.id, false)
+  await waitFor(() => expect(trigger).toHaveFocus())
+
+  await user.click(screen.getByLabelText('Setup project notifications'))
+  refresh({ project: { ...current, name: 'Renamed' } })
+  expect(document.querySelector('.project-notifications')).toHaveTextContent('Renamed')
+  const subscription = { ...resource, events: ['issueAdded'] }
+  refresh({ subscription })
+  expect(actions.mock.lastCall?.[0].subscription).toBe(subscription)
+  expect(screen.getByRole('checkbox', { name: /An issue is added/ })).toBeChecked()
+  refresh({ issueData: makeBootstrap({ subscriptions: [{ ...subscription, optOutEvents: ['pulse'] }] }) })
+  expect(actions.mock.lastCall?.[0].pulseSubscribed).toBe(false)
+  expect(bell.mock.lastCall?.[0].pulseSubscribed).toBe(false)
+  const save = vi.fn()
+  refresh({ onSetSubscriptionEvents: save })
+  await user.click(screen.getByRole('checkbox', { name: /An issue is marked/ }))
+  expect(save).toHaveBeenCalledWith(current.id, ['issueAdded', 'issueCompleted'])
 })
