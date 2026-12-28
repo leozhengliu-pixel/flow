@@ -33,6 +33,8 @@ import {
   withoutMapKey,
 } from './issue-explorer-model'
 
+afterEach(() => { vi.unstubAllGlobals() })
+
 // A new elapsed status minute legitimately invalidates an otherwise unchanged row.
 function fixedTimeRowCache() {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 3, 12) })
@@ -273,7 +275,7 @@ describe('issue explorer workflow model', () => {
       return { full, read, error, copied, writeText, write, copy }
     }
 
-    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+    afterEach(() => { vi.restoreAllMocks() })
 
     it.each([true, false])('cancels pending copy on session change with item support %s', async supported => {
       const { read, copied, copy, full } = setup()
@@ -353,7 +355,7 @@ describe('issue explorer workflow model', () => {
       if (id === '6') atSeventh = formatted
       return { ...makeIssue({ id }), get description() { formatted++; return id } }
     })
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
     try {
       await executeExplorerBulkAction({ action: 'copyPrompt', ids, data: makeBootstrap(), issuesById: new Map(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
       expect(atSeventh).toBe(6)
@@ -375,7 +377,7 @@ describe('issue explorer workflow model', () => {
       return makeIssue({ id, description: 'Body ' + id })
     })
     const writeText = vi.fn()
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
     try {
       await executeExplorerBulkAction({ action, ids, data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
       expect(writeText.mock.calls[0][0].match(/Body \d/g)).toEqual(ids.map(id => 'Body ' + id))
@@ -395,7 +397,7 @@ describe('issue explorer workflow model', () => {
     const read = vi.spyOn(api, 'fetchIssueRecord').mockRejectedValue(new Error('offline'))
     const error = vi.spyOn(toast, 'error').mockReturnValue('error')
     const writeText = vi.fn()
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
     try {
       await executeExplorerBulkAction({ action: 'copyPrompt', ids: ['one', 'two'], data, issuesById, onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
       expect(writeText).not.toHaveBeenCalled()
@@ -420,7 +422,7 @@ describe('issue explorer workflow model', () => {
     expect(onUpdateIssues).toHaveBeenCalledWith([issue.id], { assigneeId: '' })
 
     const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
     await executeExplorerBulkAction({ action: 'copyId', ids: [issue.id], data, issuesById, onUpdateIssue, onUpdateIssues })
     expect(writeText).toHaveBeenCalledWith(issue.identifier)
   })
@@ -495,7 +497,7 @@ it('uses the chosen branch and prompt formats for bulk copies', async () => {
   data.userSettings = { [viewer.id]: { branchFormat: 'identifier', codingPromptTemplate: 'Fix {{issue.branchName}}' } as typeof data.userSettings[string] }
   const issues = [makeIssue(), makeIssue({ id: 'second', identifier: 'TST-42' })]
   const writeText = vi.fn()
-  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
   for (const action of ['copyBranch', 'copyPrompt'] as const) {
     await executeExplorerBulkAction({ action, ids: issues.map(issue => issue.id), data, issuesById: new Map(issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
     expect(writeText).toHaveBeenLastCalledWith(issues.map(issue => (action === 'copyPrompt' ? 'Fix ' : '') + issue.identifier.toLowerCase()).join('\n\n'))
