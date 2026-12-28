@@ -9,7 +9,6 @@ import { I18nProvider } from '@/i18n/i18n'
 import { LOCALE_STORAGE_KEY } from '@/i18n/locale'
 import { translateToChinese } from '@/i18n/translate'
 import { backlog, completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
-import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { BootstrapData, Issue } from '@/types/flow'
 import { listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
@@ -23,7 +22,7 @@ import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
-const viewport = vi.hoisted(() => ({ cards: 10, draw: vi.fn() }))
+const viewport = vi.hoisted(() => ({ cards: 10, draw: vi.fn(), row: vi.fn() }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
@@ -44,7 +43,12 @@ vi.mock('react-virtuoso', async () => {
 })
 vi.mock('@/components/my-issues/my-issues-list', async importOriginal => {
   const actual = await importOriginal<typeof import('@/components/my-issues/my-issues-list')>()
-  return { ...actual, MyIssuesRow: ({ issue, onOpen, nestedLines, showSubIssueProgress }: { issue: MyIssuesRowData; onOpen: (issue: MyIssuesRowData) => void; nestedLines?: readonly boolean[]; showSubIssueProgress?: boolean }) => <button data-depth={nestedLines?.length ?? 0} data-parent={issue.parent?.title} data-progress={String(showSubIssueProgress ?? true)} onClick={() => onOpen(issue)}>{issue.title}</button> }
+  return { ...actual, MyIssuesRow: (props: React.ComponentProps<typeof actual.MyIssuesRow> & { showSubIssueProgress?: boolean }) => {
+    viewport.row(props)
+    const { issue, onOpen, nestedLines, showSubIssueProgress } = props
+    return <button data-depth={nestedLines?.length ?? 0} data-parent={issue.parent?.title} data-progress={String(showSubIssueProgress ?? true)}
+      onContextMenu={() => props.onContextAction?.(issue, 'status')} onClick={() => onOpen?.(issue)}>{issue.title}</button>
+  } }
 })
 
 afterEach(() => clearPagedIssueListCache())
@@ -147,6 +151,29 @@ describe('server-backed issue groups', () => {
       expect(listIssueRecordGroups).toHaveBeenCalledOnce()
       expect(listIssueRecords).toHaveBeenCalledOnce()
     } finally { card.mockRestore() }
+  })
+
+  it('keeps paged rows idle and dispatches the first menu action with the renamed assignee', async () => {
+    const issue = makeIssue({ assignee: teammate })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], hasMore: false, total: 1 })
+    const page = (snapshot: BootstrapData, open = vi.fn(), action = vi.fn()) =>
+      <I18nProvider><PagedIssueList data={snapshot} query={{ groupBy: 'none' }} onOpenIssueRecord={open} onContextAction={action}/></I18nProvider>
+    const view = render(page(data))
+    await screen.findByText(issue.title)
+    expect(viewport.row).toHaveBeenCalled()
+    viewport.row.mockClear()
+    view.rerender(page(data))
+    expect.soft(viewport.row).not.toHaveBeenCalled()
+    const renamed = { ...data, users: [{ ...teammate, displayName: 'Latest assignee' }] }
+    view.rerender(page(renamed))
+    const open = vi.fn(), action = vi.fn()
+    view.rerender(page(renamed, open, action))
+    fireEvent.contextMenu(screen.getByText(issue.title))
+    expect(action).toHaveBeenCalledWith(expect.objectContaining({ assignee: expect.objectContaining({ name: 'Latest assignee' }) }), 'status')
+    fireEvent.click(screen.getByText(issue.title))
+    expect(open.mock.calls[0][0].id).toBe(issue.id)
   })
 
   it('refreshes the mounted list from directory changes and keeps the embedded fallback', async () => {

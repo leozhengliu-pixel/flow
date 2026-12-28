@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Paged issue lists keep unchanged rows in place during page refreshes.
 - Issue rows follow directory and estimate changes without reading unrelated issue updates.
 - The chat buttons stay in place while teammates edit issues.
 - Issue groups keep their headings and menus in place when row changes leave totals unchanged.
