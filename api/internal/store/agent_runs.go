@@ -820,7 +820,7 @@ func (s *SQLiteStore) MarkAgentRunWrote(ctx context.Context, id string) error {
 }
 
 func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, attempt int) error {
-	const mark = `UPDATE agent_runs SET wrote=1 WHERE id=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`
+	const mark = `UPDATE agent_runs SET wrote=1 WHERE id=? AND status IN ('leased','running') AND (?=0 OR attempts=?) AND (kind<>'chat' OR cancel_requested=0)`
 	result, err := s.db.execTransaction(WithAuxiliaryWrite(ctx), mark, id, attempt, attempt)
 	if MayHaveCommitted(err) {
 		// Preserve the marker even if the first transaction rolled back. Dispatch still stops.
@@ -835,7 +835,7 @@ func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, a
 	}
 	// A repeated marker can report no changed rows.
 	run, err := s.AgentRun(ctx, id)
-	if err == nil && (!run.Wrote || !AgentRunHeld(run.Status) || attempt != 0 && run.Attempts != attempt) {
+	if err == nil && (!run.Wrote || !AgentRunHeld(run.Status) || attempt != 0 && run.Attempts != attempt || run.Kind == AgentRunKindChat && run.CancelRequested) {
 		return ErrAgentRunLeaseLost
 	}
 	return err

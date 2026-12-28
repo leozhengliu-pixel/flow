@@ -25,6 +25,52 @@ func workerRunFixture(t *testing.T, repo *store.SQLiteStore) (workerLoopHarness,
 	return workerLoopHarness{s: s, handler: f.host.Config.Handler}, f.data
 }
 
+func TestWorkerChatStopKeepsRecordedWrite(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		token := h.call(t, run, "/token", nil, http.StatusCreated)["token"].(string)
+		save := func(title string) map[string]any {
+			t.Helper()
+			result, err := peerTool(h.handler, token, "save_issue", map[string]any{"team": data.Teams[0].ID, "title": title}, run.ID+":"+title)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return result
+		}
+		first := save("First")
+		if first["isError"] == true {
+			t.Fatal("first write", runToolText(first))
+		}
+		if stopped, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !stopped.CancelRequested {
+			t.Fatal("stop", err)
+		}
+		if replay := save("First"); replay["isError"] == true || runToolText(replay) != runToolText(first) {
+			t.Fatal("expected the saved result")
+		}
+		if next := save("Second"); next["isError"] != true || !strings.Contains(runToolText(next), "not executed") {
+			t.Error("expected the next write to stop before dispatch")
+		}
+		if changes, err := repo.AgentRunChanges(ctx, run.ID); err != nil || len(changes) != 1 {
+			t.Fatalf("changes=%d err=%v", len(changes), err)
+		}
+		receipt := first["structuredContent"].(map[string]any)
+		content := map[string]any{"action": "save_issue", "result": runToolText(first)}
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "first", "content": content, "change": receipt["change"]}, 200)
+		h.call(t, run, "/complete", map[string]string{"status": "canceled"}, 200)
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		reply := lastAgentMessage(read.Session)
+		if reply.Outcome == nil || reply.Outcome.Status != agentOutcomeCanceled || len(agentChangeParts(reply)) != 1 {
+			t.Fatalf("stopped reply outcome=%+v changes=%d", reply.Outcome, len(agentChangeParts(reply)))
+		}
+	}
+}
+
 func TestWorkerLoopRequiresWriteMarker(t *testing.T) {
 	for _, outcome := range []string{"refused", "unconfirmed", "committed"} {
 		t.Run(outcome, func(t *testing.T) {

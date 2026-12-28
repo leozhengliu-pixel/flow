@@ -122,6 +122,43 @@ test('chat keeps the result after four unavailable receipt reads', async () => {
   }
 })
 
+for (const stage of ['history', 'start', 'tool']) {
+  test(`Stop during ${stage} prevents the next approved call and keeps returned changes`, async () => {
+    const model = new ScriptedModel([[assistantMessage('Done.')]])
+    const change = { runId: 'run', seq: 1 }
+    let calls = 0
+    const server = Object.assign(flowMcpServer('http://flow.invalid', 'unused'), {
+      connect: async () => {},
+      close: async () => {},
+      listTools: async () => [],
+      callToolResult: async () => {
+        calls++
+        if (stage === 'tool') session.stop()
+        return { content: [{ type: 'text', text: 'saved' }], structuredContent: { change } }
+      },
+    })
+    const session = new FlowAgentWorker(config(), { model }).session({
+      sessionId: 'stop', systemPrompt: 'test', chat: true, history: new MemorySession('stop'), mcpServers: [server],
+      heldCalls: ['first', 'second'].map(id => ({ id, name: 'save_issue', approved: true, arguments: '{}' })),
+      guard: async request => {
+        if (stage === 'start' && request.op === 'start') session.stop()
+        return { enabled: false, codingDue: false, decisionRound: -1 }
+      },
+    })
+    const posts: ChatActivity[] = []
+    const poster = new ChatActivityPoster(async post => { posts.push(post); return {} })
+    const pending = session.send('Approved', activity => poster.push(activity))
+    if (stage === 'history') session.stop()
+    const outcome = await pending
+    await poster.drain()
+    assert.equal(calls, stage === 'tool' ? 1 : 0)
+    assert.equal(model.calls.length, 0)
+    assert.equal(outcome.status, 'canceled')
+    assert.deepEqual(posts.filter(p => p.type === 'action.result').map(p => p.change), stage === 'tool' ? [change] : [])
+    assert.equal(posts.at(-1)?.body, 'Generation stopped')
+  })
+}
+
 test('chat posts one result with every change for live and replayed batches', async () => {
   const name = 'delete_issue'
   const refs = [1, 2, 3, 4, 5].map(seq => ({ runId: 'r', seq }))

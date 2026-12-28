@@ -2326,6 +2326,7 @@ dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopBeforeResponseRetry
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
+dialect	./cmd/server	TestWorkerChatStopKeepsRecordedWrite
 dialect	./cmd/server	TestWorkerChatStopRetriesRunRead
 dialect	./cmd/server	TestWorkerChatStopWithUnreadablePayload
 dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
