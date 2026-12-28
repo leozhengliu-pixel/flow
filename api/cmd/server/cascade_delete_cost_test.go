@@ -74,7 +74,7 @@ func (f cascadeDeleteFixture) seed(t *testing.T, n int, target string, extra fun
 	ws, repo := f.data.Workspace.URLKey, f.repository
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	personalCheck(t, repo.MutateWorkspace(ctx, ws, "draft.created", target, nil, func(d *domain.Bootstrap) error {
-		if target != "" {
+		if target != "" && !slices.ContainsFunc(d.Projects, func(p domain.Project) bool { return p.ID == target }) {
 			d.Projects = append(d.Projects, domain.Project{ID: target, Name: target, TeamIDs: []string{f.data.Teams[0].ID}, Status: f.data.ProjectStatuses[0], CreatedAt: at, UpdatedAt: at})
 		}
 		d.Drafts = []domain.Draft{{ID: "keep", Type: "issue", UserID: ws + "-member0", CreatedAt: at, UpdatedAt: at}}
@@ -143,17 +143,27 @@ func (f cascadeDeleteFixture) measure(t *testing.T, rec *telemetry.Recorder, pat
 	}
 	initialRelations := relations()
 	r := draftRequest(t.Context(), f.scalePlatformFixture, f.admin, http.MethodDelete, path, "")
-	ctx := rec.BeginRequest(r.Context(), path, r.Method)
-	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
-	total := func(stage telemetry.Stage) time.Duration {
-		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+	ctx := r.Context()
+	total := func(telemetry.Stage) time.Duration { return 0 }
+	if rec != nil {
+		ctx = rec.BeginRequest(ctx, path, r.Method)
+		stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+		total = func(stage telemetry.Stage) time.Duration {
+			return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+		}
 	}
 	var tx atomic.Int64
 	ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
 	var mu sync.Mutex
 	s := cascadeDeleteSample{queries: map[string]int{}, sql: map[string]time.Duration{}}
 	group, previous := "other", time.Duration(0)
-	account := func() { now := total(telemetry.SQL); s.sql[group] += now - previous; previous = now }
+	account := func() {
+		if rec != nil {
+			now := total(telemetry.SQL)
+			s.sql[group] += now - previous
+			previous = now
+		}
+	}
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -179,13 +189,19 @@ func (f cascadeDeleteFixture) measure(t *testing.T, rec *telemetry.Recorder, pat
 		}
 		s.queries[group]++
 	})
-	before := store.WriteLockHoldsSnapshot()
 	w := httptest.NewRecorder()
-	start := time.Now()
+	var before, after map[string][3]int64
+	var start time.Time
+	if rec != nil {
+		before = store.WriteLockHoldsSnapshot()
+		start = time.Now()
+	}
 	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
-	s.wall = time.Since(start)
-	after := store.WriteLockHoldsSnapshot()
-	rec.EndRequest(ctx, w.Code, false, 0)
+	if rec != nil {
+		s.wall = time.Since(start)
+		after = store.WriteLockHoldsSnapshot()
+		rec.EndRequest(ctx, w.Code, false, 0)
+	}
 	if w.Code != 204 {
 		t.Fatalf("DELETE %s: HTTP %d", path, w.Code)
 	}

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Deleting a project or initiative removes related drafts, favorites, subscriptions and relations in groups.
 - Clearing many drafts updates the collection revision once per transaction.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.

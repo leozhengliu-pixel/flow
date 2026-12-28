@@ -2,24 +2,24 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
-	"flow/api/internal/telemetry"
 )
 
 func TestCascadeDeleteStatements(t *testing.T) {
 	useProductionAggregateLookups(t)
-	rec, err := telemetry.New(telemetry.Options{Enabled: true, Interval: time.Hour})
-	personalCheck(t, err)
-	rec.Start()
-	defer rec.Close(context.Background())
 	for _, n := range []int{1, 5, 1000} {
 		for _, route := range []string{"drafts", "projects"} {
 			t.Run(fmt.Sprintf("%s/%d", route, n), func(t *testing.T) {
@@ -29,10 +29,14 @@ func TestCascadeDeleteStatements(t *testing.T) {
 					target, path = "target", "/api/projects/target"
 				}
 				f.seed(t, n, target, nil)
-				s := f.measure(t, rec, path, n)
+				s := f.measure(t, nil, path, n)
 				t.Logf("%s tx=%d statements=%v", f.db.config.Driver, s.tx, s.queries)
-				if s.tx == 0 || s.queries["parent"] == 0 || n == 1 && s.queries["parent"] != 1 {
-					t.Fatal("unexpected parent delete count or missing transaction")
+				want := n
+				if route == "projects" {
+					want = (n + 31) / 32
+				}
+				if s.tx == 0 || s.queries["parent"] != want {
+					t.Errorf("draft deletes=%d, want %d", s.queries["parent"], want)
 				}
 				// SQLite can finish small commits in its SQL trigger.
 				if f.db.config.Driver == "sqlite" && n <= 5 && s.queries["omitted"] == 0 {
@@ -68,14 +72,134 @@ func TestCascadeDeleteDifferential(t *testing.T) {
 			f := newCascadeDeleteFixture(t, 5, 5, 3)
 			run := func(ctx context.Context) string {
 				f.seed(t, 145, "", nil)
+				if tc.name == "clear" {
+					// Include an omitted key on each side of the journal page boundary.
+					for _, q := range []string{
+						"UPDATE metadata_catalog SET omitted=1 WHERE workspace_key=? AND field='drafts' AND record_key IN ('draft-0001','draft-0145')",
+						"UPDATE metadata_catalog_collections SET omissions=2 WHERE workspace_key=? AND field='drafts'",
+					} {
+						_, err := f.db.sqlDB(t).ExecContext(t.Context(), pinnedRequestRebind(f.db.config.Driver, q), f.data.Workspace.URLKey)
+						personalCheck(t, err)
+					}
+				}
 				r := draftRequest(ctx, f.scalePlatformFixture, f.admin, http.MethodDelete, "/api/drafts", tc.body)
-				return f.compareDelete(t, r, tc.status, tc.deleted)
+				answer := f.compareDelete(t, r, tc.status, tc.deleted)
+				if tc.name == "clear" {
+					rows := f.db.query(t, "SELECT omissions FROM metadata_catalog_collections WHERE workspace_key=? AND field='drafts'", f.data.Workspace.URLKey)
+					defer rows.Close()
+					var n int
+					if !rows.Next() || rows.Scan(&n) != nil || n != 0 {
+						t.Fatalf("remaining draft omissions=%d: %v", n, rows.Err())
+					}
+				}
+				return answer
 			}
 			old := run(store.WithPointCascadeForTesting(t.Context()))
 			if got := run(t.Context()); got != old {
 				t.Fatal(policyFirstDifference(old, got))
 			}
 		})
+	}
+	for _, kind := range []string{"project", "initiative"} {
+		for _, mode := range []string{"delete", "rollback", "unauthenticated"} {
+			t.Run(kind+"/"+mode, func(t *testing.T) {
+				f := newCascadeDeleteFixture(t, 5, 5, 3)
+				run := func(point bool) string {
+					ctx := t.Context()
+					if point {
+						ctx = store.WithPointCascadeForTesting(ctx)
+					}
+					target := ""
+					if kind == "project" {
+						target = "target"
+					}
+					f.seed(t, 67, target, func(d *domain.Bootstrap) {
+						d.Trash = []domain.TrashEntry{}
+						if kind == "initiative" {
+							d.Initiatives = []domain.Initiative{{ID: "target", Name: "Target", LeadTeamID: f.data.Teams[0].ID}, {ID: "child", Name: "Child", LeadTeamID: f.data.Teams[0].ID, ParentInitiativeIDs: []string{"target"}}}
+							d.Projects[0].Initiatives = []string{"target"}
+						} else {
+							d.Projects[0].DependencyIDs = []string{"target"}
+						}
+						for i := 1; i < len(d.Drafts); i++ {
+							d.Drafts[i].Type, d.Drafts[i].ResourceID = kind, "target"
+						}
+						d.Favorites = nil
+						d.Subscriptions = nil
+						d.ProjectRelations = nil
+						d.InitiativeRelations = nil
+						for i := range 3 {
+							user := f.data.Viewer.ID
+							if i > 0 {
+								user = fmt.Sprintf("%s-member%d", f.data.Workspace.URLKey, i-1)
+							}
+							id := fmt.Sprint(i)
+							d.Favorites = append(d.Favorites, domain.Favorite{ID: "favorite-" + id, UserID: user, ResourceType: kind, ResourceID: "target"})
+							d.Subscriptions = append(d.Subscriptions, domain.Subscription{ID: "subscription-" + id, UserID: user, ResourceType: kind, ResourceID: "target"})
+							if kind == "project" {
+								d.ProjectRelations = append(d.ProjectRelations, domain.ProjectRelation{ID: "relation-" + id, ProjectID: "target", RelatedProjectID: d.Projects[i].ID, Type: "related"})
+							} else {
+								other := "peer-" + id
+								d.Initiatives = append(d.Initiatives, domain.Initiative{ID: other, Name: other, LeadTeamID: f.data.Teams[0].ID})
+								d.InitiativeRelations = append(d.InitiativeRelations, domain.InitiativeRelation{ID: "relation-" + id, InitiativeID: other, RelatedInitiativeID: "target", Type: "related"})
+							}
+						}
+					})
+					var mu sync.Mutex
+					deletes := map[string]int{}
+					ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+						if !strings.HasPrefix(q, "DELETE FROM workspace_metadata_records ") || len(args) < 3 {
+							return
+						}
+						field, _ := args[1].(string)
+						mu.Lock()
+						defer mu.Unlock()
+						deletes[field]++
+					})
+					var pages []int
+					ctx = store.WithProjectRecordPageObserver(ctx, func(field string, page int) error {
+						if field == "drafts" {
+							pages = append(pages, page)
+							if mode == "rollback" && page == 2 {
+								return errors.New("stop on second draft page")
+							}
+						}
+						return nil
+					})
+					r := draftRequest(ctx, f.scalePlatformFixture, f.admin, http.MethodDelete, "/api/"+kind+"s/target", "")
+					want, status, drops := []int{1, 2, 3}, 204, 67
+					switch mode {
+					case "rollback":
+						want, status, drops = []int{1, 2}, 500, 0
+					case "unauthenticated":
+						r.Header.Del("Cookie")
+						want, status, drops = nil, 401, 0
+					}
+					answer := f.compareDelete(t, r, status, drops)
+					if !reflect.DeepEqual(pages, want) {
+						t.Fatalf("draft pages %v, want %v", pages, want)
+					}
+					if mode == "delete" {
+						mu.Lock()
+						defer mu.Unlock()
+						for field, rows := range map[string]int{"drafts": 67, "favorites": 3, "subscriptions": 3, kind + "Relations": 3} {
+							expected := rows
+							if !point {
+								expected = (rows + 31) / 32
+							}
+							if deletes[field] != expected {
+								t.Errorf("point=%t %s deletes=%d, want %d", point, field, deletes[field], expected)
+							}
+						}
+					}
+					return answer
+				}
+				old := run(true)
+				if got := run(false); got != old {
+					t.Fatal(policyFirstDifference(old, got))
+				}
+			})
+		}
 	}
 }
 
@@ -117,6 +241,7 @@ func (f cascadeDeleteFixture) compareDelete(t *testing.T, r *http.Request, statu
 	}
 	before, initial, history, count := versions(), state(), issues(), len(events())
 	head := journalHead(t, repo, ws.ID)
+	r.Header.Set("X-Request-ID", "cascade-delete-comparison")
 	w := httptest.NewRecorder()
 	start := time.Now()
 	f.host.Config.Handler.ServeHTTP(w, r)
@@ -161,6 +286,23 @@ func (f cascadeDeleteFixture) compareDelete(t *testing.T, r *http.Request, statu
 		}
 		if drops != deleted || !reflect.DeepEqual(before, after) {
 			t.Fatalf("journal differs from stored versions, draft deletes=%d want %d", drops, deleted)
+		}
+	}
+	if deleted > 0 && strings.HasSuffix(r.URL.Path, "/target") {
+		rows := read(t, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='trash'", ws.URLKey)
+		var entry domain.TrashEntry
+		if len(rows) != 1 {
+			t.Fatalf("trash rows=%d", len(rows))
+		}
+		personalCheck(t, json.Unmarshal([]byte(rows[0][0].(string)), &entry))
+		links := entry.Links
+		if links == nil || len(links.Drafts) != deleted || len(links.Favorites) != 3 || len(links.Subscriptions) != 3 || len(links.ProjectRelations)+len(links.InitiativeRelations) != 3 {
+			t.Fatal("incomplete restore links")
+		}
+		for i, d := range links.Drafts {
+			if d.ID != fmt.Sprintf("draft-%04d", deleted-i) {
+				t.Fatalf("restore draft %d=%s", i, d.ID)
+			}
 		}
 	}
 	return scaleTriageNormalize(t, []any{w.Code, w.Body.String(), final, ev[count:], page.Transactions}, start)
