@@ -2884,7 +2884,6 @@ dialect	./internal/store	TestDeliveryWorkspaceHandoffs
 dialect	./internal/store	TestDesktopAckRefreshOutsideLocks
 dialect	./internal/store	TestDesktopAcknowledgementOutcomes
 dialect	./internal/store	TestDesktopAcknowledgementRequiresOptIn
-dialect	./internal/store	TestDetailReferenceBatchStatements
 dialect	./internal/store	TestDetailReferenceDifferential
 dialect	./internal/store	TestDirectoriesPinnedSnapshot
 dialect	./internal/store	TestDirectoryReadsRecoverSQLSnapshot

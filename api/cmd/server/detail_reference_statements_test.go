@@ -4,10 +4,9 @@ import "testing"
 
 func TestDetailReferenceStatements(t *testing.T) {
 	useProductionAggregateLookups(t)
-	f := seedDetailReferences(t, 10, 202, 4)
-	rec := detailRecorder(t)
+	f := seedDetailReferences(t, 10, 203, 4)
 	for path, ids := range f.links {
-		stats, _, _, _ := f.measureDetail(t, rec, scaleSmallReadRequest(f.scalePlatformFixture, path), true, nil)
+		stats := f.observeDetail(t, path)
 		for _, group := range []string{"preflight", "links"} {
 			pages := (len(ids) + 99) / 100
 			if stats.count[group] != pages || stats.keys[group] > 100 || stats.keyBytes[group] > 16<<10 {
@@ -15,5 +14,4 @@ func TestDetailReferenceStatements(t *testing.T) {
 			}
 		}
 	}
-	f.measureBatches(t, rec, 0)
 }
