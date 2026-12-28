@@ -211,3 +211,40 @@ it('lets an explicit change replace a slow read and its queued follow-up immedia
   expect(reads).toHaveBeenCalledTimes(2)
   expect(screen.getByText('Set priority to Urgent')).toBeInTheDocument()
 })
+
+it('releases hidden read listeners when the suggestion read settles', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get')
+  const onWindow = vi.spyOn(window, 'addEventListener'), onDocument = vi.spyOn(document, 'addEventListener')
+  const offWindow = vi.spyOn(window, 'removeEventListener'), offDocument = vi.spyOn(document, 'removeEventListener')
+  const live = () => [...onWindow.mock.calls, ...onDocument.mock.calls].filter(([type, fn, options]) =>
+    (type === ISSUE_QUERY_INVALIDATED || type === 'visibilitychange')
+    && !(typeof options === 'object' && options.signal?.aborted)
+    && ![...offWindow.mock.calls, ...offDocument.mock.calls].some(([name, listener]) => name === type && listener === fn))
+  const view = render(timeline([root]))
+  await advance(0)
+  expect(live()).toHaveLength(0)
+  visibility.mockReturnValue('hidden')
+  view.rerender(timeline([root, incoming(1)]))
+  expect(live().map(([type]) => type)).toEqual([ISSUE_QUERY_INVALIDATED, 'visibilitychange'])
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(0)
+  expect(live()).toHaveLength(0)
+})
+
+it('refreshes once from the workspace on reconnect both idle and during a pending read', async () => {
+  const reads = vi.mocked(actions.listCommentActions)
+  window.addEventListener(ISSUE_QUERY_INVALIDATED, actions.refreshCommentActionsOnReconnect)
+  try {
+    render(timeline([root]))
+    await advance(0)
+    const reconnect = (workspaceKey: string) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, reconnect: true } }))
+    reconnect('other')
+    expect(reads).toHaveBeenCalledOnce()
+    reconnect('')
+    expect(reads).toHaveBeenCalledTimes(2)
+    reconnect('')
+    expect(reads).toHaveBeenCalledTimes(3)
+    await advance(0)
+  } finally { window.removeEventListener(ISSUE_QUERY_INVALIDATED, actions.refreshCommentActionsOnReconnect) }
+})
