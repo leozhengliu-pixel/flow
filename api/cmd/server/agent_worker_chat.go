@@ -755,6 +755,7 @@ func (c *workerChatReply) save(ctx context.Context, stored domain.AgentMessage, 
 	if draft.activity != nil {
 		// Scoped to agentSessions alone, the mutation would drop the activity.
 		mutationCtx = withAgentReplyFields(mutationCtx)
+		mutationCtx = store.WithTerminalChatRun(mutationCtx, c.run)
 	}
 	mutate := func(data *domain.Bootstrap) error {
 		session, err := ownedAgentSession(data, c.run.SessionID)

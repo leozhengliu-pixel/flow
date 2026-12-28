@@ -2411,6 +2411,7 @@ dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
 dialect	./cmd/server	TestWorkerChatEarlyApprovalKeepsUndo
 dialect	./cmd/server	TestWorkerChatExpiryKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatExpiryKeepsSavedAnswer
+dialect	./cmd/server	TestWorkerChatGapAfterRunCommit
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsApproval
 dialect	./cmd/server	TestWorkerChatMissingBodyEndsOnce
 dialect	./cmd/server	TestWorkerChatMissingFinalResponse
@@ -2445,6 +2446,7 @@ dialect	./cmd/server	TestWorkerChatStopWithUnreadablePayload
 dialect	./cmd/server	TestWorkerChatSweepPendingApprovals
 dialect	./cmd/server	TestWorkerChatSweepResumesSavedDecisionOnce
 dialect	./cmd/server	TestWorkerChatSweepRetriesRunAndLedger
+dialect	./cmd/server	TestWorkerChatTerminalSaveChecksAttempt
 dialect	./cmd/server	TestWorkerChatUndoCardsAcrossChangeLimit
 dialect	./cmd/server	TestWorkerClaimEndsUnreadableChat
 dialect	./cmd/server	TestWorkerCompletionChecksAttemptAtWrite
