@@ -257,3 +257,117 @@ func TestFamilyCloseDifferential(t *testing.T) {
 		}
 	})
 }
+
+func TestIssueGroupSecondPartRollback(t *testing.T) {
+	for _, action := range []string{"family", "template"} {
+		t.Run(action, func(t *testing.T) {
+			const n = 101
+			f := issueGroupFixture(t, action, n, n)
+			key := f.data.Workspace.URLKey
+			snapshot := func() []any {
+				reader := scaleTriageWriterFixture{reader: &scaleDatabase{config: f.config, reader: f.db.DB}}
+				return []any{
+					f.syncState(t),
+					reader.rows(t, "SELECT last_number FROM issue_number_sequences WHERE workspace_key=?", key),
+					reader.rows(t, "SELECT resource_id,id,data FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,id", key),
+					issueGoldenHead(t, f.repository, key),
+				}
+			}
+			before := snapshot()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var parts []int
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if strings.HasPrefix(q, "INSERT INTO issue_records(") {
+					parts = append(parts, len(args))
+					if len(parts) == 2 {
+						cancel()
+					}
+				}
+			})
+			r, _ := issueGroupRequest(t, f, action, n, 0)
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+			// Each issue upsert binds twenty columns.
+			if !reflect.DeepEqual(parts, []int{100 * 20, 20}) || w.Code < 400 {
+				t.Fatalf("upsert argument counts %v, HTTP %d", parts, w.Code)
+			}
+			if !reflect.DeepEqual(before, snapshot()) {
+				t.Fatal("second part refusal changed issue rows, history, counters, sequence or events")
+			}
+		})
+	}
+}
+
+func TestFamilyCloseUsesLockedChild(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	const child, parent = "a-child", "z-parent"
+	p.seed(t, "edit-next", [2]string{parent}, [2]string{child, parent})
+	db := &scaleDatabase{config: p.config}
+	reader := replayLimitDB(t, db)
+	defer reader.Close()
+	head := issueGoldenHead(t, p.writer, p.workspace)
+	f := referenceFixture{scalePlatformFixture: p.scalePlatformFixture}
+	edit := f.request(t, http.MethodPatch, "/api/issue-records/"+child, map[string]any{"title": "Revised", "expectedVersion": 1})
+	closeParent := f.request(t, http.MethodPatch, "/api/issue-records/"+parent, map[string]any{"stateId": "edit-next-done", "expectedVersion": 1})
+	edited, closed := httptest.NewRecorder(), httptest.NewRecorder()
+	first := func(ctx context.Context) { p.host.Config.Handler.ServeHTTP(edited, edit.WithContext(ctx)) }
+	second := func(ctx context.Context) { p.peer.ServeHTTP(closed, closeParent.WithContext(ctx)) }
+	if reader.driver == "sqlite" {
+		// The single writer serializes these edits before planning.
+		first(t.Context())
+		second(t.Context())
+	} else {
+		// Keep the title edit uncommitted until the close has planned its
+		// family and is waiting on the child at the start of the lock pass.
+		var locking, waiting, grouped atomic.Bool
+		holdIssueReferenceWrite(t, db, first, second, func(q string) bool {
+			if strings.HasPrefix(q, "INSERT INTO issue_records(") {
+				locking.Store(true)
+				return true
+			}
+			return false
+		}, func(q string, args []any) {
+			if strings.HasPrefix(q, "INSERT INTO issue_records(") && len(args) == 2*20 {
+				grouped.Store(true)
+			}
+			if locking.Load() && strings.HasPrefix(q, "SELECT id,data FROM issue_records") && strings.HasSuffix(q, " FOR UPDATE") &&
+				len(args) == 3 && args[1] == child && args[2] == parent {
+				waiting.Store(true)
+			}
+		}, nil)
+		if !waiting.Load() || !grouped.Load() {
+			t.Fatalf("planned family lock=%t, grouped close=%t", waiting.Load(), grouped.Load())
+		}
+	}
+	if edited.Code != http.StatusOK || closed.Code != http.StatusOK {
+		t.Fatalf("child edit HTTP %d, parent close HTTP %d", edited.Code, closed.Code)
+	}
+	var raw, history []byte
+	if err := reader.QueryRow("SELECT i.data,h.data FROM issue_records i JOIN workspace_content_records h ON h.workspace_key=i.workspace_key AND h.resource_id=i.id AND h.kind='issue_field_history' WHERE i.workspace_key=? AND i.id=?", p.workspace, child).Scan(&raw, &history); err != nil {
+		t.Fatal(err)
+	}
+	var row domain.Issue
+	var checkpoint struct {
+		Version int64
+		Fields  map[string]int64
+	}
+	if json.Unmarshal(raw, &row) != nil || row.Title != "Revised" || row.Version != 3 || row.State.ID != "edit-next-done" ||
+		row.ParentID == nil || *row.ParentID != parent || json.Unmarshal(history, &checkpoint) != nil ||
+		checkpoint.Version != 3 || checkpoint.Fields["title"] != 2 || checkpoint.Fields["stateId"] != 3 {
+		t.Fatalf("child title %q v%d state %s, history %v", row.Title, row.Version, row.State.ID, checkpoint)
+	}
+	page, err := p.writer.WorkspaceChanges(t.Context(), p.data.Workspace.ID, head, 3)
+	if err != nil || page.ResyncRequired || page.HasMore || len(page.Records) != 2 {
+		t.Fatalf("expected one edit and one close event, got %d: %v", len(page.Records), err)
+	}
+	events := map[string]int{}
+	for _, change := range page.Records {
+		if change.Event.Type == "issue.updated" {
+			events[change.Event.AggregateID]++
+		}
+	}
+	if events[child] != 1 || events[parent] != 1 {
+		t.Fatalf("unexpected issue updates %v", events)
+	}
+}
