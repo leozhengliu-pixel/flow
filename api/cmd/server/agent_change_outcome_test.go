@@ -56,15 +56,15 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 	repo.SetRealtimeSink(func(workspace string, event domain.RealtimeEvent) {
 		switch event.Type {
 		case "view.deleted":
-			if deletes.Add(1) != cards.Load()+1 {
-				t.Error("next view deleted before the previous card was saved")
+			if deletes.Add(1) != cards.Load() {
+				t.Error("expected a saved warning before each removal")
 			}
 		case "agent.message_changes":
 			var payload struct {
 				MessageID string
 				Undo      bool
 			}
-			if cards.Add(1) != deletes.Load() || workspace != ws || event.AggregateID != session.ID || event.ActorID != session.UserID ||
+			if cards.Add(1) != deletes.Load()+1 || workspace != ws || event.AggregateID != session.ID || event.ActorID != session.UserID ||
 				json.Unmarshal(event.Payload, &payload) != nil || payload.MessageID != reply.ID || !payload.Undo {
 				t.Error("unexpected Undo card event")
 			}
@@ -85,8 +85,8 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 	w := httptest.NewRecorder()
 	f.host.Config.Handler.ServeHTTP(w, r)
 	var answer changeAnswer
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || int(cards.Load()) != len(reply.Parts) {
-		t.Fatalf("Undo status %d, saved %d cards", w.Code, cards.Load())
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &answer) != nil || int(deletes.Load()) != len(reply.Parts) || cards.Load() != deletes.Load()+1 {
+		t.Fatalf("Undo status %d, %d removals, %d card writes", w.Code, deletes.Load(), cards.Load())
 	}
 	saved := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, f.host.URL+"/api/agent/sessions/"+session.ID, nil, ws, http.StatusOK)
 	if len(saved.Messages) != 1 || saved.Messages[0].ID != reply.ID {
@@ -97,7 +97,7 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 		t.Fatalf("reloaded %d cards", len(parts))
 	}
 	for i, part := range parts {
-		if part.ID != reply.Parts[i].ID || answer.Outcomes[part.ID] != "Undone" || part.ToolCall.Change.State != "undone" {
+		if part.ID != reply.Parts[i].ID || answer.Outcomes[part.ID] != "Undone" || part.ToolCall.Change.State != "undone" || !part.ToolCall.Change.Undoable || part.ToolCall.Change.Note != "" {
 			t.Errorf("card %q: outcome %q, state %q", part.ID, answer.Outcomes[part.ID], part.ToolCall.Change.State)
 		}
 	}
@@ -107,9 +107,9 @@ func TestAgentChangeUndoPointWrites(t *testing.T) {
 }
 
 func TestAgentChangeSavedSteps(t *testing.T) {
-	var rename atomic.Pointer[func()]
+	var onTargets atomic.Pointer[func()]
 	agentChangeTargetsHook = func() {
-		if run := rename.Swap(nil); run != nil {
+		if run := onTargets.Swap(nil); run != nil {
 			(*run)()
 		}
 	}
@@ -151,7 +151,7 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 			t.Errorf("rename chat: %v", err)
 		}
 	}
-	rename.Store(&renameChat)
+	onTargets.Store(&renameChat)
 	var writes, refusals atomic.Int32
 	var refuse, permanent atomic.Bool
 	repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
@@ -215,6 +215,20 @@ func TestAgentChangeSavedSteps(t *testing.T) {
 		t.Fatalf("card save: %q %v writes %d refusals %d", failed.Error, failed.Current.Outcomes, writes.Load(), refusals.Load())
 	}
 	check(failed.Current.AgentSession, "")
+	refuse.Store(false)
+	reloaded := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, workspace, http.StatusOK)
+	check(reloaded, "")
+	parts := agentChangeParts(reloaded.Messages[0])
+	saved := parts[2].ToolCall.Change
+	if saved.Undoable || saved.Note != failed.Error || !parts[1].ToolCall.Change.Undoable || !parts[0].ToolCall.Change.Undoable {
+		t.Errorf("expected only the interrupted step to show the warning: %+v", saved)
+	}
+	unexpected := func() { t.Error("selected the interrupted step again") }
+	onTargets.Store(&unexpected)
+	again := authRequest[changeRefusal](t, f.admin, http.MethodPost, action+"/undo", map[string]any{"partIds": []string{"saved"}}, workspace, http.StatusConflict)
+	if again.Error != failed.Error || again.Current.Outcomes["saved"] != failed.Error || writes.Load() != 3 {
+		t.Fatalf("repeat after reload: %q %v writes %d", again.Error, again.Current.Outcomes, writes.Load())
+	}
 }
 
 func TestAgentChangeDefaultWorkspace(t *testing.T) {
