@@ -29,7 +29,7 @@ func TestCascadeDeleteStatements(t *testing.T) {
 					target, path = "target", "/api/projects/target"
 				}
 				f.seed(t, n, target, nil)
-				s := f.measure(t, nil, path, n)
+				s := f.measure(t, path, n, true)
 				t.Logf("%s tx=%d statements=%v", f.db.config.Driver, s.tx, s.queries)
 				want := n
 				if route == "projects" {

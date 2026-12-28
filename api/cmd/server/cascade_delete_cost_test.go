@@ -105,9 +105,7 @@ type cascadeDeleteSample struct {
 	relationRows                            int
 }
 
-// Read the completed SQL duration before the next statement starts. As
-// with the invite measurement, uninstrumented work stays in the residual.
-func (f cascadeDeleteFixture) measure(t *testing.T, rec *telemetry.Recorder, path string, n int) cascadeDeleteSample {
+func (f cascadeDeleteFixture) measure(t *testing.T, path string, n int, diagnostic bool) cascadeDeleteSample {
 	t.Helper()
 	checkRows := func(deleted int) {
 		rows := f.db.query(t, `SELECT v.record_key,v.deleted,m.record_key IS NULL,c.record_key IS NULL
@@ -143,14 +141,42 @@ func (f cascadeDeleteFixture) measure(t *testing.T, rec *telemetry.Recorder, pat
 	}
 	initialRelations := relations()
 	r := draftRequest(t.Context(), f.scalePlatformFixture, f.admin, http.MethodDelete, path, "")
-	ctx := r.Context()
-	total := func(telemetry.Stage) time.Duration { return 0 }
-	if rec != nil {
-		ctx = rec.BeginRequest(ctx, path, r.Method)
-		stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
-		total = func(stage telemetry.Stage) time.Duration {
-			return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+	w := httptest.NewRecorder()
+	var s cascadeDeleteSample
+	if diagnostic {
+		s = f.diagnose(t, w, r)
+	} else {
+		before := store.WriteLockHoldsSnapshot()
+		start := time.Now()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		s.wall = time.Since(start)
+		for name, stat := range store.WriteLockHoldsSnapshot() {
+			s.held += time.Duration(stat[1] - before[name][1])
 		}
+	}
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("DELETE %s: HTTP %d", path, w.Code)
+	}
+	checkRows(1)
+	s.relationRows = initialRelations
+	if left := relations(); left != 0 {
+		t.Fatalf("retained %d draft relations", left)
+	}
+	return s
+}
+
+// Read the completed SQL duration before the next statement starts.
+// Uninstrumented work stays in the diagnostic residual.
+func (f cascadeDeleteFixture) diagnose(t *testing.T, w *httptest.ResponseRecorder, r *http.Request) cascadeDeleteSample {
+	t.Helper()
+	rec, err := telemetry.New(telemetry.Options{Enabled: true, Interval: time.Hour})
+	personalCheck(t, err)
+	rec.Start()
+	defer rec.Close(context.Background())
+	ctx := rec.BeginRequest(r.Context(), r.URL.Path, r.Method)
+	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+	total := func(stage telemetry.Stage) time.Duration {
+		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
 	}
 	var tx atomic.Int64
 	ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
@@ -158,11 +184,9 @@ func (f cascadeDeleteFixture) measure(t *testing.T, rec *telemetry.Recorder, pat
 	s := cascadeDeleteSample{queries: map[string]int{}, sql: map[string]time.Duration{}}
 	group, previous := "other", time.Duration(0)
 	account := func() {
-		if rec != nil {
-			now := total(telemetry.SQL)
-			s.sql[group] += now - previous
-			previous = now
-		}
+		now := total(telemetry.SQL)
+		s.sql[group] += now - previous
+		previous = now
 	}
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		mu.Lock()
@@ -189,37 +213,19 @@ func (f cascadeDeleteFixture) measure(t *testing.T, rec *telemetry.Recorder, pat
 		}
 		s.queries[group]++
 	})
-	w := httptest.NewRecorder()
-	var before, after map[string][3]int64
-	var start time.Time
-	if rec != nil {
-		before = store.WriteLockHoldsSnapshot()
-		start = time.Now()
-	}
-	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
-	if rec != nil {
-		s.wall = time.Since(start)
-		after = store.WriteLockHoldsSnapshot()
-		rec.EndRequest(ctx, w.Code, false, 0)
-	}
-	if w.Code != 204 {
-		t.Fatalf("DELETE %s: HTTP %d", path, w.Code)
-	}
+	r = r.WithContext(ctx)
+	start := time.Now()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	wall := time.Since(start)
+	rec.EndRequest(ctx, w.Code, false, 0)
 	mu.Lock()
 	account()
 	s.tx = tx.Load()
-	for name, stat := range after {
-		s.held += time.Duration(stat[1] - before[name][1])
-	}
+	s.wall = wall
 	s.begin, s.commit = total(telemetry.SQLBegin), total(telemetry.CommitSQL)
 	s.wait = total(telemetry.WriteWorkWait) + total(telemetry.WriteLockWait) + total(telemetry.ColdSlotWait)
 	s.server = s.wall - previous - s.begin - s.commit - s.wait
 	mu.Unlock()
-	checkRows(1)
-	s.relationRows = initialRelations
-	if left := relations(); left != 0 {
-		t.Fatalf("retained %d draft relations", left)
-	}
 	return s
 }
 
@@ -228,10 +234,6 @@ func TestCascadeDeleteCost(t *testing.T) {
 		t.Skip("measure with -run '^TestCascadeDeleteCost$'")
 	}
 	useProductionAggregateLookups(t)
-	rec, err := telemetry.New(telemetry.Options{Enabled: true, Interval: time.Hour})
-	personalCheck(t, err)
-	rec.Start()
-	defer rec.Close(context.Background())
 	for _, n := range []int{5, 1000} {
 		for _, route := range []string{"drafts", "projects"} {
 			t.Run(fmt.Sprintf("%s/%d", route, n), func(t *testing.T) {
@@ -242,21 +244,26 @@ func TestCascadeDeleteCost(t *testing.T) {
 				f := newCascadeDeleteFixture(t, 20000, projects, 800)
 				var samples []cascadeDeleteSample
 				var holds []time.Duration
-				for i := range 7 {
+				run := func(i int, diagnostic bool) cascadeDeleteSample {
 					target, path := "", "/api/drafts"
 					if route == "projects" {
 						target = fmt.Sprintf("target-%d", i)
 						path = "/api/projects/" + target
 					}
 					f.seed(t, n, target, nil)
-					s := f.measure(t, rec, path, n)
+					return f.measure(t, path, n, diagnostic)
+				}
+				for i := range 7 {
+					s := run(i, false)
 					samples = append(samples, s)
 					holds = append(holds, s.held)
 				}
 				slices.Sort(holds)
 				slices.SortFunc(samples, func(a, b cascadeDeleteSample) int { return cmp.Compare(a.wall, b.wall) })
 				p := samples[3]
-				t.Logf("%s %s issues=20000 projects=2500 members=800 draftRows=%d catalogRows=%d relationRows=%d n=7 p50=%s writeMu=%s writeMuP50=%s tx=%d statements=%v SQL=%v begin=%s commit=%s wait=%s serverResidual=%s", f.db.config.Driver, route, n, n, p.relationRows, p.wall, p.held, holds[3], p.tx, p.queries, p.sql, p.begin, p.commit, p.wait, p.server)
+				t.Logf("%s %s issues=20000 projects=2500 members=800 draftRows=%d catalogRows=%d relationRows=%d n=7 p50=%s writeMu=%s writeMuP50=%s", f.db.config.Driver, route, n, n, p.relationRows, p.wall, p.held, holds[3])
+				d := run(7, true)
+				t.Logf("%s %s draftRows=%d diagnostic wall=%s tx=%d statements=%v SQL=%v begin=%s commit=%s wait=%s serverResidual=%s", f.db.config.Driver, route, n, d.wall, d.tx, d.queries, d.sql, d.begin, d.commit, d.wait, d.server)
 			})
 		}
 	}
