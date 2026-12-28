@@ -32,18 +32,17 @@ export function watchTitleRecovery(refresh: () => void) {
   window.addEventListener('storage', refresh)
   return () => window.removeEventListener('storage', refresh)
 }
-
 // Overview fields share the in-memory fallback. Descriptions can exceed the title limit and a cleared field is an edit.
 const overviewSaves = new Map<string, object>()
 export const readOverviewRecovery = (key: string) => fallback.get(key)
 export const discardOverviewRecovery = (key: string) => fallback.delete(key)
-export function beginOverviewSave(key: string, request: object) {
+export function beginOverviewSave(key: string, request: object, text: string) {
   overviewSaves.set(key, request)
   fallback.delete(key)
-  return (refused?: string) => {
+  return (accepted: boolean) => {
     if (overviewSaves.get(key) !== request) return
     overviewSaves.delete(key)
-    if (refused !== undefined) fallback.set(key, refused)
+    if (!accepted) fallback.set(key, text)
   }
 }
 registerSessionCacheClearer((_, workspace) => {

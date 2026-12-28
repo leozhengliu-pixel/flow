@@ -9,7 +9,7 @@ type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 
 export function useBlurDraft(value: string, commit: (next: string) => Promise<unknown>, format = (text: string) => text.trim(), setEdit?: (text: string | undefined) => void, field?: string) {
   const scope = useContext(OverviewRecovery)
   const key = scope && field ? 'overview:' + scope + ':' + field : undefined
-  const [recovered] = useState(() => key && readOverviewRecovery(key))
+  const [recovered, setRecovered] = useState(() => key && readOverviewRecovery(key))
   const raw = useRef(recovered)
   const revision = useRef(0)
   const refused = useRef(recovered === undefined ? undefined : 0)
@@ -19,6 +19,7 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
   const saved = accepted?.source === value ? accepted.text : value
 
   const onChange = (text?: string) => {
+    if (recovered !== undefined) setRecovered(undefined)
     if (key && text === undefined) discardOverviewRecovery(key)
     revision.current++
     raw.current = text
@@ -34,12 +35,12 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
     }
     if (!pending.current && refused.current !== revision.current && text === saved) return onChange(undefined)
     const request = { text, revision: revision.current }
-    const finish = key ? beginOverviewSave(key, request) : undefined
-    const submitted = raw.current
+    const finish = key ? beginOverviewSave(key, request, raw.current) : undefined
     pending.current = request
     void Promise.resolve(commit(text)).then(result => {
       if (pending.current !== request) return
-      finish?.()
+      finish?.(true)
+      setRecovered(undefined)
       pending.current = undefined
       // Team writes return the accepted field before the directory refresh.
       setAccepted({ source: value, text: typeof result === 'string' ? result : text })
@@ -48,12 +49,12 @@ export function useBlurDraft(value: string, commit: (next: string) => Promise<un
     }, () => {
       if (pending.current !== request) return
       pending.current = undefined
-      finish?.(submitted)
+      finish?.(false)
       refused.current = request.revision
       setEdit?.(raw.current)
     })
   }
-  return { value: revision.current === 0 ? raw.current ?? saved : saved, blurDraft: () => raw.current, onChange, onBlur }
+  return { value: recovered ?? saved, blurDraft: () => raw.current, onChange, onBlur }
 }
 
 export function useBlurText(value: string, commit: (next: string) => Promise<unknown>, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {
