@@ -40,7 +40,7 @@ export function ActivityComment(props: CommentProps) {
 function CommentPreview({ body, data }: CommentProps) {
   const t = useOptionalTranslate()
   return <>
-    <SelectionQuote data={data}/>
+    {data?.selection ? <SelectionQuote data={data}/> : null}
     <div role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror">
       <DocumentBlocks doc={documentSourceToDoc({ content: body, contentData: data })}/>
     </div>
@@ -79,7 +79,7 @@ export function RichComment({ body, data, version, immediate = false }: CommentP
   useMentionConversion(editor, contentKey, true, !validDocument(data))
 
   if (!editor) return <div aria-label={t('Comment')} role="document"><p>{body}</p></div>
-  return <><SelectionQuote data={data}/><EditorContent editor={editor}/></>
+  return <>{data?.selection ? <SelectionQuote data={data}/> : null}<EditorContent editor={editor}/></>
 }
 
 function commentContent(body: string, data?: Record<string, unknown>) {
