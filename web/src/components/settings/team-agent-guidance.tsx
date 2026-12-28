@@ -17,7 +17,11 @@ export function TeamAgentGuidanceSettings({ data, team, onReload }: { data: Boot
   const saved = data.teamSettings?.[team.id]?.agentGuidance ?? "";
   const [draft, setDraft] = useState(saved);
   const [saving, setSaving] = useState(false);
-  useResetOnChange([saved, team.id], () => setDraft(saved))
+  const [previous, setPrevious] = useState({ teamId: team.id, saved });
+  useResetOnChange([saved, team.id], () => {
+    if (team.id !== previous.teamId || draft.trim() === previous.saved.trim()) setDraft(saved);
+    setPrevious({ teamId: team.id, saved });
+  });
   const canEdit = canManageTeamSettings(data, team.id, "agents");
   const inherited = inheritedTeamAgentGuidance(data, team.id);
   const dirty = draft.trim() !== saved.trim();
