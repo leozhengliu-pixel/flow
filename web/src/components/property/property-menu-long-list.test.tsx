@@ -149,6 +149,8 @@ it.each([[60, 61], [61, 60]])('retains the nested standard search from %i to %i'
   rerender(menu(after))
   expect(input).toHaveFocus()
   expect(input).toHaveValue('Project')
+  expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+  expect(submenu.onChoose).not.toHaveBeenCalled()
 })
 
 it.each(['Project', 'Assignee', 'Status'])('keeps a live %s choice by ID and waits after removal', label => {
@@ -164,6 +166,8 @@ it.each(['Project', 'Assignee', 'Status'])('keeps a live %s choice by ID and wai
   fireEvent.keyDown(input, { key: 'Enter' })
   expect(choose).not.toHaveBeenCalled()
   fireEvent.keyDown(input, { key: 'Home' })
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  expect(choose).not.toHaveBeenCalled()
   fireEvent.keyDown(input, { key: 'Enter' })
   expect(choose).toHaveBeenCalledExactlyOnceWith(label === 'Status' ? 'p4' : '')
 })

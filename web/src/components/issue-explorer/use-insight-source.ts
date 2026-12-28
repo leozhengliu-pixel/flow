@@ -37,19 +37,25 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useRef(query)
   useInsertionEffect(() => { queryRef.current = query })
+  const held = useRef({ key, issues: data.issues, revision: data.issueCollectionRevision })
   useEffect(() => {
+    const previous = held.current
+    held.current = { key, issues: data.issues, revision: data.issueCollectionRevision }
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    const schedule = () => setTimeout(() => setRevision(value => value + 1), 120)
+    // Full live patches can replace the held issues without invalidating the query.
+    if (previous.key === key && previous.revision === data.issueCollectionRevision && previous.issues !== data.issues) timer = schedule()
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== data.workspace.urlKey) return
       clearTimeout(timer)
       if (detail.force) return
-      timer = setTimeout(() => setRevision(value => value + 1), 120)
+      timer = schedule()
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => { clearTimeout(timer); window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate) }
-  }, [enabled, data.workspace.urlKey])
+  }, [enabled, data.workspace.urlKey, key, data.issues, data.issueCollectionRevision])
   useEffect(() => {
     const query = queryRef.current
     if (!query) return

@@ -74,6 +74,7 @@ export interface CreateIssueInput {
 }
 
 export interface CreateIssueDialogProps {
+  suspended?: boolean
   open: boolean
   /** Opened by "Create issue in fullscreen…" (V): start in the expanded composer. */
   initialExpanded?: boolean
@@ -135,7 +136,7 @@ export function CreateIssueDialog(props: CreateIssueDialogProps) {
   if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
   return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
 }
-function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
+function IssueDialogForViewer({ suspended, data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
   const phone = usePhoneLayout()
   const { t, locale } = useI18n()
   // "Auto-assign to self" (Settings › Preferences) is off by default, so a new issue starts unassigned.
@@ -690,10 +691,16 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
     event.target.value = ''
   }
 
+  const returnControl = useRef<string | null>(null)
   const focusTitleOnOpen = (event: Event) => {
     const dialog = event.currentTarget
     if (!(dialog instanceof HTMLElement)) return
     event.preventDefault()
+    const control = returnControl.current
+    if (control) {
+      const previous = Array.from(dialog.querySelectorAll('button')).find(button => button.getAttribute('aria-label') === control)
+      if (previous && !previous.disabled) return previous.focus({ preventScroll: true })
+    }
     dialog.focus()
     // Let the draft load, then place the caret only if focus is still on the dialog.
     requestAnimationFrame(() => {
@@ -703,13 +710,15 @@ function IssueDialogForViewer({ data, draftId, initialContext, initialExpanded =
       editor.view.focus()
     })
   }
-  const dialogOpen = open && !submissionHidden
+  const dialogOpen = open && !submissionHidden && !suspended
   const createMotionRef = useCreateMotion(dialogOpen);
   const descriptionPreview = <div className={styles.descriptionField} aria-hidden="true"><div className="tiptap description-editor"><p className={description?.markdown ? undefined : 'is-editor-empty'} data-placeholder={t('Add description...')}>{description?.markdown}</p></div></div>
   return <Dialog.Root open={dialogOpen} onOpenChange={changeOpen}>
-    {!submissionHidden && <Dialog.Portal>
+    {!submissionHidden && !suspended && <Dialog.Portal>
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
-      <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onOpenAutoFocus={focusTitleOnOpen} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
+      <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onFocusCapture={event => {
+          if (event.currentTarget.contains(event.target)) returnControl.current = event.target.getAttribute('aria-label')
+        }} onOpenAutoFocus={focusTitleOnOpen} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
           <header className={styles.header}>
             <PropertyMenu compact label="Team" value={team?.key ?? 'Team'} selectedId={teamId} options={phone?issueTeams(data).map(item=>({id:item.id,label:item.name,keywords:item.key,icon:<TeamIcon team={item}/>,i18nIgnore:true})):teamTreeOptions(data,issueTeams(data))} tree={phone ? false : 'check'} hideSearch={!phone} groupHeading={phone?undefined:'Showing all items'} searchPlaceholder={phone?undefined:t('Move to team…')} trigger={<><TeamIcon team={team}/><span data-i18n-ignore>{team?.key ?? 'Team'}</span></>} triggerClassName={styles.team} ariaLabel="Set team" onChange={id=>{setTeamId(id);setCycleId('');setLabelIds([]);setTemplateId('');setFormValues({})}}/>

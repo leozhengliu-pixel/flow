@@ -1,4 +1,7 @@
 @media print {
+  html, body, #root, .app { background: white !important; }
+  [data-flow-motion="backdrop"], body:has(> [data-flow-motion="create"]) > #root { display: none !important; }
+  [data-flow-motion="create"] { animation: none !important; opacity: 1 !important; }
   html:has(
     .app > .issue-panel > .issue-view.full,
     .app > .flow-inbox-page-composition .flow-inbox__detail .issue-view--embedded,
@@ -8,6 +11,7 @@
     &, body, #root, .app, .issue-panel, .issue-view, .issue-scroll,
     .flow-inbox-page-composition, .flow-inbox, .flow-inbox__detail, .flow-inbox-detail, .flow-inbox-detail__body,
     .project-detail-page, .project-detail-page__workspace, .project-detail-page__main, .activity-page, .activity-page__scroll {
+      background: white !important;
       display: block !important;
       position: static !important;
       width: auto !important;

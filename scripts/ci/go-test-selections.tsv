@@ -138,6 +138,7 @@ dialect	./cmd/server	TestAgentAttachmentCopyRollback
 dialect	./cmd/server	TestAgentChangeBatchIssueUndo
 dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
+dialect	./cmd/server	TestAgentChangeIssueReplayTargets
 dialect	./cmd/server	TestAgentChangeKeepSubIssues
 dialect	./cmd/server	TestAgentChangeLostCommitAnswer
 dialect	./cmd/server	TestAgentChangePartialUndoRestore
@@ -339,6 +340,7 @@ dialect	./cmd/server	TestBulkChannelsRetryMixed
 dialect	./cmd/server	TestBulkChannelsSameAsSingles
 dialect	./cmd/server	TestBulkChannelsTen
 dialect	./cmd/server	TestBulkClearImportedNegativeEstimate
+dialect	./cmd/server	TestBulkEditRestartsSLA
 dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsEmptyEstimateToZero
 dialect	./cmd/server	TestBulkLoopsFailedCommit
