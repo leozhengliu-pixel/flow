@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { toDateInput } from '@/lib/recurrence'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { backlog, makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
 import type { BootstrapData, Issue } from '@/types/flow'
 
@@ -33,8 +34,9 @@ function bootstrap(overrides: Partial<BootstrapData> = {}) {
 }
 function renderPage(data: BootstrapData, props: Partial<React.ComponentProps<typeof RecurringIssuesSettingsPage>> = {}) {
   const onNavigateSubPath = vi.fn()
-  const view = render(<MemoryRouter><I18nProvider><RecurringIssuesSettingsPage data={data} team={team} onBack={vi.fn()} onNavigateSubPath={onNavigateSubPath} onReload={vi.fn().mockResolvedValue(undefined)} {...props}/></I18nProvider></MemoryRouter>)
-  return { ...view, onNavigateSubPath }
+  const page = (current: BootstrapData) => <MemoryRouter><I18nProvider><RecurringIssuesSettingsPage data={current} team={team} onBack={vi.fn()} onNavigateSubPath={onNavigateSubPath} onReload={vi.fn().mockResolvedValue(undefined)} {...props}/></I18nProvider></MemoryRouter>
+  const view = render(page(data))
+  return { ...view, onNavigateSubPath, refresh: (next: BootstrapData) => view.rerender(page(next)) }
 }
 const plusDays = (days: number) => { const date = new Date(); return toDateInput(new Date(date.getFullYear(), date.getMonth(), date.getDate() + days)) }
 
@@ -122,22 +124,25 @@ describe('recurring issues settings', () => {
     } finally { vi.restoreAllMocks(); vi.useRealTimers() }
   })
 
-  it.each(['row', 'actions', 'blurred', 'moved', 'removed'])('restores the confirmed schedule after a forced reload (%s)', async mode => {
+  it.each(['row', 'actions', 'blurred', 'moved', 'removed', 'reset', 'epoch', 'viewer'])('restores the confirmed schedule after a forced reload (%s)', async mode => {
     const data = bootstrap({ issues: [] })
     const item = makeIssue({ title: 'Weekly sync', recurrence: 'FREQ=WEEKLY', dueDate: plusDays(3) })
     let finish!: () => void
     api.listRecurringIssues.mockResolvedValueOnce({ issues: [item] }).mockImplementationOnce(() =>
       new Promise(resolve => { finish = () => resolve({ issues: [{ ...item, title: 'Returned', id: mode === 'removed' ? 'other' : item.id }] }) }))
-    renderPage(data)
+    const { refresh } = renderPage(data)
     const control = (title: string) => {
       const row = screen.getByText(title).closest<HTMLElement>('.recurring-issue-row')!
-      return mode === 'actions' ? within(row).getByRole('button') : row
+      return mode === 'actions' || mode === 'epoch' ? within(row).getByRole('button') : row
     }
     await screen.findByText(item.title)
     const old = control(item.title)
     old.focus()
     expect(old).toHaveFocus()
-    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    if (mode === 'reset') act(() => clearSessionCaches(data.viewer.id, data.workspace.urlKey))
+    else if (mode === 'viewer') refresh({ ...data, viewer: { ...viewer, id: 'other' } })
+    else if (mode === 'epoch') refresh({ ...data, sync: { schema: 2, authzEpoch: 'next', head: '1', capabilities: [], collections: {}, revision: 0 } })
+    else act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
     expect(old).not.toBeInTheDocument()
     const other = screen.getByRole('button', { name: 'New recurring issue' })
     if (mode === 'moved' || mode === 'blurred') {
@@ -148,7 +153,8 @@ describe('recurring issues settings', () => {
     await act(async () => finish())
     await screen.findByText('Returned')
     await act(async () => { await new Promise(requestAnimationFrame) })
-    expect(mode === 'moved' ? other : mode === 'removed' || mode === 'blurred' ? document.body : control('Returned')).toHaveFocus()
+    expect(mode === 'moved' ? other : mode === 'removed' || mode === 'blurred' || mode === 'viewer' ? document.body : control('Returned')).toHaveFocus()
+    expect(api.listRecurringIssues).toHaveBeenCalledTimes(2)
   })
 
   it('retries a busy recurring issue refresh', async () => {

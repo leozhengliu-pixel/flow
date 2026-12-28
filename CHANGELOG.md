@@ -49,7 +49,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Undo and Redo in issue titles and overview descriptions start fresh when the editor adopts a teammate’s text.
 - Milestone names and descriptions keep pending and refused edits when you reopen them.
 - Saved issue and project lists keep edited view names and descriptions through refreshes. Both fields stay read-only while saving.
-- Recurring issue schedules regain keyboard focus after a forced reload if the same schedule returns and focus has not moved.
+- After a sync reset or a change in access, keyboard focus returns to the same recurring issue or its actions button if the schedule is still listed and you haven’t moved focus.
 - Keyboard focus returns to the same project link or timeline control after a forced directory reload if you have not moved focus.
 - Issue pickers keep your search when a reconnect reloads the same row on a list, board or cycle. They stay closed if you moved focus elsewhere during the reload.
 - Project and initiative overviews restore unsaved names, summaries and descriptions when you return after a failed save.
