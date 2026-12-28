@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
@@ -145,6 +146,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     if (!fieldLabel || !option) return
     controller.addFilter({ id: `${field}-${option.id}-${Date.now()}`, field, fieldLabel, operator: 'is', value: option.id, valueLabel: option.label, color: option.color })
   }
+  const savedRow = useStableCallback((issue: Issue) => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView)))
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
     const sequence = (mutationSequence.current.get(row.id) ?? 0) + 1
     mutationSequence.current.set(row.id, sequence)
@@ -158,7 +160,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     try {
       const updated = await request
       if (mutationSequence.current.get(row.id) === sequence) {
-        controller.replaceGroups(current => replaceRow(current, toRow(updated, workspaceSlug, data, issueMatchesView(updated, data, projectedView))))
+        const confirmed = savedRow(updated)
+        controller.replaceGroups(current => replaceRow(current, confirmed))
         retryUpdates.current.delete(row.id)
       }
       return updated
