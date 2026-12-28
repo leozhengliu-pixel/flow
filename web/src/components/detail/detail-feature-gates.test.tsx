@@ -14,6 +14,7 @@ import type { User } from '@/types/flow'
 import { makeBootstrap } from '@/test/fixtures'
 import { DraftAutosave } from '@/lib/draft-autosave'
 import { Composer } from '@/components/editor/composer'
+import * as header from '@/components/issue/issue-header'
 import { DetailPane } from './detail-pane'
 vi.mock('@/components/issue/issue-description-editor',()=>({IssueDescriptionEditor:({readOnly}:{readOnly?:boolean})=> <div data-testid="description" data-readonly={Boolean(readOnly)}/>}))
 vi.mock('@/components/editor/composer',()=>({Composer:vi.fn(()=> <div/>)}))
@@ -82,6 +83,45 @@ function titlePane() {
   localStorage.clear()
   return { props, view, key }
 }
+
+it.each([true, false])('keeps the header and composer idle during continued title input (desktop %s)', async desktop => {
+  layout.desktop = desktop
+  const { props, view } = titlePane()
+  const media = window.matchMedia
+  const match = vi.spyOn(window, 'matchMedia').mockImplementation(q => ({ ...media(q), matches: !desktop && q === '(max-width: 767px)' }))
+  const renders = vi.spyOn(header, 'IssueHeader')
+  try {
+    const page = render(view())
+    const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+    const breadcrumb = screen.getByLabelText('Issue breadcrumb')
+    vi.useFakeTimers()
+    act(() => { field.focus(); field.editor.commands.setContent('New') })
+    expect(screen.getByText('Saving...')).toBeVisible()
+    expect(Composer).toHaveBeenCalled()
+    renders.mockClear()
+    vi.mocked(Composer).mockClear()
+    act(() => { field.editor.commands.setContent('New title') })
+    expect(field).toHaveTextContent('New title')
+    expect(breadcrumb).toHaveTextContent(props.issue.title)
+    expect.soft(renders).not.toHaveBeenCalled()
+    expect.soft(Composer).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(599) })
+    expect(props.onUpdate).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'New title' })
+    if (!desktop) {
+      fireEvent.click(screen.getByRole('combobox', { name: /^Change status/ }))
+      expect(document.querySelector('.phone-menu-context')).toHaveTextContent('New title')
+    }
+    page.rerender(view({ ...props.issue, title: 'New title' }))
+    expect(breadcrumb).toHaveTextContent('New title')
+  } finally {
+    vi.useRealTimers()
+    renders.mockRestore()
+    match.mockRestore()
+    layout.desktop = false
+  }
+})
 
 it('reads current cycle progress only for the visible triage controls', async () => {
   const { props, view } = titlePane()
