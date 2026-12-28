@@ -80,7 +80,8 @@ export function configString(config: Record<string, unknown> | undefined, key: s
 
 export function configStrings(config: Record<string, unknown> | undefined, key: string) {
   const value = config?.[key];
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  const strings = Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  return key === "weekdays" ? strings.map(day => day.toLowerCase()) : strings;
 }
 
 /** The issue event of a loop, mapping legacy `action` configs like the server does. */

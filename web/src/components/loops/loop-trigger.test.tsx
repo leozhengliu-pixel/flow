@@ -184,6 +184,17 @@ describe('LoopTriggerEditor', () => {
     expect(nextDailyRun(config)).toBe('2027-01-11T07:00:00.000Z')
   })
 
+  it('matches saved weekday codes case-insensitively without editing them', () => {
+    const config = { ...monday, unit: 'day', weekdays: ['Mon'] }
+    const { onChange, view, rerender } = renderTrigger({ triggerType: 'schedule', config })
+    expect.soft(screen.getByRole('button', { name: 'Mo' })).toHaveAttribute('aria-pressed', 'true')
+    rerender({ readOnly: true })
+    expect.soft(view.container).toHaveTextContent('every weekat7AMOnMo')
+    expect.soft(triggerSummary({ triggerType: 'schedule', triggerConfig: config }, translateToChinese)).toBe('每周 · 周一')
+    expect(onChange).not.toHaveBeenCalled()
+    expect(config.weekdays).toEqual(['Mon'])
+  })
+
   it('renders the schedule row with 12-hour times and weekly day chips', async () => {
     const user = userEvent.setup()
     const { onChange, view } = renderTrigger({ triggerType: 'schedule', config: { startDate: '2026-09-29', interval: 1, unit: 'week', time: '07:00', weekdays: ['mon'] } })
