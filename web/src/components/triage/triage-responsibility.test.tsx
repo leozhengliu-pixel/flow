@@ -5,6 +5,7 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { ApiError } from '@/lib/api-client'
+import { applyRealtimePatch } from '@/store/apply-realtime-patch'
 import { backlog, makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { TriageResponsibilityDialog } from './triage-responsibility-dialog'
@@ -108,6 +109,62 @@ describe('useTriageCounts', () => {
     expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(2)
   })
 
+  it('rechecks after the last off-page issue moves to a team without triage during a count', async () => {
+    vi.useFakeTimers()
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const workspace = data({ issueCollectionPaged: true, issues: [] })
+    let finish!: () => void
+    const read = api.listIssueRecordGroups.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ groups: [{ value: 'team-1', count: 1 }] })
+    })).mockResolvedValue({ groups: [] })
+    const view = renderHook(current => useTriageCounts(current, teams), { initialProps: workspace })
+    try {
+      await advance(150)
+      const issue = makeIssue({ team: { ...makeIssue().team, id: 'team-2' }, identifier: 'NEW-2', previousIdentifiers: ['TST-1'] })
+      const patch = applyRealtimePatch(workspace, { type: 'issue.updated', actorId: teammate.id,
+        id: 'move', aggregateId: issue.id, createdAt: issue.updatedAt, payload: { entity: issue } })
+      if (!patch.handled) throw Error('Issue move missing')
+      view.rerender(patch.data)
+      await advance(500)
+      expect(read).toHaveBeenCalledOnce()
+      finish()
+      await advance(3000)
+      expect(view.result.current.size).toBe(0)
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { view.unmount(); vi.useRealTimers() }
+  })
+
+  it.each(['team', 'filter', 'access'])('retires the running count and its pending edit on a %s change', async change => {
+    vi.useFakeTimers()
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const workspace = data({ issueCollectionPaged: true, issues: [], states: [backlog],
+      teamSettings: { 'team-1': { triageEnabled: true }, 'team-2': { triageEnabled: true } } as never })
+    let finish!: () => void
+    const read = api.listIssueRecordGroups.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ groups: [{ value: 'team-1', count: 9 }] })
+    })).mockResolvedValue({ groups: [{ value: 'team-2', count: 2 }] })
+    const view = renderHook(({ current, visible }) => useTriageCounts(current, visible), { initialProps: { current: workspace, visible: teams } })
+    try {
+      await advance(150)
+      const issue = makeIssue({ state: backlog })
+      const patch = applyRealtimePatch(workspace, { type: 'issue.updated', actorId: teammate.id,
+        id: 'edit', aggregateId: issue.id, createdAt: issue.updatedAt, payload: { entity: issue } })
+      if (!patch.handled) throw Error('Issue edit missing')
+      view.rerender({ current: patch.data, visible: teams })
+      if (change === 'team') view.rerender({ current: patch.data, visible: [teams[1]] })
+      if (change === 'filter') view.rerender({ current: { ...patch.data, states: [] }, visible: teams })
+      if (change === 'access') act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+        detail: { workspaceKey: workspace.workspace.urlKey, force: true },
+      })))
+      expect(read.mock.calls[0][1].aborted).toBe(true)
+      await advance(150)
+      finish()
+      await advance(5000)
+      expect([...view.result.current]).toEqual([['team-2', 2]])
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { view.unmount(); vi.useRealTimers() }
+  })
+
   it('refreshes after a same-workspace query invalidation with no loaded issue', async () => {
     const workspace = data({ issueCollectionPaged: true, issues: [] })
     api.listIssueRecordGroups.mockResolvedValueOnce({ groups: [{ value: 'team-1', count: 1 }] })
@@ -130,6 +187,50 @@ describe('useTriageCounts', () => {
     rerender(workspace)
     expect(result.current.size).toBe(0)
     await waitFor(() => expect(result.current.get('team-1')).toBe(2))
+  })
+
+  it('shares remote triage reads, finishes the running count and resumes on visibility', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const read = api.listIssueRecordGroups.mockResolvedValue({ groups: [] })
+    let workspace = data({ issueCollectionPaged: true, issues: [] })
+    const view = renderHook(current => useTriageCounts(current, teams), { initialProps: workspace })
+    const change = (id: string, remote = true) => {
+      const issue = makeIssue({ id })
+      const patch = applyRealtimePatch(workspace, { type: 'issue.updated', actorId: remote ? teammate.id : viewer.id,
+        id, aggregateId: id, createdAt: issue.updatedAt, payload: { entity: issue } })
+      if (!patch.handled) throw Error('Issue edit missing')
+      workspace = patch.data
+      view.rerender(workspace)
+    }
+    try {
+      await advance(150)
+      read.mockClear()
+      let finish!: () => void
+      read.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ groups: [] }) }))
+      change('first')
+      await advance(500)
+      for (let i = 0; i < 20; i++) { change(String(i)); await advance(500) }
+      expect(read).toHaveBeenCalledOnce()
+      expect(read.mock.calls[0][1].aborted).toBe(false)
+      visibility.mockReturnValue('hidden')
+      finish()
+      await advance(5000)
+      expect(read).toHaveBeenCalledOnce()
+      read.mockResolvedValue({ groups: [{ value: 'team-1', count: 3 }] })
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await advance(200)
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(view.result.current.get('team-1')).toBe(3)
+      change('next')
+      change('mine', false)
+      await advance(150)
+      expect(read).toHaveBeenCalledTimes(3)
+      await advance(5000)
+      expect(read).toHaveBeenCalledTimes(3)
+    } finally { view.unmount(); visibility.mockRestore(); vi.useRealTimers() }
   })
 
   it('drops an in-flight count from a previous viewer', async () => {

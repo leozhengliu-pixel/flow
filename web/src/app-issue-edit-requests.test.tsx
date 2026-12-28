@@ -526,7 +526,7 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
   expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unread()))
   if (detail) expect(document.body.textContent).toContain('New reply')
-  expect(await measure('burst')).toEqual({ ...shared(10), ...((assigned || byPriority) && refresh(3)) })
+  expect(await measure('burst')).toEqual({ ...shared(10), ...(page === 'issue-v2' && { [actions]: 10 }), ...((assigned || byPriority) && refresh(3)) })
   expect(inboxUnread.state.count).toBe(unread())
   expect(disk.shadowWrites).toEqual([])
   if (journal) expect(disk.head()).toBe(head())
@@ -1223,7 +1223,42 @@ it('counts twenty foreign edits outside My issues', async () => {
     await advance(80)
     await advance(120)
   }
-  await advance(3500)
-  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 2 })
+  // Five seconds from the first apply, 80 ms after arrival.
+  await advance(1079)
+  expect(counts()['/api/notifications?limit=1']).toBeUndefined()
+  await advance(1)
+  expect(counts()['/api/notifications?limit=1']).toBe(1)
+  await advance(2420)
+  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 1 })
   expect(document.body.textContent).not.toContain('Task 1')
+})
+
+it('combines indirect Inbox counts and catches up once when the tab returns', async () => {
+  const { edit, reads, send } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  const badge = '/api/notifications?limit=1'
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  for (let i = 0; i < 20; i++) {
+    edit()
+    await advance(500)
+  }
+  await advance(3000)
+  expect(reads(badge)).toBe(2)
+  visibility.mockReturnValue('hidden')
+  for (let i = 0; i < 5; i++) {
+    edit()
+    await advance(1000)
+  }
+  await advance(3000)
+  expect(reads(badge)).toBe(2)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(100)
+  expect(reads(badge)).toBe(3)
+  edit()
+  await advance(100)
+  send('notification.created', { entity: { id: 'notice', recipientId: viewer.id } }, 'notice')
+  await advance(400)
+  expect(reads(badge)).toBe(4)
+  await advance(5000)
+  expect(reads(badge)).toBe(4)
 })

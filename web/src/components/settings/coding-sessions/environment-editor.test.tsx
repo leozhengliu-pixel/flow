@@ -380,6 +380,18 @@ describe("environment editor: edit", () => {
     expect(within(card).getByRole("button", { name: "Add variable" })).toBeVisible();
   });
 
+  it("keeps unsaved changes on canceled navigation", async () => {
+    vi.mocked(fetchCodingEnvironment).mockResolvedValue(makeEnvironment());
+    const { router } = renderCodingSettings({ path: EDIT });
+    const field = await screen.findByLabelText("Prepare script");
+    fireEvent.change(field, { target: { value: "changed" } });
+    await act(async () => { await router.navigate(ROOT); });
+    expect(screen.getByTestId("location")).toHaveTextContent(EDIT);
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(field).toHaveValue("changed");
+  });
+
   it("asks before discarding unsaved changes", async () => {
     vi.mocked(fetchCodingEnvironment).mockResolvedValue(makeEnvironment());
     renderCodingSettings({ path: EDIT });

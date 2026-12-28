@@ -12,13 +12,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Long label menus scroll to the highlighted label when you use the keyboard.
 - In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
 - The sidebar redraws less often during startup, presence updates and live issue edits.
+- Issue lists refresh renamed projects, cycles and picker choices while keeping unrelated rows in place.
+- Triage counts finish refreshing during busy edits, include team moves and catch up when the tab becomes visible.
+- The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
+- Time in status updates every minute on visible board cards.
+- In My issues, split view opens the selected Insights result even when it is outside the loaded pages.
+- The My activity date stays visible when you open issues from an Insights chart.
+- Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
+- Insights tells you when hidden groups leave matching issues out of the list.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
-- Cleared project and initiative comments and updates stay empty after reload.
+- Dismissing the Save to drafts prompt with Escape returns focus to the previous issue control.
+- Cmd+K opens the workspace command menu in Settings.
+- New issue keeps your edits and attachments when you retry a failed page load.
+- Cleared project and initiative comments and updates stay empty after reload, including drafts saved only on this device.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts filtered by release count only cycle members toward the issue limit.
 - Cycle charts use the recorded status type at entry, including the initial status of newly created issues.
@@ -28,7 +39,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow opens with the default language when browser storage is unavailable.
 - When the last label in an open group is removed, keyboard focus returns to the label search.
 - Ask Flow focuses the message field when opened from New issue.
-- Insights combines edits during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
+- Insights combines issue edits and project renames during live refreshes, clears the chart when the session ends, and starts one fresh read on Retry.
 - Printing stays light across system theme changes and restores screen colors when focus returns.
 - Printed issue discussions omit empty reply prompts.
 - Mention and property menus wait for text composition to finish before accepting a choice.

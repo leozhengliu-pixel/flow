@@ -13,6 +13,7 @@ import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
 import { fetchTeamDefaultFavorites, replaceTeamDefaultFavorites } from '@/lib/api'
 import type { BootstrapData, Team, TeamDefaultFavorite } from '@/types/flow'
+import { UnsavedSettings } from './settings-primitives'
 import './team-default-favorites-settings.css'
 
 type Favorite = Pick<TeamDefaultFavorite, 'resourceType' | 'resourceId'>
@@ -167,7 +168,7 @@ function DefaultFavoritesEditor({ data, team }: Props) {
             </ul>}
       {full && <p className="team-defaults-note" role="status">{t('Up to 100 default favorites are allowed.')}</p>}
       {saveError && <p className="team-defaults-error" role="alert">{t(saveError)}</p>}
-      {dirty && <footer className="team-defaults-footer"><span>{t('Unsaved changes')}</span><div className="team-defaults-actions"><button type="button" className="settings-action" disabled={saving} onClick={() => { setItems(saved); setSaveError('') }}>{t('Cancel')}</button><button type="button" className="settings-action primary" disabled={disabled} onClick={() => void save()}>{saving ? t('Saving…') : t('Save changes')}</button></div></footer>}
+      {dirty && <footer className="team-defaults-footer"><UnsavedSettings/><span>{t('Unsaved changes')}</span><div className="team-defaults-actions"><button type="button" className="settings-action" disabled={saving} onClick={() => { setItems(saved); setSaveError('') }}>{t('Cancel')}</button><button type="button" className="settings-action primary" disabled={disabled} onClick={() => void save()}>{saving ? t('Saving…') : t('Save changes')}</button></div></footer>}
     </div>
     <Dialog open={manualOpen} onOpenChange={setManualOpen}><DialogContent className="team-defaults-dialog" closeLabel={t('Close')} aria-describedby={undefined}>
       <DialogTitle>{t('Add by ID')}</DialogTitle>

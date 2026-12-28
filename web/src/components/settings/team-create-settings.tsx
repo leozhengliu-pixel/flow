@@ -1,5 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 
+import { confirmAction } from "@/components/ui/action-dialog-service";
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { teamTreeOptions } from "@/components/property/team-tree-options";
 import { ViewIconPicker } from "@/components/views/view-icon-picker";
 import { useI18n } from "@/i18n/i18n";
@@ -66,6 +68,9 @@ export function TeamCreateSettings({
   const [serverError, setServerError] = useState("");
   const timezones = useMemo(() => timezoneOptions(defaultTeamTimezone(preferredTimezone)), [preferredTimezone]);
 
+  const [initial] = useState({ name, key, color, icon, parentTeamId, timezone });
+  const dirty = privateTeam || !!copyFromId || name !== initial.name || key !== initial.key || color !== initial.color || icon !== initial.icon || parentTeamId !== initial.parentTeamId || timezone !== initial.timezone;
+  const allowNavigation = useUnsavedNavigation(dirty, () => confirmAction(t("Discard changes?"), { confirmLabel: t("Discard"), danger: true }));
   const parent = hierarchy.byId.get(parentTeamId);
   const copySourceId = parentTeamId || copyFromId;
   const restrictedRoot = parent
@@ -120,6 +125,7 @@ export function TeamCreateSettings({
         copyFromTeamId: copySourceId,
         timezone,
       });
+      allowNavigation();
       onCreated(identifier);
     } catch (error) {
       setServerError(error instanceof Error ? error.message : t("Could not create team"));

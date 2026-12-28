@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { fetchInboxNotifications } from '@/lib/api'
-import { request } from '@/lib/api-client'
+import { waitForVisibility } from '@/lib/wait-for-visibility'
+import { isConnectivityError, request } from '@/lib/api-client'
 import { cosmeticTeamChange } from '@/lib/realtime-dispatch'
 import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import type { RealtimeEvent } from '@/types/flow'
@@ -19,6 +20,7 @@ let queued = false
 let retries = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let due = 0
+let activity: { deadline: number; controller: AbortController } | undefined
 let generation = 0
 let countVersion = 0
 let activeWorkspace: string | undefined
@@ -68,6 +70,8 @@ const countWindow = accessReadWindow()
 
 function resetRequests(workspaceKey?: string) {
   countWindow.cancel()
+  activity?.controller.abort()
+  activity = undefined
   generation++
   countVersion++
   activeWorkspace = workspaceKey
@@ -194,7 +198,7 @@ export const inboxUnread = {
       })
     inflight = response
       .catch((error: unknown) => {
-        if (generation === run && countVersion === version && local && !scope && !queued && retries < 2) {
+        if (generation === run && countVersion === version && !scope && !queued && retries < 2 && (local || isConnectivityError(error))) {
           inboxUnread.schedule(workspaceKey, 8000 * 2 ** retries++, true)
         }
         if (generation !== run || !scope || !error || typeof error !== 'object' || !('status' in error)) return
@@ -212,20 +216,34 @@ export const inboxUnread = {
       })
     return inflight
   },
-  /**
-   * Refreshes within `delay`. A pending refresh is kept (only moved earlier),
-   * so a steady stream of events costs one request per window instead of
-   * postponing it forever.
-   */
-  schedule(workspaceKey: string, delay = 600, retry = false) {
+  // Direct notices keep the earliest deadline. Other activity may produce a
+  // notification, so check after quiet and at least every five seconds while visible.
+  schedule(workspaceKey: string, delay: number | 'activity' = 600, retry = false) {
     if (configured && configured.workspaceKey !== workspaceKey) return
     if (activeWorkspace !== workspaceKey) resetRequests(workspaceKey)
     if (!retry) retries = 0
-    const at = Date.now() + delay
-    if (timer && due <= at) return
-    if (timer) clearTimeout(timer)
+    const now = Date.now()
+    const deadline = activity?.deadline ?? now + 5000
+    const at = delay === 'activity' ? Math.min(deadline, now + 2000)
+      : activity && !retry ? Math.min(due, now + delay) : now + delay
+    if ((timer && !activity || retry && activity) && due <= at) return
+    if (activity && delay === 'activity' && due === at) return
+    clearTimeout(timer)
+    activity?.controller.abort()
+    const pending = activity = delay === 'activity' ? { deadline, controller: new AbortController() } : undefined
     due = at
-    timer = setTimeout(() => { timer = undefined; void inboxUnread.refresh(workspaceKey) }, delay)
+    timer = setTimeout(async () => {
+      timer = undefined
+      if (pending) {
+        const { signal } = pending.controller
+        if (inflight) await inflight
+        if (signal.aborted) return
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal).catch(() => undefined)
+        if (signal.aborted) return
+        activity = undefined
+      }
+      void inboxUnread.refresh(workspaceKey)
+    }, at - now)
   },
   /** What the viewer can open may have changed. */
   accessChanged(workspaceKey: string) {
