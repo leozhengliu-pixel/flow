@@ -22,10 +22,13 @@ type discussionWriteInputs struct {
 	creation *domain.CommentCreateInput
 	event    string
 
+	plainEdit           bool
+	hasAudience         bool
 	split               map[string]bool // Collections stored as rows.
 	subscriptionThreads []string
 	issueRaw            []byte
 	notificationRows    [][]byte
+	reuseInbox          bool
 	notifications       int
 	deliveries          int
 }
@@ -39,7 +42,7 @@ var discussionRecordFields = []string{
 func (r *discussionWriteInputs) notifies() bool {
 	switch r.event {
 	case "comment.created", "comment.updated", "comment.resolved", "comment.unresolved":
-		return true
+		return !r.plainEdit
 	}
 	return false
 }
@@ -222,12 +225,13 @@ func (r *discussionWriteInputs) loadThread(ctx context.Context, text string, add
 			return err
 		}
 	}
+	r.rows.targetOnly = r.plainEdit
 	comments, err := r.rows.loadDiscussionComment(ctx, issueID, target)
 	if err != nil {
 		return err
 	}
 	data.Comments = comments
-	if r.event == "comment.reaction_toggled" {
+	if r.plainEdit || r.event == "comment.reaction_toggled" {
 		return nil
 	}
 	if data.ThreadSubscriptions, err = r.subscriptions(ctx, target, ""); err != nil {
@@ -369,6 +373,11 @@ func (r *discussionWriteInputs) loadReferences(ctx context.Context, recipients m
 	for _, issue := range data.Issues {
 		for _, id := range commentCreationIssueUsers(issue) {
 			want("users", id)
+		}
+		if r.plainEdit {
+			for _, attachment := range issue.Attachments {
+				want("users", attachment.Creator.ID)
+			}
 		}
 		want("teams", issue.Team.ID)
 		want("teamSettings", issue.Team.ID)
@@ -575,6 +584,7 @@ func (r *discussionWriteInputs) loadNotifications(ctx context.Context, recipient
 		return err
 	}
 	r.notificationRows = r.rows.discussion.raw[start:]
+	r.reuseInbox = r.creation != nil && !r.rows.discussion.blobLocator
 	r.notifications, r.deliveries = len(data.Notifications), len(data.NotificationDeliveries)
 	return nil
 }

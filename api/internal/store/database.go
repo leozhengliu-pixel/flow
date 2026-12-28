@@ -233,6 +233,7 @@ type sqlTx struct {
 	audit                  *auditCollector
 	journalToken           string
 	batchIssueJournal      bool
+	commentCreateJournal   bool
 	batchImportJournal     bool
 	indexRollover          func()
 	releaseRollover        func()

@@ -675,6 +675,7 @@ dialect	./cmd/server	TestDirectoryMembersDifferential
 dialect	./cmd/server	TestDirectoryMembersStatements
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
+dialect	./cmd/server	TestDiscussionCreateStatements
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
 dialect	./cmd/server	TestDiscussionFrontierCost
 dialect	./cmd/server	TestDiscussionFrontierStatements
@@ -683,6 +684,9 @@ dialect	./cmd/server	TestDiscussionHTTPPolicyRace
 dialect	./cmd/server	TestDiscussionNoticeCost
 dialect	./cmd/server	TestDiscussionNoticeStatements
 dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
+dialect	./cmd/server	TestDiscussionPlainEditBoundaries
+dialect	./cmd/server	TestDiscussionPlainEditDifferential
+dialect	./cmd/server	TestDiscussionPlainEditStatements
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAdmissionAnswers
 dialect	./cmd/server	TestDocumentAdmissionExpiredSession
@@ -3032,6 +3036,8 @@ dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerCatalogRemoval
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerRename
 dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
+dialect	./internal/store	TestDiscussionCreateDifferential
+dialect	./internal/store	TestDiscussionCreateStoredVersion
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
@@ -3048,6 +3054,10 @@ dialect	./internal/store	TestDiscussionNoticeDifferential
 dialect	./internal/store	TestDiscussionNoticeLocks
 dialect	./internal/store	TestDiscussionNoticeMySQLPrimaryOrder
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
+dialect	./internal/store	TestDiscussionPlainEditFallback
+dialect	./internal/store	TestDiscussionPlainEditReferences
+dialect	./internal/store	TestDiscussionPlainEditRevoked
+dialect	./internal/store	TestDiscussionPlainEditTarget
 dialect	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
 dialect	./internal/store	TestDiscussionPushRecipients
 dialect	./internal/store	TestDiscussionRows

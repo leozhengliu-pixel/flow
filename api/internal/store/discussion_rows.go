@@ -21,6 +21,7 @@ type discussionRowsOwned struct {
 	notificationSlices [][]domain.Notification
 	deliveries         []*[]domain.NotificationDelivery
 	raw                [][]byte
+	blobLocator        bool
 }
 
 func (r *discussionRowsOwned) close() {
@@ -248,6 +249,9 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 			rows.Close()
 			return io.ErrUnexpectedEOF
 		}
+		if headers[ordinal].idBlob || headers[ordinal].resourceBlob {
+			r.discussion.blobLocator = true
+		}
 		r.tx.recordInboxRow(kind, headers[ordinal].resource, headers[ordinal].id, body)
 		bodies = append(bodies, body)
 		r.discussion.raw = append(r.discussion.raw, body)
@@ -391,7 +395,7 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	root := *target
 	seen := map[string]bool{root.ID: true}
 	ancestors := []domain.Comment{}
-	for depth := 0; root.ParentID != nil && *root.ParentID != "" && depth < 16; depth++ {
+	for depth := 0; !r.targetOnly && root.ParentID != nil && *root.ParentID != "" && depth < 16; depth++ {
 		parent, err := r.discussionComment(ctx, issue, *root.ParentID)
 		if err != nil {
 			return result, err
@@ -409,7 +413,7 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	comments := append([]domain.Comment{root}, ancestors...)
 	frontier := []string{root.ID}
 	level, batch := len(frontier), recordFenceBatch
-	for len(frontier) > 0 && len(comments) < 1000 {
+	for !r.targetOnly && len(frontier) > 0 && len(comments) < 1000 {
 		n, size := 1, len(frontier[0])
 		for n < min(level, batch) && size+len(frontier[n]) <= issueMutationRowsBatchBytes {
 			size += len(frontier[n])

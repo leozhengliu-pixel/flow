@@ -93,6 +93,7 @@ type discussionAttemptKey struct{}
 type discussionAttempt struct {
 	admitted *writeAdmission
 	previous bool
+	plain    bool
 	fallback bool
 }
 
@@ -126,7 +127,7 @@ func discussionContext(r *http.Request, commentID, text string, body map[string]
 		return r.Context()
 	}
 	return store.WithDiscussionWrite(r.Context(), store.DiscussionWrite{
-		IssueID: attempt.admitted.target, CommentID: commentID, Text: text, BodyData: body,
+		IssueID: attempt.admitted.target, CommentID: commentID, Text: text, BodyData: body, PlainEdit: attempt.plain,
 		Session: attempt.admitted.session, PreviousValues: attempt.previous && commentID == "",
 	})
 }

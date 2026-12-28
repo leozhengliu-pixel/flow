@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -31,12 +33,14 @@ type DiscussionWrite struct {
 	// PreviousValues records the issue's changed fields when a webhook
 	// receiver exists, as the /api/issues reaction does.
 	PreviousValues bool
+	PlainEdit      bool // A comment.updated replacement with no notification recipients.
 }
 
 // ErrDiscussionWriteUnsupported is returned before the callback runs: the
 // caller must authorize against the installed workspace and use the ordinary
 // writer.
 var ErrDiscussionWriteUnsupported = errors.New("discussion write needs the installed workspace")
+var errDiscussionAudience = errors.New("comment edit needs full notification inputs")
 
 type discussionWriteKey struct{}
 
@@ -78,6 +82,12 @@ func (s *SQLiteStore) writeDiscussion(ctx context.Context, workspace, eventType 
 		return s.retryMetadataWriteWork(ctx, func(ctx context.Context, stopWorkRetry func()) error {
 			var err error
 			committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
+			if err == errDiscussionAudience {
+				full := *write
+				full.PlainEdit = false
+				write = &full
+				committed, err = s.tryDiscussionWrite(ctx, workspace, eventType, payload, write, mutate, stopWorkRetry)
+			}
 			if sqliteBusy(err) {
 				return errors.Join(ErrConcurrentWrite, err)
 			}
@@ -148,6 +158,7 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	small := newSmallRecordAttempt(s, tx, attempt.owner, workspace, base, nil)
 	inputs := &discussionWriteInputs{boundedDiscussionAttempt: attempt, small: small, write: write, event: eventType, creation: issueCommentCreation(ctx)}
+	inputs.plainEdit = write.PlainEdit && eventType == "comment.updated"
 	tx.beginIssueInbox()
 	if err := inputs.load(ctx); err != nil {
 		return nil, err
@@ -191,8 +202,11 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	kept = true
 	stopWorkRetry()
 	data.IssueReaders = readers.readers
+	if inputs.plainEdit {
+		data.HasAudience = &inputs.hasAudience
+	}
 	aggregate, err := tx.mutateWithIssueInbox(data, mutate)
-	data.FormerMembers, data.IssueReaders = nil, nil
+	data.FormerMembers, data.IssueReaders, data.HasAudience = nil, nil, nil
 	if readers.err != nil {
 		return nil, readers.err
 	}
@@ -202,6 +216,9 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 	}
 	if err != nil {
 		return nil, err
+	}
+	if inputs.plainEdit && (inputs.hasAudience || len(data.Notifications) != 0 || len(data.NotificationDeliveries) != 0) {
+		return nil, errDiscussionAudience
 	}
 	if err := inputs.persist(ctx, before); err != nil {
 		return nil, err
@@ -335,7 +352,12 @@ func (r *discussionWriteInputs) persist(ctx context.Context, before domain.Boots
 	if err := r.lockNotifications(ctx); err != nil {
 		return err
 	}
-	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries)
+	tx.commentCreateJournal = r.creation != nil
+	var verified [][]byte
+	if r.reuseInbox && issueRecordWriteAdmission(ctx) == r.owner.store && tx.database == r.owner.store.db {
+		verified = r.notificationRows
+	}
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries, verified)
 }
 
 // lockNotifications checks that the rows are still the ones the callback
@@ -358,7 +380,13 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 		keyBytes, totalBytes := 0, 0
 		for i, body := range raw {
 			id := idAt(i)
+			if r.reuseInbox && (id == "" || !utf8.ValidString(id) || strings.ContainsRune(id, 0) ||
+				kind == "notification" && r.data.Notifications[i].IssueID != resource ||
+				tx.issueInbox.content[kind][contentRecordKey{resource, id}].stored != sha256.Sum256(body)) {
+				r.reuseInbox = false
+			}
 			if prior, duplicate := expected[id]; duplicate {
+				r.reuseInbox = false
 				if !bytes.Equal(prior, body) {
 					return ErrConcurrentWrite
 				}
@@ -430,6 +458,15 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 			}
 			if len(locked) != end {
 				return ErrConcurrentWrite
+			}
+			// Unique exact IDs from this primary-key scope also establish
+			// distinct upsert targets under the database collation.
+			if r.reuseInbox && !slices.Equal(page, locked) {
+				for _, id := range locked {
+					if !slices.Contains(page, id) {
+						r.reuseInbox = false
+					}
+				}
 			}
 			ids = ids[end:]
 		}

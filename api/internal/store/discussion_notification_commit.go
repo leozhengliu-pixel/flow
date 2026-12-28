@@ -355,7 +355,7 @@ func (r *boundedDiscussionAttempt) mergeNativeNotifications(ctx context.Context,
 	if err := r.reserveValue(ctx, data.NotificationDeliveries); err != nil {
 		return err
 	}
-	return r.persistNativeNotifications(ctx, tx, workspace, issue, base, deliveries)
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, base, deliveries, nil)
 }
 
 // The fallback owns its issue row, but not notification state or worker
@@ -455,49 +455,72 @@ func (r *boundedDiscussionAttempt) lockFallbackPreimages(ctx context.Context, tx
 	return conflict
 }
 
-func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int) error {
+func (r *boundedDiscussionAttempt) persistNativeNotifications(ctx context.Context, tx *sqlTx, workspace, issue string, base, deliveries int, verified [][]byte) error {
 	data, store := r.data, r.owner.store
 	if len(data.Notifications) < base || len(data.NotificationDeliveries) < deliveries {
 		return ErrBoundedMetadataCoverage
 	}
-	var err error
 	// The native merge only updates or appends. Persist comment and activity
 	// first as before. No callback observes this temporary restricted copy.
 	content := domain.Bootstrap{Comments: data.Comments, Activities: data.Activities}
 	if err := persistDiscussion(ctx, tx, workspace, issue, "", content); err != nil {
 		return err
 	}
-	for i, n := range data.Notifications {
-		if i < base {
-			_, hash, hashErr := contentRecordHash(n)
-			if hashErr != nil {
-				return hashErr
+	// The optional page owns one existing prefix only. Flush and release
+	// it before an insert or a change of kind.
+	update := func(kind, resource string, offset, count int, at func(int) (string, any)) error {
+		writeCtx := ctx
+		if verified != nil {
+			writeCtx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+		}
+		batch, release := issueContentPage(writeCtx, verified != nil && count > 1)
+		defer release()
+		if batch != nil {
+			batch.commentInbox = true
+			writeCtx = context.WithValue(writeCtx, issueContentPageKey{}, batch)
+		}
+		for i := range count {
+			id, item := at(i)
+			_, hash, err := contentRecordHash(item)
+			if err != nil {
+				return err
 			}
-			if tx.issueInbox.content["notification"][contentRecordKey{issue, n.ID}].loaded == hash {
+			if tx.issueInbox.content[kind][contentRecordKey{resource, id}].loaded == hash {
 				continue
 			}
-			err = writeContentRecord(ctx, tx, workspace, "notification", issue, n)
-		} else {
-			err = insertInboxRow(ctx, tx, workspace, "notification", issue, n.ID, n, store)
+			if verified == nil {
+				if err := writeContentRecord(ctx, tx, workspace, kind, resource, item); err != nil {
+					return err
+				}
+				continue
+			}
+			before := lockedContentRow{exists: true, raw: verified[offset+i], versionUnknown: true, batch: batch}
+			write := func() error { return writeContentRecord(writeCtx, tx, workspace, kind, resource, item, before) }
+			if err := batch.writeRow(writeCtx, tx, release, write); err != nil {
+				return err
+			}
 		}
-		if err != nil {
+		return batch.flush(writeCtx, tx)
+	}
+	if err := update("notification", issue, 0, base, func(i int) (string, any) {
+		n := data.Notifications[i]
+		return n.ID, n
+	}); err != nil {
+		return err
+	}
+	for _, n := range data.Notifications[base:] {
+		if err := insertInboxRow(ctx, tx, workspace, "notification", issue, n.ID, n, store); err != nil {
 			return err
 		}
 	}
-	for i, d := range data.NotificationDeliveries {
-		if i < deliveries {
-			_, hash, hashErr := contentRecordHash(d)
-			if hashErr != nil {
-				return hashErr
-			}
-			if tx.issueInbox.content["delivery"][contentRecordKey{"", d.ID}].loaded == hash {
-				continue
-			}
-			err = writeContentRecord(ctx, tx, workspace, "delivery", "", d)
-		} else {
-			err = insertInboxRow(ctx, tx, workspace, "delivery", "", d.ID, d, store)
-		}
-		if err != nil {
+	if err := update("delivery", "", base, deliveries, func(i int) (string, any) {
+		d := data.NotificationDeliveries[i]
+		return d.ID, d
+	}); err != nil {
+		return err
+	}
+	for _, d := range data.NotificationDeliveries[deliveries:] {
+		if err := insertInboxRow(ctx, tx, workspace, "delivery", "", d.ID, d, store); err != nil {
 			return err
 		}
 	}

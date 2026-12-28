@@ -462,7 +462,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	batchFullPages := joinVersions && (tx.batchIssueJournal || tx.batchImportJournal)
 	// Keep the gap after a full page open for later MySQL journal tokens.
 	ordinary := joinVersions && !batchFullPages && (tx.dialect != "mysql" || tx.readCommitted) &&
-		ctx.Value(retryableEpochReadKey{}) != true && ctx.Value(sqlitePromotionRetryKey{}) == nil
+		(tx.commentCreateJournal || ctx.Value(retryableEpochReadKey{}) != true) && ctx.Value(sqlitePromotionRetryKey{}) == nil
 	pageLimit := 128
 	if batchVersions {
 		pageLimit = 256
