@@ -23,7 +23,7 @@ export type MentionTextFieldProps = {
   autoFocus?: boolean
   /** Cmd/Ctrl+Enter. */
   onSubmit?: () => void
-  blurDraft?: () => string | undefined
+  blurDraft?: () => string | null | undefined
   onBlur?: () => void
   editorRef?: (editor: Editor | null) => void
   /** Extra actions on the floating selection toolbar (Ask agent, Create issue from selection). */
@@ -36,7 +36,7 @@ export type MentionTextFieldProps = {
  * field. It replaces a `<textarea>` that holds markdown: `value` / `onChange` carry the same markdown string, so records
  * and the API stay as they are. Clearing `value` (after a submit) empties the editor even while it has focus.
  */
-export function MentionTextField({ value, onChange, state, ariaLabel, placeholder, className, users, autoFocus, onSubmit, onBlur, blurDraft, editorRef, selectionActions }: MentionTextFieldProps) {
+export function MentionTextField({ readOnly, value, onChange, state, ariaLabel, placeholder, className, users, autoFocus, onSubmit, onBlur, blurDraft, editorRef, selectionActions }: MentionTextFieldProps & { readOnly?: boolean }) {
   const directory = usePeopleDirectory()
   const people = useMemo(() => users ?? [...directory.users.values()], [directory.users, users])
   const editor = useRef<Editor | null>(null)
@@ -63,6 +63,7 @@ export function MentionTextField({ value, onChange, state, ariaLabel, placeholde
   }, [blurDraft, value])
   return <div className={['mention-text-field', className].filter(Boolean).join(' ')}>
     <IssueDescriptionEditor
+      readOnly={readOnly}
       ariaLabel={ariaLabel}
       editorRef={attach}
       blurDraft={blurDraft}

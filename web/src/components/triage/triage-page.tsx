@@ -62,6 +62,14 @@ export type TriagePageProps = {
   renderIssue?: (issue: Issue) => ReactNode
 }
 
+type TriageVisit = { announced?: boolean }
+
+function announceChange(visit: TriageVisit = {}, leaving = true) {
+  if (visit.announced) return
+  visit.announced = leaving
+  window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+}
+
 const FILTER_FIELDS = (Object.keys(ISSUE_FILTER_LABELS) as MyIssuesFilterKey[]).filter(field => field !== 'status')
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR
 
@@ -83,7 +91,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const [displayKeyRead, setDisplayKeyRead] = useState(displayKey)
   if (displayKeyRead !== displayKey) { setDisplayKeyRead(displayKey); setDisplayState(readTriageDisplay(displayKey)) }
   const setDisplay = (next: TriageDisplaySettings) => { setDisplayState(next); writeTriageDisplay(displayKey, next) }
-  const [menuAction, setMenuAction] = useState<{ issue: Issue; kind: TriageActionKind }>()
+  const [menuAction, setMenuAction] = useState<{ issue: Issue; kind: TriageActionKind; visit: TriageVisit }>()
 
   const predicate = useCallback((issue: Issue) => isTriageCandidate(issue, team.id), [team.id])
   const query = useMemo(() => ({ teamId: team.id, archived: 'false' as const, filter: triageIssueFilter() }), [team.id])
@@ -111,20 +119,33 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   // The reference app moves on to the next issue once the selected one leaves triage (accepted, declined, snoozed…).
   const focusedRow = useRef<string | undefined>(undefined)
   const previous = useRef({ displayKey, visible })
+  // A menu write keeps its visit even if the row leaves and returns before the reply.
+  const visits = useRef(new Map<string, TriageVisit>())
+  const visitFor = (id: string) => {
+    const visit = visits.current.get(id) ?? {}
+    visits.current.set(id, visit)
+    return visit
+  }
   const replaced = useRef<string>(undefined)
   useEffect(() => {
     if (pending) return
     const before = previous.current.displayKey === displayKey ? previous.current.visible : []
+    const index = selectedKey && !selected ? before.findIndex(issue => issue.identifier.toUpperCase() === selectedKey) : -1
+    const visit = index < 0 ? undefined : visits.current.get(before[index].id)
+    if (previous.current.displayKey !== displayKey) visits.current.clear()
+    const remaining = index >= 0 || visits.current.size ? new Map(visible.map(issue => [issue.id, issue])) : undefined
+    for (const id of visits.current.keys()) if (!remaining?.has(id)) visits.current.delete(id)
     previous.current = { displayKey, visible }
-    if (!selectedKey || selected) { replaced.current = undefined; return }
+    if (!selectedKey || selected) {
+      replaced.current = undefined
+      return
+    }
     if (replaced.current === scope) return
     replaced.current = scope
-    const index = before.findIndex(issue => issue.identifier.toUpperCase() === selectedKey)
-    if (index < 0) return select(null, true)
-    const remaining = new Map(visible.map(issue => [issue.id, issue]))
+    if (index < 0 || !remaining) return select(null, true)
     const neighbor = before.slice(index + 1).find(issue => remaining.has(issue.id)) ?? before.slice(0, index).reverse().find(issue => remaining.has(issue.id))
     const next = neighbor && remaining.get(neighbor.id)
-    window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+    announceChange(visit)
     if (next && focusedRow.current === before[index].id && document.activeElement === document.body) {
       document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
     }
@@ -172,9 +193,9 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     document.querySelector(`[data-triage-row="${shown.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
   }, [shown?.id])
 
-  const settle = useStableCallback((updated: Issue) => {
+  const settle = useStableCallback((updated: Issue, visit: TriageVisit) => {
     setMenuAction(undefined)
-    window.dispatchEvent(new Event(TRIAGE_CHANGED_EVENT))
+    announceChange(visit, !predicate(updated) || (!display.showSnoozed && isSnoozed(updated)))
     void onReload?.(updated)
   })
 
@@ -182,13 +203,14 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const actOnRow = useStableCallback((id: string, kind?: TriageActionKind) => {
     const issue = visible.find(item => item.id === id)
     if (!issue) return
-    if (kind) setMenuAction({ issue, kind })
+    if (kind) setMenuAction({ issue, kind, visit: visitFor(id) })
     else select(issue)
   })
   const snooze = useStableCallback((id: string, until: Date) => {
+    const visit = visitFor(id)
     void updateIssue(id, { snoozedUntil: until.toISOString() }).then(updated => {
       toast.success(t('Snoozed until {date}').replace('{date}', () => formatSnoozeDate(until)))
-      settle(updated)
+      settle(updated, visit)
     }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update issue')))
   })
 
@@ -261,7 +283,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       {error && <div role="alert">{t(error)} <button type="button" onClick={retry}>{t('Try again')}</button></div>}
     </div>}
     <IssuesSplitViewPage surface="triage" list={list} detail={rightPane} aria-label={t('Triage split view')}/>
-    {menuAction ? <TriageActionDialogs issue={menuAction.issue} data={data} open={menuAction.kind} onOpenChange={kind => setMenuAction(kind ? { ...menuAction, kind } : undefined)} onDone={settle}/> : null}
+    {menuAction ? <TriageActionDialogs issue={menuAction.issue} data={data} open={menuAction.kind} onOpenChange={kind => setMenuAction(kind ? { ...menuAction, kind } : undefined)} onDone={updated => settle(updated, menuAction.visit)}/> : null}
     {responsibilityOpen ? <TriageResponsibilityDialog data={data} team={team} open onOpenChange={setResponsibilityOpen} onSaved={() => onReload?.()}/> : null}
   </section>
 }
@@ -323,7 +345,7 @@ const TriageRow = memo(function TriageRow({ id, href, title, identifier, dueDate
       </FlowTooltip>
     </span>
   </a>
-  return <DeferredMenu trigger={row}>{slot => <ContextMenu.Root>
+  return <DeferredMenu contextMenu trigger={row}>{slot => <ContextMenu.Root>
     <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content data-flow-motion="floating" className="flow-triage-menu" collisionPadding={10}>

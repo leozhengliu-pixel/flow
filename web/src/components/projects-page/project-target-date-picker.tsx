@@ -124,7 +124,7 @@ export function ProjectDatePicker({ ariaLabel, buttonClassName = '', children, c
 
   const changeOpen = (next: boolean) => { setOpen(next); onOpenChange?.(next) }
   const trigger = <button aria-haspopup="dialog" aria-expanded={open} aria-label={t(ariaLabel ?? `Change project ${label.toLowerCase()}`)} className={`lp-project-property-trigger ${buttonClassName}`} ref={triggerRef} role={triggerRole === 'combobox' ? 'combobox' : undefined} type="button" onKeyDown={event => {
-    if (open || triggerRole !== 'combobox' || event.key !== 'ArrowDown' || event.nativeEvent.isComposing) return
+    if (!compactPeriods || open || triggerRole !== 'combobox' || event.key !== 'ArrowDown' || event.nativeEvent.isComposing) return
     event.preventDefault()
     event.stopPropagation()
     changeOpen(true)
@@ -134,7 +134,7 @@ export function ProjectDatePicker({ ariaLabel, buttonClassName = '', children, c
     {portalled ? <Popover.Portal>{content}</Popover.Portal> : content}
   </Popover.Root>
   return compactPeriods && !externalAnchor && !triggerRef && !tooltip
-    ? <DeferredMenu trigger={trigger} open={open}>{menu}</DeferredMenu>
+    ? <DeferredMenu trigger={trigger} open={open} onFirstClick={tooltipShortcut ? undefined : () => changeOpen(true)}>{menu}</DeferredMenu>
     : menu(trigger)
 }
 

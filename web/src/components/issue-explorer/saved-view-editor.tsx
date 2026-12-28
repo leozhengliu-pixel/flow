@@ -28,8 +28,9 @@ export type SavedViewDraft = { name: string; description: string; visual: ViewVi
  * Save / Create view, and a bottom section (filter chips + filter / display buttons) passed as `actions`.
  * Suggestions from the filters fill the name placeholder, an empty description and a default icon.
  */
-export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'create', initialName = '', namePlaceholder = 'All issues', suggestedName, suggestedDescription, suggestedIcon, initialDescription = '', initialIcon = DEFAULT_VIEW_ICON, initialColor = DEFAULT_VIEW_COLOR, initialTarget, saveTargets = [], saving = false, onCancel, onDraftChange, onSave }: {
+export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New view', mode = 'create', initialName = '', namePlaceholder = 'All issues', suggestedName, suggestedDescription, suggestedIcon, initialDescription = '', initialIcon = DEFAULT_VIEW_ICON, initialColor = DEFAULT_VIEW_COLOR, initialTarget, saveTargets = [], saving = false, onCancel, onDraftChange, onSave }: {
   actions?: ReactNode
+  settingsChanged?: () => boolean
   ariaLabel?: string
   mode?: 'create' | 'edit'
   initialName?: string
@@ -52,29 +53,30 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   onSave: (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => void
 }) {
   const { t } = useI18n()
-  const [name, setName] = useServerDraft(initialName), [description, setDescription] = useServerDraft(initialDescription)
+  const [name, setName] = useServerDraft(initialName, 'until-close'), [description, setDescription] = useServerDraft(initialDescription, 'until-close')
   const [descriptionTouched, setDescriptionTouched] = useState(Boolean(initialDescription))
-  const [visual, setVisual] = useState<ViewVisual>({ icon: initialIcon, color: initialColor })
-  const [iconTouched, setIconTouched] = useState(initialIcon !== DEFAULT_VIEW_ICON)
+  const [icon, setIcon] = useServerDraft(initialIcon, 'until-close')
+  const [color, setColor] = useServerDraft(initialColor, 'until-close')
+  const [iconTouched, setIconTouched] = useState(false)
   const [destination, setDestination] = useState<string>()
   const selected = saveTargets.find(option => targetKey(option) === destination)
   if (destination && !selected) setDestination(undefined)
   const target = selected ?? initialTarget ?? saveTargets[0]
-  const initialKey = JSON.stringify([initialColor, initialIcon])
-  const [seenInitialKey, setSeenInitialKey] = useState(initialKey)
-  if (seenInitialKey !== initialKey) {
-    setSeenInitialKey(initialKey)
-    setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
-  }
   const shownDescription = descriptionTouched ? description : (description || suggestedDescription || '')
-  const shownIcon = iconTouched || !suggestedIcon ? visual.icon : suggestedIcon, shownColor = visual.color
+  const shownIcon = iconTouched || icon !== DEFAULT_VIEW_ICON || !suggestedIcon ? icon : suggestedIcon, shownColor = color
   const shownVisual = { icon: shownIcon, color: shownColor }
   const draftRef = useRef(onDraftChange)
   useInsertionEffect(() => { draftRef.current = onDraftChange })
   useEffect(() => { draftRef.current?.({ name, description: shownDescription, visual: { icon: shownIcon, color: shownColor } }) }, [name, shownDescription, shownIcon, shownColor])
   const placeholder = suggestedName || t(namePlaceholder)
-  const resolvedName = name.trim() || placeholder
-  const save = () => { if (!saving) onSave(resolvedName, shownDescription.trim(), target, shownVisual) }
+  const resolvedName = name.trim() || (mode === 'edit' ? initialName.trim() : placeholder)
+  const save = () => {
+    if (saving) return
+    if (mode === 'edit' && !settingsChanged?.() && (!selected || destination === (initialTarget && targetKey(initialTarget))) &&
+      resolvedName.trim() === initialName.trim() && description.trim() === initialDescription.trim() && icon === initialIcon && color.toLowerCase() === initialColor.toLowerCase()) return onCancel()
+    if (mode === 'edit') return onSave(resolvedName, description.trim(), target, { icon, color: color.toLowerCase() })
+    onSave(resolvedName, shownDescription.trim(), target, shownVisual)
+  }
   // Escape (with no popover open) leaves the editor and discards the draft.
   const cancelRef = useRef(onCancel)
   useInsertionEffect(() => { cancelRef.current = onCancel })
@@ -91,10 +93,12 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   const targetLabel = (option: SavedViewTarget) => option.scope === 'team' || option.labelIsEntityName || !['Personal', 'Workspace'].includes(option.label) ? option.label : t(option.label)
   return <div className={styles.card}><section className={styles.editor} data-mode={mode} aria-label={t(ariaLabel)}>
     <div className={styles.header}>
-      <ViewIconPicker ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} onChange={next => { setIconTouched(true); setVisual(next) }} triggerClassName={styles.icon}/>
+      <ViewIconPicker disabled={saving} ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} triggerClassName={styles.icon}
+        onIconSelect={next => { setIconTouched(true); setIcon(next) }}
+        onChange={next => { if (next.color.toLowerCase() !== color.toLowerCase()) setColor(next.color) }}/>
       <div className={styles.fields}>
-        <input className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
-        <input className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>
+        <input readOnly={saving} className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
+        <input readOnly={saving} className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>
       </div>
       <div className={styles.commands}>
         {target && saveTargets.length > 0 && <div data-i18n-ignore className={styles.saveTo}>
@@ -110,7 +114,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
               <DropdownMenu.RadioGroup value={targetKey(target)} onValueChange={setDestination}>
                 {saveTargets.map((option, index) => <div key={targetKey(option)}>
                   {option.scope === 'team' && saveTargets[index - 1]?.scope !== 'team' && <DropdownMenu.Separator className={styles.separator}/>}
-                  <DropdownMenu.RadioItem value={targetKey(option)} textValue={targetLabel(option)} className={styles.targetItem}>
+                  <DropdownMenu.RadioItem disabled={saving} value={targetKey(option)} textValue={targetLabel(option)} className={styles.targetItem}>
                     {option.scope === 'personal' ? <LockKeyhole size={13}/> : option.scope === 'team' ? <TeamIcon team={option.team} size={13}/> : <Building2 size={13}/>}
                     <span className={styles.targetName}>{targetLabel(option)}</span>
                     <span className={styles.targetCheck}><DropdownMenu.ItemIndicator><CheckboxMark/></DropdownMenu.ItemIndicator></span>
@@ -126,7 +130,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
         </span>
       </div>
     </div>
-    {actions && <div className={styles.actions}>{actions}</div>}
+    {actions && <div inert={saving} className={styles.actions}>{actions}</div>}
   </section></div>
 }
 

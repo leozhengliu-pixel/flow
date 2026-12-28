@@ -1,9 +1,10 @@
+import { focusNextFrame, watchReloadFocus } from '@/components/ui/focus-next-frame'
 import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { ProjectUpdateDates } from '@/lib/entity-updates'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import { ApiError, singleReadAttempt } from '@/lib/api-client'
@@ -16,11 +17,13 @@ import { customerFilterOptions } from '@/components/issue-explorer/issue-explore
 import type { ProjectCustomerFilterChoice } from './project-customer-filter'
 import { currentProjectMilestone, type indexMilestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
+import { displayEdits, savedViewEdits } from '@/components/issue-explorer/saved-view-edits'
 import { SavedViewEditor, SavedViewMenu, type SavedViewTarget } from '@/components/issue-explorer/saved-view-editor'
 import { NewProjectDialog, type NewProjectDraft, type NewProjectMilestoneDraft } from './new-project-dialog'
 import { projectPeopleChoices } from './project-people'
 import { ProjectsDataView, type ProjectAction, type ProjectPageItem, type ProjectProperty, type ProjectPropertyOptions } from './projects-data-view'
 import { ProjectsPageSurface } from './projects-page-surface'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, type ProjectsDisplaySettings } from './projects-display-model'
 import { ProjectsInsightsSidebar, type ProjectInsightFilter, type ProjectInsightMode } from './projects-insights-sidebar'
 import { projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
@@ -319,6 +322,9 @@ export function ProjectsPage({
     let pending = false
     let issueDue = 0
     let nextIssue = 0
+    let focusedControl: string | undefined
+    let cancelFocus: (() => void) | undefined
+    const stopFocus = watchReloadFocus(() => { focusedControl = undefined; cancelFocus?.() })
     let moreRequested = false
     let appending = false
     let retired = false
@@ -435,6 +441,12 @@ export function ProjectsPage({
             pages.forEach((page, index) => mergeDirectoryCustomers(page, !append && index === 0))
             setDirectoryHasMore(Boolean(after))
           })
+          const control = focusedControl
+          focusedControl = undefined
+          if (control && document.activeElement === document.body) cancelFocus = focusNextFrame(() => {
+            if (document.activeElement !== document.body || activeDirectory.current !== directoryKey) return
+            return Array.from(directoryRoot.current?.querySelectorAll<HTMLElement>('[data-project-focus]') ?? []).find(node => node.dataset.projectFocus === control)
+          })
           // The directory may already have contained a later edit.
           if (read.replacedSummary(directoryRows.current)) pending = true
           if (!more) retry = 0
@@ -482,6 +494,8 @@ export function ProjectsPage({
       }
     }
     const refresh = (force: boolean) => {
+      const active = document.activeElement
+      if (force && active instanceof HTMLElement && directoryRoot.current?.contains(active)) focusedControl = active.dataset.projectFocus
       if (force) clear()
       pending = true
       schedule()
@@ -561,6 +575,8 @@ export function ProjectsPage({
     document.addEventListener('visibilitychange', schedule)
     window.addEventListener('online', reconnect)
     return stopWithReadSession((_, reason) => {
+      stopFocus()
+      cancelFocus?.()
       document.removeEventListener('visibilitychange', schedule)
       window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
@@ -723,6 +739,8 @@ export function ProjectsPage({
   const [updatesProjectId, setUpdatesProjectId] = useState<string>()
   const [scheduleProjectId, setScheduleProjectId] = useState<string>()
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
+  const editVisit = useRef(0)
+  useLayoutEffect(() => () => { editVisit.current++ }, [viewEditor, savedView?.id])
   const [viewSaving, setViewSaving] = useState(false)
   useEffect(() => { const onKey = (event: KeyboardEvent) => { if (!event.altKey || event.metaKey || event.ctrlKey || event.key.toLowerCase() !== 'v' || savedView || creatingView || viewEditor || (event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable=true],[role=textbox]')) return; event.preventDefault(); setViewEditor('create') }; addEventListener('keydown', onKey); return () => removeEventListener('keydown', onKey) }, [creatingView, savedView, viewEditor])
   const projectById = useMemo(() => new Map(projectCollection.map(project => [project.id, project])), [projectCollection])
@@ -817,15 +835,17 @@ export function ProjectsPage({
     display: view.state.display,
   })
 
+  const openedSettings = useDepsSnapshot([viewEditor, savedView?.id], () => ({ filters: savedViewSnapshot().filters, display: view.state.display }))
   const saveView = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
     if (viewSaving) return
     setViewSaving(true)
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: owner and resource stay; scope moves only through "Save to".
-        const destination = target ?? initialSaveTarget
         const snapshot = savedViewSnapshot()
-        await onUpdateSavedView(savedView.id, { name, description, ...visual, filters: snapshot.filters, display: snapshot.display, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
+        const visit = editVisit.current
+        await onUpdateSavedView(savedView.id, savedViewEdits({ ...savedView, display: { properties: DEFAULT_PROJECTS_DISPLAY.properties, ...savedView.display } }, openedSettings, { ...snapshot, name, description, ...visual }, target === initialSaveTarget ? undefined : target))
+        if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
@@ -1014,6 +1034,7 @@ export function ProjectsPage({
       actions={actions}
       ariaLabel={viewEditor === 'edit' ? 'Edit project view' : 'New project view'}
       mode={viewEditor}
+      settingsChanged={() => Object.keys(displayEdits(openedSettings.display, view.state.display, 'orderingDirection')).length > 0 || JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters)}
       initialName={viewEditor === 'edit' ? savedView?.name : duplicateFrom?.name ?? ''}
       namePlaceholder="All projects"
       initialDescription={viewEditor === 'edit' ? savedView?.description : duplicateFrom?.description ?? ''}

@@ -275,7 +275,8 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     const nestedLines = nestedSubIssues ? nestedLinesByIssue(group.issues) : EMPTY_LINE_MAP
     return [...(hideGroupHeaders ? [] : [...parent, header]), ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
-  const [moves] = useState<RowMenuMoves>(() => new Map())
+  const [localMoves] = useState<RowMenuMoves>(() => new Map())
+  const moves = useContext(RowMenuContext)?.moves ?? localMoves
   // Only transfer menus between unique appearances of an issue.
   const menuMoves = useMemo(() => {
     const rows = new Map<string, RowMenuMoves | undefined>()
@@ -437,6 +438,7 @@ function PhoneNoPriorityIcon() {
   </svg>
 }
 type RowProps = {
+  menuId?: string
   menuMoves?: RowMenuMoves
   milestoneOverdue?: boolean
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
@@ -475,8 +477,8 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
   const index = useRowDirectory()
-  const { propertyOptions = EMPTY_OPTIONS, menuMoves, ...row } = props
-  const menu = useMemo(() => menuMoves && { id: row.issue.id, moves: menuMoves }, [menuMoves, row.issue.id])
+  const { propertyOptions = EMPTY_OPTIONS, menuMoves, menuId = props.issue.id, ...row } = props
+  const menu = useMemo(() => menuMoves && { id: menuId, moves: menuMoves }, [menuMoves, menuId])
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([index?.viewerRole, index?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
@@ -493,7 +495,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
   hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
   const menu = useContext(RowMenuContext)
-  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(issue.id)?.label === 'Labels')
+  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(menu.id)?.label === 'Labels')
   const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -576,7 +578,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
         <span aria-hidden="true"/>
       </a>
       </div>
-  return <DeferredMenu trigger={trigger}>{slot => <ContextMenu.Root>
+  return <DeferredMenu contextMenu trigger={trigger}>{slot => <ContextMenu.Root>
     <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
   </ContextMenu.Root>}</DeferredMenu>
@@ -654,7 +656,7 @@ function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; rev
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }
 
-export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, onPreviewEnd, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; onPreviewEnd?: () => void; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+export function RowCommandPicker({ chipKey, propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, onPreviewEnd, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { chipKey?: string; propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; onPreviewEnd?: () => void; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const assignee = propertyLabel === 'Assignee'
   const commandOptions = (present: boolean) => {
     const source = typeof sourceOptions === 'function' ? (present ? sourceOptions() : []) : sourceOptions
@@ -663,10 +665,10 @@ export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect
     // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
     const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
     return rows.map((option, index) => ({ ...option, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
-      ? { dotClassName: styles.optionColor, dotColor: option.color }
+      ? { dotClassName: styles.optionColor }
       : { icon: option.icon ?? <MyIssuesOptionIcon option={option}/> }), ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
   }
-  return <PropertyMenu label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} onPreviewEnd={onPreviewEnd} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
+  return <PropertyMenu chipKey={chipKey} label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} onPreviewEnd={onPreviewEnd} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
 }
 
 function IssueCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean, range: boolean) => void }) {
@@ -716,6 +718,16 @@ function ContextPropertySub({ label, icon, multi = false, onSelect, options: sou
   // Assignee: number keys on "No assignee" (0) and the rows after it, no "Agent" pill, then "New user / Invite and assign…".
   const items = assignee ? options.map((option, index) => ({ ...option, shortcut: assigneeShortcut(index) })) : options
   const choose = (id: string) => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)
+  return <MenuSubmenu label={label} open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<>{icon ? <span className={styles.menuIcon} aria-hidden="true">{icon}</span> : <ContextMenuIcon label={label}/>}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}<span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5,
+    onKeyDown: assignee ? event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) { const match = items.find(option => option.shortcut === event.key); if (match) { event.preventDefault(); setOpen(false); void choose(match.id) } } } : undefined }}>
+    <ContextPropertyChoices {...{ open, setOpen, items, people, assignee, multi, selectedIds, choose }}/>
+  </MenuSubmenu>
+}
+
+function ContextPropertyChoices({ open, setOpen, items, people, assignee, multi, selectedIds, choose }: {
+  open: boolean; setOpen: (open: boolean) => void; items: MyIssuesContextOption[]
+  people: boolean; assignee: boolean; multi: boolean; selectedIds: string[]; choose: (id: string) => void | Promise<void>
+}) {
   const { inputRef: commandInputRef, ...command } = usePropertyCommand({ open: open && people, options: items, personOptions: people, selectedIds, onSelect: option => choose(option.id), onOpenChange: setOpen })
   const selected = new Set(selectedIds)
   const sections = [{ id: 'all', label: undefined as string | undefined, options: people ? command.filteredOptions : items }, ...(assignee && !command.query && viewerCanInvite() ? [{ id: 'invite', label: 'New user', options: [ASSIGNEE_INVITE_OPTION] }] : [])]
@@ -726,11 +738,10 @@ function ContextPropertySub({ label, icon, multi = false, onSelect, options: sou
     if (option.agent) return <AgentHover key={option.id} agent={{ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }}>{content}</AgentHover>
     return <PersonHover key={option.id || 'none'} userId={people && option.id !== ASSIGNEE_INVITE_ID ? option.id : undefined}>{content}</PersonHover>
   }
-  return <MenuSubmenu label={label} open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<>{icon ? <span className={styles.menuIcon} aria-hidden="true">{icon}</span> : <ContextMenuIcon label={label}/>}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}<span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5,
-    onKeyDown: assignee ? event => { if (!event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) { const match = items.find(option => option.shortcut === event.key); if (match) { event.preventDefault(); setOpen(false); void choose(match.id) } } } : undefined }}>
+  return <>
     {people && <div className="property-command-search"><input ref={commandInputRef} aria-label={assignee ? 'Assign to…' : 'Search people'} placeholder={assignee ? 'Assign to…' : 'Search people…'} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event => { event.stopPropagation(); command.onKeyDown(event) }}/></div>}
     {sections.map(section => <ContextMenu.Group key={section.id}>{section.label && <ContextMenu.Label className={styles.groupLabel}>{section.label}</ContextMenu.Label>}{section.options.map(row)}</ContextMenu.Group>)}
-  </MenuSubmenu>
+  </>
 }
 
 function MyIssuesMenuItem({ action, danger, label, onAction, shortcut, submenu = true }: { action: MyIssuesContextAction; danger?: boolean; label: string; onAction: (action: MyIssuesContextAction) => void; shortcut?: string; submenu?: boolean }) {
@@ -767,7 +778,7 @@ function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[numbe
   if ('label' in props) {
     const { label } = props
     const badge = <span className={styles.badge}><i style={{ backgroundColor: labelColors.dot(label.color) }}/><span data-i18n-ignore>{label.name}</span></span>
-    return <DeferredMenu trigger={badge}>{slot =>
+    return <DeferredMenu hintOnly trigger={badge}>{slot =>
       <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start">{slot}</LabelHoverPreview>
     }</DeferredMenu>
   }

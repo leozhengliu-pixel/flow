@@ -5,6 +5,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu'
 import { I18nProvider } from '@/i18n/i18n'
 import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import * as commands from '@/components/property/use-property-command'
 import * as previews from '@/components/property/label-hover-preview'
 import * as actions from './use-issue-row-actions'
 import { MyIssuesList } from './my-issues-list'
@@ -109,8 +110,27 @@ it('shares one local midnight timer and redraws only the newly overdue row', () 
     expect(container.querySelectorAll('.is-overdue')).toHaveLength(1)
     expect(reads).toHaveBeenCalledOnce()
     unmount()
-    timer.mockRestore()
-  } finally { vi.useRealTimers() }
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
+
+it('opens priority without binding the row context menu', async () => {
+  render(list(row, vi.fn()))
+  await userEvent.click(screen.getByRole('combobox', { name: /Priority/ }))
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+})
+
+it('starts property search only in the opened issue submenu', async () => {
+  const data = makeBootstrap()
+  render(<I18nProvider><MyIssuesList hideGroupHeaders groups={[{ id: 'all', label: 'All', issues: [row] }]}
+    propertyOptions={explorerPropertyOptions(data)} onPropertyChange={vi.fn()}/></I18nProvider>)
+  const search = vi.spyOn(commands, 'usePropertyCommand')
+  fireEvent.contextMenu(screen.getByText(row.title))
+  const assignee = await screen.findByRole('menuitem', { name: /^Assignee/ })
+  expect(search).not.toHaveBeenCalled()
+  fireEvent.keyDown(assignee, { key: 'ArrowRight' })
+  expect(await screen.findByRole('textbox', { name: /Assign to/ })).toBeVisible()
+  expect(search).toHaveBeenCalled()
 })
 
 it.each(['ContextMenu', 'F10'])('returns to the original issue after opening its first menu with %s', async key => {

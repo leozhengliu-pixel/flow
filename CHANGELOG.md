@@ -7,6 +7,51 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A live project rename keeps newer milestone edits visible.
+- Saving a view default keeps personal display changes made in another tab while the save was pending.
+- After a board reload, label search returns to the same chip, including the overflow button.
+- Renaming an issue or project view keeps your personal columns private when you undo a column change.
+- Project summaries keep the latest saved text when a lead change finishes later.
+- When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.
+- Saving display changes in an issue view keeps your other personal display settings.
+- Saved issue and project views keep the label group you select for grouping or sub-grouping.
+- After a project directory reload, keyboard focus returns to the same group on lists, boards and timelines if the project still appears there.
+- When an issue appears under several labels, its picker and search return to the label where you opened it after a reload.
+- Editing a saved issue or project list updates only your changes. A teammate’s filter change leaves an empty description alone.
+- Saved views keep your chosen icon when a teammate changes the color, and vice versa.
+- If an overview save fails after you return, the untouched field offers your edit for retry.
+- Overview fields follow newer revisions even when a teammate restores the original text.
+- Live project and initiative updates keep the latest edit even within the same millisecond.
+- Project summaries keep newer edits when a rename finishes before an earlier summary save.
+- View icons, colors, filters, breakdown filters, filter and display shortcuts and display options stay locked during a save and reopen for editing if it fails.
+- Saved breakdown counts can refresh while estimates retry after repeated failures.
+- Saved breakdowns refresh after combined teammate edits and batch updates.
+- Cancelling a color drag restores the previous color. Returning to the starting HEX color also clears the preview without saving.
+- After Undo, formatted cycle descriptions use the latest saved text on blur and Save.
+- Saving an unchanged view or cycle closes the editor without sending an update, including after a teammate edits it.
+- Label dots in issue row menus use the same theme-adjusted colors as other label pickers.
+- A queued priority edit still checks the displayed priority after you select the current assignee again.
+- Selected issues stay selected for retry when a second quick bulk edit fails.
+- Undo and Redo in issue titles and overview descriptions start fresh when the editor adopts a teammate’s text.
+- Milestone names and descriptions keep pending and refused edits when you reopen them.
+- Saved issue and project lists keep edited view names and descriptions through refreshes. Both fields stay read-only while saving.
+- Recurring issue schedules regain keyboard focus after a forced reload if the same schedule returns and focus has not moved.
+- Keyboard focus returns to the same project link or timeline control after a forced directory reload if you have not moved focus.
+- Issue pickers keep your search when a reconnect reloads the same row on a list, board or cycle. They stay closed if you moved focus elsewhere during the reload.
+- Project and initiative overviews restore unsaved names, summaries and descriptions when you return after a failed save.
+- Project, initiative and milestone editors keep the latest confirmed text when save replies arrive out of order.
+- Paged lists and boards refresh group totals less often during a stream of teammate edits and removals.
+- Project view, initiative view and cycle text fields stay read-only during saves and reopen for editing if a save fails.
+- Cycle names keep your edits until you close the dialog, even when a teammate types the same name.
+- Custom colors keep the HEX digits you are typing when a teammate changes the color.
+- Cycle descriptions keep focus and selection during teammate edits, and show the latest text on blur after Undo or no edits.
+- Renaming a project view keeps the latest icon and color unless you changed them.
+- Initiative view editors handle failed saves and keep the draft available for retry.
+- Escape keeps the initiative view and cycle editors open during text composition.
+- When a focused saved view breakdown item disappears, focus returns to the selected tab.
+- Saved view breakdowns finish loading counts and estimates before refreshing for new edits.
+- Triage announces a selected issue leaving the queue once, including when it is snoozed.
+- Saved views refresh counts and estimates once when a list refresh also covers removed issues.
 - Cycle navigation follows renames and loads the latest filter choices on first open.
 - Triage keeps its header in place while unrelated issues change.
 - Initiative details follow owner changes without redrawing for unrelated issue edits.
@@ -83,7 +128,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Document sharing and inline mentions respect workspace suspensions when opening a document directly.
 - After a reorder, the list keeps rows visible at the page break if the last page comes back short while the previous page is loading.
 - Saved views and other paged issue lists reuse unchanged visible rows during live refreshes.
-- When a page boundary shifts, the list keeps selections on rows that remain on the same page and drops missing rows after checking the page again.
+- When a row moves between visible pages, the list keeps its selection and open menu. Removed rows disappear immediately.
 - In a two-page group, lists and boards refill the last page after repeated moves from that page to the front.
 - Member bylines handle fresh lists, including empty ones, without getting stuck in a redraw loop.
 - Adding or removing a rating changes only that chat reply. Chat keeps your latest choice as a new answer arrives and leaves later replies visible.

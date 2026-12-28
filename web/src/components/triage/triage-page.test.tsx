@@ -16,7 +16,7 @@ import { backlog, makeBootstrap, makeIssue, started, teammate } from '@/test/fix
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { BootstrapData, Issue, WorkflowState } from '@/types/flow'
 import { TriagePage, type TriagePageProps } from './triage-page'
-import { readTriageDisplay, triageDisplayKey, triageState, writeTriageDisplay } from './triage-model'
+import { readTriageDisplay, TRIAGE_CHANGED_EVENT, triageDisplayKey, triageState, writeTriageDisplay } from './triage-model'
 
 const api = vi.hoisted(() => ({
   listIssueRecords: vi.fn(),
@@ -466,6 +466,87 @@ describe('TriagePage', () => {
     const edited = { ...second, title: 'Edited while accepting' }
     rerender(view({ ...data, issues: [{ ...first, ...change }, edited] }))
     expect(onSelectIssue).toHaveBeenLastCalledWith(edited, { replace: true, sequence: [second.id] })
+  })
+
+  it.each(['selected', 'unselected', 'external', 'clone', 'snooze', 'exit first', 'return before reply'])('announces one change when an issue leaves Triage (%s)', async (mode) => {
+    const first = triageIssue(1), second = triageIssue(2)
+    const data = setup([first, second])
+    const updated = mode === 'snooze' ? { ...first, snoozedUntil: new Date(Date.now() + day).toISOString() }
+      : { ...(mode === 'unselected' ? second : first), state: started }
+    const reload = vi.fn(), select = vi.fn(), changed = vi.fn()
+    const page = (snapshot: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage data={snapshot} team={data.teams[0]} onReload={reload} onSelectIssue={select} selectedIdentifier={first.identifier} detail={<div/>}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const { rerender } = render(page(data))
+    window.addEventListener(TRIAGE_CHANGED_EVENT, changed)
+    try {
+      if (mode !== 'external') {
+        let finish!: (result: Issue) => void
+        api.updateIssue.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+        fireEvent.contextMenu(screen.getByText(updated.title).closest('a')!)
+        if (mode === 'snooze') {
+          await userEvent.setup().click(await screen.findByRole('menuitem', { name: /Snooze/ }))
+          fireEvent.click(await screen.findByRole('menuitem', { name: /An hour from now/ }))
+        } else {
+          fireEvent.click(await screen.findByRole('menuitem', { name: /Accept/ }))
+          fireEvent.click(await screen.findByRole('button', { name: 'Accept' }))
+        }
+        await waitFor(() => expect(api.updateIssue).toHaveBeenCalledOnce())
+        if (mode === 'exit first' || mode === 'return before reply') {
+          rerender(page({ ...data, issues: [updated, second] }))
+          expect(changed).toHaveBeenCalledOnce()
+          if (mode === 'return before reply') rerender(page(data))
+        }
+        await act(async () => finish(updated))
+        await waitFor(() => expect(reload).toHaveBeenCalledWith(updated))
+        expect(api.updateIssue).toHaveBeenCalledOnce()
+        expect(reload).toHaveBeenCalledOnce()
+      }
+      if (mode === 'return before reply') {
+        expect(changed).toHaveBeenCalledOnce()
+        rerender(page({ ...data, issues: [second] }))
+        expect(changed).toHaveBeenCalledTimes(2)
+        expect(select).toHaveBeenCalledTimes(2)
+        return
+      }
+      if (mode === 'clone') rerender(page({ ...data, issues: [{ ...first }, second] }))
+      rerender(page({ ...data, issues: data.issues.map(issue => issue.id === updated.id ? updated : issue) }))
+      if (mode === 'unselected') expect(select).not.toHaveBeenCalled()
+      else expect(select.mock.calls).toEqual([[second, { replace: true, sequence: [second.id] }]])
+      expect(changed).toHaveBeenCalledOnce()
+      if (mode !== 'unselected') {
+        rerender(page(data))
+        rerender(page({ ...data, issues: [second] }))
+        expect(changed).toHaveBeenCalledTimes(2)
+      }
+    } finally { window.removeEventListener(TRIAGE_CHANGED_EVENT, changed) }
+  })
+
+  it.each(['keydown', 'keyup'])('focuses Accept on the first Menu key (%s) after selecting a row by mouse', async phase => {
+    const user = userEvent.setup()
+    renderPage({ data: setup([triageIssue(1)]), onSelectIssue: vi.fn() })
+    const row = screen.getByRole('listitem')
+    await user.click(row)
+    expect(row).toHaveFocus()
+    fireEvent.keyDown(row, { key: 'ContextMenu' })
+    if (phase === 'keyup') fireEvent.keyUp(row, { key: 'ContextMenu' })
+    fireEvent.contextMenu(row)
+    expect(await screen.findByRole('menuitem', { name: /Accept/ })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(row).toHaveFocus())
+  })
+
+  it('keeps pointer focus on the menu after a cancelled Menu key', async () => {
+    const user = userEvent.setup()
+    renderPage({ data: setup([triageIssue(1)]), onSelectIssue: vi.fn() })
+    const row = screen.getByRole('listitem')
+    await user.click(row)
+    fireEvent.keyDown(row, { key: 'ContextMenu' })
+    fireEvent.keyUp(row, { key: 'ContextMenu' })
+    await user.pointer({ target: row, keys: '[MouseRight]' })
+    expect(await screen.findByRole('menu')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(row).toHaveFocus())
   })
 
   it('offers Accept / Decline / Mark as duplicate / Snooze / Copy URL in the row menu', async () => {

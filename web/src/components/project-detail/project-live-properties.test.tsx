@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -50,6 +50,7 @@ it('opens the lead picker with a remote rename and keeps its query and latest ac
   const user = userEvent.setup()
   await user.click(screen.getByRole('combobox', { name: /Change Lead/ }))
   const input = screen.getByPlaceholderText('Set lead…')
+  await waitFor(() => expect(input).toHaveFocus())
   fireEvent.change(input, { target: { value: 'Renamed' } })
   const onUpdate = vi.fn()
   rerender(view(3, { users, onUpdate }))

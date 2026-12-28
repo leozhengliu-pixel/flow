@@ -45,7 +45,6 @@ export interface PropertyOption {
   id: string
   label: string
   dotClassName?: string
-  dotColor?: string
   labelContent?: ReactNode
   ariaLabel?: string
   color?: string
@@ -95,7 +94,7 @@ function optionPerson(option: PropertyOption, label: string, users: ReturnType<t
   return option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(users, option.id) ?? { id: option.id, label: option.label } : undefined)
 }
 
-export function PropertyMenu({ label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
+export function PropertyMenu({ chipKey, label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
   label: string
   disabled?: boolean
   value?: string
@@ -149,6 +148,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   hoverPlacement?: 'left' | 'below' | 'above'
   valueIsEntityName?: boolean
   open?: boolean
+  chipKey?: string
   onOpenChange?: (open: boolean) => void
   onSearchChange?: (query: string) => void
   labelGroupId?: string
@@ -166,7 +166,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
   const row = useContext(RowMenuContext)
   const saved = row?.moves.get(row.id)
-  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label ? saved : undefined
+  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label && saved.chipKey === chipKey ? saved : undefined
+  const restoringChip = useRef(Boolean(transfer && chipKey))
   const [localOpen, setLocalOpen] = useState(transfer !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
@@ -178,7 +179,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person } : option
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
   const setOpen = (next: boolean) => {
-    if (!next && row?.moves.get(row.id)?.label === label) row.moves.delete(row.id)
+    const current = row?.moves.get(row.id)
+    if (!next && current?.label === label && current.chipKey === chipKey) row?.moves.delete(row.id)
     setLocalOpen(next)
     onOpenChange?.(next)
   }
@@ -256,9 +258,14 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // A moving row reads the search before the previous group unmounts it.
   useLayoutEffect(() => {
     if (!row || !open || embedded || controlledOpen !== undefined) return
-    row.moves.set(row.id, { label, query: command.query, activeId: command.activeId })
-    return () => { row.moves.delete(row.id) }
-  }, [row, open, embedded, controlledOpen, label, command.query, command.activeId])
+    if (restoringChip.current) {
+      restoringChip.current = false
+      onOpenChange?.(true)
+    }
+    const entry = { label, chipKey, query: command.query, activeId: command.activeId }
+    row.moves.set(row.id, entry)
+    return () => { if (row.moves.get(row.id) === entry) row.moves.delete(row.id) }
+  }, [row, open, embedded, controlledOpen, label, chipKey, command.query, command.activeId, onOpenChange])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
     if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
@@ -539,7 +546,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     </Popover.Root>{tooltipContent&&<Tooltip.Portal><Tooltip.Content ref={hoverSurface} data-flow-motion="tooltip" className={plainTooltip ? 'flow-tooltip-content' : hoverClassName ?? 'property-hover-tooltip'} side={hoverPlacement === 'above' ? 'top' : plainTooltip || hoverPlacement === 'below' ? 'bottom' : 'left'} align="center" sideOffset={plainTooltip || personCard || hoverPlacement === 'above' || hoverPlacement === 'below' ? 8 : 6} collisionPadding={8} onClick={event => event.stopPropagation()}>{tooltipContent}</Tooltip.Content></Tooltip.Portal>}</Tooltip.Root></TooltipProviderFallback>
   }
   return !customTrigger && typeof sourceOptions === 'function'
-    ? <DeferredMenu trigger={triggerButton} open={open}>{renderMenu}</DeferredMenu>
+    ? <DeferredMenu trigger={triggerButton} open={open} onFirstClick={kind === 'labels' && !tooltipContent ? () => setOpen(true) : undefined}>{renderMenu}</DeferredMenu>
     : renderMenu(triggerButton)
 }
 
@@ -669,8 +676,8 @@ function CommandOption({ option, position, active, checked, icon, groupName, lab
   const { t } = useI18n()
   const phone = usePhoneLayout()
   if (option.renderRow) option = { ...option.renderRow(), ...option }
-  if (option.dotClassName && option.dotColor) {
-    option = { ...option, icon: <i className={option.dotClassName} style={{ backgroundColor: option.dotColor }}/> }
+  if (option.dotClassName && option.color) {
+    option = { ...option, icon: <i className={option.dotClassName} style={{ backgroundColor: option.color }}/> }
   }
   const person = option.person
   if (person) option = { ...option, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' }

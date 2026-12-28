@@ -37,6 +37,56 @@ afterEach(() => {
 })
 
 describe('project write and bootstrap ordering', () => {
+  it('keeps the complete summary row when the lead reply arrives last', () => {
+    const priority = beginProjectEdit(scope, project.id, { priority: 1 })
+    const lead = beginProjectEdit(scope, project.id, { leadId: teammate.id })
+    const summary = edit('New')
+    const first = { ...row('Old'), priority: 1, priorityLabel: 'Urgent', updatedAt: '2026-12-01T10:00:00.123001Z' }
+    const second = { ...first, lead: teammate, updatedAt: '2026-12-01T10:00:00.123002Z' }
+    const third = { ...second, summary: 'New', updatedAt: '2026-12-01T10:00:00.123003Z' }
+    priority.complete(first)
+    const visible = priority.merge(row('Old'), first)
+    summary.observe(response(tag + '.3'))
+    summary.complete(third)
+    expect(summary.current(scope)).toBe(true)
+    const saved = summary.merge(visible, third)
+    lead.complete(second)
+    expect(lead.merge(saved, second)).toEqual(third)
+    expect(saved).toEqual(third)
+  })
+
+  it('keeps the second summary when a later rename arrives between summary replies', () => {
+    const first = edit('Alpha')
+    const second = edit('Beta')
+    const rename = beginProjectEdit(scope, project.id, { name: 'Renamed' })
+    const alpha = { ...row('Alpha'), updatedAt: '2026-11-01T00:00:00.123001Z' }
+    const beta = { ...row('Beta'), updatedAt: '2026-11-01T00:00:00.123002Z' }
+    const renamed = { ...beta, name: 'Renamed', updatedAt: '2026-11-01T00:00:00.123003Z' }
+    first.observe(response(tag + '.7'))
+    first.complete(alpha)
+    const visible = first.merge(project, alpha)
+    rename.complete(renamed)
+    const next = rename.merge(visible, renamed)
+    second.observe(response(tag + '.8'))
+    second.complete(beta)
+    expect(second.current(scope)).toBe(true)
+    expect(second.merge(next, beta)).toEqual(renamed)
+  })
+
+  it('keeps the newer summary through a rename and a delayed summary receipt', () => {
+    const delayed = edit('mine')
+    const answer = { ...row('mine'), updatedAt: '2026-11-01T00:00:00.123001Z' }
+    const team = { ...row('team'), updatedAt: '2026-11-01T00:00:00.123002Z' }
+    const rename = beginProjectEdit(scope, project.id, { name: 'Renamed' })
+    const renamed = { ...team, name: 'Renamed', updatedAt: '2026-11-01T00:00:00.123003Z' }
+    rename.complete(renamed)
+    const visible = rename.merge(team, renamed)
+    delayed.observe(response(tag + '.7'))
+    delayed.complete(answer)
+    expect(delayed.current(scope)).toBe(true)
+    expect(delayed.merge(visible, answer)).toEqual(renamed)
+  })
+
   it('keeps the read generation and summary order when removing a linked document', () => {
     const document = { id: 'doc', projectIds: [project.id] } as FlowDocument
     const resource = { id: document.id, projectId: project.id, type: 'document' as const, title: '', url: '', pinnedTeamIds: [], createdAt: '' }
@@ -182,6 +232,16 @@ describe('project write and bootstrap ordering', () => {
     apply(summary, summaryResult)
     if (!renameFirst) apply(rename, renameResult)
     expect(visible).toMatchObject({ name: 'renamed', summary: 'new' })
+    expect(read().sent).toBe(tag + '.9')
+  })
+
+  it('keeps a newer teammate rename when the summary receipt arrives later', () => {
+    const summary = edit('new')
+    const answer = { ...row('new'), updatedAt: '2026-12-01T10:00:01Z' }
+    summary.observe(response(tag + '.9'))
+    summary.complete(answer)
+    const visible = { ...answer, name: 'Teammate', updatedAt: '2026-12-01T10:00:02Z' }
+    expect(summary.merge(visible, answer)).toEqual(visible)
     expect(read().sent).toBe(tag + '.9')
   })
 

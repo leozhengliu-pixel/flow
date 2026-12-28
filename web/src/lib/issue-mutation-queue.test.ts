@@ -214,6 +214,33 @@ describe('issue writes from one tab', () => {
     expect(server.log[0].body.expectedVersions).toEqual({ one: 1 })
   })
 
+  it('chains a second assignment separately from a queued priority edit', async () => {
+    const send = vi.fn(async (input: IssueUpdateInput): Promise<Issue> =>
+      ({ id: 'one', version: input.priority ? 4 : input.assigneeId === 'first' ? 2 : 3 }) as Issue)
+    const edit = (input: IssueUpdateInput) => queueIssueUpdate('one', '/one', { ...input, expectedVersion: 1 }, send)
+    await Promise.all([edit({ assigneeId: 'first' }), edit({ assigneeId: 'next' }), edit({ priority: 2 })])
+    expect(send.mock.calls).toEqual([
+      [{ assigneeId: 'first', expectedVersion: 1 }],
+      [{ assigneeId: 'next', expectedVersion: 2 }],
+      [{ priority: 2, expectedVersion: 1 }],
+    ])
+  })
+
+  it.each(['patch', 'batch'])('checks the displayed priority after an unchanged single assignment before a %s', async kind => {
+    server.seed('one', { assigneeId: 'viewer', priority: 1 })
+    server.foreign('one', { priority: 4 })
+    server.fetch.mockImplementationOnce(async (_url, init) => {
+      expect(JSON.parse(String(init?.body))).toEqual({ expectedVersion: 1, assigneeId: 'viewer' })
+      return Response.json({ id: 'one', version: 2, priority: 4, assignee: { id: 'viewer' } })
+    })
+    const assignment = updateIssue('one', { assigneeId: 'viewer', expectedVersion: 1 })
+    const priority = kind === 'patch' ? updateIssue('one', { expectedVersion: 1, priority: 2 })
+      : batchUpdateIssues(['one'], { priority: 2 }, 'workspace', { one: 1 })
+    await assignment
+    await expect(priority).rejects.toMatchObject({ status: 409 })
+    expect(server.issues.get('one')?.fields.priority).toBe(4)
+  })
+
   it.each(['patch', 'batch'])('checks the displayed priority after an unchanged bulk assignment before a %s', async kind => {
     server.seed('one', { assigneeId: 'viewer', priority: 1 })
     server.foreign('one', { priority: 4 })
