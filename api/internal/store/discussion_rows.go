@@ -85,8 +85,27 @@ func (r *issueMutationRows) beginDiscussion(ctx context.Context, inputs ...strin
 	return nil
 }
 
-func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string, args []any, order string, limit int) ([]discussionRowHeader, error) {
-	selection := " FROM workspace_content_records WHERE " + where + order
+var errDiscussionFrontierFull = errors.New("discussion frontier reaches the thread limit")
+
+func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string, args []any, order string, limit int, parents ...string) ([]discussionRowHeader, error) {
+	from := " FROM workspace_content_records"
+	if len(parents) > 1 {
+		// Keep queue order and repeated parents, including previously seen ancestors.
+		keys, values := make([]string, len(parents)), make([]any, len(parents))
+		for i, parent := range parents {
+			keys[i] = "SELECT ? AS parent_key," + strconv.Itoa(i) + " AS queue_pos"
+			values[i] = parent
+		}
+		from += " JOIN (" + strings.Join(keys, " UNION ALL ") + ") frontier ON parent_id=parent_key"
+		args = append(values, args...)
+		order = " ORDER BY queue_pos,created_at,id"
+	} else if len(parents) == 1 {
+		where += " AND parent_id=?"
+		args = append(args, parents[0])
+		limit = 1000
+	}
+	from += " WHERE " + where + order
+	selection := from
 	if limit > 0 {
 		selection += " LIMIT " + strconv.Itoa(limit)
 	}
@@ -95,6 +114,11 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 	query := "SELECT COUNT(*),COALESCE(MAX(" + idLength + "),0),COALESCE(MAX(" + resourceLength + "),0) FROM (SELECT id,resource_id" + selection + ") discussion_selection"
 	if err := r.tx.QueryRowContext(ctx, query, args...).Scan(&count, &idSize, &resourceSize); err != nil {
 		return nil, err
+	}
+	// Stop between parents. When a group could cross the boundary, read
+	// one parent at a time before admitting or decoding any of its children.
+	if len(parents) > 1 && count == int64(limit) {
+		return nil, errDiscussionFrontierFull
 	}
 	if count < 0 || idSize < 0 || resourceSize < 0 || count > int64(metadataWorkBytes())/512 || idSize > int64(metadataWorkBytes())/8 || resourceSize > int64(metadataWorkBytes())/8 {
 		return nil, ErrMetadataWorkBudget
@@ -124,7 +148,7 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		storageResource = "CASE WHEN typeof(resource_id)='blob' THEN 1 ELSE 0 END"
 	}
 	query = "SELECT CASE WHEN " + idLength + "<=? THEN id ELSE NULL END,CASE WHEN " + resourceLength + "<=? THEN resource_id ELSE NULL END," + r.owner.byteLength("data") + "," + storageID + "," + storageResource +
-		" FROM workspace_content_records WHERE " + where + order + " LIMIT " + strconv.FormatInt(scanLimit, 10)
+		from + " LIMIT " + strconv.FormatInt(scanLimit, 10)
 	values := append([]any{idSize, resourceSize}, args...)
 	rows, err := r.tx.QueryContext(ctx, query, values...)
 	if err != nil {
@@ -281,8 +305,8 @@ func discussionDecodeOwned[T any](ctx context.Context, r *issueMutationRows, raw
 	return visit(value)
 }
 
-func discussionSelectedRows[T any](ctx context.Context, r *issueMutationRows, kind, where string, args []any, order string, limit int, visit func(T) error) error {
-	headers, err := r.discussionHeaders(ctx, where, args, order, limit)
+func discussionSelectedRows[T any](ctx context.Context, r *issueMutationRows, kind, where string, args []any, order string, limit int, visit func(T) error, parents ...string) error {
+	headers, err := r.discussionHeaders(ctx, where, args, order, limit, parents...)
 	if err != nil {
 		return err
 	}
@@ -370,10 +394,14 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 	}
 	comments := append([]domain.Comment{root}, ancestors...)
 	frontier := []string{root.ID}
+	level, batch := len(frontier), recordFenceBatch
 	for len(frontier) > 0 && len(comments) < 1000 {
-		parentID := frontier[0]
-		frontier = frontier[1:]
-		err := discussionSelectedRows(ctx, r, "comment", "workspace_key=? AND kind='comment' AND resource_id=? AND parent_id=?", []any{r.workspace, issue, parentID}, " ORDER BY created_at,id", 1000, func(comment domain.Comment) error {
+		n, size := 1, len(frontier[0])
+		for n < min(level, batch) && size+len(frontier[n]) <= issueMutationRowsBatchBytes {
+			size += len(frontier[n])
+			n++
+		}
+		err := discussionSelectedRows(ctx, r, "comment", "workspace_key=? AND kind='comment' AND resource_id=?", []any{r.workspace, issue}, " ORDER BY created_at,id", 1000-len(comments), func(comment domain.Comment) error {
 			if !seen[comment.ID] {
 				if err := r.owner.reserve(ctx, uint64(reflect.TypeFor[domain.Comment]().Size())*4+1024); err != nil {
 					return err
@@ -388,9 +416,17 @@ func (r *issueMutationRows) loadDiscussionComment(ctx context.Context, issue, co
 				frontier = append(frontier, comment.ID)
 			}
 			return nil
-		})
+		}, frontier[:n]...)
+		if err == errDiscussionFrontierFull {
+			batch = 1
+			continue
+		}
 		if err != nil {
 			return result, err
+		}
+		frontier, level = frontier[n:], level-n
+		if level == 0 {
+			level, batch = len(frontier), recordFenceBatch
 		}
 	}
 	if !seen[target.ID] {
