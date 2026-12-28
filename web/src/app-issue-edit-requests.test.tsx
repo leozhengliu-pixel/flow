@@ -301,7 +301,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   if (page === 'unaffected') expect(document.body.textContent).not.toContain(issue.title)
   expect(Boolean(document.querySelector('[aria-label="Issue board"]'))).toBe(cycleBoard || page === 'board')
   if (cycleBoard) expect(Boolean(document.querySelector('[data-cycle-progress]'))).toBe(page === 'cycle')
-  if (detail) expect(counts[actions]).toBe(1)
+  if (detail) expect(counts[actions] ?? 0).toBe(0)
   expect(stream).toBeDefined()
   expect(Boolean(stream.localStore?.issueView)).toBe(retainedList)
   expect(stream.url().includes('sync=2')).toBe(v2)
@@ -367,7 +367,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     ...(journal && { [journalKey]: !local && n === 10 ? 3 : n }),
     ...(detail && { [history]: !v2 && n === 10 ? 3 : n }),
     ...(detail && local && { [manifest]: !v2 && n === 10 ? 3 : n }),
-    ...(v2 && { [record]: n, [actions]: n }),
+    ...(v2 && { [record]: n, ...(comments.length && { [actions]: n }) }),
   })
   const refresh = (n: number) => ({
     [groups + '?groupBy=' + (mine ? 'cases' : 'status')]: n,
@@ -479,7 +479,7 @@ it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { p
   })
 
 it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
-  const { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk, unread, cursor, head } =
+  const { measure, shared, refresh, graph, actions, detail, journal, retainedList, disk, unread, cursor, head } =
     await openPage({ page, local, inbox })
   const assigned = !local && page === 'assigned'
   const byPriority = !local && page === 'list'
@@ -490,7 +490,7 @@ it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', a
   if (page === 'cycle') expect(document.querySelector('[data-cycle-progress]')).toHaveTextContent('Started1')
   expect(await measure('priority')).toEqual({ ...single, ...((assigned || byPriority) && refresh(1)) })
   expect(await measure('order')).toEqual({ ...single, ...((assigned || byOrder) && refresh(1)) })
-  expect(await measure('comment')).toEqual({ ...shared(1), ...(detail && { [actions]: v2 && !local ? 2 : 1 }) })
+  expect(await measure('comment')).toEqual({ ...shared(1), ...(detail && { [actions]: 1 }) })
   expect(inboxUnread.state.count).toBe(inbox === 'created' ? 3 : 1)
   expect(screen.getByRole('link', { name: /^Inbox/ })).toHaveTextContent(String(unread()))
   if (detail) expect(document.body.textContent).toContain('New reply')
@@ -515,7 +515,7 @@ it('counts issue action reads when the writer replaces an optimistic comment', a
   </I18nProvider></MemoryRouter>
   const view = render(timeline([]))
   const endpoint = `/api/issue-records/${issue.id}/comment-actions`
-  expect(reads.splice(0)).toEqual([endpoint])
+  expect(reads.splice(0)).toEqual([])
   await act(async () => view.rerender(timeline([temporary])))
   expect(reads.splice(0)).toEqual([endpoint])
   await act(async () => view.rerender(timeline([{ ...temporary, id: 'comment-1', version: 1 }])))
