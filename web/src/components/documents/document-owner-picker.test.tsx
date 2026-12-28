@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { applyMemberStatusChange } from '@/lib/member-status-realtime'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { FlowDocument } from '@/types/flow'
 import { DocumentOwnerPicker } from './document-owner-picker'
 
@@ -25,4 +26,24 @@ it('builds the owner options on open and shows the current selection', async () 
   expect(await screen.findByRole('option', { name: 'Viewer' })).toHaveAttribute('aria-checked', 'true')
   expect(screen.getByRole('option', { name: 'No owner' })).toBeVisible()
   expect(screen.getByRole('option', { name: 'Teammate' })).toBeVisible()
+})
+
+it('offers only active members for a new owner and keeps an inactive owner checked and clearable', async () => {
+  const data = makeBootstrap({ members: [viewer, teammate].map(user => ({ user, role: 'member', status: 'active', joinedAt: '' })) })
+  const ctx = { data, reload: vi.fn(), navigate: vi.fn(), t: (source: string) => source }
+  const view = (directory: typeof data, owner: string) => <I18nProvider><DocumentOwnerPicker open ctx={{ ...ctx, data: directory }}
+    document={{ id: 'doc', creator: viewer, permissions: [{ subjectId: owner, subjectType: 'user', role: 'owner' }] } as FlowDocument} trigger="Owner"/></I18nProvider>
+  const { rerender } = render(view(data, viewer.id))
+  expect(await screen.findByRole('option', { name: 'Teammate' })).toBeVisible()
+  const suspended = applyMemberStatusChange(data, { userId: teammate.id, status: 'suspended' })
+  rerender(view(suspended, viewer.id))
+  expect(screen.queryByRole('option', { name: 'Teammate' })).toBeNull()
+  rerender(view({ ...suspended, users: data.users }, viewer.id))
+  expect(screen.queryByRole('option', { name: 'Teammate' })).toBeNull()
+  rerender(view(applyMemberStatusChange(suspended, { userId: viewer.id, status: 'departed' }), teammate.id))
+  expect(screen.queryByRole('option', { name: 'Viewer' })).toBeNull()
+  expect(screen.getByRole('option', { name: 'Teammate' })).toHaveAttribute('aria-checked', 'true')
+  rerender(view({ ...data, users: [viewer] }, teammate.id))
+  expect(screen.getByRole('option', { name: 'Unknown user' })).toHaveAttribute('aria-checked', 'true')
+  expect(screen.getByRole('option', { name: 'No owner' })).toBeVisible()
 })
