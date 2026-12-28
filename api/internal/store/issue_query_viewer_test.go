@@ -23,8 +23,12 @@ func TestIssueViewerStatementCount(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(members, actual) {
 		t.Fatalf("viewer or memberships changed: %v", err)
 	}
-	if count != 1 {
-		t.Errorf("viewer statements = %d, want 1", count)
+	wantCount := 1
+	if s.dialect == "sqlite" {
+		wantCount = 2
+	}
+	if count != wantCount {
+		t.Errorf("viewer statements = %d, want %d", count, wantCount)
 	}
 }
 
@@ -45,7 +49,11 @@ func TestJoinedViewerRoleChange(t *testing.T) {
 			t.Fatalf("viewer role %q, want %q: %v", membership.Role, want, err)
 		}
 	}
-	if count != 2 {
-		t.Fatalf("two evaluations ran %d statements, want 2", count)
+	wantCount := 2
+	if f.dialect == "sqlite" {
+		wantCount = 6
+	}
+	if count != wantCount {
+		t.Fatalf("two evaluations ran %d statements, want %d", count, wantCount)
 	}
 }

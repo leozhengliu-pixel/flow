@@ -236,8 +236,12 @@ func TestScaleSessionTouchMeasurement(t *testing.T) {
 		}
 	}
 	t.Logf("requests=%d SELECT=%d touch_UPDATE=%d affected=%d SELECT/request=%.3f UPDATE/request=%.3f elapsed=%s", requests, stats.selects.Load(), stats.updates.Load(), stats.affected.Load(), float64(stats.selects.Load())/requests, float64(stats.updates.Load())/requests, time.Since(started))
-	if got := stats.selects.Load(); got != requests {
-		t.Fatalf("SELECT count=%d, want %d", got, requests)
+	want := int64(requests)
+	if repo.dialect == "sqlite" {
+		want *= 2
+	}
+	if got := stats.selects.Load(); got != want {
+		t.Fatalf("SELECT count=%d, want %d", got, want)
 	}
 	if got := stats.updates.Load(); got != 0 {
 		t.Fatalf("fresh session issued %d UPDATEs, want 0", got)

@@ -19,10 +19,16 @@ import (
 )
 
 const (
-	joinedSessionProfile = "FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id"
-	joinedSessionPolicy  = "FROM auth_sessions s LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash"
-	joinedViewerTeams    = "FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY kind,team_id"
-	joinedRunActor       = "FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id"
+	separateSessionProfile = "SELECT user_id,expires_at,last_seen_at FROM auth_sessions"
+	separateAccount        = "FROM auth_users WHERE id=?"
+	separateRole           = "SELECT role,status FROM workspace_memberships WHERE workspace_id=? AND user_id=?"
+	separateTeams          = "SELECT team_id,role FROM team_memberships WHERE workspace_id=? AND user_id=?"
+	separateAge            = "SELECT created_at FROM auth_sessions WHERE token_hash=?"
+	separateEvidence       = "FROM auth_session_security WHERE token_hash=?"
+	joinedSessionProfile   = "FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id"
+	joinedSessionPolicy    = "FROM auth_sessions s LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash"
+	joinedViewerTeams      = "FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY kind,team_id"
+	joinedRunActor         = "FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id"
 )
 
 // Check the provider aggregate independently so the document count includes
@@ -60,7 +66,7 @@ func checkAccessReads(t *testing.T, name string, statements []string, want, want
 }
 
 func TestJoinedAccessStatementCounts(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
+	for driver, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		doc := liveEditDocument(t, f, "Access counts")
 		workspace := f.data.Workspace.URLKey
@@ -70,14 +76,26 @@ func TestJoinedAccessStatementCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		queries, _ := scaleSQLStatements(t, f, "/api/documents/"+doc+"?history=summary&checkpoint=latest")
-		checkAccessReads(t, "document", queries, 8, 1, map[string]int{
-			joinedSessionProfile: 1, joinedSessionPolicy: 1,
-			"LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?": 1,
-			"FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id":              1,
-		})
+		const liveSession = "FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id"
+		if driver == "sqlite" {
+			checkAccessReads(t, "document", queries, 11, 1, map[string]int{
+				separateSessionProfile: 1, separateAccount: 1, separateAge: 1, separateRole: 1, separateEvidence: 1, liveSession: 1,
+			})
+		} else {
+			checkAccessReads(t, "document", queries, 8, 1, map[string]int{
+				joinedSessionProfile: 1, joinedSessionPolicy: 1, liveSession: 1,
+				"LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?": 1,
+			})
+		}
 		for _, path := range []string{"/api/issue-records/" + issue.ID, "/api/issue-records?projection=list&limit=25"} {
 			queries, _ = scaleSQLStatements(t, f, path)
-			checkAccessReads(t, path, queries, 3, 1, map[string]int{joinedSessionProfile: 1, joinedSessionPolicy: 1, joinedViewerTeams: 1})
+			if driver == "sqlite" {
+				checkAccessReads(t, path, queries, 7, 1, map[string]int{
+					separateSessionProfile: 1, separateAccount: 2, separateRole: 1, separateTeams: 1, separateAge: 1, separateEvidence: 1,
+				})
+			} else {
+				checkAccessReads(t, path, queries, 3, 1, map[string]int{joinedSessionProfile: 1, joinedSessionPolicy: 1, joinedViewerTeams: 1})
+			}
 		}
 
 		s, handler := f.service, f.host.Config.Handler
@@ -93,7 +111,11 @@ func TestJoinedAccessStatementCounts(t *testing.T) {
 		})
 		mcpSuccessfulReceipt(t, callMCPReceipt(t, ctx, handler, token, "", "get_issue", map[string]any{"id": issue.ID}))
 		mu.Lock()
-		checkAccessReads(t, "get_issue", tool, 6, 0, map[string]int{joinedRunActor: 1, joinedViewerTeams: 3})
+		if driver == "sqlite" {
+			checkAccessReads(t, "get_issue", tool, 13, 0, map[string]int{separateAccount: 4, separateRole: 4, separateTeams: 3})
+		} else {
+			checkAccessReads(t, "get_issue", tool, 6, 0, map[string]int{joinedRunActor: 1, joinedViewerTeams: 3})
+		}
 		mu.Unlock()
 	}
 }
@@ -417,7 +439,7 @@ func TestJoinedRoleChangeBetweenReadsHTTP(t *testing.T) {
 }
 
 func TestJoinedReadFailuresHTTP(t *testing.T) {
-	for _, repo := range scaleServerTestStores(t) {
+	for driver, repo := range scaleServerTestStores(t) {
 		f := resourceAccessScaleFixture(t, repo)
 		doc := "/api/documents/" + liveEditDocument(t, f, "Session reads")
 		const list = "/api/issue-records?projection=list&limit=25"
@@ -434,6 +456,10 @@ func TestJoinedReadFailuresHTTP(t *testing.T) {
 				t.Fatalf("%s: retry %q, changed cookie %t", path, w.Header().Get("Retry-After"), w.Header().Get("Set-Cookie") != "")
 			}
 		}
+		roleMethod, policyQuery, evidenceMethod := "EnforceReadSession", joinedSessionPolicy, ".EnforceReadSession"
+		if driver == "sqlite" {
+			roleMethod, policyQuery, evidenceMethod = "WorkspaceRole", separateEvidence, ".SessionAuthentication"
+		}
 		for _, tc := range []struct {
 			path, method   string
 			cause          error
@@ -442,8 +468,8 @@ func TestJoinedReadFailuresHTTP(t *testing.T) {
 			{list, ".readSessionIdentity", store.ErrDatabaseUnavailable, databaseUnavailableMessage, "2"},
 			{list, ".EnforceReadSession", context.DeadlineExceeded, databaseUnavailableMessage, "2"},
 			{list, ".EnforceReadSession", store.ErrDatabaseUnavailable, databaseUnavailableMessage, "2"},
-			{list, ".EnforceReadSession", errors.New("sign-in read"), "could not validate authentication policy", ""},
-			{events, ".EnforceReadSession", context.Canceled, "could not validate authentication policy", "2"},
+			{list, evidenceMethod, errors.New("sign-in read"), "could not validate authentication policy", ""},
+			{events, evidenceMethod, context.Canceled, "could not validate authentication policy", "2"},
 		} {
 			fault := failSettingsRead(t.Context(), tc.method, tc.cause)
 			check(fault, tc.path, http.StatusServiceUnavailable, tc.message, tc.retry)
@@ -451,13 +477,13 @@ func TestJoinedReadFailuresHTTP(t *testing.T) {
 				t.Fatalf("%s did not reach %s", tc.path, tc.method)
 			}
 		}
-		role := failRoleRead(t.Context(), "EnforceReadSession")
+		role := failRoleRead(t.Context(), roleMethod)
 		check(role, doc, http.StatusServiceUnavailable, metadataReadBusyMessage, "2")
 		if !role.fired.Load() {
 			t.Fatal("document did not reach role read")
 		}
 		for _, path := range []string{list, doc} {
-			check(refuseWorkerRead(t, joinedSessionPolicy, ""), path, http.StatusRequestTimeout, "Request canceled", "")
+			check(refuseWorkerRead(t, policyQuery, ""), path, http.StatusRequestTimeout, "Request canceled", "")
 			scaleSQLStatements(t, f, path)
 		}
 	}

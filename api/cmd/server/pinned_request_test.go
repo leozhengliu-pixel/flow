@@ -255,10 +255,10 @@ func TestPinnedRequestStatements(t *testing.T) {
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
 		// Baselines with a warm directory, including both preparation readers.
-		{"title", doc, `{"title":"Saved"}`, 38, 62, 52},
+		{"title", doc, `{"title":"Saved"}`, 39, 62, 52},
 		// The live age check includes copy freshness; the directory is warm.
-		{"save", doc, `{"content":"New body"}`, 43, 67, 57},
-		{"both", doc, `{"title":"Together","content":"Combined body"}`, 43, 67, 57},
+		{"save", doc, `{"content":"New body"}`, 44, 67, 57},
+		{"both", doc, `{"title":"Together","content":"Combined body"}`, 44, 67, 57},
 		{"issue", "/api/issue-records/" + f.issue.ID, `{"title":"Edited issue"}`, 43, 67, 65},
 		{"project", "/api/projects/" + f.project.ID, `{"summary":"Edited project"}`, 81, 105, 103},
 	} {

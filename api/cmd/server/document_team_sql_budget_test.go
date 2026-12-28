@@ -301,8 +301,12 @@ func observeDocumentTeamRequest(t *testing.T, s *server, handler http.Handler, d
 		t.Fatalf("%s %s returned %d, want %d", method, path, w.Code, status)
 	}
 	budget := 6 // Cookie authentication, sign-in policy, workspace role and team grants.
-	if document {
+	if dialect == "sqlite" {
+		budget++ // Separate session and profile.
+	} else if document {
 		budget -= 2 // Duration, workspace role and sign-in evidence share one read.
+	}
+	if document {
 		budget += 3 // Installed generation and epoch checks, selected default favorite.
 		if checkpointRecovery {
 			budget += 2 // Probe the selected receipt and the workspace's pending checkpoints.

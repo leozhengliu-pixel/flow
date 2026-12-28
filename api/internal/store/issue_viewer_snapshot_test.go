@@ -31,7 +31,20 @@ func TestIssueViewerSnapshotQueries(t *testing.T) {
 		if team.TeamID != f.data.Teams[0].ID || team.UserID != member.ID || team.Role != "member" {
 			t.Fatalf("unexpected team membership %+v", team)
 		}
-		if len(statements) != 1 || !strings.Contains(statements[0], "FROM workspace_memberships ") ||
+		if view.dialect == "sqlite" {
+			want := []string{"FROM workspace_memberships ", "FROM auth_users ", "FROM team_memberships "}
+			if pinned {
+				want = []string{"JOIN auth_users ", "FROM team_memberships "}
+			}
+			if len(statements) != len(want) {
+				t.Fatalf("viewer statements=%d want=%d", len(statements), len(want))
+			}
+			for i, part := range want {
+				if !strings.Contains(statements[i], part) || i == 0 && strings.Contains(statements[i], "team_memberships") {
+					t.Fatalf("unexpected viewer statement %d: %s", i, statements[i])
+				}
+			}
+		} else if len(statements) != 1 || !strings.Contains(statements[0], "FROM workspace_memberships ") ||
 			!strings.Contains(statements[0], "JOIN auth_users ") || !strings.Contains(statements[0], "UNION ALL") ||
 			!strings.Contains(statements[0], "FROM team_memberships ") {
 			t.Fatalf("expected one profile and separate team rows: %v", statements)

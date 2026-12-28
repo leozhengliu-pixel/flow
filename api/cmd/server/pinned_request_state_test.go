@@ -28,9 +28,13 @@ func TestPinnedRequestStateChanges(t *testing.T) {
 		// (a) Document: member suspended right after snapshot stamp -> live check refuses (403/404).
 		memberClient, member := resourceAccessScaleJoin(t, f.scalePlatformFixture, "S7 Doc", idgen.New("case7-doc-")+"@example.test", "member", f.teamID)
 		memberSign, _ := (documentSaves{admin: f.admin, host: f.host, workspace: ws}).session(memberClient)
+		viewerQuery := joinedViewerTeams
+		if f.config.Driver == "sqlite" {
+			viewerQuery = "FROM workspace_memberships m JOIN auth_users"
+		}
 		var suspended atomic.Bool
 		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM workspace_memberships ") && strings.Contains(q, "JOIN auth_users ") && strings.Contains(q, "FROM team_memberships ") && !suspended.Swap(true) {
+			if strings.Contains(q, viewerQuery) && !suspended.Swap(true) {
 				if err := f.repository.SuspendMember(t.Context(), wsID, member.ID); err != nil {
 					t.Errorf("suspend member: %v", err)
 				}
@@ -50,7 +54,7 @@ func TestPinnedRequestStateChanges(t *testing.T) {
 		listSign, _ := (documentSaves{admin: f.admin, host: f.host, workspace: ws}).session(listClient)
 		suspended.Store(false)
 		ctx = store.WithSQLStatementObserver(t.Context(), func(q string) {
-			if strings.Contains(q, "FROM workspace_memberships ") && strings.Contains(q, "JOIN auth_users ") && strings.Contains(q, "FROM team_memberships ") && !suspended.Swap(true) {
+			if strings.Contains(q, viewerQuery) && !suspended.Swap(true) {
 				if err := f.repository.SuspendMember(t.Context(), wsID, listMember.ID); err != nil {
 					t.Errorf("suspend list member: %v", err)
 				}

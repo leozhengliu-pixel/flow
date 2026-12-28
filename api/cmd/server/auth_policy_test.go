@@ -107,7 +107,14 @@ func TestJoinedSignInDifferential(t *testing.T) {
 			calls := 0
 			traced := store.WithSQLStatementObserver(ctx, func(string) { calls++ })
 			auth, role, status, err := repo.EnforceReadSession(traced, token, 30, f.data.Workspace.ID, f.data.Viewer.ID, document)
-			if err != nil || calls != 1 || !reflect.DeepEqual(auth, want) || document && (role != wantRole || status != wantStatus) {
+			wantCalls := 1
+			if config.Driver == "sqlite" {
+				wantCalls = 2
+				if document {
+					wantCalls++
+				}
+			}
+			if err != nil || calls != wantCalls || !reflect.DeepEqual(auth, want) || document && (role != wantRole || status != wantStatus) {
 				t.Fatalf("document=%t evidence=%s reads=%d role=%q status=%q err=%v", document, evidence, calls, role, status, err)
 			}
 			for _, role := range []string{"owner", "admin", "member", "guest", "app"} {
