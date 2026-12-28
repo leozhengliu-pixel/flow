@@ -251,3 +251,93 @@ it('supersedes an outstanding read on reconnect even if its reply arrives last',
   await act(async () => { release([]) })
   expect(result.current).toEqual([update])
 })
+
+function openTeam(ids: string[]) {
+  return renderHook(({ team }) => {
+    const [data, setData] = useState<BootstrapData | null>(() => makeBootstrap({ issueCollectionPaged: true }))
+    useEntityUpdatesLoader(data, setData)
+    useRequestEntityUpdates('project', team, 'team')
+    return data!.projectUpdates
+  }, { initialProps: { team: ids } })
+}
+
+function summaries(ids: string[], latestUpdates?: Record<string, string>, authzEpoch = 'a') {
+  return Response.json({ schema: 1, revision: '9', authzEpoch, offset: 0, total: ids.length, hasMore: false,
+    versions: Object.fromEntries(ids.map(id => [id, '1'])), items: ids.map(id => ({ id })), latestUpdates })
+}
+
+describe('team history summaries', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('checks 100 projects per request and reads populated histories again after edits and deletions', async () => {
+    vi.useFakeTimers()
+    const ids = Array.from({ length: 150 }, (_, i) => 'p' + i)
+    let reports = [update, { ...update, id: 'older' }]
+    const fetch = vi.fn(async (url: string) => {
+      const values: string[] = JSON.parse(new URL(url, location.origin).searchParams.get('window')!).filters[0].values
+      return summaries(values, values.includes('p149') && reports.length ? { p149: update.createdAt } : undefined)
+    })
+    vi.stubGlobal('fetch', fetch)
+    vi.mocked(listProjectUpdates).mockImplementation(async id => id === 'p149' ? reports : [])
+    const { result } = openTeam(ids)
+    await act(async () => {})
+    expect(result.current.p149).toEqual(reports)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(listProjectUpdates).toHaveBeenCalledTimes(1)
+    reports = [update, { ...reports[1], body: 'Edited' }]
+    await act(async () => { reconnect() })
+    expect(result.current.p149[1].body).toBe('Edited')
+    expect(listProjectUpdates).toHaveBeenCalledTimes(2)
+    reports = []
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); reconnect() })
+    expect(result.current.p149).toEqual([])
+  })
+
+  it('aborts the old summary on a team switch and opens the next team immediately', async () => {
+    const fetch = vi.fn().mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(summaries(['x', 'y'], { y: update.createdAt }))
+    vi.stubGlobal('fetch', fetch)
+    vi.mocked(listProjectUpdates).mockResolvedValue([update])
+    const { result, rerender } = openTeam(['a', 'b'])
+    await act(async () => rerender({ team: ['x', 'y'] }))
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
+    expect(result.current.y).toEqual([update])
+    expect(listProjectUpdates).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads a populated project again after closing and reopening the team', async () => {
+    const ids = ['a', 'b']
+    vi.stubGlobal('fetch', vi.fn(async () => summaries(ids, { a: update.createdAt })))
+    vi.mocked(listProjectUpdates).mockResolvedValueOnce([update]).mockResolvedValue([{ ...update, body: 'Changed' }])
+    const { result, rerender } = openTeam(ids)
+    await act(async () => {})
+    expect(result.current.a[0].body).toBe('Shipped')
+    rerender({ team: [] })
+    await act(async () => rerender({ team: ids }))
+    expect(result.current.a[0].body).toBe('Changed')
+  })
+
+  it.each(['scope change', 'error', 'invalid date'])('reads the whole team after a second page %s', async reason => {
+    const ids = Array.from({ length: 101 }, (_, i) => 'p' + i)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(summaries(ids.slice(0, 100), { p0: update.createdAt }))
+      .mockResolvedValueOnce(reason === 'error' ? Response.json({}, { status: 500 })
+        : reason === 'invalid date' ? summaries(['p100'], { p100: '' })
+        : summaries(['p100'], { p100: update.createdAt }, 'b')))
+    vi.mocked(listProjectUpdates).mockResolvedValue([])
+    openTeam(ids)
+    await act(async () => {})
+    expect(listProjectUpdates).toHaveBeenCalledTimes(101)
+  })
+
+  it.each(['unsupported', 'denied', 'incomplete', 'no dates'])('reads all projects when the summary is %s', async reason => {
+    const ids = ['a', 'b']
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reason === 'no dates' ? summaries(ids)
+      : reason === 'incomplete' ? summaries(['a'], { a: update.createdAt })
+      : Response.json({}, { status: reason === 'unsupported' ? 404 : 403 })))
+    vi.mocked(listProjectUpdates).mockResolvedValue([update])
+    const { result } = openTeam(ids)
+    await act(async () => {})
+    expect(result.current.b).toEqual([update])
+    expect(listProjectUpdates).toHaveBeenCalledTimes(2)
+  })
+})
