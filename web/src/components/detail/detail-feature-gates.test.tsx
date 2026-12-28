@@ -427,3 +427,14 @@ it('flushes unsent issue title typing once on Escape after a rename', async () =
   expect(props.onUpdate).toHaveBeenCalledTimes(2)
   expect(props.onUpdate).toHaveBeenLastCalledWith({ title: 'Next' })
 })
+
+it('names the pull request section in Chinese', ({ onTestFinished }) => {
+  const { props, view } = titlePane()
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  props.data.reviews = [{ id: 'review', issueIds: [props.issue.id], title: '修改', status: 'open' } as typeof props.data.reviews[number]]
+  render(view())
+  expect.soft(screen.queryByLabelText('取消关联拉取请求 修改')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: '收起拉取请求部分' }))
+  expect(screen.getByRole('button', { name: '展开拉取请求部分' })).toBeVisible()
+})
