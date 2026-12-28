@@ -232,7 +232,7 @@ import { documentsRedirectPath } from "@/lib/documents-redirect";
 import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, noteIssueReply, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigationType } from "react-router-dom";
 import { useRouteNavigation } from "@/hooks/use-route-navigation";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import { usePrefilledIssueRoute } from "@/hooks/use-prefilled-issue-route";
@@ -1975,7 +1975,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         openCreateIssue(undefined, { expanded: true });
         return;
       }
-      if (pressed === "/" && data) {
+      if (pressed === "/" && data && route.kind !== "settings" && route.kind !== "new-team") {
         e.preventDefault();
         navigateTo(searchPath(data.workspace.urlKey));
         return;
@@ -6130,10 +6130,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       { replace: true, state: location.state },
     );
   };
-  const commandIssue = (context?: MyIssuesCreateContext, expanded = false) => {
+  const commandIssue = useCallback((context?: MyIssuesCreateContext, expanded = false) => {
     if (!isCreateOpen()) return openCreateIssue(context, { expanded });
     setIssueLayers(layers => [...layers, { context, expanded }]);
-  };
+  }, [isCreateOpen, openCreateIssue]);
+  const settingsIssue = useNavigationType() === "PUSH" && route.kind === "my-issues" ? location.state?.settingsIssueExpanded : undefined;
+  useEffect(() => {
+    if (typeof settingsIssue === "boolean") commandIssue(undefined, settingsIssue);
+  }, [commandIssue, settingsIssue, location.key]);
   const commandCreatePage = (path: string) => {
     if (createOpen) {
       setAboveIssue("page");
@@ -6503,8 +6507,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   };
   const inSettings = route.kind === "settings" || route.kind === "new-team";
   const createFromMenu = (expanded = false) => {
-    // Settings keeps background issue drafts suspended.
-    if (inSettings) navigateTo(myIssuesPath(data.workspace.urlKey));
+    // Start the composer only once an editor has allowed the navigation.
+    if (inSettings) return navigateTo(myIssuesPath(data.workspace.urlKey), { state: { settingsIssueExpanded: expanded } });
     commandIssue(undefined, expanded);
   };
   const commandDialogs = (

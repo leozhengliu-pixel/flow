@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
@@ -30,6 +30,11 @@ vi.mock('@/components/layout/sidebar', async original => ({
 
 let realComposer = false
 let customerCommands = false
+let guardSettings = false
+function GuardedSettings() {
+  const blocker = useBlocker(({ nextLocation }) => !nextLocation.search)
+  return blocker.state === 'blocked' ? <button onClick={blocker.reset}>Keep editing</button> : <Link to="/workspace/my-issues?leave=1">Leave settings</Link>
+}
 let DeferredMenu: React.ComponentType | undefined
 const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
 const file = new File(['Note'], 'note.txt')
@@ -51,7 +56,7 @@ vi.mock('@/lib/route-pages', async () => {
     }, { preload: page.preload }),
     AgentChatPanel: ({ open }: { open: boolean }) => open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    ProjectsPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => <main>Preferences</main>,
+    WorkspaceSearchPage: page, ProjectsPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
     CommandMenu: (props: React.ComponentProps<typeof CommandMenu>) => DeferredMenu ? <DeferredMenu/> : customerCommands ? <>
       <button onClick={() => { props.onOpenChange(false); props.onNavigateCustomers() }}>Customer command</button>
       <button onClick={() => { props.onOpenChange(false); props.onCreateIssue() }}>Issue command</button>
@@ -273,8 +278,8 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
   } finally { error.mockRestore() }
 })
 
-it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from the Settings command menu', async action => {
-  const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member') {
+  const data = makeBootstrap({ viewerRole, userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
   stubEditorDom()
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
@@ -282,6 +287,35 @@ it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from th
     if (url === '/api/issue-records/bootstrap') return Response.json(data)
     return Response.json([])
   })
+}
+
+it('opens an issue only after the Settings navigation succeeds', async () => {
+  settingsWorkspace()
+  guardSettings = true
+  try {
+    const router = createMemoryRouter([{ path: '*', element: <I18nProvider><App/></I18nProvider> }], { initialEntries: ['/workspace/settings/skill/new'] })
+    await act(async () => { render(<RouterProvider router={router}/>) })
+    fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Create new issue…/ })) })
+    fireEvent.click(screen.getByText('Keep editing'))
+    await act(async () => { fireEvent.click(screen.getByText('Leave settings')) })
+    expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues')
+    expect(screen.queryByText('Attach issue')).toBeNull()
+  } finally { guardSettings = false }
+})
+
+it.each(['guest', 'member'] as const)('leaves Settings search and restricted commands to their own scope for a %s', async role => {
+  settingsWorkspace(role)
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+  expect(screen.getByRole('option', { name: /Create new issue…/ })).toBeVisible()
+  expect.soft(screen.queryAllByRole('option', { name: /Create new (project template|issue template|label)|Create a team/ })).toHaveLength(0)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(fireEvent.keyDown(document.body, { key: '/' })).toBe(true)
+})
+
+it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from the Settings command menu', async action => {
+  settingsWorkspace()
   realComposer = true
   try {
     await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })

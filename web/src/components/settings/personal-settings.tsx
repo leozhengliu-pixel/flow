@@ -2866,7 +2866,7 @@ function CommitSigningKeyCreatePage({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !busy) {
+      if (event.key === "Escape" && !event.defaultPrevented && !busy) {
         event.preventDefault();
         cancelRef.current();
       }
@@ -3130,7 +3130,7 @@ function APIKeyCreatePage({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented) {
         if (teamMenuOpen) {
           setTeamMenuOpen(false);
           return;

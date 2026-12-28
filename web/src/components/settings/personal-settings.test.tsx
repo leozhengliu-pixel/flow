@@ -552,6 +552,20 @@ describe('personal settings workflows', () => {
     expect(input.onEditAPIKey).toHaveBeenCalledWith(expect.objectContaining({ id: 'key-detail' }))
   })
 
+  it.each(['apiKeyMode', 'signingKeyMode'] as const)('leaves a handled Escape to the top dialog in %s', async mode => {
+    const input = props('account-security')
+    input[mode] = 'new'
+    api.fetchCommitSigningKey.mockResolvedValue(null)
+    render(<MemoryRouter><I18nProvider><PersonalSettings {...input}/></I18nProvider></MemoryRouter>)
+    await screen.findByRole('textbox', { name: 'Key name' })
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    escape.preventDefault()
+    window.dispatchEvent(escape)
+    expect(input.onNavigate).not.toHaveBeenCalled()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(input.onNavigate).toHaveBeenCalledWith('account-security')
+  })
+
   it('completes the API key creation flow with scoped team access', async () => {
     const user = userEvent.setup()
     const input = props('account-security')
