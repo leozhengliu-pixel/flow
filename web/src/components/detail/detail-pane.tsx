@@ -322,7 +322,7 @@ function IssueTitleSection({ issue, titlePending, deferEditors, titleEditor, set
     void flush()
   }
   return <>
-    <IssueTitleEditor editorRef={setTitleEditor} immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={blurTitle} syncFocused={title === issue.title && !savingTitle} onEnter={()=>void flush()}/>
+    <IssueTitleEditor editorRef={setTitleEditor} immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={blurTitle} onEnter={()=>void flush()}/>
     {recovered && recovered !== issue.title && recovered !== title && saveState !== 'saving' && <div role="alert" className="issue-description-save-error">
       <span>{t('Unsaved local changes are available to download.')}</span>
       <a download="issue-title.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(recovered)}`}>{t('Download local changes')}</a>
