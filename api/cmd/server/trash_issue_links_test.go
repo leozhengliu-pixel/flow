@@ -116,3 +116,21 @@ func TestDeleteRelationPreservesCurrentParent(t *testing.T) {
 		})
 	}
 }
+
+func TestTrashRelationEndpointVersion(t *testing.T) {
+	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
+	target := f.issue(t, f.admin, "Target", nil)
+	other := f.issue(t, f.admin, "Other", nil)
+	link := f.relate(t, target, "blocks", other)
+	before := f.stored(t, other)
+	restore := f.trashKeepingChildren(t, target)
+	removed := f.stored(t, other)
+	if removed.Version != before.Version+1 || len(removed.Relations) != 0 {
+		t.Errorf("after deletion: version %d, want %d, links %v", removed.Version, before.Version+1, removed.Relations)
+	}
+	restore()
+	restored := f.stored(t, other)
+	if restored.Version != removed.Version+1 || len(restored.Relations) != 1 || restored.Relations[0].ID != link {
+		t.Errorf("after restore: version %d, want %d, links %v", restored.Version, removed.Version+1, restored.Relations)
+	}
+}
