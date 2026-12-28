@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"flow/api/internal/coding"
@@ -55,21 +57,21 @@ func (d codingDirectory) CodingUser(ctx context.Context, workspaceKey, userID st
 
 // codingAnchorActivity routes a person's activity on a coding anchor to the
 // session: a stop signal (or cancel) stops it, a reply is a follow-up turn.
-func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity) error {
-	if task.CodingSessionID == "" || s.coding == nil || s.coding.service == nil {
-		return nil
+func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity) {
+	if s.coding == nil || s.coding.service == nil {
+		return
 	}
-	var err error
-	if activity.Type != "prompt" || activity.Signal == "stop" {
-		session, err := s.coding.service.GetByAnchor(ctx, task.WorkspaceKey, task.ID)
-		if err != nil {
-			return err
-		}
-		task.CodingSessionID = session.ID
+	session, err := s.coding.service.GetByAnchor(ctx, task.WorkspaceKey, task.ID)
+	if err != nil {
+		return
+	}
+	activityID := activity.ID
+	if activityID == "" {
+		activityID = paddedVersion(task.Version)
 	}
 	switch {
 	case activity.Type == "canceled" || activity.Type == "prompt" && activity.Signal == "stop":
-		_, err = s.coding.service.Stop(ctx, task.WorkspaceKey, task.CodingSessionID, activity.ActorID, true)
+		_, err = s.coding.service.Stop(ctx, task.WorkspaceKey, session.ID, activity.ActorID, true)
 	case activity.Type == "prompt" && strings.TrimSpace(activity.Body) != "":
 		// Approve/Reject answers to an approval elicitation (track L) go to
 		// the triggers; every other reply is a follow-up turn.
@@ -78,16 +80,20 @@ func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask
 			role, roleErr = s.codingMemberRoleOf(ctx, task.WorkspaceKey, activity.ActorID)
 		}
 		if roleErr != nil {
-			return roleErr
+			err = roleErr // An unknown role decides nothing.
+			break
 		}
 		if handled, answerErr := s.handleCodingElicitationAnswer(ctx, task.WorkspaceKey, activity.ActorID, role, activity.Body); handled {
-			return answerErr
+			err = answerErr
+			break
 		}
-		_, err = s.coding.service.Prompt(ctx, task.WorkspaceKey, task.CodingSessionID, coding.PromptInput{Prompt: activity.Body, AuthorID: activity.ActorID, ActivityID: paddedVersion(task.Version)})
+		_, err = s.coding.service.Prompt(ctx, task.WorkspaceKey, session.ID, coding.PromptInput{Prompt: activity.Body, AuthorID: activity.ActorID, ActivityID: activityID})
 	case activity.Type == "retry":
-		_, err = s.coding.service.Restart(ctx, task.WorkspaceKey, task.CodingSessionID, activity.ActorID, false)
+		_, err = s.coding.service.Restart(ctx, task.WorkspaceKey, session.ID, activity.ActorID, false)
 	}
-	return err
+	if err != nil && !errors.Is(err, coding.ErrConflict) {
+		log.Printf("coding session %s: anchor activity %s: %v", session.ID, activity.Type, err)
+	}
 }
 
 func paddedVersion(version int64) string { return fmt.Sprintf("%020d", version) }

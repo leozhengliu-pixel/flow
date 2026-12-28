@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -230,82 +228,6 @@ func TestCodingAnchorRetriesStopRead(t *testing.T) {
 	}
 	if _, err := db.repo.AppendAgentActivity(ctx, db.key, task.ID, task.Version, domain.AgentActivity{Type: "action"}); !errors.Is(err, store.ErrIssueVersion) {
 		t.Fatal("stopped task reopened", err)
-	}
-}
-
-func TestCodingDecisionReadRecovery(t *testing.T) {
-	for _, failure := range []string{"anchor", "settings", "decision"} {
-		t.Run(failure, func(t *testing.T) {
-			db, h, data := workerReadDatabase(t)
-			ctx, s, owner := t.Context(), h.s, data.Viewer
-			if failure == "settings" {
-				personalCheck(t, db.repo.MutateWorkspace(store.WithMetadataFields(workspaceFixtureContext(ctx), "workspaceSettings"), db.key, "test.settings", "", nil, func(data *domain.Bootstrap) error {
-					data.WorkspaceSettings.CodingAgentSettings.Model = strings.Repeat("selected coding model ", 16000)
-					return nil
-				}))
-				view, err := db.repo.BoundedMetadataViewForWorkspacesForTesting(ctx, db.key)
-				personalCheck(t, err)
-				s = &server{store: view, authDisabled: true}
-				_, _, err = view.WorkspaceMetadataFieldsScoped(ctx, db.key, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "codingAgentSettings"}}}, "workspaceSettings")
-				if !errors.Is(err, store.ErrMetadataPageBudget) {
-					t.Fatal("expected unreadable starter settings", err)
-				}
-			}
-			s.coding = &codingServices{}
-			s.coding.config.Enabled = true
-			s.coding.service = coding.NewService(coding.Options{Config: s.coding.config, Store: s.codingStore()})
-			id := idgen.New("session-")
-			task := domain.AgentTask{ID: "task-" + id, WorkspaceKey: db.key, ResourceType: codingAnchorAgentChat, AppUserID: "agent", CreatorID: owner.ID, CodingSessionID: id, Status: "awaitingInput"}
-			session := domain.CodingSession{ID: id, WorkspaceKey: db.key, AgentSessionID: task.ID, CreatorID: owner.ID, Source: domain.CodingSourceAgentChat, State: domain.CodingSessionAwaitingInput, Phase: domain.CodingPhaseAwaitingApproval, ApprovalState: "required", CreatedAt: time.Now().UTC()}
-			if _, created, err := db.repo.CreateCodingSession(ctx, session, task, ""); err != nil || !created {
-				t.Fatal("create", created, err)
-			}
-			task, err := db.repo.AgentTask(ctx, db.key, task.ID)
-			personalCheck(t, err)
-			ctx = context.WithValue(ctx, workspaceKeyContextKey{}, db.key)
-			ctx = context.WithValue(ctx, authUserContextKey{}, owner)
-			answer := codingRejectValuePrefix + id
-			post := func(ctx context.Context) *httptest.ResponseRecorder {
-				body := fmt.Sprintf(`{"type":"prompt","expectedVersion":%d,"body":%q}`, task.Version, answer)
-				r := httptest.NewRequestWithContext(ctx, "POST", "/api/agent-tasks/"+task.ID+"/activities", strings.NewReader(body))
-				r.SetPathValue("id", task.ID)
-				w := httptest.NewRecorder()
-				s.appendApplicationAgentActivity(w, r)
-				return w
-			}
-			switch failure {
-			case "anchor":
-				fault := failRoleRead(ctx, "CodingSessionByAgentSession")
-				w := post(fault)
-				current, err := db.repo.AgentTask(ctx, db.key, task.ID)
-				if !fault.fired.Load() || w.Code != 503 || err != nil || current.Version != task.Version {
-					t.Fatalf("anchor failed=%v HTTP %d version=%d err=%v", fault.fired.Load(), w.Code, current.Version, err)
-				}
-			case "decision":
-				fault := failSettingsRead(ctx, ".CodingSession", store.ErrDatabaseUnavailable)
-				w := post(fault)
-				current, err := db.repo.AgentTask(ctx, db.key, task.ID)
-				if !fault.fired.Load() || w.Code != 409 || !strings.Contains(w.Body.String(), "Reply saved") || err != nil || current.Version != task.Version+1 || current.Prompt != answer {
-					t.Fatalf("decision failed=%v HTTP %d version=%d err=%v", fault.fired.Load(), w.Code, current.Version, err)
-				}
-			}
-			w := post(ctx)
-			current, err := db.repo.CodingSession(ctx, db.key, id)
-			if w.Code != 200 || err != nil || current.ApprovalState != coding.ApprovalRejected || current.ApprovedBy != owner.ID {
-				t.Fatalf("HTTP %d state=%s err=%v", w.Code, current.ApprovalState, err)
-			}
-			items, err := db.repo.AgentActivities(ctx, db.key, task.ID, paddedVersion(task.Version))
-			personalCheck(t, err)
-			prompts := 0
-			for _, item := range items {
-				if item.Type == "prompt" {
-					prompts++
-				}
-			}
-			if prompts != 1 {
-				t.Fatalf("saved %d prompts", prompts)
-			}
-		})
 	}
 }
 

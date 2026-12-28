@@ -2215,7 +2215,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 - Manual loop starts and chat reply reads stop when the waiting request is canceled.
 - Loop details and run counts show a retryable error when their data is temporarily unavailable.
-- Coding approvals report when a reply was saved but the decision is unconfirmed. Retrying the same decision reuses the saved reply.
 - Expired chat runs keep recovering when earlier replies cannot be read.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.
