@@ -73,6 +73,49 @@ it('redraws only the affected list row on directory renames and refreshes the ot
   expect(await screen.findByRole('option', { name: /Blueberry/ })).toBeVisible()
 })
 
+it('refreshes an open project picker without rereading the title when its selected entry is replaced', async () => {
+  const data = makeBootstrap({ projects: [project] })
+  const stable = issueToExplorerRow(makeIssue({ project }), 'flow', [], data)
+  const title = vi.fn(() => stable.title)
+  const issue = { ...stable, get title() { return title() } }
+  const properties = new Set(['project'] as const)
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
+    </IssueRowActionsProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={data}/>)
+  await userEvent.click(screen.getByRole('combobox', { name: /Change project/ }))
+  expect(await screen.findByRole('option', { name: new RegExp(project.name) })).toBeVisible()
+  title.mockClear()
+  page.rerender(<List snapshot={{ ...data, projects: [{ ...project }, { ...project, id: 'new', name: 'Winter' }] }}/>)
+  expect(screen.getByRole('option', { name: /Winter/ })).toBeVisible()
+  expect(title).not.toHaveBeenCalled()
+})
+
+it('updates agent choices in a bound assignee picker when guest settings change', async () => {
+  const agent = { ...teammate, id: 'app_review', name: 'Helper', displayName: 'Helper', app: true, active: true, appScopes: ['app:assignable'] }
+  const data = makeBootstrap({ users: [viewer, agent], viewerRole: 'guest' })
+  const issue = issueToExplorerRow(makeIssue({ assignee: viewer }), 'flow', [], data)
+  const properties = new Set(['assignee'] as const)
+  function List({ blocked }: { blocked: boolean }) {
+    const snapshot = { ...data, workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: blocked } }
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
+    </IssueRowActionsProvider></I18nProvider>
+  }
+  const page = render(<List blocked={false}/>)
+  await userEvent.click(screen.getByRole('combobox'))
+  expect(await screen.findByRole('option', { name: /Helper/ })).toBeVisible()
+  page.rerender(<List blocked/>)
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(screen.queryByRole('option', { name: /Helper/ })).toBeNull()
+  page.rerender(<List blocked={false}/>)
+  expect(screen.getByRole('option', { name: /Helper/ })).toBeVisible()
+})
+
 it('redraws a stable row for language and estimate settings', async () => {
   await loadChineseDictionary()
   const data = makeBootstrap()
