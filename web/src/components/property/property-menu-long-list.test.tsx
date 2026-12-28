@@ -474,3 +474,39 @@ it('keeps a repeated Home from scrolling the next hover or anchoring a second se
   expect(list).toHaveStyle({ overflowAnchor: 'none' })
   expect(list.scrollTop).toBe(2750)
 })
+
+it.each(['Labels', 'Project', 'Milestone', 'Status'])('numbers %s on first desktop and sheet open', label => {
+  const media = window.matchMedia
+  const size = label === 'Status' ? 61 : 81
+  for (const phone of [false, true]) {
+    const match = vi.spyOn(window, 'matchMedia').mockImplementation(q => ({ ...media(q), matches: phone && q === '(max-width: 767px)' }))
+    try {
+      const view = render(<VirtuosoMockContext.Provider value={{ viewportHeight: 320, itemHeight: 32 }}>
+        <I18nProvider><PropertyMenu label={label} multiple={label === 'Labels'} kind={label === 'Milestone' ? 'milestone' : undefined}
+          options={projects.slice(0, size)} onCreate={vi.fn()}/></I18nProvider>
+      </VirtuosoMockContext.Provider>)
+      fireEvent.click(screen.getByRole('combobox'))
+      const rows = screen.getByRole('listbox').querySelectorAll('[role=option]')
+      const total = size + Number(label === 'Project')
+      expect(rows[0]).toHaveAttribute('aria-posinset', '1')
+      for (const row of rows) expect(row).toHaveAttribute('aria-setsize', String(total))
+      if (label !== 'Status') expect(rows[rows.length - 1]).toHaveAttribute('aria-posinset', String(total))
+      view.unmount()
+    } finally { match.mockRestore() }
+  }
+})
+
+it.each(['Labels', 'Milestone', 'Status'])('counts the %s create row after a broad search', label => {
+  const onCreate = vi.fn()
+  render(<VirtuosoMockContext.Provider value={{ viewportHeight: 3600, itemHeight: 32 }}>
+    <I18nProvider><PropertyMenu label={label} multiple={label === 'Labels'} kind={label === 'Milestone' ? 'milestone' : undefined}
+      options={projects.slice(0, 81)} createOptionLabel={name => 'Create ' + name} onCreate={onCreate}/></I18nProvider>
+  </VirtuosoMockContext.Provider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Project' } })
+  const list = screen.getByRole('listbox')
+  expect(list.querySelector('[role=option]')).toHaveAttribute('aria-setsize', '82')
+  const create = list.querySelector('.property-command-create')
+  expect(create).toHaveAttribute('aria-posinset', '82')
+  expect(create).toHaveAttribute('aria-setsize', '82')
+})

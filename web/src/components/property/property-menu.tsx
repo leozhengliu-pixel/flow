@@ -346,7 +346,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     return visible
   }
   // A row's position can change without its memoized contents changing.
-  useLayoutEffect(() => {
+  const numberRows = useStableCallback(() => {
     const list = listRef.current
     if (!list || !open || (!windowed && !list.querySelector('[aria-setsize]'))) return
     const size = choices.length + Number(canCreateLabel || canCreateMilestone || (kind === 'project' && !!onCreate))
@@ -368,6 +368,12 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     if (!open || measureList || (kind === 'standard' && standard.windowed)) return
     if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
   })
+  // The portal can attach after the opening layout effects.
+  const attachList = useStableCallback((node: HTMLDivElement | null) => {
+    listRef.current = node
+    if (node) { numberRows(); reveal() }
+  })
+  useLayoutEffect(numberRows)
   useLayoutEffect(reveal, [reveal, open, measureList, command.navigation, command.query])
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || (event.defaultPrevented && event.key !== 'Escape') || !event.currentTarget.contains(event.target as Node)) return
@@ -406,6 +412,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       </button>
   const plainTooltip = !hoverContent && Boolean(tooltip)
   const tooltipContent = hoverContent ?? (tooltip ? <TooltipBody label={tooltip} shortcut={tooltipShortcut}/> : undefined)
+  const standardSize = command.filteredOptions.length + Number(canCreateStandard)
+  const createRow = canCreateStandard && createOptionLabel ? <button type="button" className="property-command-create" role="option"
+    {...(standard.windowed && !printing ? { 'aria-posinset': standardSize, 'aria-setsize': standardSize } : {})}
+    aria-label={createOptionLabel(createName)} onClick={createStandard}><Plus size={16}/><span data-i18n-ignore>{createOptionLabel(createName)}</span></button> : null
   const content = !present ? null : kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div {...(kind === 'standard' ? { ...standard.focus, onFocusCapture: event => { if (event.target !== commandInputRef.current) standard.focus.onFocusCapture() } } : {})} data-property-multiple={multiple ? kind : undefined} onKeyDownCapture={open ? undefined : blockClosingKeys} onKeyDown={onCommandKeyDown}>
           {kind === 'standard' && groupHeading && <h3 className="sr-only">{t(groupHeading)}</h3>}
           <div className={`property-command-search${hideSearch && !command.query ? ' is-visually-hidden' : ''}`}>
@@ -413,7 +423,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
             {(searchShortcut ?? (kind === 'labels' ? 'L' : kind === 'project' ? 'Shift P' : undefined)) && <SearchShortcut value={searchShortcut ?? (kind === 'labels' ? 'L' : 'Shift P')}/>}
           </div>
           {measureList ? <div className="property-command-options" style={{ height: 454 }}/> :
-            kind === 'standard' && standard.windowed && !printing ? <VirtualStandardOptions navigation={command.navigation} query={command.query} openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div style={windowed ? { overflowAnchor: 'none' } : undefined} ref={kind === 'standard' ? undefined : listRef} id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
+            kind === 'standard' && standard.windowed && !printing ? <VirtualStandardOptions createRow={createRow} navigation={command.navigation} query={command.query} openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div style={windowed ? { overflowAnchor: 'none' } : undefined} ref={kind === 'standard' ? undefined : attachList} id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
             onScroll={kind !== 'standard' ? event => setScrollRow(Math.floor(event.currentTarget.scrollTop / rowHeight)) : undefined}
             onFocusCapture={event => {
               if (kind === 'standard' || !event.currentTarget.contains(event.target)) return
@@ -426,7 +436,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
             {kind === 'project' && <>{rows(noProject, optionRow)}{rows(selectedProjects, optionRow)}{otherProjects.length > 0 && <div className="property-command-group">{teamName ? t('Projects in {team} team').replace('{team}', () => teamName) : t('Projects')}</div>}{rows(otherProjects, optionRow)}{onCreate&&<><div className="property-command-group">{t('New project')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new project…')} onClick={()=>{setOpen(false);void onCreate('')}}><Plus size={15}/><span>{t('Create new project…')}</span></button></>}</>}
             {kind === 'milestone' && <>{rows(command.filteredOptions, optionRow)}{canCreateMilestone&&<><div className="property-command-group">{t('New project milestone')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new milestone…')} onClick={createMilestone}><Plus size={15}/><span>{t('Create new milestone…')}</span></button></>}</>}
             {kind === 'standard' && groupOptionSections(command.filteredOptions).map(section => { const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0)); return <div className="property-command-section" data-unlabelled={!section.label || undefined} key={section.id} style={{ '--property-option-count': section.options.length } as CSSProperties}>{section.label && <div className="property-command-group">{t(section.label)}</div>}{section.options.map((option, index) => <CommandOption rowIndex={index} treeThrough={guides[index]} key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} submenuOpen={openSubmenuId === option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? option.id : undefined)} onSubmenuChosen={() => setOpen(false)} onChoose={() => command.choose(option)} onActive={() => { if (openSubmenuId && openSubmenuId !== option.id) setOpenSubmenuId(undefined); command.setActiveId(option.id) }}/>)}</div> }) }
-            {canCreateStandard && createOptionLabel && <button type="button" className="property-command-create" role="option" aria-label={createOptionLabel(createName)} onClick={createStandard}><Plus size={16}/><span data-i18n-ignore>{createOptionLabel(createName)}</span></button>}
+            {createRow}
             {!(kind === 'labels' ? labelRowCount : command.filteredOptions.length) && !canCreateLabel && !canCreateMilestone && !canCreateStandard && !showLabelCreateHint && <div className="core-property-empty">{t(emptyLabel ?? 'No results')}</div>}
           </div>}
         </div>
@@ -457,32 +467,35 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     : renderMenu(triggerButton)
 }
 
-function VirtualStandardOptions({ navigation, query, openSubmenuId, setOpenSubmenuId, close, options, activeId, selected, label, multiple, listboxId, onChoose, onActive }: {
-  navigation: number; query: string; openSubmenuId?: string; setOpenSubmenuId: (id?: string) => void; close: () => void
+function VirtualStandardOptions({ createRow, navigation, query, openSubmenuId, setOpenSubmenuId, close, options, activeId, selected, label, multiple, listboxId, onChoose, onActive }: {
+  createRow: ReactElement | null; navigation: number; query: string; openSubmenuId?: string; setOpenSubmenuId: (id?: string) => void; close: () => void
   options: PropertyOption[]; activeId?: string; selected: Set<string>; label: string; multiple: boolean; listboxId: string; onChoose: (option: PropertyOption) => void; onActive: (id: string) => void
 }) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
   const ref = useRef<VirtuosoHandle>(null)
   const sections = useMemo(() => groupOptionSections(options), [options])
+  const hasCreate = Boolean(createRow)
   const rows = useMemo(() => {
     let number = 0
-    return sections.flatMap(section => {
+    const items = sections.flatMap(section => {
       const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0))
       const heading = { key: `header:${section.id}`, heading: section.label ?? '', option: undefined, through: undefined, position: undefined }
       return [...(section.label ? [heading] : []), ...section.options.map((option, index) => ({
         key: `option:${option.id}`, heading: '', option, through: guides[index],
-        position: options.length > 80 ? { 'aria-posinset': ++number, 'aria-setsize': options.length } : undefined,
+        position: { 'aria-posinset': ++number, 'aria-setsize': options.length + Number(hasCreate) },
       }))]
     })
-  }, [sections, options.length])
+    if (hasCreate) items.push({ key: 'create', heading: '', option: undefined, through: undefined, position: undefined })
+    return items
+  }, [sections, options.length, hasCreate])
   const indices = useMemo(() => new Map(rows.flatMap((row, index) => row.option ? [[row.option.id, index] as const] : [])), [rows])
   const activeIndex = activeId === undefined ? 0 : indices.get(activeId) ?? 0
   const reveal = useStableCallback(() => {
     if (activeId !== undefined) ref.current?.scrollIntoView({ index: activeIndex })
   })
   useEffect(reveal, [reveal, navigation, query])
-  return <Virtuoso ref={ref} id={listboxId} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="property-command-options virtual-property-options" data={rows} fixedItemHeight={phone ? undefined : 32} defaultItemHeight={phone ? 46 : 32} initialTopMostItemIndex={activeIndex} increaseViewportBy={64} computeItemKey={(_index, row) => row.key} style={{height:Math.min(phone ? 369 : 319, rows.length*(phone ? 46 : 32))}} itemContent={(_index,row) => row.option ? <CommandOption position={row.position} option={row.option} submenuOpen={openSubmenuId === row.option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? row.option?.id : undefined)} onSubmenuChosen={close} treeThrough={row.through} active={row.option.id===activeId} checked={selected.has(row.option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} onChoose={()=>onChoose(row.option!)} onActive={()=>onActive(row.option!.id)}/> : <div className="property-command-group" style={{height:phone ? 30 : 32}}>{t(row.heading)}</div>}/>
+  return <Virtuoso ref={ref} id={listboxId} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="property-command-options virtual-property-options" data={rows} fixedItemHeight={phone ? undefined : 32} defaultItemHeight={phone ? 46 : 32} initialTopMostItemIndex={activeIndex} increaseViewportBy={64} computeItemKey={(_index, row) => row.key} style={{height:Math.min(phone ? 369 : 319, rows.length*(phone ? 46 : 32))}} itemContent={(_index,row) => row.key === 'create' ? createRow : row.option ? <CommandOption position={row.position} option={row.option} submenuOpen={openSubmenuId === row.option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? row.option?.id : undefined)} onSubmenuChosen={close} treeThrough={row.through} active={row.option.id===activeId} checked={selected.has(row.option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} onChoose={()=>onChoose(row.option!)} onActive={()=>onActive(row.option!.id)}/> : <div className="property-command-group" style={{height:phone ? 30 : 32}}>{t(row.heading)}</div>}/>
 }
 
 function blockClosingKeys(event: KeyboardEvent) {
