@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { WorkspaceMembersPage } from '@/components/settings/workspace-members-page'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { SharedRealtimeOptions } from '@/lib/shared-realtime'
@@ -13,10 +14,12 @@ vi.mock('@/lib/shared-realtime', () => ({
     return () => {}
   },
 }))
-vi.mock('@/lib/route-pages', async () => {
-  const { WorkspaceMembersPage } = await import('@/components/settings/workspace-members-page')
+vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
-  return { SettingsPage: WorkspaceMembersPage, AuthPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page }
+  return {
+    SettingsPage: (props: React.ComponentProps<typeof WorkspaceMembersPage>) => <WorkspaceMembersPage {...props}/>,
+    AuthPage: page, CreateIssueDialog: page, DetailPane: page, ProjectDetailPage: page,
+  }
 })
 
 afterEach(() => {
