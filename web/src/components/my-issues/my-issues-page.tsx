@@ -218,9 +218,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const boardGroups = displayedGroups
   const allInsightRows=useMemo(()=>insightsOpen?applyExplorerFilters(issuesForView(data,projectedView,true),controller.filters,data).map(issue=>issueToExplorerRow(issue,workspaceSlug,data.issues,data)):[],[controller.filters,data,insightsOpen,projectedView,workspaceSlug])
   const insightRows = useMemo(() => allInsightRows.filter(row => !row.archivedAt), [allInsightRows])
-  const insightQuery = useDepsSnapshot([controller.filters, membershipKey, myIssuesPagedQuery.includeViewerActivity], () => ({
+  const insightQuery = useDepsSnapshot([controller.filters, membershipKey, myIssuesPagedQuery.includeViewerActivity, data.projects, data.labels, data.releases, data.states, data.teams, data.teamSettings, data.users, data.viewer.id], () => (now: number) => ({
     includeViewerActivity: myIssuesPagedQuery.includeViewerActivity,
-    filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership] },
+    filter: { and: [issueFiltersToQueryAst(controller.filters, { data, now }), membership] },
   }))
   const insightsView:SavedView={id:`my-issues-${controller.view}`,name:({assigned:'Assigned to me',created:'Created by me',subscribed:'Subscribed',activity:'Activity',shared:'Shared with me'} as const)[controller.view],description:'',resource:'issues',scope:'personal',ownerId:data.viewer.id,view:'all',filters:controller.filters,display:{},insights:insightsConfig,createdAt:'',updatedAt:''}
   const split = controller.display.layout === 'split'

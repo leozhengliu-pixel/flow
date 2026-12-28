@@ -22,6 +22,7 @@ import { defaultMyIssuesDisplayOptions, desktopDisplayDefaults, issueDisplayEqua
 import type { MyIssuesDisplayOptions, MyIssuesFilterKey, MyIssuesFilterOption, MyIssuesProperty } from '@/components/my-issues/my-issues-surface'
 import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
 import { issueFiltersToQueryAst, toggleFilterOption, updateFilterOperator, updateFilterValues } from '@/components/my-issues/my-issues-filter-types'
+import { loadingDrillRows } from './use-insight-source'
 import { PagedIssueList } from './paged-issue-list'
 import { orderingCommandLabel, useRegisterDisplayCommands } from '@/components/command/display-commands'
 import { fetchIssueRecord, listIssueRecords, updateStructuredTeamSettings } from '@/lib/api'
@@ -275,11 +276,12 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     return new Set(buildExplorerIssueGroups(issues, display, data, view).flatMap(group => group.issues.map(issue => issue.id))).size
   }, [bandActive, data, clearableFilters.length, display, filters, scopedIssues, view])
   // Keep the same scope as the list. Insights has its own archived-issues option.
-  const insightQuery = useDepsSnapshot([effectiveFilters, view, scopedDisplayQuery.includeViewerActivity, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
+  const insightQuery = useDepsSnapshot([effectiveFilters, view, data.projects, data.labels, data.releases, data.users, data.viewer.id, data.states, data.teams, data.teamSettings,
+    scopedDisplayQuery.includeViewerActivity, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => (now: number) => ({
     teamId: scopedDisplayQuery.teamId,
     includeSubTeams: scopedDisplayQuery.includeSubTeams,
     includeViewerActivity: scopedDisplayQuery.includeViewerActivity,
-    filter: scopedDisplayQuery.filter,
+    filter: { and: [issueFiltersToQueryAst(effectiveFilters, { data, now }), ...scopedDisplayQuery.filter.and.slice(1)] },
   }))
   const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
   const selection = useMyIssuesSelection(listGroups, !usesPagedList)
@@ -677,7 +679,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     onUpdate={onUpdateSavedView ? input => { void onUpdateSavedView(savedView.id, input) } : undefined}
     onSetSubscriptionEvents={onSetSavedViewSubscriptionEvents ? events => { void onSetSavedViewSubscriptionEvents(savedView, events) } : undefined}
     onCopy={() => { void navigator.clipboard.writeText(window.location.href) }}
-    onExport={() => {
+    onExport={drillRows === loadingDrillRows ? undefined : () => {
       if (!usesPagedList) {
         exportIssuesCsv(rows, savedView.name)
         return

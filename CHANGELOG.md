@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Insights can count issues by status, status type or priority in one request and load matching issues when you select a bar.
+- Insights clears results when access is lost and refreshes after changes to related records.
+- Rolling Insights filters update on wake and let long reads finish across minute boundaries.
 - Trash renders long lists a screenful at a time and keeps focused controls and open menus in place while you scroll.
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.

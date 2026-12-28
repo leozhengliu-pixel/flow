@@ -4,7 +4,10 @@ import { useLatestRef } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { readParts, retryRead, stopWithReadSession } from '@/lib/read-retry'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
+import { buildInsightCounts, type InsightData } from './insight-data'
+import type { SavedViewInsightsConfig } from './insight-config'
+import { listInsightCounts, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
@@ -32,50 +35,112 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
   return { items: [...new Map(items.map(item => [item.id, item])).values()], statusIntervals }
 }
 
-export function useInsightSource(data: BootstrapData, query: IssueQueryInput | undefined, refresh: number, countsOnly = false) {
-  const [state, setState] = useState<{ key: string; page?: Awaited<ReturnType<typeof readInsightPages>>; error?: string }>()
+// Keep the parent list scoped to the drill until its last page arrives.
+export const loadingDrillRows: MyIssuesRowData[] = []
+export type InsightQuery = IssueQueryInput | ((now: number) => IssueQueryInput)
+type InsightRead = { page?: Awaited<ReturnType<typeof readInsightPages>>; insight?: InsightData }
+
+async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfig, data: BootstrapData, signal: AbortSignal) {
+  const { slice, segment, hideEmptySlice, hideEmptySegment } = config
+  const { q, teamId, includeSubTeams, projectId, stateId, filter, archived } = query
+  if (config.measure !== 'issueCount' || (slice !== 'status' && slice !== 'statusType' && slice !== 'priority') ||
+    (segment !== 'priority' && segment !== 'none') || query.includeStatusHistory || archived === 'true' ||
+    !Object.entries(query).every(([key, value]) => value === undefined || ['q', 'teamId', 'includeSubTeams', 'projectId', 'stateId', 'filter', 'archived', 'includeStatusHistory', 'includeViewerActivity'].includes(key))) return
+  const stable = (node: Record<string, unknown>): boolean => {
+    if (node.not) return stable(node.not as Record<string, unknown>)
+    if (Array.isArray(node.and)) return node.and.every(stable)
+    if (Array.isArray(node.or)) return node.or.every(stable)
+    return ['id', 'team', 'teamId', 'status', 'statusType', 'priority', 'estimate', 'assignee', 'assigneeId', 'creator', 'creatorId', 'labels', 'labelId',
+      'project', 'projectId', 'projectMilestoneId', 'cycle', 'cycleId', 'subscribers', 'subscriberId', 'customerId', 'templateId', 'externalSource',
+      'addedToCycle', 'delegateId', 'agentSessionId', 'agentSessionState', 'hasLinks', 'hasSubIssues', 'title', 'relation:blocks', 'relation:blocked_by',
+      'relation:related', 'relation:duplicate', 'sharedWith', 'myActivity', 'archived'].includes(String(node.field))
+  }
+  if (filter && !stable(filter)) return
+  try {
+    const answer = await listInsightCounts({ q, teamId, includeSubTeams, projectId, stateId, filter, archived }, { slice, segment, hideEmptySlice, hideEmptySegment }, signal, data.workspace.urlKey)
+    signal.throwIfAborted()
+    if (answer?.complete === true) return buildInsightCounts(answer, config, data)
+  } catch (error) {
+    if (!(error instanceof ApiError && (error.status === 400 && error.message === 'Unsupported aggregate' || [413, 414].includes(error.status)))) throw error
+  }
+}
+
+export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false) {
+  const [state, setState] = useState<InsightRead & { key: string; error?: string }>()
+  const [pending, setPending] = useState(false)
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
-  const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, query])
+  const [scope, moving] = useMemo(() => {
+    if (typeof query !== 'function') return [JSON.stringify(query), false] as const
+    // Freeze the identity independently of each read’s clock. A changed day also detects calendar filters.
+    const stable = JSON.stringify(query(0))
+    return [stable, stable !== JSON.stringify(query(86400001))] as const
+  }, [query])
+  const axes = config && [config.slice, config.segment, config.hideEmptySlice, config.hideEmptySegment]
+  const base = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, scope, moving, axes])
+  // A fallback already has the complete pages. Only an aggregate needs a new walk on selection.
+  const key = query && drilled && config && !(state?.key === base && !state.insight) ? base + ':pages' : base
+  useResetOnChange([key], () => setState(undefined))
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
-  const queryRef = useLatestRef(query)
+  const queryRef = useLatestRef({ query, data, config, drilled })
   const previous = useRef(data.issues)
   const request = useRef<(immediate: boolean, remote?: boolean) => void>(undefined)
   useEffect(() => {
-    const query = queryRef.current
-    if (!query) return
+    if (!queryRef.current.query) return
+    const resolve = () => {
+      const query = queryRef.current.query!
+      return typeof query === 'function' ? query(Date.now()) : query
+    }
+    let lastQuery: string | undefined, renew = false
     let timer: ReturnType<typeof setTimeout> | undefined
     let active: AbortController | undefined
-    let earliest = 0
+    let earliest = 0, finished = 0
     // Zero means an explicit read. Edits during a read share one trailing deadline.
     let due: number | undefined, deadline = 0, remoteOnly = false
     const lifetime = new AbortController()
     const run = () => {
       clearTimeout(timer)
       if (due === undefined || document.visibilityState === 'hidden' || (active && due !== 0)) return
-      const start = Date.now()
+      const start = performance.now()
       const delay = due && Math.max(earliest, due) - start
       if (delay > 0) { timer = setTimeout(run, delay); return }
       due = undefined
+      renew = false
+      setPending(true)
       const controller = readController()
       active = controller
       const abort = () => controller.abort()
       lifetime.signal.addEventListener('abort', abort)
-      void retryRead(controller.signal, part => readInsightPages(query, controller.signal, data.workspace.urlKey, part), error => {
+      const query = resolve()
+      lastQuery = JSON.stringify(query)
+      const { data: snapshot, config, drilled } = queryRef.current
+      const count = config && !drilled && !moving ? readCounts.bind(null, query, config, snapshot, controller.signal) : undefined
+      void retryRead<InsightRead>(controller.signal, async part => {
+        const insight = count && await part('counts', count)
+        if (insight) return { insight }
+        return { page: await readInsightPages(query, controller.signal, data.workspace.urlKey, (cursor, read) => part('page:' + cursor, read)) }
+      }, error => {
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
-      }).then(page => {
+      }).then(result => {
         if (active !== controller) return
-        const end = Date.now()
+        const end = performance.now()
+        finished = end
         earliest = end + Math.max(3000, 5 * (end - start))
-        setState({ key, page })
+        setState({ key, ...result })
       }).catch(error => {
         if (active === controller) setState({ key, error: String(error.message ?? error) })
       }).finally(() => {
         lifetime.signal.removeEventListener('abort', abort)
-        if (active === controller) { active = undefined; run() }
+        if (active !== controller) return
+        active = undefined
+        if (renew) due = 0
+        if (due === undefined) setPending(false)
+        run()
       })
     }
     request.current = (immediate, remote) => {
-      const now = Date.now()
+      setPending(true)
+      const now = performance.now()
+      if (now < finished) earliest = 0
       if (due === undefined) { deadline = now + 10_000; remoteOnly = true }
       // Local edits shorten the quiet period but keep the first edit's deadline.
       if (!remote) remoteOnly = false
@@ -88,26 +153,42 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       if (detail.force || detail.workspaceKey !== data.workspace.urlKey) return
       if (detail.removedIssueIds?.length) {
         active?.abort(); active = undefined
-        const removed = new Set(detail.removedIssueIds)
-        setState(current => current?.page ? { ...current, page: { ...current.page, items: current.page.items.filter(item => !removed.has(item.id)) } } : current)
+        setState({ key })
       }
       request.current?.(false)
     }, { signal: lifetime.signal })
-    document.addEventListener('visibilitychange', run, { signal: lifetime.signal })
+    const tick = () => {
+      if (document.visibilityState === 'hidden' || lastQuery === JSON.stringify(resolve())) return
+      if (active) { renew = true; return }
+      due = 0
+      run()
+    }
+    let clock: ReturnType<typeof setTimeout>
+    const schedule = () => { clock = setTimeout(() => { tick(); schedule() }, 60000 - Date.now() % 60000) }
+    if (moving) schedule()
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && active) {
+        active.abort(); active = undefined; due = 0
+      } else if (document.visibilityState !== 'hidden') {
+        if (moving) tick()
+        if (!active) run()
+      }
+    }, { signal: lifetime.signal })
     return stopWithReadSession((sessionEnded, reason) => {
       if (sessionEnded) setState({ key, error: reason instanceof Error ? reason.message : String(reason) })
       request.current = undefined
       active = undefined
       clearTimeout(timer)
+      clearTimeout(clock)
       lifetime.abort()
     })
-  }, [readController, key, queryRef, data.workspace.urlKey, refresh])
+  }, [readController, key, queryRef, data.workspace.urlKey, refresh, moving])
   useEffect(() => {
     request.current?.(false, onlyRemoteIssues(previous.current, data.issues))
     previous.current = data.issues
-  }, [data.issues])
+  }, [data.issues, data.projects, data.states, data.teams, data.teamSettings, data.cycles, data.releases, data.customerRequests, data.labels, data.users])
   useEffect(() => request.current?.(true), [key, refresh, data.issueCollectionRevision])
-  const ready = state?.key === key
+  const ready = state?.key === key && Boolean(state.page || state.insight || state.error)
   const { rows, detail } = useMemo(() => {
     const page = ready && state.page
     if (!page) return { rows: [] }
@@ -126,5 +207,5 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
     }
   }, [ready, state, data, countsOnly])
-  return { rows, detail, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  return { rows, detail, openingDrill: key !== base && !ready, pending: Boolean(query) && pending, insight: ready ? state.insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
 }

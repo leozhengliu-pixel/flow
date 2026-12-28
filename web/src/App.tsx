@@ -2908,12 +2908,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return { ...current, releases };
   });
   // The viewer lost access to an open issue: drop it, like a 403/404 issue record read does.
-  const dropInaccessibleIssue = (issueId: string) =>
+  const dropInaccessibleIssue = (issueId: string) => {
+    if (data?.issueCollectionPaged) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } }));
     setData((current) =>
       current && current.workspace.id===data?.workspace.id && current.viewer.id===data?.viewer.id
         ? deriveResourceCounts({ ...current, issues: current.issues.filter((issue) => issue.id !== issueId) })
         : current,
     );
+  };
   const updateIssueComments = (
     issueId: string,
     updater: (comments: Comment[]) => Comment[],
