@@ -1,8 +1,8 @@
-import { useBlurText } from '@/hooks/use-blur-text'
+import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { useProjectMemberOptions } from './project-member-options'
 import { useProjectHistory } from '@/lib/entity-updates'
 import { useStableCallback } from '@/hooks/use-latest-ref'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import type { Editor } from '@tiptap/react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -53,7 +53,7 @@ import { useEntityInlineComments } from '@/components/detail/entity-inline-comme
 import { projectPath } from '@/lib/app-routes'
 import { projectDescriptionExtensions } from './project-description-text'
 
-type Props = ProjectDetailProps & { projectIssues: Issue[]; projectCustomerIssueIds?: ReadonlySet<string>; save: (input: ProjectMutationInput) => Promise<void> }
+type Props = ProjectDetailProps & { projectIssues: Issue[]; projectCustomerIssueIds?: ReadonlySet<string>; save: (input: ProjectMutationInput) => Promise<void>; saveText?: (input: ProjectMutationInput) => Promise<void> }
 
 function ProjectPlus({ size = 16 }: { size?: number }) {
   return <><Plus className="project-overview__desktop-icon" size={size}/><PlusIcon className="project-overview__mobile-icon" height={size} width={size}/></>
@@ -67,7 +67,7 @@ function MilestoneMenuIcon() {
   return <><MoreHorizontal className="project-overview__desktop-icon" size={12}/><svg aria-hidden="true" className="project-overview__mobile-icon" fill="currentColor" focusable="false" height="16" viewBox="0 0 16 16" width="16"><path d="M3 6.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></svg></>
 }
 
-export function ProjectOverview({ issueData, issueSummary, project, projects, projectRelations, integrationConnections, viewer, onUpdate, initiatives, documents, projectStatuses, projectUpdates, users, teams, labels, labelGroups, projectIssues, projectCustomerIssueIds, save, onCreateLabel, onCreateResource, onUpdateResource, onDeleteResource, onCreateMilestone, onUpdateMilestone, onDeleteMilestone, onMoveMilestone, onConvertMilestone, onOpenMilestoneIssues = () => onTabChange('issues'), onTabChange, pickerRequest, onPickerRequestHandled, onOpenDocumentHistory, onReloadWorkspace, sidePanelOpen = false, resolvedCommentsOpen = false, onResolvedCommentsClose }: Props & { onOpenMilestoneIssues?: (milestoneId?: string) => void; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void; /** The details or insights panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen?: boolean; resolvedCommentsOpen?: boolean; onResolvedCommentsClose?: () => void }) {
+export function ProjectOverview({ issueData, issueSummary, project, projects, projectRelations, integrationConnections, viewer, onUpdate, initiatives, documents, projectStatuses, projectUpdates, users, teams, labels, labelGroups, projectIssues, projectCustomerIssueIds, save, saveText = save, onCreateLabel, onCreateResource, onUpdateResource, onDeleteResource, onCreateMilestone, onUpdateMilestone, onDeleteMilestone, onMoveMilestone, onConvertMilestone, onOpenMilestoneIssues = () => onTabChange('issues'), onTabChange, pickerRequest, onPickerRequestHandled, onOpenDocumentHistory, onReloadWorkspace, sidePanelOpen = false, resolvedCommentsOpen = false, onResolvedCommentsClose }: Props & { onOpenMilestoneIssues?: (milestoneId?: string) => void; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void; /** The details or insights panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen?: boolean; resolvedCommentsOpen?: boolean; onResolvedCommentsClose?: () => void }) {
   const saveProperty = useStableCallback(save)
   const [creatingMilestone, setCreatingMilestone] = useState(false)
   // The reference app always shows the Customers row (with "Add customer request" while the project has none).
@@ -84,7 +84,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   const { attachEditor: attachDescriptionEditor, attachShell: attachOverviewShell } = inlineComments
   const projectHref = issueData ? projectPath(issueData.workspace.urlKey, project) : undefined
   const commentEntity = useMemo<InlineCommentEntity>(() => ({ kind: 'project', id: project.id, name: project.name, href: projectHref, teamId: project.teamIds?.[0] ?? teams[0]?.id }), [project.id, project.name, project.teamIds, projectHref, teams])
-  const saveDescription = useStableCallback((description: string) => save({ description }))
+  const saveDescription = useStableCallback((description: string) => saveText({ description }))
   const startComment = useStableCallback(inlineComments.startComment)
   const descriptionSelection = useMemo(() => ({
     entity: commentEntity, data: issueData, teamId: commentEntity.teamId, onComment: issueData ? startComment : undefined,
@@ -95,8 +95,8 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
     {outline.length > 1 && <ProjectOutlineRail items={outline}/>}
     <section className="project-overview__intro">
       <ViewIconPicker surface="page" color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void save(visual)} triggerClassName="project-overview__icon"/>
-      <ProjectEditableText ariaLabel="Project name" className="project-overview__name" placeholder="Project name" value={project.name} wrap onCommit={name => save({ name })}/>
-      <ProjectEditableText ariaLabel="Project summary" className="project-overview__summary" placeholder="Add a short summary…" value={project.summary} onCommit={summary => save({ summary })}/>
+      <ProjectEditableText ariaLabel="Project name" className="project-overview__name" placeholder="Project name" value={project.name} wrap onCommit={name => saveText({ name })}/>
+      <ProjectEditableText ariaLabel="Project summary" className="project-overview__summary" placeholder="Add a short summary…" value={project.summary} onCommit={summary => saveText({ summary })}/>
       <div className="project-overview__property-section">
         <h3>Properties</h3>
         <div className="project-overview__properties">
@@ -204,13 +204,10 @@ function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onM
       <a aria-label="Open issues" className="project-overview__milestone-issues" href={link} onClick={event => { event.preventDefault(); onOpenIssues() }}>{count} {count === 1 ? 'issue' : 'issues'}<span>·</span>{progress}%</a>
       <ProjectMilestoneMenu count={count} milestone={milestone} onConvert={onConvert} onDelete={onDelete} onEdit={() => { setExpanded(true); requestAnimationFrame(() => setEditingName(true)) }} onMove={onMove} onShowHistory={() => setHistoryOpen(true)} projects={projects} trigger={<button aria-label="Open menu" className="project-overview__milestone-menu-trigger" type="button"><MilestoneMenuIcon/></button>} variant="overview"/>
     </header>
-    {expanded && <ProjectEditableText
-      ariaLabel="Milestone description"
-      className="project-overview__milestone-description"
-      multiline
+    {expanded && <MilestoneDescription
       placeholder={t('Add a description…')}
       value={milestone.description ?? ''}
-      onCommit={description => onUpdate({ description }).then(() => undefined)}
+      onCommit={description => onUpdate({ description })}
     />}
     <DescriptionHistoryDialog onOpenChange={setHistoryOpen} open={historyOpen} revisions={milestone.descriptionRevisions ?? []}/>
   </article>
@@ -284,23 +281,25 @@ function DateProperty({ label, max, min, onChange, onOpenChange, open, placehold
   return <ProjectDatePicker buttonClassName="project-overview__date" label={label} max={max} min={min} onChange={onChange} onOpenChange={onOpenChange} open={open} resolution={resolution} tooltip={tooltip} tooltipShortcut={tooltipShortcut} value={value}><CalendarIcon size={16} variant={label === 'Start date' ? 'start' : 'target'}/><span>{display}</span></ProjectDatePicker>
 }
 
-function ProjectEditableText({ ariaLabel, autoFocus, className, multiline, onCommit, onDone, placeholder, value, wrap }: { ariaLabel: string; autoFocus?: boolean; className: string; multiline?: boolean; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
-  const commit = (text: string) => { void onCommit(text).catch(() => undefined) }
-  const input = useBlurText(value, commit, onDone
+function MilestoneDescription({ value, placeholder, onCommit }: { value: string; placeholder: string; onCommit: (value: string) => unknown }) {
+  const draft = useBlurDraft(value, onCommit)
+  return <MentionTextField ariaLabel="Milestone description" className="project-overview__milestone-description" {...draft} placeholder={placeholder} value={value}/>
+}
+
+function ProjectEditableText({ ariaLabel, autoFocus, className, onCommit, onDone, placeholder, value, wrap }: { ariaLabel: string; autoFocus?: boolean; className: string; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
+  const input = useBlurText(value, onCommit, onDone
     ? { blurOnEnter: true, escape: 'cancel', done: onDone }
     : { allowEmpty: true, blurOnEnter: wrap })
-  const draft = useRef<string | undefined>(undefined)
-  if (multiline) return <MentionTextField ariaLabel={ariaLabel} autoFocus={autoFocus} className={className} blurDraft={draft} onBlur={() => { const next = draft.current?.trim(); if (next !== undefined && next !== value) commit(next) }} onChange={text => { draft.current = text === value ? undefined : text }} placeholder={placeholder} value={value}/>
   const props = { 'aria-label': ariaLabel, autoFocus, className, placeholder, ...input }
   return wrap ? <textarea rows={1} {...props}/> : <input {...props}/>
 }
 
 const ProjectDescriptionEditor = memo(function ProjectDescriptionEditor({ users, value, onCommit, selection, editorRef }: { users: Props['users']; value: string; onCommit: (value: string) => Promise<void>; selection: Parameters<typeof useEntityDescriptionSelectionActions>[0]; editorRef?: (editor: Editor | null) => void }) {
-  const draft = useRef<string | undefined>(undefined)
+  const draft = useBlurDraft(value, onCommit)
   // Selecting text offers "Create issue from selection", "Ask agent" and "Comment", as in an issue description.
   const { actions, panels } = useEntityDescriptionSelectionActions(selection)
   return <>
-    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} blurDraft={draft} onChange={snapshot => { draft.current = snapshot.markdown === value ? undefined : snapshot.markdown }} onBlur={() => { const next = draft.current?.trim(); if (next !== undefined && next !== value) void onCommit(next) }}/>
+    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} {...draft} onChange={snapshot => draft.onChange(snapshot.markdown)}/>
     {panels}
   </>
 })

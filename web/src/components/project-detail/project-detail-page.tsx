@@ -441,7 +441,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     setViewIssueDisplay(displayFromSavedView(savedView.display));
   }, { runOnMount: true });
 
-  const save = async (input: Parameters<ProjectDetailProps["onUpdate"]>[1]) => {
+  const save = async (input: Parameters<ProjectDetailProps["onUpdate"]>[1], rethrow = false) => {
     try {
       if (input.labelIds !== undefined) await labelSelection.save(input.labelIds, () => onUpdate(project.id, input));
       else await onUpdate(project.id, input);
@@ -449,6 +449,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
       toast.error("Could not update project", {
         description: error instanceof Error ? error.message : undefined,
       });
+      if (rethrow) throw error;
     }
   };
   const toggleFavorite = async () => {
@@ -807,6 +808,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
               }
               projectIssues={projectIssues}
               save={save}
+              saveText={input => save(input, true)}
             />
           )}
           {tab === "requests" && props.issueData && (

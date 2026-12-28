@@ -1,5 +1,5 @@
 import { useServerDraft } from '@/hooks/use-server-draft'
-import { useBlurText } from '@/hooks/use-blur-text'
+import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -771,8 +771,8 @@ function InitiativeEditableText({ value, placeholder, label, className, onCommit
   return <input aria-label={label} className={className} placeholder={placeholder} {...input}/>
 }
 export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => void; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) {
-  const draft = useRef<string | undefined>(undefined)
-  return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} value={value} blurDraft={draft} onChange={text => { draft.current = text === value ? undefined : text }} onBlur={() => { if (draft.current !== undefined && draft.current !== value) onCommit(draft.current) }}/>
+  const draft = useBlurDraft(value, onCommit, false)
+  return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} value={value} {...draft}/>
 }
 /** The initiative description: selecting text offers "Ask agent" and "Create issue from selection", as in an issue description. */
 export function InitiativeDescriptionField({ initiative, workspace, data, onComment, ...field }: { initiative: Pick<Initiative, 'id' | 'name' | 'slugId'>; workspace: string; data?: BootstrapData; value: string; placeholder?: string; label: string; onCommit: (value: string) => void; editorRef?: (editor: Editor | null) => void; /** "Comment" on the selection toolbar: starts an inline comment thread. */ onComment?: DescriptionSelectionActions['onComment'] }) { const { actions, panels } = useEntityDescriptionSelectionActions({ entity: { kind: 'initiative', id: initiative.id, name: initiative.name, href: initiativePath(workspace, initiative) }, data, onComment }); return <><EditableArea {...field} selectionActions={actions}/>{panels}</>} 
