@@ -238,6 +238,10 @@ func TestReferenceTextCost(t *testing.T) {
 func TestReferenceTextStatements(t *testing.T) {
 	referenceTextRequests(t, 0, func(name string, n int, counts map[string]int) {
 		switch name {
+		case "loop prompt":
+			if counts["issues"] != 1 {
+				t.Errorf("%s size=%d statements=%v", name, n, counts)
+			}
 		case "/api/loops":
 			if n == 50 && (counts["issues"] != 1 || counts["id probes"] != 0) || n == 1 && (counts["issues"] > 2 || counts["id probes"] > 1) {
 				t.Errorf("%s size=%d statements=%v", name, n, counts)
@@ -402,5 +406,47 @@ func TestReferenceTextDifferential(t *testing.T) {
 				t.Fatalf("unexpected cap, known or shadowed keys: %d", len(got))
 			}
 		}
+	}
+
+	// Compare each chip's point path to the same chips in one instruction document.
+	chip := func(kind, id, label string) any {
+		return map[string]any{"type": "mention", "attrs": map[string]any{"mentionType": kind, "id": id, "label": label}}
+	}
+	render := func(nodes ...any) string {
+		return f.service.loopInstructionReferences(ctx, ws.URLKey, policy, domain.Loop{InstructionsData: map[string]any{"type": "doc", "content": nodes}})
+	}
+	nodes := []any{
+		chip("issue", referenceIssue(1), label(2)),
+		chip("project", "missing", "Roadmap"),
+		chip("issue", label(3), "Restricted"),
+		chip("issue", "missing", strings.ToLower(label(1))),
+		chip("issue", label(99), "Old identifier"),
+		chip("issue", "missing-old", label(99)),
+		chip("issue", "text-large", label(55)),
+		chip("issue", "text-archived", label(56)),
+		chip("issue", "text-moved", label(54)),
+	}
+	for _, role := range []string{"guest", "admin", "guest"} {
+		policy.ViewerRole = role
+		var want strings.Builder
+		for _, node := range nodes {
+			want.WriteString(render(node))
+		}
+		got := render(append(slices.Clone(nodes), nodes[0])...)
+		if got != want.String() || strings.Contains(got, "Shadow") != (role == "admin") || !strings.Contains(got, "(id text-moved)") || !strings.Contains(got, "(id "+referenceIssue(0)+")") {
+			t.Fatalf("loop references differ for %s: %s", role, got)
+		}
+	}
+	nodes = nil
+	var want strings.Builder
+	for j := range 52 {
+		node := chip("issue", referenceIssue(j), label(j+1))
+		nodes = append(nodes, node)
+		if j < 50 {
+			want.WriteString(render(node))
+		}
+	}
+	if render(nodes...) != want.String() {
+		t.Fatal("loop reference order or limit changed")
 	}
 }
