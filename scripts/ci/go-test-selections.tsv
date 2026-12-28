@@ -3833,6 +3833,7 @@ dialect	./internal/store	TestLoopTeamKeyConstantAllocation
 dialect	./internal/store	TestLoopTeamKeyInstalledDifferential
 dialect	./internal/store	TestLostAttemptLeavesRoomForRetry
 dialect	./internal/store	TestLostAttemptReturnsWork
+dialect	./internal/store	TestMailDisplayPageOverflow
 dialect	./internal/store	TestMemberErasureDeletesInvitationsBeforeMemberships
 dialect	./internal/store	TestMemberEventPoint
 dialect	./internal/store	TestMemberGroupEmptySharePlan
@@ -4507,6 +4508,7 @@ dialect	./internal/store	TestSCIMParentReleasedForManualEdit
 dialect	./internal/store	TestSCIMParentWaitsForDescendants
 dialect	./internal/store	TestSCIMRetainsLastAdmin
 dialect	./internal/store	TestSCIMTeamConcurrentAdd
+dialect	./internal/store	TestSCIMTeamKeyProjection
 dialect	./internal/store	TestSCIMTeamSelectionChanged
 dialect	./internal/store	TestSCIMTeamSyncPages
 dialect	./internal/store	TestSCIMTeamSyncUsesCurrentParents
