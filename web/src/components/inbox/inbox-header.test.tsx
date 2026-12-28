@@ -113,3 +113,25 @@ testLocalizedStyle('inbox error dismissal', async t => {
   expect(getComputedStyle(dismiss).width).toBe('24px')
   expect(getComputedStyle(dismiss).fontSize).toBe('16px')
 })
+
+it.each([false, true])('opens notification actions from a first click without pointer events (phone %s)', phone => {
+  const media = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({ ...media.call(window, query), matches: phone && query === '(max-width: 767px)' }))
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  renderHeader()
+  const button = screen.getByRole('button', { name: 'Notification actions' })
+  expect(button).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(button, { detail: 0 })
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole(phone ? 'dialog' : 'menu')).toBeVisible()
+})
+
+it('keeps notification actions open through the click following a pointer press', () => {
+  renderHeader()
+  const button = screen.getByRole('button', { name: 'Notification actions' })
+  fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 })
+  const menu = screen.getByRole('menu')
+  fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 })
+  fireEvent.click(button, { detail: 1 })
+  expect(screen.getByRole('menu')).toBe(menu)
+})

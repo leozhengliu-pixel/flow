@@ -1,3 +1,4 @@
+import { useDropdownActivation } from '@/components/ui/use-dropdown-activation'
 import { inboxOwnsKey } from './inbox-shortcuts'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Select from '@radix-ui/react-select'
@@ -301,6 +302,7 @@ function NotificationActionsMenu({
 > & { pending?: boolean; hasUnread?: boolean }) {
   const phone = usePhoneLayout()
   const [phoneOpen, setPhoneOpen] = useState(false)
+  const [open, setOpen, onClick] = useDropdownActivation()
   useInboxShortcut('Backspace', event => {
     if (!event.shiftKey) return false
     onDeleteAllRead()
@@ -337,8 +339,8 @@ function NotificationActionsMenu({
   }
 
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
+    <DropdownMenu.Root open={open} onOpenChange={setOpen}>
+      <DropdownMenu.Trigger asChild onClick={onClick}>
         <IconButton label="Notification actions">
           <MoreIcon />
         </IconButton>

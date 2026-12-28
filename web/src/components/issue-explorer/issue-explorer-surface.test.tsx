@@ -2,7 +2,7 @@ import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import explorerStyles from './issue-explorer.module.css'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import * as tooltips from '@/components/ui/tooltip'
 import { makeBootstrap } from '@/test/fixtures'
@@ -152,4 +152,43 @@ testLocalizedStyle('team notification bell', t => {
   loadStyleRules('components/issue-explorer/issue-explorer.module', '[data-content-view-header] a', explorerStyles)
   const bell = screen.getByLabelText(t('Setup team notifications')).querySelector('svg')!
   expect(getComputedStyle(bell).fill).toBe('var(--issue-muted)')
+})
+
+it.each([false, true])('keeps first team toolbar actions separate across successive inputs (phone %s)', async phone => {
+  const media = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({ ...media.call(window, query), matches: phone && query === '(max-width: 767px)' }))
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const team = makeBootstrap().teams[0]
+  const favorite = vi.fn(), create = vi.fn(), add = vi.fn()
+  render(<I18nProvider><TooltipProvider>
+    <IssueExplorerSurface scopeName={team.name} scopeHref="#overview" scopeTeam={team} teamNotificationsHref="#settings"
+      activeView="all" viewHref={() => '#'} teamFavorite={false} onToggleTeamFavorite={favorite} onCreateIssue={create}
+      onAddView={add} filters={[]} displayOptions={display} detailsOpen={false} onFilterToggle={vi.fn()}
+      onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => []}>
+      Content
+    </IssueExplorerSurface>
+  </TooltipProvider></I18nProvider>, { reactStrictMode: true })
+  const star = screen.getByRole('switch', { name: 'Add to favorites' })
+  expect(star).toHaveAttribute('aria-checked', 'false')
+  fireEvent.click(star, { detail: 0 })
+  const notifications = screen.getByLabelText('Setup team notifications')
+  expect(notifications).toHaveAttribute('href', '#settings')
+  notifications.focus()
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Notification settings')
+  const user = userEvent.setup()
+  await user.keyboard('{Escape}')
+  expect(notifications).toHaveFocus()
+  const crumb = document.querySelector<HTMLAnchorElement>('a[href="#overview"]')!
+  crumb.focus()
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Team overview')
+  const issue = screen.getAllByRole('button', { name: 'New issue' }).at(-1)!
+  issue.focus()
+  await user.keyboard(' ')
+  const view = screen.getByLabelText('Add new view')
+  fireEvent.pointerDown(view, { pointerType: 'pen' })
+  fireEvent.pointerUp(view, { pointerType: 'pen' })
+  fireEvent.click(view)
+  expect(favorite).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledOnce()
+  expect(add).toHaveBeenCalledOnce()
 })

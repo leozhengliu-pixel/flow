@@ -480,7 +480,8 @@ export function PropertyMenu({ label, triggerId, value, icon, options: sourceOpt
   const triggerButton = <button ref={kind === 'labels' ? labelTrigger : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
     // Escape can arrive before focus moves from the trigger into the menu.
     if (onPreviewEnd && open && event.key === 'Escape') setHoverOpen(true)
-    if (triggerRole === 'combobox' && !open && event.key === 'ArrowDown') {
+    if (triggerRole === 'combobox' && event.key === 'ArrowDown' && !event.nativeEvent.isComposing) {
+      if (open) { event.stopPropagation(); return command.onKeyDown(event, labelRows) }
       event.preventDefault()
       event.stopPropagation()
       setOpen(true)

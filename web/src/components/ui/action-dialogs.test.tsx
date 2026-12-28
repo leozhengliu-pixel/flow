@@ -162,3 +162,17 @@ describe('validatePromptString', () => {
     expect(validatePromptString('  ', {})).toBe('Required')
   })
 })
+
+it('focuses the second queued confirmation for its first keyboard action', async () => {
+  const user = userEvent.setup()
+  render(<ActionDialogHost/>, { reactStrictMode: true })
+  const first = confirmAction('First request', { confirmLabel: 'Continue' })
+  const second = confirmAction('Second request', { confirmLabel: 'Finish' })
+  expect(await screen.findByRole('button', { name: 'Continue' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  await expect(first).resolves.toBe(true)
+  const finish = await screen.findByRole('button', { name: 'Finish' })
+  await vi.waitFor(() => expect(finish).toHaveFocus())
+  await user.keyboard('{Escape}')
+  await expect(second).resolves.toBe(false)
+})

@@ -29,3 +29,20 @@ it('keeps assigned controls idle and follows new permissions and latest actions 
     expect(toggle).toHaveBeenCalledWith(true)
   } finally { tip.mockRestore() }
 })
+
+it('keeps keyboard focus on the current sidebar action when callbacks change', async () => {
+  const previous = vi.fn(), current = vi.fn()
+  const page = (open?: () => void) => <I18nProvider>
+    <MyIssuesSurface onOpenSidebar={open}>Assigned</MyIssuesSurface>
+  </I18nProvider>
+  const view = render(page(previous), { reactStrictMode: true })
+  const trigger = screen.getByRole('button', { name: 'Open sidebar' })
+  trigger.focus()
+  view.rerender(page(current))
+  expect(trigger).toHaveFocus()
+  await userEvent.keyboard(' ')
+  expect(current).toHaveBeenCalledOnce()
+  expect(previous).not.toHaveBeenCalled()
+  view.rerender(page())
+  expect(trigger).not.toBeInTheDocument()
+})

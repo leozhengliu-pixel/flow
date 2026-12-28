@@ -197,3 +197,28 @@ testLocalizedStyle('inline saved view menu', t => {
   expect(getComputedStyle(button).width).toBe('24px')
   expect(getComputedStyle(button).marginLeft).toBe('4px')
 })
+
+it.each(['click', 'Enter', ' ', 'ArrowDown', 'mouse', 'touch', 'pen'])('opens saved view options on first %s and uses the current copy action', async input => {
+  const old = vi.fn(), current = vi.fn()
+  const menu = (copy: () => void) => <I18nProvider><SavedViewMenu view={view}
+    onCopy={copy} onEdit={vi.fn()} onDelete={vi.fn()}/></I18nProvider>
+  const page = render(menu(old), { reactStrictMode: true })
+  const trigger = screen.getByRole('button', { name: 'Issue view options' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  page.rerender(menu(current))
+  if (input === 'click') fireEvent.click(trigger, { detail: 0 })
+  else if (input === 'mouse' || input === 'touch' || input === 'pen') {
+    fireEvent.pointerDown(trigger, { pointerType: input, button: 0 })
+    const opened = screen.getByRole('menu')
+    fireEvent.pointerUp(trigger, { pointerType: input, button: 0 })
+    fireEvent.click(trigger, { detail: input === 'mouse' ? 1 : 0 })
+    expect(screen.getByRole('menu')).toBe(opened)
+  } else {
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: input })
+  }
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(screen.getByRole('menuitem', { name: /Copy link/ }))
+  expect(current).toHaveBeenCalledOnce()
+  expect(old).not.toHaveBeenCalled()
+})
