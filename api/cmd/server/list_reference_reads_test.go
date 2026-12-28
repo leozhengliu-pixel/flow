@@ -33,10 +33,14 @@ type referenceFixture struct {
 
 func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
-func seedReferenceLists(t *testing.T, issues, projects, people int, setup ...func(*domain.Bootstrap, domain.User)) referenceFixture {
+func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
 	enableLocalStoreShadowTest(t)
-	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	return seedReferenceDatabase(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people)
+}
+
+func seedReferenceDatabase(t *testing.T, cfg store.DatabaseConfig, issues, projects, people int) referenceFixture {
+	t.Helper()
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
@@ -65,9 +69,6 @@ func seedReferenceLists(t *testing.T, issues, projects, people int, setup ...fun
 		for i := range d.Projects {
 			id := fmt.Sprintf("reference-project-%04d", i)
 			d.Projects[i] = domain.Project{ID: id, Name: id, TeamIDs: []string{team.ID}, Status: d.ProjectStatuses[0], CreatedAt: at, UpdatedAt: at}
-		}
-		for _, seed := range setup {
-			seed(d, viewer)
 		}
 		return nil
 	}); err != nil {

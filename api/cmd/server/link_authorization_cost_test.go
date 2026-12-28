@@ -21,11 +21,29 @@ import (
 
 func linkFixture(t *testing.T, issues, projects, members int) referenceFixture {
 	t.Helper()
-	return seedReferenceLists(t, issues, projects, members, func(d *domain.Bootstrap, editor domain.User) {
+	f := seedReferenceLists(t, issues, projects, members)
+	ws := f.data.Workspace.URLKey
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	if err := f.repository.MutateWorkspace(ctx, ws, "test.link.seed", "", nil, func(d *domain.Bootstrap) error {
 		at := d.Projects[0].CreatedAt
-		d.Initiatives = []domain.Initiative{{ID: "link-initiative", Name: "Links", Status: "active", Creator: editor, LeadTeamID: d.Teams[0].ID, CreatedAt: at, UpdatedAt: at}}
-		d.SavedViews = []domain.SavedView{{ID: "link-view", Name: "Links", Scope: "personal", Resource: "issues", OwnerID: editor.ID, CreatedAt: at, UpdatedAt: at}}
-	})
+		d.Initiatives = []domain.Initiative{{ID: "link-initiative", Name: "Links", Status: "active", Creator: f.viewer, LeadTeamID: d.Teams[0].ID, CreatedAt: at, UpdatedAt: at}}
+		d.SavedViews = []domain.SavedView{{ID: "link-view", Name: "Links", Scope: "personal", Resource: "issues", OwnerID: f.viewer.ID, CreatedAt: at, UpdatedAt: at}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := f.repository.PrepareBoundedMetadata(ctx); err != nil || !report.Ready || !f.repository.RecordJournalReady() {
+		t.Fatalf("link fixture not ready: %v", err)
+	}
+	if err := f.repository.RefreshInstalledMetadataSource(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if f.db.driver == "postgres" {
+		if _, err := f.db.Exec("ANALYZE workspace_metadata_records, metadata_catalog, metadata_catalog_collections, record_versions"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return f
 }
 
 func linkIDs(n int) []string {
