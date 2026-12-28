@@ -1518,13 +1518,22 @@ func TestTeamMemberAuditCancellation(t *testing.T) {
 					req.AddCookie(cookie)
 				}
 				rec := httptest.NewRecorder()
+				logs := captureServerLogs(t)
 				f.host.Config.Handler.ServeHTTP(rec, req)
-				if ctx.Err() == nil || rec.Code != http.StatusInternalServerError {
-					t.Fatalf("deletes=%d canceled=%v status=%d", deletes.Load(), ctx.Err(), rec.Code)
-				}
 				want := 1
+				status := http.StatusInternalServerError
 				if mode == "rollback" {
 					want = 0
+					status = http.StatusRequestTimeout
+				}
+				if ctx.Err() != context.Canceled || rec.Code != status {
+					t.Fatalf("deletes=%d canceled=%v status=%d, want %d", deletes.Load(), ctx.Err(), rec.Code, status)
+				}
+				if mode == "rollback" && decodeErrorBody(t, rec)["error"] != "Request canceled" {
+					t.Errorf("unexpected cancellation response: %s", rec.Body.String())
+				}
+				if logged := strings.Contains(logs.String(), "internal error response"); logged != (status == http.StatusInternalServerError) {
+					t.Errorf("status=%d logged internal error=%t", rec.Code, logged)
 				}
 				for _, id := range users {
 					if removed := f.role(t, f.public, id) == ""; removed != (want == 1) {
