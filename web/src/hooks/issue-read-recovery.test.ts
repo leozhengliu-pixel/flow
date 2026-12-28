@@ -193,14 +193,19 @@ const hooks = {
   useTriage: () => useTriageCounts(data, data.teams).get('team-1')?.toString(),
 }
 
-it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with increasing waits', async (_, useRead) => {
+async function busyRefresh(name: string) {
+  status = 503
+  invalidate(false)
+  // Insights spaces live reads from completion. The initial read finished at 0 ms.
+  await advance(name === 'useInsights' ? 3000 - 150 : 300)
+  expect(read).toHaveBeenCalledTimes(2)
+}
+
+it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with increasing waits', async (name, useRead) => {
   const { result, unmount } = renderHook(useRead)
   await advance(150)
   expect(result.current).toBe('1')
-  status = 503
-  invalidate(false)
-  await advance(300)
-  expect(read).toHaveBeenCalledTimes(2)
+  await busyRefresh(name)
   expect(result.current).toBe('1')
   await advance(750)
   expect(read).toHaveBeenCalledTimes(3)
@@ -211,7 +216,9 @@ it.each(Object.entries(hooks))('keeps %s results and retries a busy refresh with
   expect(result.current).toBe('4')
   status = 503
   invalidate(false)
-  await advance(300)
+  // The successful Insights read included both retry waits.
+  await advance(name === 'useInsights' ? 5 * (750 + 1500) : 300)
+  expect(read).toHaveBeenCalledTimes(5)
   unmount()
   await advance(60_000)
   expect(read).toHaveBeenCalledTimes(5)
@@ -311,10 +318,18 @@ it('counts each busy response with Retry-After once and pauses while hidden', as
 it('replaces the initial insights error on recovery', async () => {
   status = 503
   const { result } = renderHook(() => useInsightSource(data, {}, 0))
-  await advance(2250)
+  await advance(749)
+  expect(read).toHaveBeenCalledOnce()
+  await advance(1)
+  expect(read).toHaveBeenCalledTimes(2)
+  await advance(1499)
+  expect(read).toHaveBeenCalledTimes(2)
+  await advance(1)
   expect(result.current).toMatchObject({ loading: false, error: 'unavailable' })
   status = 200
-  await advance(30_000)
+  await advance(29_999)
+  expect(read).toHaveBeenCalledTimes(3)
+  await advance(1)
   expect(result.current.error).toBeUndefined()
   expect(result.current.rows[0]?.title).toBe('4')
 })
