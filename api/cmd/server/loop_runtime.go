@@ -327,16 +327,14 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 		}
 		trigger.EntityType, trigger.EntityID = entityType, entityID
 	}
-	run, err := s.startLoopRun(context.Background(), data.Workspace.URLKey, loop.ID, trigger, authUser(r).ID)
+	run, err := s.startLoopRun(r.Context(), data.Workspace.URLKey, loop.ID, trigger, authUser(r).ID)
 	if errors.Is(err, errLoopUnavailable) {
 		writeError(w, http.StatusConflict, strings.TrimPrefix(err.Error(), errLoopUnavailable.Error()+": "))
-		return
-	}
-	if errors.Is(err, errConflict) {
+	} else if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "This loop is already running")
-		return
+	} else if store.MayHaveCommitted(err) || !writeRequestCanceled(w, err) {
+		respondMutation(w, err, http.StatusAccepted, presentLoopRun(run, ""))
 	}
-	respondMutation(w, err, http.StatusAccepted, presentLoopRun(run, ""))
 }
 
 // resolveLoopEntity finds a run target by ID (or identifier/name).
