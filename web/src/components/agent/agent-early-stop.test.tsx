@@ -186,6 +186,22 @@ it('keeps the selected history chat and focus when the stopped reply starts', as
   expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
 })
 
+it('keeps an edit and its Stop in their own chat after another chat is opened', async () => {
+  const { rerender, view } = show('page', true)
+  await userEvent.click(button('Edit message'))
+  const edit = await send(' again')
+  await edit.start()
+  rerender(view(true, 'other'))
+  await frame()
+  expect(screen.queryByText('Editing message')).toBeNull()
+  await userEvent.click(button('Stop responding'))
+  await frame()
+  expect(edit.url).toBe('/api/agent/sessions/q/messages/q-question/stream')
+  expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
+  const next = await send('Beta')
+  expect(next.url).toBe('/api/agent/sessions/other/messages/stream')
+})
+
 it('ends the detached reader on sign-out', async () => {
   show('panel')
   const stream = await send('Alpha')
