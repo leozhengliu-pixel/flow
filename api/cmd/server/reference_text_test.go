@@ -522,3 +522,72 @@ func TestReferenceTextDifferential(t *testing.T) {
 		t.Fatal("loop reference order or limit changed")
 	}
 }
+
+func TestLoopInstructionReferenceBudget(t *testing.T) {
+	useProductionAggregateLookups(t)
+	// Each reference page fits on its own. The current descriptions across
+	// both pages exceed the allowance even though the stored issues fit.
+	const count, perIssue = 12, 6
+	label := func(i int) string { return fmt.Sprintf("loop-label-%03d", i) }
+	f := seedReferenceRows(t, count, 1, 4, referenceSeedOptions{
+		seedWorkspace: func(d *domain.Bootstrap, _ domain.User, _ []string) {
+			for i := range count * perIssue {
+				d.Labels = append(d.Labels, domain.IssueLabel{ID: label(i), Name: label(i), Description: strings.Repeat("d", 4096)})
+			}
+		},
+		editIssue: func(i int, issue *domain.Issue, _ []domain.User) {
+			for j := range perIssue {
+				issue.Labels = append(issue.Labels, domain.IssueLabel{ID: label(i*perIssue + j)})
+			}
+		},
+	})
+	ws := f.data.Workspace.URLKey
+	policy := f.data
+	policy.ViewerRole = "admin"
+	render := func(ctx context.Context, ids ...string) string {
+		var nodes []any
+		for _, id := range ids {
+			nodes = append(nodes, map[string]any{"type": "mention", "attrs": map[string]any{"mentionType": "issue", "id": id}})
+		}
+		return f.service.loopInstructionReferences(ctx, ws, policy, domain.Loop{InstructionsData: map[string]any{"type": "doc", "content": nodes}})
+	}
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = referenceIssue(count - 1 - i)
+	}
+	check := func(keys, wantPoints []string) string {
+		t.Helper()
+		var want strings.Builder
+		for _, id := range keys {
+			want.WriteString(render(t.Context(), id))
+		}
+		var points []string
+		pages := 0
+		ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+			if len(args) == 2 && strings.Contains(q, " FROM issue_records WHERE workspace_key=? AND id=?") {
+				points = append(points, args[1].(string))
+			}
+			if len(points) == 0 && strings.Contains(q, " AS page_bytes") {
+				pages++
+			}
+		})
+		got := render(ctx, keys...)
+		if got != want.String() || !slices.Equal(points, wantPoints) || pages == 0 {
+			t.Fatalf("pages=%d point order=%v want=%v text matches=%v", pages, points, wantPoints, got == want.String())
+		}
+		return got
+	}
+	check(ids[:2], nil)
+	if got := check(ids, ids); strings.Count(got, "(id ") != count {
+		t.Fatal("expected all named issues")
+	}
+	missing := append([]string{"missing"}, ids...)
+	check(missing, missing)
+	if _, err := f.db.Exec("UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='labels' AND record_key=?", []byte(`{"description":false}`), ws, label(0)); err != nil {
+		t.Fatal(err)
+	}
+	last := ids[count-2:]
+	if got := check(last, last); !strings.HasSuffix(got, "- Issue "+referenceIssue(0)+"\n") {
+		t.Fatal("expected the point fallback for a reference decoding error")
+	}
+}

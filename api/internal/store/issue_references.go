@@ -259,6 +259,10 @@ func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
 type issueMilestoneNamesKey struct{}
 
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
+	return s.resolveIssueReferencesWithin(ctx, workspace, issues, 0)
+}
+
+func (s *SQLiteStore) resolveIssueReferencesWithin(ctx context.Context, workspace string, issues []domain.Issue, maxBytes int) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -285,7 +289,7 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 			ids = append(ids, label.ID)
 		}
 	}
-	refs, err := s.readIssueReferences(ctx, workspace, ids)
+	refs, err := s.readIssueReferencesWithin(ctx, workspace, ids, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -428,7 +432,12 @@ func issueReferenceWindow(dialect string, milestones bool) (prefix, suffix strin
 // Validators may call queries while holding the workspace mutation lock.
 // Resolve references through bounded SQL reads rather than reacquiring that lock.
 func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
+	return s.readIssueReferencesWithin(ctx, workspace, ids, 0)
+}
+
+func (s *SQLiteStore) readIssueReferencesWithin(ctx context.Context, workspace string, ids []string, maxBytes int) (issueReferences, error) {
 	refs := newIssueReferences(domain.Bootstrap{})
+	used := 0
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
 	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0)
@@ -440,6 +449,14 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			var row issueCandidateReferenceRow
 			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
 				return err
+			}
+			// A limited group shares one allowance across all pages. An
+			// omitted row already exceeded the SQL window for this page.
+			if maxBytes > 0 {
+				if row.raw == nil || len(row.raw) > maxBytes-used {
+					return ErrMetadataPageBudget
+				}
+				used += len(row.raw)
 			}
 			if row.raw == nil {
 				pending = append(pending, row)

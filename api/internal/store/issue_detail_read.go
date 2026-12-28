@@ -224,7 +224,12 @@ func (s *SQLiteStore) TextIssueRecords(ctx context.Context, q IssueRecordQuery, 
 		issues = append(issues, row[0])
 		found[key] = &issues[len(issues)-1]
 	}
-	if s.resolveIssueReferences(ctx, q.Workspace, issues) != nil {
+	limit := 0
+	if !identifiers {
+		// Loop instructions can replay mentions individually in order.
+		limit = MetadataRecordPageMaxBytes - metadataPageOverhead
+	}
+	if s.resolveIssueReferencesWithin(ctx, q.Workspace, issues, limit) != nil {
 		return nil
 	}
 	return found

@@ -1233,6 +1233,7 @@ dialect	./cmd/server	TestLoopEventPeerDefinition
 dialect	./cmd/server	TestLoopEventPeerProject
 dialect	./cmd/server	TestLoopExternalSyncReadRecovery
 dialect	./cmd/server	TestLoopFeedbackDatabaseConflicts
+dialect	./cmd/server	TestLoopInstructionReferenceBudget
 dialect	./cmd/server	TestLoopInstructionTokens
 dialect	./cmd/server	TestLoopLookupPropagatesReadErrors
 dialect	./cmd/server	TestLoopNextRunOutcomes
