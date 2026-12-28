@@ -21,7 +21,11 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
     const enabled = new Set(teamKey.split(','))
     if (teamKey) for (const issue of issues) {
       const teamId = issue.team.id
-      if (!enabled.has(teamId)) continue
+      if (!enabled.has(teamId)) {
+        // A moved issue may have left an enabled team before we loaded it.
+        if (paged && issue.previousIdentifiers?.length) candidates.push(`${issue.id}:${issue.identifier}`)
+        continue
+      }
       // A first-seen update can leave triage even if the old row was off-screen.
       if (paged) candidates.push(`${teamId}:${issue.id}:${issue.state.type}:${issue.triagedAt ?? ''}:${issue.snoozedUntil ?? ''}:${issue.archivedAt ?? ''}`)
       else if (!issue.archivedAt && isIssueInTriage(issue, teamSettings) && !isSnoozed(issue)) local.set(teamId, (local.get(teamId) ?? 0) + 1)
