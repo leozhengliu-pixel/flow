@@ -129,11 +129,15 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 		use(items, more, work.Close)
 		return nil
 	}
-	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
+	const from = " FROM workspace_metadata_records"
+	filter := ` WHERE workspace_key=? AND field='agentSessions' AND ` +
 		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
 	args := []any{workspace, ownerID}
-	projection, order := "data", " ORDER BY collection_order,record_key"
+	where, order := from+filter, " ORDER BY collection_order,record_key"
+	projection, keyColumn := "data", ""
 	sizes := "SELECT " + work.byteLength("data") + " AS bytes_used" + where
+	var size, count, found int
+	var positions map[string]int
 	if after != nil {
 		projection = fmt.Sprintf("CASE WHEN %s<=%d THEN data ELSE %s END", work.byteLength("data"), defaultAgentOffloadBytes, recordWithoutFieldsSQL(s.dialect, []string{"messages", "feedback"}))
 		stamp := s.timestampTextKey(s.jsonText("data", "updatedAt"))
@@ -142,12 +146,43 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 			args = append(args, formatStoredTime(after.UpdatedAt), after.ID)
 		}
 		order = " ORDER BY " + stamp + " DESC,record_key DESC"
-		sizes = "SELECT " + stamp + " AS stamp_key,record_key," + work.byteLength(projection) + " AS n" + where + order + fmt.Sprintf(" LIMIT %d", AgentHistoryPageSize+1)
-		sizes = fmt.Sprintf(`SELECT CASE WHEN SUM(8*n+4096) OVER w <= %d AND ROW_NUMBER() OVER w <= %d THEN n END AS bytes_used
-			FROM (%s) recent WINDOW w AS (ORDER BY stamp_key DESC,record_key DESC)`, min(metadataWorkBytes(), s.metadataRecordWorkLimit())-(64<<10), AgentHistoryPageSize, sizes)
-	}
-	var size, count, found int
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes_used),0),COUNT(bytes_used),COUNT(*) FROM ("+sizes+") page_sizes", args...).Scan(&size, &count, &found); err != nil {
+		table, key := from, "record_key"
+		if s.dialect == "sqlite" {
+			// Keep TEXT and BLOB keys distinct and avoid a workspace index scan.
+			table, key = from+" NOT INDEXED", "rowid"
+		}
+		keyColumn = "," + key
+		sizes = "SELECT " + stamp + " AS stamp_key,record_key," + key + " AS page_key," + work.byteLength(projection) + " AS n" + where + order + fmt.Sprintf(" LIMIT %d", AgentHistoryPageSize+1)
+		sizes = fmt.Sprintf(`SELECT page_key,CASE WHEN SUM(8*n+4096) OVER w <= %d AND ROW_NUMBER() OVER w <= %d THEN n END AS bytes_used
+			FROM (%s) recent WINDOW w AS (ORDER BY stamp_key DESC,record_key DESC)
+			ORDER BY stamp_key DESC,record_key DESC`, min(metadataWorkBytes(), s.metadataRecordWorkLimit())-(64<<10), AgentHistoryPageSize, sizes)
+		headers, err := tx.QueryContext(ctx, sizes, args...)
+		if err != nil {
+			return err
+		}
+		defer headers.Close()
+		// The 4096 bytes per session cover its key (at most 191 characters) and position.
+		positions = make(map[string]int, AgentHistoryPageSize)
+		args = args[:2]
+		for headers.Next() {
+			var id any
+			var n sql.NullInt64
+			if err := headers.Scan(&id, &n); err != nil {
+				return err
+			}
+			found++
+			if n.Valid {
+				positions[captureString(id)] = count
+				args = append(args, id)
+				count++
+				size += int(n.Int64)
+			}
+		}
+		if err := errors.Join(headers.Err(), headers.Close()); err != nil {
+			return err
+		}
+		where, order = table+filter+" AND "+key+" IN ("+placeholders(count)+")", ""
+	} else if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes_used),0),COUNT(bytes_used),COUNT(*) FROM ("+sizes+") page_sizes", args...).Scan(&size, &count, &found); err != nil {
 		return err
 	}
 	if found == 0 {
@@ -162,16 +197,22 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := work.reserve(ctx, uint64(count)*4096); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+projection+","+work.byteLength("data")+where+order+fmt.Sprintf(" LIMIT %d", count), args...)
+	rows, err := tx.QueryContext(ctx, "SELECT "+projection+","+work.byteLength("data")+keyColumn+where+order+fmt.Sprintf(" LIMIT %d", count), args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	sessions := make([]domain.AgentSession, 0, count)
+	var raw []byte
+	var stored int
+	var id string
+	dest := []any{&raw, &stored}
+	if after != nil {
+		dest = append(dest, &id)
+		sessions = sessions[:count]
+	}
 	for rows.Next() {
-		var raw []byte
-		var stored int
-		if err := rows.Scan(&raw, &stored); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return err
 		}
 		var session domain.AgentSession
@@ -181,13 +222,24 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 		if after != nil && (stored > defaultAgentOffloadBytes || AgentSessionHasOffloaded(session)) {
 			session.Messages, session.Feedback, session.MessagesOmitted = []domain.AgentMessage{}, nil, true
 		}
-		if session.UserID == ownerID && session.DeletedAt == nil {
+		if after == nil {
 			sessions = append(sessions, session)
+		} else {
+			i, ok := positions[id]
+			if !ok {
+				return ErrStoredValueInvalid
+			}
+			sessions[i] = session
+			delete(positions, id)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if len(positions) != 0 {
+		return ErrStoredValueInvalid
+	}
+	sessions = slices.DeleteFunc(sessions, func(item domain.AgentSession) bool { return item.UserID != ownerID || item.DeletedAt != nil })
 	return finish(sessions, found > count)
 }
 
