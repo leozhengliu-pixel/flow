@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The issue title stays in the editor when a save fails, so Retry shows the text it will save.
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.

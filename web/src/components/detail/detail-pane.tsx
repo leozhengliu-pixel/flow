@@ -149,9 +149,13 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
     if (recovered === issue.title && !titlePending && saveState !== 'saving') keepTitleRecovery(recoveryKey)
   }, [recovered, issue.title, titlePending, saveState, recoveryKey])
   const[titleSource,setTitleSource]=useState({id:issue.id,title:issue.title})
-  if(titleSource.id!==issue.id||titleSource.title!==issue.title){setTitleSource({id:issue.id,title:issue.title});if(!titleEditor?.isFocused)setTitle(issue.title)}
+  const savingTitle = saveState === 'saving' || saveState === 'error'
+  if (titleSource.id !== issue.id || (!savingTitle && titleSource.title !== issue.title)) {
+    setTitleSource({ id: issue.id, title: issue.title })
+    if (!titleEditor?.isFocused) setTitle(issue.title)
+  }
   // A conflict can arrive before blur or from the save that blur starts.
-  const refusedTitle = recovered === title && title !== issue.title && !titlePending && saveState !== 'saving' && saveState !== 'error'
+  const refusedTitle = recovered === title && title !== issue.title && !titlePending && !savingTitle
   if (refusedTitle && !titleEditor?.isFocused) setTitle(issue.title)
   const blurTitle = () => {
     if (refusedTitle) setTitle(issue.title)

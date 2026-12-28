@@ -112,6 +112,7 @@ const cases = pages.flatMap(page => [false, true].flatMap(local =>
 
 type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
 type Probe = {
+  titleSave?: (body: { title: string }) => Promise<Response>
   editReply?: (issue: Issue, body: unknown) => Issue
   truncatedGraph?: boolean
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
@@ -232,6 +233,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
     }
+    if (path === record && init.method === 'PATCH' && probe.titleSave) return probe.titleSave(JSON.parse(String(init.body)))
     if (path === record && init.method === 'PATCH' && probe.editReply) {
       issue = probe.editReply(issue, JSON.parse(String(init.body)))
       return Response.json(issue)
@@ -1139,4 +1141,30 @@ it.each([204, 409])('omits a gone versionless issue and removes its rendered row
     expect(document.querySelector('[data-issue-row-id="issue-2"]')).toBeNull()
     expect(screen.queryByRole('toolbar', { name: /selected issues/ })).toBeNull()
   }
+})
+
+it.each(['before', 'after'])('keeps continued typing on blur %s the first title refusal', async order => {
+  let refuse!: () => void
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>()
+    .mockImplementationOnce(() => new Promise(resolve => { refuse = () => resolve(Response.json({}, { status: 422 })) }))
+    .mockImplementation(async ({ title }) => Response.json(makeIssue({ title, version: 2 })))
+  if (order === 'after') titleSave.mockResolvedValueOnce(Response.json({}, { status: 422 }))
+  await openPage({ page: 'issue', local: false, inbox: 'none' }, { titleSave })
+  const field = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/react').Editor }
+  act(() => { field.focus(); field.editor.commands.setContent('First') })
+  await advance(700)
+  expect(titleSave).toHaveBeenCalledOnce()
+  act(() => { field.editor.commands.setContent('Second') })
+  if (order === 'before') act(() => field.blur())
+  refuse()
+  await advance(50)
+  if (order === 'after') act(() => field.blur())
+  await advance(50)
+  expect.soft(field).toHaveTextContent('Second')
+  expect(screen.getByLabelText('Issue title')).toBe(field)
+  fireEvent.click(screen.getByText('Save failed · Retry'))
+  await advance(100)
+  expect(titleSave.mock.calls.slice(1).map(([body]) => body.title)).toEqual(order === 'before' ? ['Second'] : ['Second', 'Second'])
+  expect(field).toHaveTextContent('Second')
+  expect(screen.getByText('Saved')).toBeVisible()
 })
