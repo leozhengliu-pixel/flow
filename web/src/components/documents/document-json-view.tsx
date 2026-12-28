@@ -151,7 +151,7 @@ function hasChange(node: PMNode): boolean {
 }
 
 /** Top-level blocks that contain a change get `data-changed` (the preview draws a bar in the margin for them). */
-function renderTopLevel(doc: PMNode) {
+export function DocumentBlocks({ doc }: { doc: PMNode }) {
   return (doc.content ?? []).map((node, index) => {
     const element = renderBlock(node, `b.${index}`)
     return isValidElement(element) && hasChange(node) ? cloneElement(element as ReactElement<Record<string, unknown>>, { 'data-changed': '' }) : element
@@ -162,7 +162,7 @@ export function DocumentJsonView({ doc, className, emptyLabel, label }: { doc: P
   const empty = isEmptyDocument(doc)
   return (
     <div aria-label={label} data-i18n-ignore className={`document-json-view${className ? ` ${className}` : ''}`} role="document">
-      {empty ? (emptyLabel ? <p className="history-empty">{emptyLabel}</p> : null) : renderTopLevel(doc)}
+      {empty ? (emptyLabel ? <p className="history-empty">{emptyLabel}</p> : null) : <DocumentBlocks doc={doc}/>}
     </div>
   )
 }

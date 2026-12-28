@@ -29,6 +29,7 @@ import {
   applyExplorerFilters,
   createExplorerRowCache,
   explorerFilterOptions,
+  explorerDueDateOptions,
   deleteIssueSelection, executeExplorerBulkAction,
   readBulkIssues,
   explorerBoardGroupUpdate,
@@ -362,7 +363,6 @@ export function ProjectIssues({
   onGroupSummariesChange,
   onOpenIssue,
   onUpdateIssue,
-  onUpdateIssues,
   project,
   projects,
   projectIssues,
@@ -717,13 +717,11 @@ export function ProjectIssues({
             }
             void executeExplorerBulkAction({
               action, ids, deleteRows,
-              value, selectLabel, batchLabels: Boolean(onUpdateIssues), subscribersLoaded: issueData.issueCollectionPaged,
+              value, selectLabel, subscribersLoaded: issueData.issueCollectionPaged,
               data: issueData,
               issuesById: records,
               onUpdateIssue: (id, input) => track(onUpdateIssue(id, { ...input, expectedVersion: records.get(id)?.version }, records.get(id))),
-              onUpdateIssues: (targets, input) => action === "labels" && targets.length > 1 && onUpdateIssues
-                ? onUpdateIssues(targets, input, targets.map(id => records.get(id)!))
-                : Promise.all(targets.map(id => track(onUpdateIssue(id, input, records.get(id))))),
+              onUpdateIssues: (ids, input) => Promise.all(ids.map(id => track(onUpdateIssue(id, input, records.get(id))))),
               onDeleteIssues: async (targets, versions) => {
                 if (session.aborted) return null;
                 if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return null; }
@@ -800,17 +798,7 @@ function filterSnapshot(filter: MyIssuesAppliedFilter): MyIssuesAppliedFilter {
   return { ...filter, ...values[0], values };
 }
 function dueDateOptions() {
-  const today = new Date();
-  const iso = (date: Date) => date.toISOString().slice(0, 10);
-  return [
-    { id: "", label: "No due date", kind: "dueDate" as const },
-    { id: iso(today), label: "Today", kind: "dueDate" as const },
-    {
-      id: iso(new Date(today.getTime() + 86_400_000)),
-      label: "Tomorrow",
-      kind: "dueDate" as const,
-    },
-  ];
+  return explorerDueDateOptions().slice(0, 3).map(({ id, label }) => ({ id, label, kind: "dueDate" as const }));
 }
 function uniqueById<T extends { id: string }>(items: T[]) {
   return [...new Map(items.map((item) => [item.id, item])).values()];

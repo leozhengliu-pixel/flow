@@ -767,7 +767,7 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 		writeError(w, http.StatusForbidden, issueEditForbiddenMessage)
 		return nil
 	}
-	if input.ExpectedVersion == nil && answerNoop && issueUpdateIsNoopWithSettings(metadata.TeamSettings, page.Items[0], input) {
+	if input.ExpectedVersion == nil && answerNoop && r.Context().Value(agentIssueReplayKey{}) == nil && issueUpdateIsNoopWithSettings(metadata.TeamSettings, page.Items[0], input) {
 		// grantWrite validates a pinned result after releasing the snapshot.
 		_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 		if read, _ := r.Context().Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead); !pinned && read.HasPointPolicy() {
@@ -964,7 +964,8 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 				return store.ErrIssueVersion
 			}
 		}
-		if issueUpdateIsNoopWithSettings(data.TeamSettings, *issue, input) {
+		normalized, _ := ctx.Value(agentIssueReplayKey{}).(*bool)
+		if issueUpdateIsNoopWithSettings(data.TeamSettings, *issue, input) && (normalized == nil || issueUpdateIsNoop(*issue, input)) {
 			return store.ErrNoMutation
 		}
 		previousDocumentID := "document_content_" + issue.ID
@@ -977,6 +978,10 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		changes, err := applyUpdate(data, issue, input)
 		if err != nil {
 			return err
+		}
+		if normalized != nil && (input.Estimate != nil && !sameEstimate(issue.Estimate, *input.Estimate) || input.CycleID != nil && optionalID(issue.CycleID) != *input.CycleID) {
+			*normalized = true
+			return errConflict
 		}
 		if len(changes) == 0 && len(input.DocumentUpdateIDs) == 0 {
 			return store.ErrNoMutation

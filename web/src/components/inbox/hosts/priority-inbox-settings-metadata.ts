@@ -4,6 +4,7 @@
  * notification preferences API gains an equivalent REST field.
  */
 
+import { useEffect, useState } from 'react'
 export type PriorityInboxRuleId =
   | 'assigned-to-you'
   | 'triage-responsibility'
@@ -133,12 +134,23 @@ export function readPriorityInboxOverrides(): Partial<PriorityInboxRuleState> {
   }
 }
 
+export function usePriorityInboxRules() {
+  const [rules, setRules] = useState(readPriorityInboxRuleState)
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (event.key === PRIORITY_INBOX_RULES_STORAGE_KEY) setRules(readPriorityInboxRuleState()) }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
+  return [rules, setRules] as const
+}
+
 export function writePriorityInboxRuleState(state: PriorityInboxRuleState) {
   if (typeof window === 'undefined') return
   try {
     const previous = readPriorityInboxOverrides()
     const edited = PRIORITY_INBOX_RULE_GROUPS.filter(({ id, defaultEnabled }) => id in previous || state[id] !== defaultEnabled).map(group => group.id)
     window.localStorage.setItem(PRIORITY_INBOX_RULES_STORAGE_KEY, JSON.stringify({ ...state, edited }))
+    return true
   } catch {
     // Private mode / quota — in-memory callers still hold the value.
   }

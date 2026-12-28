@@ -1,7 +1,7 @@
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { ButtonHTMLAttributes, ReactNode } from 'react'
-import { forwardRef, useState } from 'react'
+import { forwardRef, useState, useSyncExternalStore } from 'react'
 
 import { MentionBody } from '@/components/editor/mentions/mention-body'
 import { CycleProgressContext, useCycleIssueProgress } from '@/components/cycles/use-cycle-issue-progress'
@@ -52,9 +52,17 @@ export interface InboxDetailPreviewProps {
   onPulseFrequencyChange?: (frequency: PulseFrequency) => void | Promise<void>
 }
 
+const singlePane = '(max-width: 800px)'
+function subscribeLayout(notify: () => void) {
+  const media = window.matchMedia(singlePane)
+  media.addEventListener('change', notify)
+  return () => media.removeEventListener('change', notify)
+}
+
 export function InboxDetailPreview(props: InboxDetailPreviewProps) {
   const { notification } = props
   const phone = usePhoneLayout()
+  const narrow = useSyncExternalStore(subscribeLayout, () => window.matchMedia(singlePane).matches, () => false)
   const pulse = notification.kind === 'pulse'
   const identifier = notification.identifier?.trim() || (pulse ? '' : 'Issue')
   const title = notification.title?.trim() || 'Untitled issue'
@@ -93,16 +101,17 @@ export function InboxDetailPreview(props: InboxDetailPreviewProps) {
     />
   ) : <DetailOptionsFallback {...props} />
 
+  const back = <button className="flow-inbox-detail__back" type="button" aria-label="Back to Inbox" onClick={props.onBack}>
+    <BackIcon />
+    <span>Inbox</span>{!phone && <i>›</i>}
+  </button>
   return (
     <article className="flow-inbox-detail" aria-label={identifier ? `${identifier} ${title}` : title} aria-busy={props.pending || undefined}>
-      {props.chromeless ? null : <header className={`flow-inbox-detail__header${props.minimalHeader ? ' flow-inbox-detail__header--minimal' : ''}`}>
+      {props.chromeless ? narrow && <header className="flow-inbox-detail__header">{back}</header> : <header className={`flow-inbox-detail__header${props.minimalHeader ? ' flow-inbox-detail__header--minimal' : ''}`}>
         {!props.minimalHeader && <button className="flow-inbox-detail__icon-button flow-inbox-detail__menu" type="button" aria-label="Open sidebar" onClick={() => window.dispatchEvent(new Event('flow:open-sidebar'))}>
           <SidebarNavigationIcon />
         </button>}
-        {!props.minimalHeader && <button className="flow-inbox-detail__back" type="button" aria-label="Back to Inbox" onClick={props.onBack}>
-          <BackIcon />
-          <span>Inbox</span><i>›</i>
-        </button>}
+        {(!props.minimalHeader || narrow) && back}
         {!props.minimalHeader && (pulse ? (
           <span className="flow-inbox-detail__source flow-inbox-detail__source--pulse" title={title}>
             <PulseIcon size={14} /><span>{title}</span>

@@ -104,7 +104,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
       return
     }
     if (event.key === 'Enter') {
-      const option = filteredOptions.find(item => item.id === activeId) ?? filteredOptions.find(item => !item.disabled)
+      const option = filteredOptions.find(item => activeId === undefined ? !item.disabled : item.id === activeId)
       if (option) { event.preventDefault(); choose(option) }
       return
     }

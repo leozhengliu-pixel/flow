@@ -1,5 +1,7 @@
 /** Shared localStorage draft helpers for page + entity agent composers (LS-0253 drafts). */
 
+import type { BootstrapData } from '@/types/flow'
+
 export type AgentComposeDraft = {
   input: string
   skillIds: string[]
@@ -8,6 +10,11 @@ export type AgentComposeDraft = {
 
 export function agentDraftStorageKey(scope: string) {
   return `flow:agent-draft:${scope}`
+}
+
+/** The unsent text of the chat page. Each person keeps their own per workspace. */
+export function agentPageDraftKey({ workspace, viewer }: Pick<BootstrapData, 'workspace' | 'viewer'>) {
+  return agentDraftStorageKey(`${workspace.id}:${viewer.id}`)
 }
 
 export function conversationDraftKeyFor(entityId: string, conversationId?: string) {

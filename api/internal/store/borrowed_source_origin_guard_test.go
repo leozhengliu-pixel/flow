@@ -206,7 +206,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
 		"issue_records.go":      "7d6a7d18008c9ac0ff1bf6ef124bde040399e857bf3bef348f1ce97f173d611c",
 		// Conflict policy uses the writer transaction only while the row locks are held.
-		"issue_field_history.go": "ba6ec80b5b0afd715040cd2aee35e30a7e2113dd1c377f8df80be7a632b04bc9",
+		"issue_field_history.go": "08cd07f3957a7e8010380e195120614066ee4c0d614d1174fe3649b5eed12879",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
 		"issue_query.go": "059ce859bb34fe089630c83913fb6764af0a332a60b60a09050c88f86e1f3fc2",
@@ -248,13 +248,13 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "3c3e762d887e2c74fa4d0c944fe10e55603c91590edd0162a97279de46ccdee7",
+		"../../cmd/server/advanced_features.go": "c3adea858d2b48fd70a5010828c5b3955e47bf9d133806074f3b1301ecb59377",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "2d868e405ef2fa0a65fe9398f6bd4805b757d9a89ccf75bb9c8b69b54002cd80",
+		"../../cmd/server/main.go":               "acbd8514c0aaf0763066e278489bb0242d90485c105ed69d5abf71b89f2e59a8",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "f925e80669b8623514f0c6380017e770d63ff2ae7dbf5ab2bc783b498667150a",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -334,7 +334,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "227dae8abdd13eb50a1e1e008cac4513b3f8411c70bede5c6096d7932dd351e5",
-		"cycle_schedule_write.go":        "d0370ff840c3517f3ea8bed7d1ade08f28609fae3920e307e3ae0fe3db3b2bcc",
+		"cycle_schedule_write.go":        "c30df8c688806456373084c63d71a7814b2d6733473f55cb474d7541bb0bd541",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column
@@ -407,7 +407,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and carrier as the other projected collections (issue #275).
 		"triage_suggestion_read.go": "7c837877a7b03b99bc5c10f529c0e4f848d10f80ecbe71d94f2cc5eb7df215a2",
 		// Issue deletion borrows its own write transaction for policy and issue headers.
-		"bounded_issue_lifecycle.go": "07158eb2a727a2e846aa25f46ef99bf3dfa3efcf2b0ef7d63f2f0c38e94ebcbd",
+		"bounded_issue_lifecycle.go": "202bd113bf06d3856105e2251f2f6e549b2e78107d8b9b48f009c34daaedfa35",
 		// Attachment visibility binds its owned raw projection only inside its
 		// own Project call; the context never reaches request authorization.
 		"attachment_visibility_read.go": "afd9a44e5ed2e43fa67f9d85b205ddc7e0893056bacd6d42d546e20e9271035e",

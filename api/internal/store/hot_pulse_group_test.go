@@ -432,6 +432,14 @@ func TestScaleHotPulseGroupUpdateBodyScaling(t *testing.T) {
 		if _, err := read.MatchSearch(cancelled, target, "needle"); !errors.Is(err, context.Canceled) || view.metadataResidency.work.used != held {
 			t.Fatal("streamed-search cancellation leaked work", err)
 		}
+		// Without a stored directory index, the first search keeps a small one for its read.
+		if _, err := read.MatchSearch(t.Context(), target, "needle"); err != nil {
+			t.Fatal(err)
+		}
+		retained := view.metadataResidency.work.used
+		if retained-held > 1<<10 {
+			t.Fatal("author index holds more than its one person", held, retained)
+		}
 		expected := strings.ToLower(body + "\n" + user.DisplayName + "\n" + user.Name)
 		for _, entry := range read.Snapshot.Recent {
 			if entry.Search != "" || !reflect.DeepEqual(entry.Mentions, []string{user.ID}) {
@@ -443,7 +451,7 @@ func TestScaleHotPulseGroupUpdateBodyScaling(t *testing.T) {
 				if err != nil || got != strings.Contains(expected, search) {
 					t.Fatalf("streamed search differs repeat=%d query=%q got=%t err=%v", repeat, query, got, err)
 				}
-				if view.metadataResidency.work.used != held {
+				if view.metadataResidency.work.used != retained {
 					t.Fatal("search retained its parser/query allowance")
 				}
 			}
@@ -667,8 +675,8 @@ func TestScaleHotPulseUpdateListingHoldsMeasuredWork(t *testing.T) {
 			t.Fatal("listing changed the visited updates")
 		}
 		// The estimate of one update is about 50 KB; what one keeps is
-		// under 2 KB.
-		if lend && held != 0 || !lend && (held <= 0 || held > count*4<<10) || peak > held+256<<10 {
+		// under 2 KB. The author index of one person is all a loan keeps.
+		if lend && held > 1<<10 || !lend && (held <= 0 || held > count*4<<10) || peak > held+256<<10 {
 			t.Fatalf("lend=%t held %d bytes (peak %d) for %d updates", lend, held, peak, count)
 		}
 		read.Close()

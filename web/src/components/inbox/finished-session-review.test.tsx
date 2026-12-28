@@ -95,3 +95,12 @@ describe('a finished coding session in the inbox', () => {
     expect(event.defaultPrevented).toBe(false)
   })
 })
+
+it('returns to the list from a phone review without the issue toolbar', async () => {
+  vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: media === '(max-width: 767px)' || media === '(max-width: 800px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  renderInbox()
+  await screen.findByRole('link', { name: 'Diff' })
+  fireEvent.click(screen.getByRole('button', { name: 'Back to Inbox' }))
+  expect(screen.queryByRole('link', { name: 'Diff' })).toBeNull()
+  expect(screen.getByRole('list')).toBeVisible()
+})

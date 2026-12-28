@@ -8,7 +8,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
 import { liveActorUser } from '@/lib/actor-attribution'
-import { RichComment } from '@/components/activity/rich-comment'
+import { ActivityComment } from '@/components/activity/rich-comment'
 import { IssueDescriptionEditor } from '@/components/issue/issue-description-editor'
 import { insertPickedFiles } from '@/components/issue/editor/insert-picked-files'
 import type { DescriptionSnapshot } from '@/components/issue/editor/editor-content'
@@ -183,7 +183,7 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
         </DropdownMenu.Content></DropdownMenu.Portal>
       </DropdownMenu.Root>
     </header>
-    <div className="pulse-post-body"><RichComment body={update.body} data={update.bodyData}/></div>
+    <div className="pulse-post-body"><ActivityComment body={update.body} data={update.bodyData}/></div>
     <PulseDiffBlock diff={item.diff ?? update.diff} kind={item.kind}/>
     {attachments.length > 0 && <div className="pulse-post-attachments">{attachments.map(attachment => <span key={attachment.id}><a href={attachment.url} rel="noreferrer" target="_blank"><FileText size={13}/><b data-i18n-ignore>{attachment.title}</b></a></span>)}</div>}
     <footer className="pulse-post-footer">
@@ -222,7 +222,7 @@ function PulseComment({ comment }: { comment: Comment }) {
     <UserAvatar avatarUrl={author.avatarUrl} className="avatar pulse-byline-avatar" name={userName(author)} userId={author.id}/>
     <div>
       <header><strong data-i18n-ignore>{userName(author)}</strong><time dateTime={comment.createdAt} title={formatDate(created, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })}>{relativeTime(created, t('just now'))}</time></header>
-      <div className="pulse-post-comment-body"><RichComment body={comment.body} data={comment.bodyData} version={comment.version}/></div>
+      <div className="pulse-post-comment-body"><ActivityComment body={comment.body} data={comment.bodyData} version={comment.version}/></div>
     </div>
   </article>
 }

@@ -4,6 +4,7 @@ import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import App from './App'
+import { deleteLimitMessage } from '@/components/issue-explorer/issue-explorer-model'
 import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
 import * as lists from '@/components/issue-explorer/paged-issue-list-cache'
 import type { MyIssuesBulkActionBarProps } from '@/components/my-issues/my-issues-bulk-action-bar'
@@ -66,8 +67,6 @@ async function flush() {
 }
 
 async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch?: Promise<void>, mode = 'default') {
-  const cycleLabels = mode === 'cycle-labels'
-  if (cycleLabels) mode = 'cycle'
   const summary = mode === 'cycle-summary'
   if (summary) mode = 'cycle'
   vi.useFakeTimers()
@@ -107,7 +106,6 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     teamSettings: estimating ? { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as TeamSettings } : {}, cycleSettings: {}, favorites: [], documents: [], reviews: [], drafts: [], savedViews: [],
     notifications: [], integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
-  if (cycleLabels) data.issues = issues.slice(0, 2)
   const reads: string[] = [], deletes: string[] = []
   const batches: unknown[] = []
   const signals: AbortSignal[] = []
@@ -119,14 +117,6 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
   const records = '/api/issue-records'
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const { pathname: path, searchParams } = new URL(url, location.origin)
-    if (path === records + '/batch') {
-      const body = JSON.parse(String(init.body))
-      batches.push(body)
-      await holdPatch
-      return Response.json(issues.filter(row => body.issueIds.includes(row.id)).map(row => ({
-        ...row, version: row.version + 1, labels: data.labels.filter(item => body.labelIdsByIssue[row.id].includes(item.id)),
-      })))
-    }
     if (path === records + '/batch/delete') {
       deletes.push(path)
       const body = JSON.parse(String(init.body))
@@ -224,56 +214,14 @@ it.each([
   ['Subscribe', { subscriberIds: [viewer.id, teammate.id] }],
   ['Label', { labelIds: [label.id, 'extra'] }],
 ] as const)('keeps existing values when applying %s from a project summary', async (action, change) => {
-  const { patches, batches } = await openProject()
+  const { patches } = await openProject()
   await selectRow(1)
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  if ('labelIds' in change) {
-    expect(patches).toHaveLength(0)
-    expect(batches).toEqual([{
-      issueIds: ['row-1', 'row-2'], update: {}, expectedVersions: { 'row-1': 1, 'row-2': 2 },
-      labelIdsByIssue: { 'row-1': change.labelIds, 'row-2': change.labelIds },
-    }])
-    return
-  }
   expect(patches).toHaveLength(2)
   expect(patches).toEqual(expect.arrayContaining([1, 2].map(number =>
     ({ id: `row-${number}`, change: { ...change, expectedVersion: number } }))))
-})
-
-it('toggles the pending label back off on the cycle page using the first answer', async () => {
-  const gate = deferred()
-  const { batches } = await openProject(false, undefined, gate.promise, 'cycle-labels')
-  const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
-  expect(boxes).toHaveLength(2)
-  for (const box of boxes) fireEvent.click(box)
-  fireEvent.click(screen.getByText('Label'))
-  await flush()
-  fireEvent.click(screen.getByText('Label'))
-  await flush()
-  expect(batches).toHaveLength(1)
-  gate.release()
-  await flush()
-  expect(batches).toMatchObject([
-    { expectedVersions: { 'row-1': 1, 'row-2': 2 }, labelIdsByIssue: { 'row-1': [label.id, 'extra'], 'row-2': [label.id, 'extra'] } },
-    { expectedVersions: { 'row-1': 2, 'row-2': 3 }, labelIdsByIssue: { 'row-1': [label.id], 'row-2': [label.id] } },
-  ])
-})
-
-it('keeps the project bar busy during a pending label batch', async () => {
-  const gate = deferred()
-  const { batches } = await openProject(false, undefined, gate.promise)
-  await selectRow(1)
-  await selectRow(2)
-  fireEvent.click(screen.getByText('Label'))
-  await flush()
-  fireEvent.click(screen.getByText('Label'))
-  await flush()
-  expect(batches).toHaveLength(1)
-  gate.release()
-  await flush()
-  expect(screen.queryByText('2 selected')).toBeNull()
 })
 
 it.each(['Subscribe', 'Label'])('reports a failed full record read for %s and keeps the selection', async action => {
@@ -923,6 +871,23 @@ it('stops when a project reread still has no version', async () => {
   expect(reads).toEqual(['row-2'])
   expect(deletes).toEqual([])
   expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+  expect(screen.getByText('2 selected')).toBeVisible()
+})
+
+it.each([
+  'These issues contain too much data to delete at once. Try a smaller selection.',
+  'Try a smaller selection to check inherited issue permissions',
+  'Issue deletion is limited to 1000 records',
+])('shows the reason for a refused deletion and keeps the selection (%s)', async reason => {
+  await openProject()
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  vi.spyOn(api, 'batchDeleteIssues').mockRejectedValueOnce(new api.ApiError(reason, 413))
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(error).toHaveBeenCalledExactlyOnceWith(reason === 'Issue deletion is limited to 1000 records' ? deleteLimitMessage : reason)
   expect(screen.getByText('2 selected')).toBeVisible()
 })
 

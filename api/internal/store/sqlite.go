@@ -2268,7 +2268,7 @@ func (s *SQLiteStore) publishMutation(ctx context.Context, workspaceKey string, 
 	if event.Type == "issue.deleted" && plan != nil && len(plan.ExtraDeletes) > 0 {
 		ctx, _ = WithPostCommitPlan(ctx, "")
 		for _, e := range plan.ExtraDeletes {
-			s.publishMutation(ctx, workspaceKey, *e, enrichRealtimePayload(e.Payload, nil, e.Type))
+			s.publishMutation(ctx, workspaceKey, e.DomainEvent, e.realtime)
 		}
 	}
 }

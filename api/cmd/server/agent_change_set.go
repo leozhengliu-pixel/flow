@@ -124,6 +124,7 @@ type agentChangeCapture struct {
 
 type agentChangeCaptureKey struct{}
 type agentReplayKey struct{}
+type agentIssueReplayKey struct{}
 type agentViewReplayKey struct{}
 
 type agentViewReplay struct {
@@ -251,13 +252,17 @@ func finishAgentChange(workspace string, capture *agentChangeCapture, result []b
 	case "deleted":
 		change.Undoable = change.EntityID != "" && agentChangeTrashTypes[capture.entity]
 	case "updated":
-		if capture.entity == "issue" && capture.before != nil && capture.after != nil && capture.before.teamID != capture.after.teamID {
-			change.Note = agentMoveNote
-			break
-		}
 		after := capture.after
 		if capture.before == nil || after == nil {
 			break
+		}
+		if capture.entity == "issue" {
+			moved := capture.before.teamID != after.teamID
+			change.TeamChanged = &moved
+			if moved {
+				change.Note = agentMoveNote
+				break
+			}
 		}
 		change.Label = firstNonEmpty(after.Label, change.Label)
 		before, next := map[string]any{}, map[string]any{}
@@ -766,10 +771,13 @@ func (s *server) applyAgentChange(ctx context.Context, actor mcpActor, call doma
 	defer finish()
 	change := *call.Change
 	if change.EntityType == "issue" && change.Action == "updated" {
-		// Earlier cards omit the team. Check for renumbering, implicit move edits and changes of workflow owner.
-		var args, after map[string]any
 		moved := change.Note == agentMoveNote || slices.Contains(change.Fields, "team")
-		if !moved && json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" && json.Unmarshal(change.After, &after) == nil {
+		if change.TeamChanged != nil {
+			moved = moved || *change.TeamChanged
+		}
+		// Only earlier cards need to infer a move from the identifier or its effects.
+		var args, after map[string]any
+		if change.TeamChanged == nil && !moved && json.Unmarshal(call.Arguments, &args) == nil && stringArg(args, "team") != "" && json.Unmarshal(change.After, &after) == nil {
 			id := normalizeAgentReference(stringArg(args, "id"), true)
 			moved = issueIdentifierPattern.MatchString(id) && issueIdentifierPattern.MatchString(change.Label) && !strings.EqualFold(id, change.Label)
 			for _, field := range []string{"estimate", "cycle", "project", "labels"} {
@@ -860,12 +868,18 @@ func (s *server) applyAgentFieldChange(ctx context.Context, actor mcpActor, chan
 		return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(change.Fields, ", "))}
 	}
 	var replay *agentViewReplay
+	var normalized bool
 	if change.EntityType == "view" {
 		replay = &agentViewReplay{fields: written, expected: expected}
 		ctx = context.WithValue(ctx, agentViewReplayKey{}, replay)
+	} else if change.EntityType == "issue" {
+		ctx = context.WithValue(ctx, agentIssueReplayKey{}, &normalized)
 	}
 	if _, err := s.callFlowTool(ctx, actor, agentChangeSaveTools[change.EntityType], args); err != nil {
 		// The internal PATCH returns only the public error message.
+		if normalized {
+			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), strings.Join(written, ", "))}
+		}
 		if replay != nil && replay.conflict != "" {
 			return change, agentChangeConflict{fmt.Sprintf("%s changed after the agent's edit (%s), so nothing was changed", agentChangeName(change), replay.conflict)}
 		}

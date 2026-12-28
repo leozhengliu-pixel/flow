@@ -1,7 +1,6 @@
 package domain
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"time"
@@ -360,6 +359,8 @@ type AgentChange struct {
 	Fields []string        `json:"fields,omitempty"`
 	Before json.RawMessage `json:"before,omitempty"`
 	After  json.RawMessage `json:"after,omitempty"`
+	// TeamChanged compares the issue teams at capture. Older cards omit it.
+	TeamChanged *bool `json:"teamChanged,omitempty"`
 	// Undoable is false when the change cannot be reverted (unsupported entity or snapshots over the size cap).
 	Undoable bool `json:"undoable"`
 	// State is "" while the change is applied and "undone" after Undo (the card then offers Restore).
@@ -3660,68 +3661,16 @@ type BatchIssueUpdateInput struct {
 	IssueIDs []string         `json:"issueIds"`
 	Update   IssueUpdateInput `json:"update"`
 
-	ExpectedVersions IssueVersions  `json:"expectedVersions,omitempty"`
-	LabelIDsByIssue  IssueLabelSets `json:"labelIdsByIssue,omitempty"`
-}
-
-// ReferenceUpdate declares the complete label set for reference locks and
-// metadata loading. The callback applies only the requested list for each row.
-func (b BatchIssueUpdateInput) ReferenceUpdate() IssueUpdateInput {
-	update := b.Update
-	if b.LabelIDsByIssue != nil {
-		seen := make(map[string]bool)
-		var labels []string
-		for _, id := range b.IssueIDs {
-			for _, label := range b.LabelIDsByIssue[id] {
-				if !seen[label] {
-					labels = append(labels, label)
-					seen[label] = true
-				}
-			}
-		}
-		update.LabelIDs = &labels
-	}
-	return update
+	ExpectedVersions IssueVersions `json:"expectedVersions,omitempty"`
 }
 
 type IssueVersions map[string]int64
-type IssueLabelSets map[string][]string
 
 func (v *IssueVersions) UnmarshalJSON(raw []byte) error {
-	return decodeIssueMap(raw, (*map[string]int64)(v))
-}
-
-func (v *IssueLabelSets) UnmarshalJSON(raw []byte) error {
-	return decodeIssueMap(raw, (*map[string][]string)(v))
-}
-
-// Reject duplicate keys before JSON decoding can overwrite the first value.
-func decodeIssueMap[T any](raw []byte, target *map[string]T) error {
-	d := json.NewDecoder(bytes.NewReader(raw))
-	if token, err := d.Token(); err != nil || token != json.Delim('{') || *target != nil {
-		return errors.New("expected a single issue map")
+	if *v != nil || string(raw) == "null" {
+		return errors.New("expectedVersions must be a single object")
 	}
-	values := make(map[string]T)
-	for d.More() {
-		token, err := d.Token()
-		if err != nil {
-			return err
-		}
-		id, ok := token.(string)
-		if !ok {
-			return errors.New("expected an issue ID")
-		}
-		if _, ok := values[id]; ok {
-			return errors.New("duplicate issue key")
-		}
-		var value T
-		if err := d.Decode(&value); err != nil {
-			return err
-		}
-		values[id] = value
-	}
-	*target = values
-	return nil
+	return json.Unmarshal(raw, (*map[string]int64)(v))
 }
 
 // NotificationMutationInput supports one lifecycle transition at a time, or

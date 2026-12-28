@@ -1,3 +1,4 @@
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { parseAppRoute } from '@/lib/app-routes'
 import type { ComponentProps, ReactNode } from 'react'
@@ -261,4 +262,28 @@ it('reveals the milestone addressed by a project link', () => {
   const target = document.getElementById('milestone-' + milestone.id)
   expect(target).toBeTruthy()
   expect(reveal.mock.contexts).toContain(target)
+})
+
+it('offers the first update only after the overview history confirms an empty result', async () => {
+  const data = makeBootstrap({ issueCollectionPaged: true })
+  const props = { issueData: data, project, projects: [project], initiatives: [], documents: [],
+    projectStatuses: [project.status], projectUpdates: [], users: data.users, teams: data.teams, labels: [],
+    labelGroups: [], projectIssues: [], save: vi.fn(), onTabChange: vi.fn(), integrationConnections: [],
+    viewer: data.viewer } as unknown as ComponentProps<typeof ProjectOverview>
+  const view = (projectUpdates: typeof data.projectUpdates) =>
+    <WorkspaceStoreProvider data={{ ...data, projectUpdates }} session={null} account={null}>
+      <I18nProvider><ProjectOverview {...props}/></I18nProvider>
+    </WorkspaceStoreProvider>
+  const { rerender } = render(view({}))
+  expect(screen.queryByText('Write first project update')).toBeNull()
+  expect(document.querySelector('.project-overview__latest [role=status]')).toBeVisible()
+  fireEvent(window, new CustomEvent('flow:project-history-failed', { detail: project.id }))
+  const retry = screen.getByRole('button', { name: 'Retry' })
+  retry.focus()
+  await userEvent.keyboard('{Enter}')
+  const latest = document.querySelector('.project-overview__latest')
+  expect(latest).toHaveFocus()
+  rerender(view({ [project.id]: [] }))
+  expect(latest).toHaveFocus()
+  expect(screen.getByText('Write first project update')).toBeVisible()
 })

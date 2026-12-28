@@ -1,3 +1,4 @@
+import { useEditorPrinting } from './editor-viewport'
 import { ArrowUp, Paperclip } from 'lucide-react'
 import { AttachmentIcon, CommentSendIcon } from '@/components/issue/issue-icons'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -31,7 +32,7 @@ import { MentionMenu } from '@/components/issue/editor/mention-menu'
 import { DescriptionImage, insertImageFiles } from '@/components/issue/editor/image-extension'
 import { DescriptionFile, DescriptionVideo, insertEmbedFiles } from '@/components/issue/editor/file-extension'
 import '@/components/issue/issue-description-editor.css'
-import { useEffect, useInsertionEffect, useRef, useState } from 'react'
+import { useEffect, useInsertionEffect, useMemo, useRef, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { bindImageUpload } from './image-upload-binding'
 import { commentShortcutMatches } from '@/lib/runtime-preferences'
@@ -163,9 +164,10 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
       setError(reason instanceof Error ? reason.message : 'Comment could not be submitted')
     } finally { if (!immediate) { sending.current = false; setSaving(false) } }
   }
-  return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative'}}>
+  const toolbar = useMemo(() => editor && <SelectionToolbar editor={editor} actions={selectionActions}/>, [editor, selectionActions])
+  return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative', display: useEditorPrinting() ? 'none' : undefined}}>
     <EditorContent editor={editor}/>
-    {editor && toolbarHost && <BubbleMenu editor={editor} appendTo={toolbarHost === 'body' ? () => document.body : undefined} style={{ zIndex: 690 }} options={{ strategy: toolbarHost === 'body' ? 'fixed' : 'absolute', placement: 'top', offset: 6, shift: { padding: 12 }, flip: true }} shouldShow={showsSelectionToolbar}><SelectionToolbar editor={editor} actions={selectionActions}/></BubbleMenu>}
+    {editor && toolbarHost && <BubbleMenu editor={editor} appendTo={toolbarHost === 'body' ? () => document.body : undefined} style={{ zIndex: 690 }} options={{ strategy: toolbarHost === 'body' ? 'fixed' : 'absolute', placement: 'top', offset: 6, shift: { padding: 12 }, flip: true }} shouldShow={showsSelectionToolbar}>{toolbar}</BubbleMenu>}
     {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit(Boolean(failedSend.current))}>Retry</button></div>}
     <div className="composer-toolbar"><div className="composer-tools">
       <button type="button" aria-label="Attach images, files, or videos" onClick={attachFiles}>{mobileIssue ? <AttachmentIcon size={14}/> : <Paperclip size={14}/>}</button>

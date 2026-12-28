@@ -1,3 +1,8 @@
+.ProseMirror {
+  overflow-wrap: break-word;
+  white-space: break-spaces;
+}
+
 /*
  * Rich-text body parity. Documents, issue descriptions, project descriptions and project update bodies read as one surface:
  * 15px / 24px Inter 450, block gaps 16 (text) / 6 (list after text) / 22 (blocks), the same list markers, checklists, quotes,
@@ -292,4 +297,13 @@
   border: .5px solid var(--rt-hairline);
   background: var(--rt-chip-bg);
   color: var(--text);
+}
+
+@media print {
+  .project-detail-page:has(.project-detail-page__main .project-activity):not(:is(dialog, [role="dialog"]) *) {
+    position: absolute;
+    width: 100%;
+    height: auto !important;
+    overflow: visible !important;
+  }
 }

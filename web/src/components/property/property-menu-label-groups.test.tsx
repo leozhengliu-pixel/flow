@@ -31,6 +31,21 @@ async function openMenu() {
 const groupRow = (dialog: HTMLElement, name: string) => [...dialog.querySelectorAll<HTMLElement>('.property-command-label-group-option')].find(row => row.querySelector('.property-command-group-copy > .property-command-label')?.textContent === name)!
 
 describe('label group rows', () => {
+  it('returns to the label search when a live edit removes the last label in a group', async () => {
+    const menu = (labels: PropertyOption[]) => <I18nProvider><PropertyMenu multiple kind="labels" label="Labels" options={labels}/></I18nProvider>
+    const { rerender } = render(menu([options[0], options[3]]))
+    const { user, dialog } = await openMenu()
+    const search = within(dialog).getByRole('textbox')
+    await user.click(groupRow(dialog, longGroup))
+    const submenu = await screen.findByRole('option', { name: '缺陷' })
+    await waitFor(() => expect(submenu.closest('.property-command-label-submenu')?.querySelector('input')).toHaveFocus())
+    rerender(menu([options[3]]))
+    expect(submenu).not.toBeInTheDocument()
+    expect(search).toHaveFocus()
+    await user.keyboard('c')
+    expect(search).toHaveValue('c')
+  })
+
   it('keeps a newer focus choice in the main property menu', async () => {
     const nextFrame = controlAnimationFrames()
     renderMenu()
@@ -91,9 +106,22 @@ describe('label group rows', () => {
     await user.click(groupRow(dialog, longGroup))
     const submenu = await waitFor(() => { const element = document.querySelector<HTMLElement>('.property-command-label-submenu'); expect(element).not.toBeNull(); return element! })
     expect(within(submenu).getAllByRole('option').map(option => option.textContent)).toEqual(['缺陷', '功能请求'])
+    expect(fireEvent.keyDown(within(submenu).getByRole('textbox'), { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
     await user.click(within(submenu).getByRole('option', { name: '功能请求' }))
     expect(onChange).toHaveBeenCalledWith('request')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change Labels' })).not.toBeInTheDocument())
+  })
+
+  it('waits for composition before creating a label from search', async () => {
+    const { onCreate } = renderMenu()
+    const { user, dialog } = await openMenu()
+    const input = within(dialog).getByRole('textbox')
+    await user.type(input, '性能')
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onCreate).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(onCreate).toHaveBeenCalledWith('性能')
   })
 
   it('create a label inside the group from its submenu', async () => {
@@ -188,4 +216,31 @@ it('opens a fixed-width menu without rendering again when its surface mounts', a
   fireEvent.click(screen.getByText('Choose labels'))
   expect(await screen.findByRole('listbox')).toBeVisible()
   expect(renders).toHaveBeenCalledTimes(2)
+})
+
+it.each(['input', 'enter', 'space'] as const)('handles a nested label keyboard choice once via %s', async mode => {
+  const { onChange } = renderMenu(['onboarding'], { options: [options[3], ...options.slice(0, 2)] })
+  const { user, dialog } = await openMenu()
+  await user.click(groupRow(dialog, longGroup))
+  const input = await screen.findByRole('textbox', { name: longGroup })
+  if (mode === 'input') {
+    await user.type(input, '功能')
+  } else {
+    screen.getByRole('option', { name: '功能请求' }).focus()
+  }
+  await user.keyboard(mode === 'space' ? ' ' : '{Enter}')
+  expect(onChange.mock.calls).toEqual([['request']])
+})
+
+it('handles Enter inside a nested option menu without reopening the parent choice', async () => {
+  const onChoose = vi.fn()
+  const onChange = vi.fn()
+  render(<I18nProvider><PropertyMenu embedded label="Team" onChange={onChange} options={[
+    { id: 'other', label: 'Other' },
+    { id: 'more', label: 'More', submenu: { heading: 'Teams', placeholder: 'Find team', options: [{ id: 'green', label: 'Green' }], selectedId: '', onChoose } },
+  ]}/></I18nProvider>)
+  fireEvent.click(screen.getByText('More'))
+  fireEvent.keyDown(screen.getByPlaceholderText('Find team'), { key: 'Enter' })
+  expect(onChoose).toHaveBeenCalledExactlyOnceWith('green')
+  expect(onChange).not.toHaveBeenCalled()
 })

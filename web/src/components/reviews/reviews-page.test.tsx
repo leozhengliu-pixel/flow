@@ -1,4 +1,7 @@
 import { useRouteNavigation } from "@/hooks/use-route-navigation"
+import { Editor } from "@tiptap/core";
+import { editorViewport } from "@/test/editor-viewport";
+import { ReviewThread } from "./review-thread";
 import { targetCommentHash } from "@/lib/review-comment-navigation"
 import { parseAppRoute, reviewPath } from "@/lib/app-routes"
 import { fireEvent, render as renderUI, screen, waitFor } from "@testing-library/react";
@@ -541,6 +544,33 @@ it('shows author actions instead of review submission on a draft the viewer open
   expect(screen.queryByRole('button', { name: 'Submit review' })).not.toBeInTheDocument();
 });
 
+it('opens only nearby review comment editors and preserves the pending reply', async () => {
+  const show = editorViewport();
+  const mounts = vi.spyOn(Editor.prototype, 'mount');
+  const [root, ...replies] = Array.from({ length: 20 }, (_, i) => ({
+    id: String(i), type: 'commented' as const, body: `**Comment ${i}**`, actor: teammate, createdAt: '2026-09-01T01:00:00Z',
+  }));
+  try {
+    render(<I18nProvider><ReviewThread review={review} thread={{ root, replies, resolved: false }} viewer={viewer} onReload={vi.fn()}/></I18nProvider>);
+    const first = document.querySelector('[data-review-comment-id="0"]')!;
+    const last = document.querySelector('[data-review-comment-id="19"]')!;
+    expect(mounts).not.toHaveBeenCalled();
+    show([first]);
+    expect(mounts).toHaveBeenCalledTimes(1);
+    expect(last.querySelector('[data-mention-body] p strong')).toHaveTextContent('Comment 19');
+    const reply = screen.getByRole('textbox', { name: 'Reply' });
+    await userEvent.setup().type(reply, 'unsent');
+    show([last]);
+    show([first]);
+    expect(mounts).toHaveBeenCalledTimes(2);
+    expect(reply).toHaveFocus();
+    expect(reply).toHaveValue('unsent');
+  } finally {
+    mounts.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it('renders inline threads with suggestions, replies to the thread and resolves it', async () => {
   const user = userEvent.setup();
   api.commentOnReview.mockResolvedValue(review);
@@ -1012,3 +1042,29 @@ it("keeps the anchored thread and reply when wrapping changes and the sidebar ju
     history.replaceState(null, "", before);
   }
 });
+
+it('offers existing suspended reviewers for removal only', async () => {
+  const user = userEvent.setup()
+  const users = [viewer, teammate].map(person => ({ ...person, active: false }))
+  const data = makeBootstrap({ users, reviews: [review], userSettings: {}, integrationConnections: [{ id: review.provider, provider: review.provider }] as never[] })
+  api.updateReview.mockResolvedValueOnce(review)
+  render(<I18nProvider><ReviewsPage data={data} review={review} view="for-you" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)
+  await user.keyboard('{Shift>}R{/Shift}')
+  await user.click(await screen.findByRole('option', { name: /Viewer/ }))
+  expect(screen.queryByRole('option', { name: /Teammate/ })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.updateReview).toHaveBeenCalledWith(review.id, { reviewerIds: [] }))
+})
+
+it('adds a pending reviewer with a directory id', async () => {
+  const user = userEvent.setup()
+  const users = [viewer, { ...teammate, active: false }]
+  const data = makeBootstrap({ users, members: [], invitations: [{ status: 'pending', email: teammate.email }] as import('@/types/flow').Invitation[], reviews: [review], userSettings: {}, integrationConnections: [{ id: review.provider, provider: review.provider }] as never[] })
+  api.updateReview.mockResolvedValueOnce(review)
+  render(<I18nProvider><ReviewsPage data={data} review={review} view="for-you" onNavigate={vi.fn()} onReload={vi.fn().mockResolvedValue(undefined)}/></I18nProvider>)
+  await user.keyboard('{Shift>}R{/Shift}')
+  await screen.findByRole('option', { name: /Viewer/ })
+  await user.click(screen.getByRole('option', { name: /Teammate/ }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.updateReview).toHaveBeenCalledWith(review.id, { reviewerIds: [...review.reviewerIds, teammate.id] }))
+})

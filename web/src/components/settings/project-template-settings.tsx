@@ -1494,7 +1494,7 @@ function IssueComposer({
         assigneeId: value.assigneeId || undefined,
         labelIds: value.labelIds,
         milestoneId: value.milestoneId || undefined,
-        estimate,
+        estimate: value.estimate,
       },
       createMore,
     );

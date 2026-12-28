@@ -103,7 +103,18 @@ function ProjectRowMenuContent({ project, options, integration, manualOrdering, 
   }
   const url = project.href ? new URL(project.href, window.location.origin).href : window.location.href
   const copy = (value: string) => void navigator.clipboard?.writeText(value).then(() => toast.success(t('Copied to clipboard')), () => toast.error(t('Could not copy to clipboard')))
-  const people = (property: 'lead' | 'members'): FlowMenuOption[] => options[property].map(option => ({
+  const memberOptions = [...options.members]
+  for (const id of project.memberIds ?? []) {
+    const member = directory.members.get(id)
+    if (member?.status === 'suspended' && !memberOptions.some(option => option.value === id)) {
+      memberOptions.push({ value: id, label: member.user.displayName, avatarUrl: member.user.avatarUrl })
+    }
+  }
+  const lead = project.lead && directory.members.get(project.lead.id)
+  const leadOptions = [...options.lead]
+  if (lead?.status === 'suspended' && !leadOptions.some(option => option.value === lead.user.id)) leadOptions.push({ value: lead.user.id, label: lead.user.displayName, avatarUrl: lead.user.avatarUrl })
+  const people = (property: 'lead' | 'members'): FlowMenuOption[] => (property === 'members' ? memberOptions : leadOptions).map(option => ({
+    disabled: property === 'lead' && directory.members.get(option.value)?.status === 'suspended',
     id: option.value,
     label: option.label,
     translate: !option.value,

@@ -1,4 +1,4 @@
-import type { Issue, IssueBatchEdit, IssueLabel, LabelGroup, LabelResourceType, Team } from '@/types/flow'
+import type { IssueLabel, LabelGroup, LabelResourceType, Team } from '@/types/flow'
 import type { TeamHierarchySettings } from './team-hierarchy'
 
 export function labelTeamScopeIds(teamId: string, teams: Team[] = [], settings: TeamHierarchySettings = {}) {
@@ -88,16 +88,6 @@ export function setGroupedLabelSelected<T extends { id: string; groupId?: string
   if (!selected) return selectedIds.filter(id => id !== labelId)
   if (selectedIds.includes(labelId)) return selectedIds
   return toggleGroupedLabelIds(selectedIds, labelId, labels)
-}
-
-/** Keep each complete replacement paired with the version that supplied its other labels. */
-export function batchLabelEdit(issues: Issue[], labels: IssueLabel[], labelId: string, selected: boolean): IssueBatchEdit {
-  return {
-    labelChoice: { issues, labelId, selected },
-    labelIdsByIssue: Object.fromEntries(issues.map(issue => [issue.id,
-      setGroupedLabelSelected(issue.labels.map(label => label.id), labelId, labels, selected)])),
-    expectedVersions: Object.fromEntries(issues.map(issue => [issue.id, issue.version])),
-  }
 }
 
 export function isWorkspaceLabel(label: IssueLabel) {

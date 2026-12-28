@@ -350,3 +350,14 @@
 :root[data-theme="light"] .issue-activity-timeline .comment-thread .comment-card > header > .avatar { color: var(--avatar-initials-fg); }
 .issue-activity-timeline .timeline-item.agent-session { border-radius: 8px; }
 .issue-activity-timeline .timeline-item.agent-session[data-activity-highlight] { --activity-highlight-inset: ; }
+
+@media print {
+  .issue-activity-timeline .comment-thread__reply { display: none !important; }
+  .issue-activity-timeline:not(:is(dialog, [role="dialog"]) *) .resolved-comment__thread[data-expanded="false"] { display: block !important; }
+  .issue-scroll:has(.issue-activity-timeline):not(:is(dialog, [role="dialog"]) *) {
+    position: absolute;
+    width: 100%;
+    height: auto !important;
+    overflow: visible !important;
+  }
+}

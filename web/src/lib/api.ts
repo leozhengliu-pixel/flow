@@ -1,3 +1,4 @@
+import { localDay } from '@/lib/calendar-day'
 import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
 import { trackUserSettingsWrite } from './user-settings-overrides';
@@ -66,7 +67,7 @@ import type {
   IssueSuggestionPreview,
   IssueTemplate,
   IssueTemplateMutationInput,
-  IssueBatchEdit, IssueUpdateInput,
+  IssueUpdateInput,
   FlowDocument,
   LabelGroup,
   Loop,
@@ -128,7 +129,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy, sessionWrite } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -2391,19 +2392,20 @@ export function createDraft(input: {
   metadata?: Record<string, unknown>;
   /** Makes the create idempotent: the server returns (and updates) the viewer's draft of the same type and resource with this key. */
   clientKey?: string;
-}, workspace?: string): Promise<Draft> {
-  return workspaceRequest(workspace)("/api/drafts", jsonRequest("POST", input));
+}, workspace?: string, keepalive?: boolean): Promise<Draft> {
+  return workspaceRequest(workspace)("/api/drafts", { ...jsonRequest("POST", input), keepalive });
 }
 export function updateDraft(
   id: string,
   input: Partial<Omit<Draft, "id" | "userId" | "createdAt" | "updatedAt">>,
   workspace?: string,
+  keepalive?: boolean,
 ): Promise<Draft> {
-  return workspaceRequest(workspace)(`/api/drafts/${id}`, jsonRequest("PATCH", input));
+  return workspaceRequest(workspace)(`/api/drafts/${id}`, { ...jsonRequest("PATCH", input), keepalive });
 }
-export function deleteDraft(id: string, workspace?: string, updatedAt?: string): Promise<void> {
+export function deleteDraft(id: string, workspace?: string, updatedAt?: string, keepalive?: boolean): Promise<void> {
   const query = updatedAt === undefined ? "" : "?updatedAt=" + encodeURIComponent(updatedAt);
-  return workspaceRequest(workspace)(`/api/drafts/${id}${query}`, { method: "DELETE" });
+  return workspaceRequest(workspace)(`/api/drafts/${id}${query}`, { method: "DELETE", keepalive });
 }
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
@@ -3405,26 +3407,13 @@ export const batchDeleteIssues = (issueIds: string[], expectedVersions: Record<s
     onResponse: response => { if (response.ok && response.status !== 204) throw new Error("Could not delete issues"); } }, 1);
 export function batchUpdateIssues(
   issueIds: string[],
-  edit: IssueBatchEdit,
+  update: IssueUpdateInput,
   workspace?: string,
   versions?: Record<string, number>,
-  prepare?: () => Promise<IssueBatchEdit>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
   if (issueIds.length > 1000) return Promise.reject(new PulseApiError("batch updates are limited to 1000 issues", 400));
-  const { labelChoice: _choice, labelIdsByIssue, expectedVersions: base, ...update } = edit;
-  const fields = labelIdsByIssue ? { ...update, labelIds: [] } : update;
-  return queueIssuesWrite(issueIds, fields, async expectedVersions => {
-    let replacements = labelIdsByIssue;
-    const submit = () => send<Issue[]>("/api/issues/batch", jsonRequest("POST", { issueIds, update, labelIdsByIssue: replacements, expectedVersions }));
-    if (!prepare || !expectedVersions) return submit();
-    const resume = sessionWrite(submit, currentWriteSession(), true);
-    const ready = await prepare();
-    // The queue records the exact versions sent for each field.
-    Object.assign(expectedVersions, ready.expectedVersions);
-    replacements = ready.labelIdsByIssue;
-    return resume();
-  }, workspace, base ? { ...base } : versions, Boolean(labelIdsByIssue));
+  return queueIssuesWrite(issueIds, update, expectedVersions => send("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions })), workspace, versions);
 }
 
 export async function createComment(
@@ -4735,7 +4724,7 @@ export function deleteMeeting(id: string): Promise<void> {
 export type AIFilterVocabulary = Record<string, { id: string; label: string }[]>
 /** LLM filter parsing via the Flow Agent; 503 when no Agent is configured. */
 export function aiIssueFilter(query: string, fields: AIFilterVocabulary, signal?: AbortSignal): Promise<{ filters: { field: string; option: { id: string; label: string } }[] }> {
-  return request("/api/ai/issue-filter", { ...jsonRequest("POST", { query, fields, today: new Date().toISOString().slice(0, 10) }), signal });
+  return request("/api/ai/issue-filter", { ...jsonRequest("POST", { query, fields, today: localDay() }), signal });
 }
 export function semanticSearch(
   query: string,

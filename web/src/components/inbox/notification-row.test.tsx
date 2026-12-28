@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { InboxNotificationList } from './notification-list'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { InboxNotificationRow, type InboxNotificationRowData } from './notification-row'
 
 const notification: InboxNotificationRowData = {
@@ -140,4 +142,87 @@ describe('inbox row hover actions', () => {
     expect(screen.queryByRole('button', { name: 'Mark as read' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Notification actions' })).not.toBeInTheDocument()
   })
+})
+
+it('keeps the snooze draft across the list boundary', async () => {
+  const user = userEvent.setup()
+  const rows = Array.from({ length: 81 }, (_, i) => ({ ...notification, id: String(i) }))
+  const list = (count: number) => <VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 60 }}>
+    <InboxNotificationList notifications={rows.slice(0, count)} onOpen={vi.fn()} onReadChange={vi.fn()} onDelete={vi.fn()} onSnooze={vi.fn()}/>
+  </VirtuosoMockContext.Provider>
+  const { rerender } = render(list(80))
+  document.querySelector<HTMLElement>('[role=link]')!.focus()
+  await user.keyboard('h')
+  const input = screen.getByRole('textbox', { name: 'Snooze time' })
+  await user.type(input, 'in 2')
+  rerender(list(81))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('in 2')
+})
+
+function renderLongInbox(count = 100) {
+  const rows = Array.from({ length: 100 }, (_, i) => ({ ...notification, id: String(i) }))
+  const actions = { onOpen: vi.fn(), onDelete: vi.fn(), onReadChange: vi.fn(), onSnooze: vi.fn(), onFavoriteChange: vi.fn() }
+  const list = (size: number) => <VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 60 }}>
+    <InboxNotificationList notifications={rows.slice(0, size)} {...actions}/>
+  </VirtuosoMockContext.Provider>
+  const { rerender } = render(list(count))
+  return { rows, ...actions, loadMore: () => rerender(list(100)) }
+}
+
+const press = (key: string) => fireEvent.keyDown(document.activeElement!, { key, altKey: key === 'f' })
+
+it('targets the adjacent row with every shortcut before the next frame', async () => {
+  const { rows, onOpen, onDelete, onReadChange, onSnooze, onFavoriteChange } = renderLongInbox()
+  const links = await screen.findAllByRole('link')
+  const frame = controlAnimationFrames()
+  links[1].focus()
+  press('ArrowDown')
+  press('Backspace')
+  expect(onDelete).toHaveBeenCalledWith(rows[2])
+  expect(links[2]).toHaveFocus()
+  press('Delete')
+  expect(onDelete).toHaveBeenLastCalledWith(rows[2])
+  press('u')
+  expect(onReadChange).toHaveBeenCalledWith(rows[2], true)
+  press('f')
+  expect(onFavoriteChange).toHaveBeenCalledWith(rows[2], true)
+  for (const key of ['Enter', ' ']) {
+    onOpen.mockClear()
+    press(key)
+    expect(onOpen).toHaveBeenCalledWith(rows[2])
+  }
+  press('ArrowUp')
+  press('h')
+  frame()
+  frame()
+  expect(screen.getByRole('menuitem', { name: 'An hour from now' })).toHaveFocus()
+  fireEvent.click(document.activeElement!)
+  expect(onSnooze).toHaveBeenCalledWith(rows[1], 'hour')
+})
+
+it('does not act on the old row when the adjacent row is still outside the window', async () => {
+  const { rows, onOpen, onDelete } = renderLongInbox()
+  const links = await screen.findAllByRole('link')
+  controlAnimationFrames()
+  links.at(-1)!.focus()
+  press('ArrowDown')
+  press('Backspace')
+  expect(onOpen).toHaveBeenCalledWith(rows[links.length])
+  expect(onDelete).not.toHaveBeenCalledWith(rows[links.length - 1])
+})
+
+it('keeps scroll and keyboard focus across page two and opens its first two rows', () => {
+  const { rows, onOpen, loadMore } = renderLongInbox(50)
+  const list = screen.getByRole('list')
+  list.scrollTop = 2500
+  screen.getAllByRole('link')[49].focus()
+  loadMore()
+  expect(screen.getByRole('list').scrollTop).toBe(2500)
+  expect(screen.getAllByRole('link')[49]).toHaveFocus()
+  press('ArrowDown')
+  expect(onOpen).toHaveBeenCalledWith(rows[50])
+  press('ArrowDown')
+  expect(onOpen).toHaveBeenLastCalledWith(rows[51])
+  expect(screen.getAllByRole('link')[51]).toHaveFocus()
 })

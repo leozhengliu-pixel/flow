@@ -676,6 +676,7 @@ export function AgentMentionInput({
   }, [insertSkillRef, editorRef])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return
     pasteAsText.current = (event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'v'
     if (hint && !['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) {
       if (event.key === 'Tab' && !event.shiftKey && hint.embed) { event.preventDefault(); acceptEmbed(); return }
@@ -683,7 +684,7 @@ export function AgentMentionInput({
       if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && hint.embed) { event.preventDefault(); setHint({ ...hint, active: hint.active ? 0 : 1 }); return }
       setHint(null)
     }
-    if (slash && !event.nativeEvent.isComposing) {
+    if (slash) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault()
         if (slashEntries.length) setSlashIndex(index => (index + (event.key === 'ArrowDown' ? 1 : -1) + slashEntries.length) % slashEntries.length)
@@ -704,7 +705,7 @@ export function AgentMentionInput({
     // With the menu open and nothing to pick, Enter just closes it rather than sending.
     if (query !== null && event.key === 'Enter') { event.preventDefault(); setQuery(null); return }
     if (event.key === 'Tab' && !event.shiftKey && query === null && onTab?.()) { event.preventDefault(); return }
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); onSubmit() }
+    if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSubmit() }
   }
 
   let lastGroup = ''
@@ -743,6 +744,8 @@ export function AgentMentionInput({
       aria-multiline="true"
       className={className ? `${styles.editor} ${className}` : styles.editor}
       contentEditable={!disabled}
+      aria-disabled={disabled || undefined}
+      tabIndex={disabled ? -1 : undefined}
       data-empty={empty || undefined}
       data-placeholder={placeholder}
       role="textbox"
@@ -751,9 +754,10 @@ export function AgentMentionInput({
       onKeyUp={event => { if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) detectQuery() }}
       onClick={() => { setHint(null); detectQuery() }}
       onBlur={() => { setQuery(null); setSlash(null); setHint(null) }}
-      onKeyDown={onKeyDown}
+      onKeyDown={disabled ? undefined : onKeyDown}
       onPaste={event => {
         event.preventDefault()
+        if (disabled) return
         const files = onPasteFiles || onUploadFile ? pastedAgentFiles(event.clipboardData) : []
         if (onUploadFile) insertFiles(files)
         else if (files.length) onPasteFiles?.(files)

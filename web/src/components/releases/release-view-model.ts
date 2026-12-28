@@ -1,3 +1,4 @@
+import { localDay } from '@/lib/calendar-day'
 import type { IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, Release, ReleasePipeline } from '@/types/flow'
 
@@ -158,8 +159,7 @@ export function releaseCompletion(data: BootstrapData, release: Release): Releas
   return { progress, summary: `${Math.round(progress * 100)}%`, tooltip: '', done, started, notStarted: Math.max(total - done - started, 0), total }
 }
 
-const DAY = 86_400_000
-function localDate(value: Date) { return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}` }
+function localDate(value: Date) { return localDay(value.getTime()) }
 function addDays(base: Date, days: number) { const next = new Date(base); next.setDate(next.getDate() + days); return next }
 
 /** Quick picks of the reference app's target-date picker. */
@@ -195,14 +195,14 @@ export function parseReleaseDateQuery(input: string, now = new Date()): string |
   if (chinese) {
     const year = chinese[1] ? Number(chinese[1]) : now.getFullYear()
     let date = new Date(year, Number(chinese[2]) - 1, Number(chinese[3]))
-    if (!chinese[1] && date.getTime() < now.getTime() - DAY) date = new Date(year + 1, date.getMonth(), date.getDate())
+    if (!chinese[1] && localDate(date) < localDate(now)) date = new Date(year + 1, date.getMonth(), date.getDate())
     return localDate(date)
   }
   const named = value.match(/^([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?$/)
   if (named && MONTHS.includes(named[1])) {
     const year = named[3] ? Number(named[3]) : now.getFullYear()
     let date = new Date(year, MONTHS.indexOf(named[1]), Number(named[2]))
-    if (!named[3] && date.getTime() < now.getTime() - DAY) date = new Date(year + 1, date.getMonth(), date.getDate())
+    if (!named[3] && localDate(date) < localDate(now)) date = new Date(year + 1, date.getMonth(), date.getDate())
     return localDate(date)
   }
   return undefined

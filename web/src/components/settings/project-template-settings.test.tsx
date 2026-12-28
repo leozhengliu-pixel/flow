@@ -346,3 +346,17 @@ describe('project template issue composer status', () => {
     expect(api.createProjectTemplate.mock.calls[0][0].issues[0]).toMatchObject({ title: 'Starts in progress', stateId: 's-progress' })
   })
 })
+
+it('keeps an existing estimate when only the template issue title changes', async () => {
+  const user = userEvent.setup()
+  const template = projectTemplate({ issues: [{ id: 'one', title: 'Sized', priority: 0, labelIds: [], teamId: 'team-1', estimate: 21 }] })
+  const data = fixture([template])
+  data.teamSettings = { 'team-1': { estimateType: 'fibonacci' } as TeamSettings }
+  render(settings(data, 'edit', template.id))
+  await user.click(screen.getByRole('button', { name: 'Sized' }))
+  await user.type(screen.getByRole('textbox', { name: 'Issue title' }), ' again')
+  await user.click(screen.getByRole('button', { name: 'Save issue' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(api.updateProjectTemplate).toHaveBeenCalled())
+  expect(api.updateProjectTemplate.mock.calls[0][1].issues[0]).toMatchObject({ title: 'Sized again', estimate: 21 })
+})

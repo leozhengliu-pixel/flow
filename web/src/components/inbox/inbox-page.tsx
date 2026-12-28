@@ -6,7 +6,7 @@ import { InboxDetailError, InboxDetailLoading, InboxDetailPreview } from './inbo
 import { InboxListBoundary, InboxListFilteredEmpty } from './inbox-list-state'
 import { InboxNotificationList } from './notification-list'
 import { InboxPageShell, type InboxDisplayOptions, type InboxTab } from './inbox-page-shell'
-import { useInboxController, type InboxPersistenceAdapter } from './inbox-controller'
+import { InboxUpdates, useInboxController, type InboxPersistenceAdapter } from './inbox-controller'
 import type { InboxFilterCondition, InboxFilterOptions } from './inbox-filter-builder'
 import type { InboxNotificationRowData } from './notification-row'
 import type { PulseFrequency } from './pulse-summary-model'
@@ -89,7 +89,7 @@ export function InboxPage(props: InboxPageProps) {
     const id = selected?.id
     controller.actions.close()
     window.requestAnimationFrame(() => {
-      if (!id) return
+      if (!id || document.activeElement !== document.body) return
       compositionRef.current?.querySelector<HTMLElement>(`[data-notification-id="${escapeSelector(id)}"] [role="link"]`)?.focus()
     })
   }
@@ -133,7 +133,7 @@ export function InboxPage(props: InboxPageProps) {
       pulseFrequency={props.pulseFrequency}
       onPulseFrequencyChange={props.onPulseFrequencyChange}
     >
-      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : detail.content}
+      {detail.loading ? <InboxDetailLoading /> : detail.error ? <InboxDetailError onRetry={detail.retry ?? props.onRetryLoad} /> : <InboxUpdates value={controller.updates}>{detail.content}</InboxUpdates>}
     </InboxDetailPreview>
   ) : undefined
 

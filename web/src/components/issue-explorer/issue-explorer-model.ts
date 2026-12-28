@@ -13,9 +13,9 @@ import type { MyIssuesFilterKey, MyIssuesFilterOption } from '@/components/my-is
 import type { MyIssuesDisplayOptions, MyIssuesGrouping } from '@/components/my-issues/my-issues-surface'
 import type { TeamIssuesRouteView } from '@/lib/app-routes'
 import { defaultDateOperator, filterValues, isComparableDateValue, type AdvancedFilterGroup } from '@/components/my-issues/my-issues-filter-types'
-import { compareDateFilter, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
+import { compareDateFilter, localDay, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
 import { advancedFilterTree, conditionAsFilter, isAdvancedGroup } from './advanced-filter'
-import { batchLabelEdit, labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
+import { labelsForResource, labelTeamScopeIds, setGroupedLabelSelected, toggleGroupedLabelIds, REMOVE_ALL_LABELS } from '@/lib/labels'
 import { teamStateChanges, teamWorkflowStates, workflowStatusOptions } from '@/lib/team-workflow'
 import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy'
 import { estimateOnTeamScale } from '@/lib/estimates'
@@ -24,6 +24,7 @@ import { statusGroupIndex, type StatusGroupIndex } from '@/lib/status-groups'
 import { milestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { buildIssueGroups, groupMoveUpdate, nestIssueRows } from './issue-grouping'
 import { confirmAction } from '@/components/ui/action-dialog-service'
+import { issueDeleteDescription } from '@/lib/issue-delete-confirmation'
 import { AGENT_SESSION_STATE_FILTERS, agentSessionStatesFor, agentsAvailable, assigneeCandidates, assigneeUpdate, isAssignableAgent } from '@/lib/agent-members'
 import { CUSTOMER_NUMBER_PREFIXES, isCustomerNumberComparison, matchesCustomerNumberValues, matchesCustomerValues } from './customer-filter'
 import { countTriageSuggestions, emptyTriageCounts, matchesTriageIntelligence, triageIntelligenceFilterOptions } from './triage-intelligence-filter'
@@ -493,21 +494,26 @@ export async function readBulkIssues<T>(ids: string[], workspace: string, sessio
 
 export const deleteLimitMessage = 'Selection too large. Delete up to 1,000 issues at a time, including sub-issues.'
 const confirming = new WeakSet<AbortSignal>()
+/** Issues whose deletion is still on its way; other issues may be deleted meanwhile. */
+const deleting = new Set<string>()
 type DeleteIssues = (ids: string[], versions: Record<string, number>) => Promise<void | null>
 export async function deleteIssueSelection(rows: { id: string; version?: number; identifier?: string }[], remove: DeleteIssues, confirm?: () => Promise<boolean>) {
   const session = currentReadSession(), versions = new Map(rows.map(row => [row.id, row.version ?? 0]))
-  if (!versions.size || confirming.has(session)) return null
+  if (!versions.size || confirming.has(session) || [...versions.keys()].some(id => deleting.has(id))) return null
   if (versions.size > 1000) { toast.error(deleteLimitMessage); return null }
   confirming.add(session)
+  let accepted: boolean
   try {
-    const accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' }))
-    return accepted && !session.aborted ? remove([...versions.keys()], Object.fromEntries(versions)) : null
+    accepted = await (confirm ? confirm() : confirmAction(versions.size === 1 ? `Delete ${rows[0].identifier ?? 'issue'}?` : `Delete ${versions.size} issues?`, { description: issueDeleteDescription(), confirmLabel: 'Delete' }))
   } finally { confirming.delete(session) }
+  if (!accepted || session.aborted) return null
+  const ids = [...versions.keys()]
+  ids.forEach(id => deleting.add(id))
+  try { return await remove(ids, Object.fromEntries(versions)) } finally { ids.forEach(id => deleting.delete(id)) }
 }
-export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, batchLabels = true, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, selectLabel, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
   selectLabel?: boolean
-  batchLabels?: boolean
   subscribersLoaded?: boolean
   ids: string[]
   value?: string
@@ -518,15 +524,14 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   deleteRows?: MyIssuesRowData[]
   onDeleteIssues?: DeleteIssues
 }): Promise<Issue[] | void | null> {
+  // A single issue can appear in several visible label groups.
+  ids = [...new Set(ids)]
   if (action === 'archive') return onUpdateIssues(ids, { archived: true })
   if (action === 'delete') return onDeleteIssues ? deleteIssueSelection(deleteRows ?? ids.map(id => issuesById.get(id) ?? { id }), onDeleteIssues) : null
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
-    const issues = ids.map(id => issuesById.get(id)!)
-    if (issues.some(issue => !issue)) { toast.error('Could not load issue'); return null }
-    if (batchLabels && issues.length > 1 && issues.every(issue => issue.version > 0)) return onUpdateIssues(ids, batchLabelEdit(issues, data.labels, value, selected))
     return Promise.all(ids.map(id => { const issue = issuesById.get(id)!; return onUpdateIssue(id, { labelIds: setGroupedLabelSelected(issue.labels.map(label => label.id), value, data.labels, selected) }) }))
   }
   if (action === 'subscribers' && value != null) {
@@ -662,7 +667,7 @@ export function matchesExplorerFilter(issue: MyIssuesRowData, filter: MyIssuesAp
   else if (filter.field === 'externalSource') matched = values.includes(issue.externalSource ?? '')
   else if (filter.field === 'autoClosed') matched = values.includes(String(Boolean(issue.autoClosed)))
   else if (filter.field === 'template') matched = values.includes(issue.templateId ?? '')
-  else if (filter.field === 'ai') matched = matchesAIFilter(issue, values)
+  else if (filter.field === 'ai') matched = matchesAIFilter(issue, values, now)
   return filter.operator === 'isNot' ? !matched : matched
 }
 
@@ -697,14 +702,14 @@ function matchesDateFilter(issue: MyIssuesRowData, value: string, comparison?: D
   if (value === 'has-due-date') return Boolean(issue.dueDate)
   if (value === 'no-due-date') return !issue.dueDate
   if (!issue.dueDate) return false
-  const due = Date.parse(`${issue.dueDate.slice(0, 10)}T00:00:00`); const today = new Date(now); today.setHours(0, 0, 0, 0)
-  if (value === 'overdue') return due < today.getTime()
-  if (value === 'today') return due === today.getTime()
-  if (value === 'next-week') return due >= today.getTime() && due <= today.getTime() + 7 * 86_400_000
+  const due = issue.dueDate.slice(0, 10), today = localDay(now)
+  if (value === 'overdue') return due < today
+  if (value === 'today') return due === today
+  if (value === 'next-week') return due >= today && due <= localDay(now, 7)
   return false
 }
-function matchesAIFilter(issue: MyIssuesRowData, values: string[]) {
-  return values.some(value => value === 'assigned-to-me' ? Boolean(issue.isAssignedToViewer) : value === 'completed-last-month' ? Boolean(issue.completedAt && Date.parse(issue.completedAt) >= Date.now() - 30 * 86_400_000) : value === 'due-next-two-weeks' ? Boolean(issue.dueDate && Date.parse(`${issue.dueDate.slice(0, 10)}T00:00:00`) <= Date.now() + 14 * 86_400_000) : value.startsWith('query:') ? `${issue.title} ${issue.description ?? ''}`.toLocaleLowerCase().includes(value.slice(6).toLocaleLowerCase()) : false)
+function matchesAIFilter(issue: MyIssuesRowData, values: string[], now: number) {
+  return values.some(value => value === 'assigned-to-me' ? Boolean(issue.isAssignedToViewer) : value === 'completed-last-month' ? Boolean(issue.completedAt && Date.parse(issue.completedAt) >= now - 30 * 86_400_000) : value === 'due-next-two-weeks' ? Boolean(issue.dueDate && issue.dueDate.slice(0, 10) <= localDay(now, 14)) : value.startsWith('query:') ? `${issue.title} ${issue.description ?? ''}`.toLocaleLowerCase().includes(value.slice(6).toLocaleLowerCase()) : false)
 }
 export function buildExplorerIssueGroups(issues: MyIssuesRowData[], display: MyIssuesDisplayOptions, data: BootstrapData, view: TeamIssuesRouteView = 'all', manualOrder: string[] = []): MyIssuesGroupData[] {
   // Active / Backlog tabs already exclude closed issues; the completed window only applies to "All".
@@ -722,8 +727,8 @@ function stateVisibleInView(type: string, view: TeamIssuesRouteView, completedWi
 }
 
 export function explorerDueDateOptions(): MyIssuesBulkActionOption[] {
-  const date = new Date(), day = 86_400_000
-  return [{ id: '', label: 'No due date' }, { id: isoDate(date), label: 'Today' }, { id: isoDate(new Date(date.getTime() + day)), label: 'Tomorrow' }, { id: isoDate(new Date(date.getTime() + day * 7)), label: 'In one week' }]
+  const now = Date.now()
+  return [{ id: '', label: 'No due date' }, { id: localDay(now), label: 'Today' }, { id: localDay(now, 1), label: 'Tomorrow' }, { id: localDay(now, 7), label: 'In one week' }]
 }
 
 function releaseFilterCategories(data:BootstrapData,issues:Issue[]):MyIssuesFilterOption[]{const issueIds=new Set(issues.map(issue=>issue.id)),releaseCounts=new Map<string,number>(),pipelineIssues=new Map<string,Set<string>>(),stageIssues=new Map<string,Set<string>>(),statusIssues=new Map<string,Set<string>>(),releasedIssueIds=new Set<string>();for(const release of data.releases){for(const issueId of release.issueIds){if(!issueIds.has(issueId))continue;incrementCount(releaseCounts,release.id);releasedIssueIds.add(issueId);addToSetMap(pipelineIssues,release.pipelineId,issueId);addToSetMap(stageIssues,release.stage,issueId);addToSetMap(statusIssues,release.status,issueId)}}return[
@@ -861,8 +866,7 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
   } catch (error) { if (!readFailed) throw error; return null }
 }
 
-function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
-function isoDate(date: Date) { return date.toISOString().slice(0, 10) }
+export function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
 
 /**
  * Agent Session filter: `state:<id>` is the reference app's Active, Error, Dismissed or Merged (legacy saved state values map

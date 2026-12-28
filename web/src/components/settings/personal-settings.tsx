@@ -23,7 +23,7 @@ import {
 import { KnownAppIcon } from "@/components/ui/app-logo";
 import { useInboxDisplayOptions } from '@/components/inbox/inbox-display-options'
 import { PriorityInboxSettings } from '@/components/inbox/hosts'
-import { readPriorityInboxRuleState } from '@/components/inbox/hosts/priority-inbox-settings-metadata'
+import { usePriorityInboxRules } from '@/components/inbox/hosts/priority-inbox-settings-metadata'
 import {
   Check,
   ChevronDown,
@@ -1414,7 +1414,8 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
   useResetOnChange([initial], () => setPreferences(initial))
   const [display, saveDisplay] = useInboxDisplayOptions(values.priorityInbox)
   const changePriority = (priorityInbox: boolean) => saveDisplay({ ...display, priorityInbox })
-  const [priorityTypes, setPriorityTypes] = useState(() => Object.values(readPriorityInboxRuleState()).filter(Boolean).length);
+  const [priorityRules, setPriorityRules] = usePriorityInboxRules()
+  const priorityTypes = Object.values(priorityRules).filter(Boolean).length
   useEffect(() => {
     void loadPushSubscriptions().catch(() => undefined);
   }, [loadPushSubscriptions]);
@@ -1446,7 +1447,7 @@ function Notifications({ data, values, setValue, onReload, onNavigate, p, notifi
     <PriorityInboxSettings
       priorityInboxEnabled={display.priorityInbox}
       onEnablePriorityInbox={() => changePriority(true)}
-      onChange={(rules) => setPriorityTypes(Object.values(rules).filter(Boolean).length)}
+      onChange={setPriorityRules}
     />
   </>;
   if (channel === 'chat' && chat.provider) return <NotificationChannelSettings channel="chat" name={chat.name} preferences={preferences} save={save} onBack={() => openChannel(null)} p={p}

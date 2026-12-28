@@ -2,10 +2,12 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
 	"strconv"
+	"strings"
 
 	"flow/api/internal/domain"
 )
@@ -297,61 +299,81 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 		}
 	}
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
-	err := VisitMetadataBatches(unique, 1, func(ids []string) error {
-		where, args := bindList("record_key", ids)
+	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
+	length := metadataByteLength(s.dialect, "data")
+	var pending []issueCandidateReferenceRow
+	read := func(where string, args []any) error {
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		// A physical key can occur once in each of these five collections.
-		limit := strconv.Itoa((MetadataRecordPageMaxBytes - metadataPageOverhead) / (5 * len(ids)))
-		rows, err := s.db.QueryContext(ctx, "SELECT field,CASE WHEN "+metadataByteLength(s.dialect, "data")+"<="+limit+" THEN data END FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND "+where+filter, args...)
+		// Sort only keys and lengths. Join the smallest rows that fit, even
+		// when a key belongs to more than one collection.
+		rows, err := s.db.QueryContext(ctx, `SELECT p.field,p.record_key,p.size_bytes,m.data FROM (
+			SELECT workspace_key,field,record_key,`+length+` AS size_bytes,
+			SUM(`+length+`) OVER (ORDER BY `+length+`,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+`
+		) p LEFT JOIN workspace_metadata_records m ON p.page_bytes<=`+strconv.Itoa(budget)+`
+			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`, args...)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
-		var page []issueCandidateReferenceRow
 		for rows.Next() {
 			var row issueCandidateReferenceRow
-			if err := rows.Scan(&row.field, &row.raw); err != nil {
+			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
 				return err
 			}
-			if row.raw == nil && len(ids) > 1 {
-				return ErrMetadataPageBudget
+			if row.raw == nil {
+				pending = append(pending, row)
+			} else if err := refs.decodeReference(row.field, names, func(target any) error {
+				return json.Unmarshal(row.raw, target)
+			}); err != nil {
+				return err
 			}
-			page = append(page, row)
 		}
-		if err := rows.Err(); err != nil {
-			return err
+		return rows.Err()
+	}
+	for ids := range slices.Chunk(unique, MetadataRecordBatchMaxKeys) {
+		where, args := bindList("record_key", ids)
+		if err := read("field IN ('teams','states','users','labels','projects') AND "+where, args); err != nil {
+			return refs, err
 		}
-		for _, row := range page {
-			decode := func(target any) error {
-				if row.raw != nil {
-					return json.Unmarshal(row.raw, target)
+		// Pack only omitted field/key pairs. The query rechecks the budget
+		// in case a record grew between statements.
+		for len(pending) > 0 {
+			slices.SortFunc(pending, func(a, b issueCandidateReferenceRow) int { return cmp.Compare(b.size, a.size) })
+			if row := pending[0]; row.size > budget {
+				if err := refs.decodeReference(row.field, names, func(target any) error {
+					held := &ResourceRead{store: s}
+					defer held.Close()
+					return s.issueCandidateReferenceValue(ctx, s.db, workspace, held, row, target)
+				}); err != nil {
+					return refs, err
 				}
-				return s.readWideIssueReference(ctx, workspace, row.field, ids[0], target)
+				pending = pending[1:]
+				continue
 			}
-			if err := refs.decodeReference(row.field, names, decode); err != nil {
-				return err
+			group := map[string][]string{}
+			left := int64(budget)
+			pending = slices.DeleteFunc(pending, func(row issueCandidateReferenceRow) bool {
+				if row.size > left {
+					return false
+				}
+				left -= row.size
+				group[row.field] = append(group[row.field], row.key)
+				return true
+			})
+			var clauses []string
+			var bindings []any
+			for _, field := range sortedKeys(group) {
+				keys, values := bindList("record_key", group[field])
+				clauses = append(clauses, "(field=? AND "+keys+")")
+				bindings = append(append(bindings, field), values...)
+			}
+			if err := read(strings.Join(clauses, " OR "), bindings); err != nil {
+				return refs, err
 			}
 		}
-		return nil
-	})
-	return refs, err
-}
-
-// Keep the size, owner check and all chunks of a wide record in one snapshot.
-func (s *SQLiteStore) readWideIssueReference(ctx context.Context, workspace, field, key string, target any) error {
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
 	}
-	defer tx.Rollback()
-	held := &ResourceRead{store: s}
-	defer held.Close()
-	row := issueCandidateReferenceRow{field: field, key: key}
-	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, field, key})
-	if err := tx.QueryRowContext(ctx, "SELECT "+held.byteLength("data")+" FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?"+filter, args...).Scan(&row.size); err != nil {
-		return err
-	}
-	return s.issueCandidateReferenceValue(ctx, tx, workspace, held, row, target)
+	return refs, nil
 }
 
 type issueReferenceMilestone struct {

@@ -34,10 +34,6 @@ func (f scaleIssueUpdateFixture) batchRequest(ctx context.Context, service *serv
 	if versions != nil {
 		body["expectedVersions"] = versions
 	}
-	return f.batchBody(ctx, service, user, key, ids, body, cancelled)
-}
-
-func (f scaleIssueUpdateFixture) batchBody(ctx context.Context, service *server, user domain.User, key *domain.APIKey, ids []string, body map[string]any, cancelled bool) *httptest.ResponseRecorder {
 	raw, _ := json.Marshal(body)
 	r := httptest.NewRequest(http.MethodPost, "/api/issue-records/batch", bytes.NewReader(raw))
 	r.Header.Set("Content-Type", "application/json")

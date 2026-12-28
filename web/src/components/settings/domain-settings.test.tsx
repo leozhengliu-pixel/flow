@@ -1,7 +1,7 @@
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { toast } from '@/lib/toast'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, project } from '@/test/fixtures'
@@ -267,4 +267,24 @@ it('indexes each project and rule once across sorting, filtering and unrelated u
   rerender(directoryPage({ ...data }))
   expect(projectIds).toHaveBeenCalledTimes(1)
   expect(ruleIds).toHaveBeenCalledTimes(1)
+})
+
+it.each([[80, 81], [81, 80]])('keeps label drafts and open menus from %i to %i rows', async (before, after) => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = directory()
+  const page = (count: number) => directoryPage({ ...data, labels: data.labels.slice(0, count) })
+  const { rerender } = render(page(before))
+  const user = userEvent.setup()
+  await user.click(screen.getByDisplayValue('Tag 004'))
+  const editor = screen.getByDisplayValue('Tag 004')
+  fireEvent.change(editor, { target: { value: 'Draft' } })
+  rerender(page(after))
+  expect(editor).toHaveFocus()
+  expect(screen.getByDisplayValue('Draft')).toBe(editor)
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByLabelText('Open Tag 004 menu'))
+  const menu = screen.getByRole('menu')
+  rerender(page(before))
+  expect(menu).toBeVisible()
 })

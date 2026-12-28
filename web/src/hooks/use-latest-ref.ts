@@ -1,4 +1,4 @@
-import { useInsertionEffect, useRef, type RefObject } from 'react'
+import { useCallback, useInsertionEffect, useRef, type RefObject } from 'react'
 
 /**
  * A ref that always holds the value from the latest committed render, for callbacks that outlive a render
@@ -13,4 +13,10 @@ export function useLatestRef<T>(value: T): RefObject<T> {
     ref.current = value
   })
   return ref
+}
+
+/** Stable identity for long-lived handlers. Call only after commit, never during render. */
+export function useStableCallback<Args extends unknown[], Result>(callback: (...args: Args) => Result): (...args: Args) => Result {
+  const latest = useLatestRef(callback)
+  return useCallback((...args: Args) => latest.current(...args), [latest])
 }

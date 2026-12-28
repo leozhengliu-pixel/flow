@@ -156,6 +156,9 @@ export function reconcileThemeSettings(account: ThemeSettings, cached: ThemeSett
 export function initializeTheme() {
   currentSettings = readStoredSettings();
   syncRoot(normalizeThemeSettings(currentSettings));
+  // Use the standard light tokens on paper without saving a new preference.
+  window.addEventListener("beforeprint", () => syncRoot({ interfaceTheme: CANONICAL.light, lightTheme: "Light" }));
+  window.addEventListener("afterprint", () => syncRoot(currentSettings));
   media.addEventListener("change", () => {
     if (normalizePreference(currentSettings.interfaceTheme) === "system") syncRoot(currentSettings);
   });

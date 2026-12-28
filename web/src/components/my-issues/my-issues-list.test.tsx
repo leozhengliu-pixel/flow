@@ -284,3 +284,31 @@ describe('MyIssuesList activity labels in Chinese', () => {
     expect(labels.every(label => !label.hasAttribute('data-i18n-ignore'))).toBe(true)
   })
 })
+
+it('keeps project search while the issue count crosses the window boundary', async () => {
+  const user = userEvent.setup()
+  const project = { id: 'p', name: 'Project one', color: '#444444' }
+  const issues = Array.from({ length: 81 }, (_, i) => issueToExplorerRow(makeIssue({ id: String(i), project }), 'flow'))
+  const list = (count: number) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+    <MyIssuesList hideGroupHeaders groups={[{ id: 'all', label: 'All', issues: issues.slice(0, count) }]} displayProperties={new Set(['project'])}
+      propertyOptions={explorerPropertyOptions(makeBootstrap())} onPropertyChange={vi.fn()}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+  const { rerender } = render(list(80))
+  await user.click(document.querySelector<HTMLElement>('[data-property=project]')!)
+  const input = await screen.findByRole('textbox', { name: 'Set project...' })
+  await user.type(input, 'Quartz')
+  rerender(list(81))
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Quartz')
+})
+
+it.each([30, 200, 201, 3000])('shows the same nested guide with hidden headers at %i issues', async count => {
+  const base = issueToExplorerRow(makeIssue(), 'flow')
+  const issues = Array.from({ length: count }, (_, i) => ({ ...base, id: String(i), parentId: i === 1 ? '0' : undefined }))
+  const { container } = render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+    <MyIssuesList hideGroupHeaders nestedSubIssues groups={[{ id: 'all', label: 'All', issues }]} displayProperties={new Set(['id'])}/>
+  </VirtuosoMockContext.Provider></I18nProvider>)
+  await waitFor(() => expect(container.querySelector('[data-issue-row-id="1"]')).toBeInTheDocument())
+  expect(container.querySelector('[data-issue-row-id="1"]')).toHaveAttribute('data-nested', 'true')
+  expect(container.querySelector('[data-issue-row-id="2"]')).toHaveAttribute('data-nested', 'false')
+})

@@ -1,3 +1,4 @@
+import { useProjectHistory } from '@/lib/entity-updates'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -7,7 +8,7 @@ import { createPortal } from 'react-dom'
 import { toast } from '@/lib/toast'
 import { NoAssigneeIcon, PriorityIcon } from '@/components/issue/issue-icons'
 import { EmojiPicker } from '@/components/reactions/emoji-picker'
-import { RichComment } from '@/components/activity/rich-comment'
+import { ActivityComment } from '@/components/activity/rich-comment'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { normalizeProjectIcon } from '@/components/views/project-icon'
@@ -37,8 +38,12 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   viewer?: User
 }) {
   const { t } = useI18n()
-  const window = useProjectUpdateWindow(project.id, legacyUpdates)
-  const updates = window.items
+  const remote = useProjectUpdateWindow(project.id, legacyUpdates)
+  const history = useProjectHistory(remote.enabled ? undefined : project.id)
+  const window = remote.enabled ? remote : { ...remote, ...history }
+  const [posted, setPosted] = useState<ProjectUpdate[]>([])
+  const partial = !remote.enabled && !legacyUpdates.length && (history.loading || history.error)
+  const updates = partial ? posted : window.items
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const reactionRef = useRef<HTMLDivElement>(null)
@@ -52,6 +57,14 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
   const [deleteTarget, setDeleteTarget] = useState<ProjectUpdate>()
   const [deleting, setDeleting] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const pendingMoves = useRef(0)
+  useEffect(() => {
+    if (!updates.length || !pendingMoves.current) return
+    const next = (pendingMoves.current % updates.length + updates.length) % updates.length
+    pendingMoves.current = 0
+    setActiveIndex(next)
+    ref.current?.querySelector<HTMLElement>(`[data-update-index="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [updates.length])
   useDismissibleLayer({ open: !deleteTarget, refs: [ref, menuRef, reactionRef, mentionMenuRef], onDismiss: onClose })
   useEffect(() => ref.current?.focus(), [])
   // Keep the active row inside the list when updates are removed (adjusted while rendering).
@@ -76,8 +89,9 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     if (mode === 'edit' && (!onUpdate || !editingId)) return
     setSaving(true)
     try {
-      if (mode === 'edit') await onUpdate!(project.id, editingId!, { body: body.trim(), health })
-      else await onCreate!(project.id, { body: body.trim(), health })
+      const input = { body: body.trim(), health }
+      const saved = mode === 'edit' ? await onUpdate!(project.id, editingId!, input) : await onCreate!(project.id, input)
+      if (partial) setPosted(rows => mode === 'edit' ? rows.map(row => row.id === saved.id ? saved : row) : [saved, ...rows])
       refreshAfterConfirmedWrite(async () => window.reload())
       setBody('')
       setMode('list')
@@ -87,11 +101,13 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
       setSaving(false)
     }
   }
+  const replacePosted = (saved: ProjectUpdate) => { if (partial) setPosted(rows => rows.map(row => row.id === saved.id ? saved : row)) }
   const confirmDelete = async () => {
     if (!deleteTarget || !onDelete || deleting) return
     setDeleting(true)
     try {
       await onDelete(project.id, deleteTarget.id)
+      if (partial) setPosted(rows => rows.filter(row => row.id !== deleteTarget.id))
       refreshAfterConfirmedWrite(async () => window.reload())
       setDeleteTarget(undefined)
     } catch (error) {
@@ -101,9 +117,14 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
     }
   }
   const navigateUpdates = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!event.shiftKey || !['ArrowDown', 'ArrowUp'].includes(event.key) || !updates.length || mode !== 'list') return
+    if (!event.shiftKey || !['ArrowDown', 'ArrowUp'].includes(event.key) || mode !== 'list') return
     event.preventDefault()
-    const next = (activeIndex + (event.key === 'ArrowDown' ? 1 : -1) + updates.length) % updates.length
+    const direction = event.key === 'ArrowDown' ? 1 : -1
+    if (!updates.length) {
+      if (window.loading) pendingMoves.current += direction
+      return
+    }
+    const next = (activeIndex + direction + updates.length) % updates.length
     setActiveIndex(next)
     ref.current?.querySelector<HTMLElement>(`[data-update-index="${next}"]`)?.scrollIntoView({ block: 'nearest' })
   }
@@ -118,9 +139,9 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
       <div className="lp-project-updates-preview__body">
         {mode !== 'list' && <ProjectUpdateComposer body={body} health={health} mode={mode} saving={saving} setBody={setBody} setHealth={setHealth} onCancel={() => setMode('list')} onSubmit={() => void submit()} viewer={viewer}/>} 
         {mode === 'list' && window.loading && <div role="status">{t('Loading…')}</div>}
-        {mode === 'list' && window.error && <button type="button" onClick={() => { void window.reload() }}>{t('Retry')}</button>}
+        {mode === 'list' && window.error && <button type="button" onClick={() => { ref.current?.focus(); void window.reload() }}>{t('Retry')}</button>}
         {mode === 'list' && !window.loading && !window.error && updates.length === 0 && <ProjectUpdatesEmptyState onCreate={beginCreate}/>}
-        {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
+        {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); replacePosted(result); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); replacePosted(result); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
       </div>
       {window.enabled && <ProjectWindowPager label="Project updates" page={window.page} loading={window.loading} onPage={index => { setActiveIndex(0); void window.onPage(index) }}/ >}
       <footer className="lp-project-updates-preview__hint"><kbd>Shift</kbd><kbd>↑</kbd><span>or</span><kbd>↓</kbd><span>to navigate</span></footer>
@@ -179,12 +200,12 @@ function ProjectUpdateArticle({ active, dataIndex, menuRef, onComment, onDelete,
         {canModify && <><DropdownMenu.Separator/><DropdownMenu.Item onSelect={onEdit}><Pencil size={14}/><span>Edit</span></DropdownMenu.Item><DropdownMenu.Item className="is-danger" onSelect={onDelete}><Trash2 size={14}/><span>Delete</span></DropdownMenu.Item></>}
       </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
     </header>
-    <div className="lp-project-updates-preview__text" data-i18n-ignore><RichComment body={update.body} data={update.bodyData}/></div>
+    <div className="lp-project-updates-preview__text" data-i18n-ignore><ActivityComment body={update.body} data={update.bodyData}/></div>
     <ProjectUpdateMetadata project={project}/>
     <div className="lp-project-update-reactions">{Object.entries(reactions).map(([emoji, userIds]) => <button aria-pressed={Boolean(viewer && userIds.includes(viewer.id))} key={emoji} onClick={() => onReact && void onReact(project.id, update.id, emoji)} type="button"><span>{emoji}</span>{userIds.length}</button>)}</div>
     <footer><button aria-expanded={commentsOpen} aria-label={`${comments.length} comments`} onClick={() => setCommentsOpen(value => !value)} type="button"><MessageCircle size={14}/>{comments.length > 0 && <span>{comments.length}</span>}</button><EmojiPicker align="start" contentRef={reactionRef} onSelect={async emoji => { await onReact?.(project.id, update.id, emoji) }}><button aria-label="Add reaction" type="button"><SmilePlus size={14}/></button></EmojiPicker></footer>
     {commentsOpen && <section className="lp-project-update-comments">
-      {comments.map(item => <article key={item.id}><UpdateAuthorAvatar user={item.user}/><div><header><strong>{item.user.displayName}</strong><time>{formatRelative(item.createdAt)}</time></header><div className="project-updates-preview__comment-body"><RichComment body={item.body} data={item.bodyData} version={item.version}/></div></div></article>)}
+      {comments.map(item => <article key={item.id}><UpdateAuthorAvatar user={item.user}/><div><header><strong>{item.user.displayName}</strong><time>{formatRelative(item.createdAt)}</time></header><div className="project-updates-preview__comment-body"><ActivityComment body={item.body} data={item.bodyData} version={item.version}/></div></div></article>)}
       <div className="lp-project-update-comment-box"><UpdateAuthorAvatar user={viewer ?? update.user}/><MentionTextField ariaLabel="Add comment" onChange={setComment} onSubmit={() => void submitComment()} placeholder="Leave a comment…" value={comment}/><button disabled={!comment.trim() || posting || !onComment} onClick={() => void submitComment()} type="button">{posting ? 'Sending…' : 'Comment'}</button></div>
     </section>}
   </article>

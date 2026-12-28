@@ -138,6 +138,7 @@ dialect	./cmd/server	TestAgentAttachmentCopyRollback
 dialect	./cmd/server	TestAgentChangeBatchIssueUndo
 dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
+dialect	./cmd/server	TestAgentChangeIssueReplayTargets
 dialect	./cmd/server	TestAgentChangeKeepSubIssues
 dialect	./cmd/server	TestAgentChangeLostCommitAnswer
 dialect	./cmd/server	TestAgentChangePartialUndoRestore
@@ -191,6 +192,7 @@ dialect	./cmd/server	TestAgentStopOverlappingReplies
 dialect	./cmd/server	TestAgentStopTargetsVisibleReply
 dialect	./cmd/server	TestAgentTaskDetailInstalledRetry
 dialect	./cmd/server	TestAgentTeamArgumentUndoRestore
+dialect	./cmd/server	TestAgentTeamFormerIdentifierUndoRestore
 dialect	./cmd/server	TestAgentTeamMoveLeftAlone
 dialect	./cmd/server	TestAggregateCollisionEvidence
 dialect	./cmd/server	TestAllRouteOutcomes
@@ -286,10 +288,6 @@ dialect	./cmd/server	TestBackgroundRepairSteady
 dialect	./cmd/server	TestBackgroundRepairSteadyPeers
 dialect	./cmd/server	TestBatchDeleteIssueFamily
 dialect	./cmd/server	TestBatchDeleteUsage
-dialect	./cmd/server	TestBatchLabelSetsAccess
-dialect	./cmd/server	TestBatchLabelSetsAtomic
-dialect	./cmd/server	TestBatchLabelSetsEffects
-dialect	./cmd/server	TestBatchLabelSetsStatements
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
 dialect	./cmd/server	TestBatchVersionsAtomic
 dialect	./cmd/server	TestBatchVersionsProjection
@@ -334,6 +332,7 @@ dialect	./cmd/server	TestBulkChannelsRetryMixed
 dialect	./cmd/server	TestBulkChannelsSameAsSingles
 dialect	./cmd/server	TestBulkChannelsTen
 dialect	./cmd/server	TestBulkClearImportedNegativeEstimate
+dialect	./cmd/server	TestBulkEditRestartsSLA
 dialect	./cmd/server	TestBulkLoopsCommittedValues
 dialect	./cmd/server	TestBulkLoopsEmptyEstimateToZero
 dialect	./cmd/server	TestBulkLoopsFailedCommit
@@ -891,6 +890,7 @@ dialect	./cmd/server	TestInitiativeLinkReaders
 dialect	./cmd/server	TestInitiativeLinkRemovalAccessChange
 dialect	./cmd/server	TestInitiativeLinkWriteMovesItsOwnEpoch
 dialect	./cmd/server	TestInitiativeOwnerOpensNewInitiativeBySlug
+dialect	./cmd/server	TestInitiativeProjectUpdateIndicators
 dialect	./cmd/server	TestInitiativeUpdateToolStoredScope
 dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag
@@ -980,7 +980,10 @@ dialect	./cmd/server	TestIssueDeletePreparedSessionRetry
 dialect	./cmd/server	TestIssueDeleteSelectionAncestorLimit
 dialect	./cmd/server	TestIssueDeleteSelectionAtomic
 dialect	./cmd/server	TestIssueDeleteSelectionConcurrentLimit
+dialect	./cmd/server	TestIssueDeleteSelectionContentPeak
+dialect	./cmd/server	TestIssueDeleteSelectionEventWork
 dialect	./cmd/server	TestIssueDeleteSelectionFamily
+dialect	./cmd/server	TestIssueDeleteSelectionGrandparentAudience
 dialect	./cmd/server	TestIssueDeleteSelectionInheritedAudience
 dialect	./cmd/server	TestIssueDeleteSelectionLimit
 dialect	./cmd/server	TestIssueDeleteSelectionLongDescriptions
@@ -3180,6 +3183,7 @@ dialect	./internal/store	TestIssueDeleteCountCommit
 dialect	./internal/store	TestIssueDeleteCountLockOrder
 dialect	./internal/store	TestIssueDeleteDescendantEndpointBudget
 dialect	./internal/store	TestIssueDeleteDescendantScope
+dialect	./internal/store	TestIssueDeleteEventAttemptRelease
 dialect	./internal/store	TestIssueDeleteFamilyRetryReservation
 dialect	./internal/store	TestIssueDeleteHeaderDifferential
 dialect	./internal/store	TestIssueDeleteHeaderPeer
@@ -3292,6 +3296,7 @@ dialect	./internal/store	TestIssueRecurrenceTimingQuotaAndProfile
 dialect	./internal/store	TestIssueRecurrenceUnpublishedTimezone
 dialect	./internal/store	TestIssueReferenceKeyRefresh
 dialect	./internal/store	TestIssueReferenceMetadataPages
+dialect	./internal/store	TestIssueReferenceStatementCounts
 dialect	./internal/store	TestIssueRelationBackfill
 dialect	./internal/store	TestIssueRelationBackfillEmpty
 dialect	./internal/store	TestIssueRelationBackfillPeer

@@ -71,17 +71,20 @@ export async function readIssueHierarchy(issues: readonly Issue[], workspaceKey:
  * predicate is used; in server-paged workspaces the scope is loaded from `/api/issue-records`
  * in cursor order. This is for a specific scope that needs all its matches at once.
  */
-export function useScopedIssueRecords(data: BootstrapData | undefined, query: IssueQueryInput, predicate: (issue: Issue) => boolean = allIssues, enabled = true, includeHierarchy: boolean | 'tree' = false) {
+export function useScopedIssueRecords(data: BootstrapData | undefined, query: IssueQueryInput, predicate: (issue: Issue) => boolean = allIssues, enabled = true, includeHierarchy: boolean | 'tree' = false, filterCounts = false) {
   const paged = Boolean(data?.issueCollectionPaged) && enabled
   const workspaceKey = data?.workspace.urlKey ?? ''
   const localIssues = data?.issues ?? EMPTY_ISSUES
   const queryKey = paged ? JSON.stringify(query) : ''
   const cycleArrival = useRef<((ids: string[]) => void) | undefined>(undefined)
-  const refresh = useIssueQueryRefresh(workspaceKey, paged, cycleArrival)
   const [attempt, restart] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([generation, data?.viewer.id, data?.workspace.id, workspaceKey, data?.sync?.authzEpoch, queryKey, includeHierarchy])
+  const reading = useRef(false)
+  const counts = filterCounts && paged ? { scope, reading, issues: localIssues, revision: data?.issueCollectionRevision } : undefined
+  const refresh = useIssueQueryRefresh(workspaceKey, paged, counts ? undefined : cycleArrival, counts)
+  const revision = counts ? undefined : data?.issueCollectionRevision
   useEffect(() => {
     if (!paged) return
     const controller = readController()
@@ -89,18 +92,17 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     const pending = new Set<string>()
     let timer: number | undefined
     let members: Issue[] | undefined
-    let reading = false
     const schedule = (ids: string[]) => {
       // Beyond the detail cache capacity, one cycle refresh covers the backlog.
       if (ids.length && pending.size > MAX_PENDING_ISSUES) return
       for (const id of ids) if (pending.add(id).size > MAX_PENDING_ISSUES) break
-      if (reading || !pending.size || controller.signal.aborted) return
+      if (reading.current || !pending.size || controller.signal.aborted) return
       window.clearTimeout(timer)
       timer = window.setTimeout(load, 300)
     }
     if (request.filter?.field === 'cycle' && !request.sort && !request.direction && !includeHierarchy) cycleArrival.current = schedule
     function load() {
-      reading = true
+      reading.current = true
       if (pending.size > MAX_PENDING_ISSUES) members = undefined
       if (!members) pending.clear()
       const values = [...pending].slice(0, 100)
@@ -119,11 +121,11 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
       }).catch(error => {
         members = undefined
         if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
-      }).finally(() => { reading = false; schedule([]) })
+      }).finally(() => { if (!controller.signal.aborted) reading.current = false; schedule([]) })
     }
     load()
     return () => { cycleArrival.current = undefined; controller.abort(); window.clearTimeout(timer) }
-  }, [readController, workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, data?.issueCollectionRevision])
+  }, [readController, workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, revision])
   const result = remote?.scope === scope ? remote : undefined
   const priorIssues = useRef(localIssues)
   useEffect(() => {
@@ -142,7 +144,7 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
     const cached = new Map(localIssues.map(issue => [issue.id, issue]))
     const latest = (issue: Issue) => {
       const local = cached.get(issue.id)
-      return local && (local.version > issue.version || local.pendingLabels && local.version === issue.version) ? local : issue
+      return local && local.version > issue.version ? local : issue
     }
     const issues = result.issues.map(latest).filter(predicate)
     return { issues, hierarchy: [...issues, ...(result.related ?? []).map(latest)] }

@@ -29,7 +29,7 @@ vi.mock('@/components/editor/composer', () => ({
     </form>
   },
 }))
-vi.mock('@/components/activity/rich-comment', () => ({ RichComment: ({ body }: { body: string }) => <p>{body}</p> }))
+vi.mock('@/components/activity/rich-comment', () => ({ ActivityComment: ({ body }: { body: string }) => <p>{body}</p> }))
 
 import { partitionAnchoredComments } from '@/components/documents/inline-comments/inline-comments-model'
 import { EntityInlineComments, EntityResolvedCommentsPanel, type InlineCommentEntity } from './entity-inline-comments'
