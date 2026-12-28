@@ -131,6 +131,77 @@ func TestWorkflowDeletionDoesNotTouchAnotherTeamUsingSameStateID(t *testing.T) {
 	}
 }
 
+func TestWorkflowDeletionRechecksParentChain(t *testing.T) {
+	cfg := journalScaleDatabaseConfig(t)
+	f := openJournalScaleDatabase(t, cfg)
+	workspace, parent := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	old := domain.WorkflowState{ID: "moving", TeamID: parent, Name: "Moving", Type: "started"}
+	next := domain.WorkflowState{ID: "next", TeamID: parent, Name: "Next", Type: "started"}
+	leaf := domain.Team{ID: "leaf", Key: "LEF", Name: "Leaf"}
+	now := time.Now().UTC()
+	issue := domain.Issue{ID: "leaf-issue", Team: leaf, Identifier: "LEF-1", Number: 1, Version: 1,
+		Title: "Leaf", State: old, Creator: f.data.Viewer, CreatedAt: now, UpdatedAt: now}
+	metadataEdit(t, f.SQLiteStore, workspace, "test.workflow", parent, func(data *domain.Bootstrap) error {
+		data.Teams = append(data.Teams, leaf, domain.Team{ID: "middle", Key: "MID"}, domain.Team{ID: "local", Key: "LOC"})
+		data.TeamSettings["local"] = domain.TeamSettings{TeamID: "local", ParentTeamID: parent}
+		data.TeamSettings["middle"] = domain.TeamSettings{TeamID: "middle", ParentTeamID: parent, InheritWorkflowStatuses: true}
+		data.TeamSettings[leaf.ID] = domain.TeamSettings{TeamID: leaf.ID, ParentTeamID: "middle", InheritWorkflowStatuses: true}
+		data.States = append(data.States, old, next)
+		data.Issues = append(data.Issues, issue)
+		return nil
+	})
+	peer, err := OpenDatabaseContext(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	// Change only the intermediate parent. Its new parent owns a separate workflow.
+	reparent := func() {
+		var settings domain.TeamSettings
+		if err := json.Unmarshal(storedRecord(t, peer, workspace, "teamSettings", "middle"), &settings); err != nil {
+			t.Fatal(err)
+		}
+		settings.ParentTeamID = "local"
+		raw, err := json.Marshal(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := peer.db.ExecContext(t.Context(), `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field='teamSettings' AND record_key='middle'`, raw, workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{parent, parent, "local", "local"}
+	if f.dialect == "sqlite" {
+		// SQLite serializes writers. Commit before the deletion starts.
+		reparent()
+		want = want[2:]
+	}
+	var owners []string
+	plan := workflowDeletionPlan(old, next)
+	err = f.DeleteWorkflowStateRecords(t.Context(), workspace, parent, func(data *domain.Bootstrap, inUse bool) (domain.WorkflowState, *domain.WorkflowState, error) {
+		owner, _ := domain.WorkflowOwner(data.TeamSettings, leaf.ID)
+		owners = append(owners, owner)
+		if len(owners) == 2 && f.dialect != "sqlite" {
+			if !inUse {
+				t.Fatal("first count missed the inheriting issue")
+			}
+			reparent()
+		}
+		return plan(data, inUse)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(owners, want) {
+		t.Errorf("workflow owners during validation %v, want %v", owners, want)
+	}
+	var state string
+	var version int64
+	if err := peer.db.QueryRowContext(t.Context(), "SELECT state_id,version FROM issue_records WHERE workspace_key=? AND id=?", workspace, issue.ID).Scan(&state, &version); err != nil || state != old.ID || version != issue.Version {
+		t.Fatalf("independent issue: state %s version %d, err %v", state, version, err)
+	}
+}
+
 func TestWorkflowDeletionUsesTeamStateIndex(t *testing.T) {
 	repo, old, next := workflowDeletionFixture(t, 1)
 	args := []any{"test-workspace", old.ID, old.TeamID}

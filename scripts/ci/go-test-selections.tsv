@@ -2496,6 +2496,7 @@ dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
 dialect	./cmd/server	TestWorkflowDeletionPagesDifferential
+dialect	./cmd/server	TestWorkflowDeletionPeerInheritance
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
@@ -5209,6 +5210,7 @@ dialect	./internal/store	TestWorkflowActionFieldsKeepEditorFrames
 dialect	./internal/store	TestWorkflowBudgetCancellationAndRelease
 dialect	./internal/store	TestWorkflowCallbackNativeOwnership
 dialect	./internal/store	TestWorkflowCanonicalFrames
+dialect	./internal/store	TestWorkflowDeletionRechecksParentChain
 dialect	./internal/store	TestWorkflowDeletionRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowDueRead
 dialect	./internal/store	TestWorkflowDueReadInstalledChoiceAndGeneration
