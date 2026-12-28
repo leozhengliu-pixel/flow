@@ -68,13 +68,21 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 		}
 		cutoff := now.AddDate(0, -group.months, 0)
 		const teamsPerPage = 5
-		for start := 0; start < len(teamIDs); start += teamsPerPage {
+		for start, splitUntil := 0, 0; start < len(teamIDs); {
 			batch := teamIDs[start:min(start+teamsPerPage, len(teamIDs))]
+			if start < splitUntil {
+				batch = batch[:1]
+			}
 			query := store.IssueRecordQuery{Workspace: key, TeamIDs: batch, Limit: 100 * len(batch), Sort: "updatedAt", Direction: "asc", Filter: store.IssueFilter{And: []store.IssueFilter{status, {Field: "updatedAt", Operator: "before", Values: []string{cutoff.Format(time.RFC3339)}}}}}
 			page, err := s.store.QueryIssueRecords(ctx, query)
 			if err != nil {
 				return err
 			}
+			if page.HasMore && len(batch) > 1 {
+				splitUntil = start + len(batch)
+				continue
+			}
+			start += len(batch)
 			// Each callback checks its own mutation inputs.
 			var perTeam [teamsPerPage]struct {
 				count int
