@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Both Today buttons center the timeline when creating an initiative project view in Chinese.
 - The plus beside a project filter opens the same menu as Add filter, including while creating or editing a view.
 - Project summaries keep the latest saved text when a lead change finishes later.
 - When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.

@@ -144,16 +144,32 @@ it('keeps the initiative view open on Escape during composition', async ({ onTes
   expect(save).not.toHaveBeenCalled()
 })
 
-function newViewEditor() {
+function newViewEditor(nameLabel = 'All projects') {
   const data = mentionFixture({ projectTemplates: [] })
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const cancel = vi.fn(), create = vi.fn(), open = vi.fn()
   const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'new', onTabChange: cancel,
     onOpenView: open, onCreateSavedView: create } as unknown as Parameters<typeof InitiativeDetailPage>[0]
   const { unmount } = render(<MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>)
-  Object.assign(document.querySelector('.li-roadmap')!, { scrollTo: vi.fn() })
-  return { unmount, name: screen.getByLabelText('All projects'), cancel, create, open, data }
+  const roadmap = Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
+  return { unmount, name: screen.getByLabelText(nameLabel), cancel, create, open, data, roadmap }
 }
+
+it('centers the Chinese initiative timeline from both Today buttons', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => { vi.unstubAllGlobals(); localStorage.removeItem('flow:locale') })
+  const { roadmap } = newViewEditor('所有项目')
+  await act(async () => { await new Promise(requestAnimationFrame) })
+  roadmap.scrollTo.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: '将时间线居中到今天' }))
+  expect(roadmap.scrollTo).toHaveBeenCalledOnce()
+  const [target] = roadmap.scrollTo.mock.calls[0]
+  roadmap.scrollTo.mockClear()
+  fireEvent.scroll(roadmap, { target: { scrollLeft: 100 } })
+  fireEvent.click(screen.getByRole('button', { name: '今天' }))
+  expect(roadmap.scrollTo).toHaveBeenCalledExactlyOnceWith(target)
+})
 
 it('ignores Enter and Escape during composition in a new initiative view', ({ onTestFinished }) => {
   stubEditorEnvironment()

@@ -510,7 +510,7 @@ const RoadmapProjectCell = memo(function RoadmapProjectCell({ project, hasUpdate
   </div>
 }, sameProjectRow)
 
-function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom }: Props & { healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
+function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom, todayButtonRef }: Props & { todayButtonRef?: React.Ref<HTMLButtonElement>; healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
   const { locale, t } = useI18n()
   const root = useRef<HTMLDivElement>(null)
   const { viewport } = useTimelineViewport(root)
@@ -617,7 +617,7 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
             return x + monthWidth >= left && x <= right && <span key={index} style={{ gridColumn: index + 1 }}>{label}{year !== undefined && <small>{year}</small>}</span>
           })}</div>
           <div className="li-roadmap-ticks">{visibleTicks.map(tick => <span key={tick.key} style={{ left: tick.left }}>{tick.label}</span>)}</div>
-          <button aria-label="Center the timeline on today’s date" onClick={centerToday} type="button">Today</button><ZoomMenu onZoom={onZoom} zoom={zoom}/>
+          <button ref={todayButtonRef} aria-label="Center the timeline on today’s date" onClick={centerToday} type="button">Today</button><ZoomMenu onZoom={onZoom} zoom={zoom}/>
         </div>
         <div className="li-roadmap-grid">{visibleTicks.map(tick => <i key={tick.key} style={{ left: tick.left }}/>)}</div>
         {linked.length ? <div className="li-roadmap-projects" style={{ height: 12 + linked.length * ROADMAP_ROW_HEIGHT }}>
@@ -683,6 +683,7 @@ function InitiativeNewView(props: Props & { onCancel: () => void; onSave: (view:
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [visual, setVisual] = useState({ icon: 'CustomView', color: '#8a8f98' })
+  const todayButtonRef = useRef<HTMLButtonElement>(null)
   const [zoom, setZoom] = useState<TimelineZoom>('Year')
   const [query, setQuery] = useState('')
   const [health, setHealth] = useState<Project['health']>()
@@ -700,7 +701,7 @@ function InitiativeNewView(props: Props & { onCancel: () => void; onSave: (view:
     } finally { setSaving(false) }
   }
   const locked = saving ? () => {} : undefined
-  return <div className="li-new-view"><div className="li-new-view__editor"><ViewIconPicker disabled={saving} color={visual.color} icon={visual.icon} onChange={setVisual}/><input autoFocus readOnly={saving} aria-label="All projects" className="li-new-view__name" placeholder="All projects" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save(); if (event.key === 'Escape') props.onCancel() }}/><button disabled={saving} onClick={props.onCancel} type="button">Cancel</button><button disabled={saving} onClick={() => void save()} type="button">Save</button><input readOnly={saving} aria-label="Description (optional)" className="li-new-view__description" placeholder="Description (optional)" value={description} onChange={event => setDescription(event.target.value)}/><div className="li-new-view__controls" inert={saving}><RoadmapFilterMenu health={health} query={query} onHealth={locked ?? setHealth} onQuery={locked ?? setQuery}/><span/><button onClick={() => document.querySelector<HTMLElement>('.li-new-view .li-roadmap [aria-label="Center the timeline on today’s date"]')?.click()} type="button">Today</button><ZoomMenu onZoom={locked ?? setZoom} zoom={zoom}/><RoadmapDisplayMenu properties={properties} onChange={locked ?? setProperties}/></div></div><InitiativeRoadmap {...props} healthFilter={health} properties={properties} query={query} zoom={zoom} onZoom={locked ?? setZoom}/></div>
+  return <div className="li-new-view"><div className="li-new-view__editor"><ViewIconPicker disabled={saving} color={visual.color} icon={visual.icon} onChange={setVisual}/><input autoFocus readOnly={saving} aria-label="All projects" className="li-new-view__name" placeholder="All projects" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save(); if (event.key === 'Escape') props.onCancel() }}/><button disabled={saving} onClick={props.onCancel} type="button">Cancel</button><button disabled={saving} onClick={() => void save()} type="button">Save</button><input readOnly={saving} aria-label="Description (optional)" className="li-new-view__description" placeholder="Description (optional)" value={description} onChange={event => setDescription(event.target.value)}/><div className="li-new-view__controls" inert={saving}><RoadmapFilterMenu health={health} query={query} onHealth={locked ?? setHealth} onQuery={locked ?? setQuery}/><span/><button onClick={() => todayButtonRef.current?.click()} type="button">Today</button><ZoomMenu onZoom={locked ?? setZoom} zoom={zoom}/><RoadmapDisplayMenu properties={properties} onChange={locked ?? setProperties}/></div></div><InitiativeRoadmap {...props} todayButtonRef={todayButtonRef} healthFilter={health} properties={properties} query={query} zoom={zoom} onZoom={locked ?? setZoom}/></div>
 }
 
 /** The sidebar's creation row: its creator, or "Flow … on behalf of <creator>" when the agent created it. */
