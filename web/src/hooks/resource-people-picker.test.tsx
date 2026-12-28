@@ -1,10 +1,15 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ReactNode } from 'react'
 import { useResourceMentionDocuments, useResourcePeople } from '@/hooks/resource-pickers'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
-import { loadResourcePeople } from '@/lib/resource-window-adapters'
+import { PeopleMenuItems } from '@/components/property/people-menu-items'
+import { I18nProvider } from '@/i18n/i18n'
+import { SyncClient } from '@/lib/sync-client'
+import { applyMemberStatusChange } from '@/lib/member-status-realtime'
+import { loadResourcePeople, loadResourceSummaries } from '@/lib/resource-window-adapters'
 import { ApiError } from '@/lib/api-client'
 import type { FlowDocument } from '@/types/flow'
 
@@ -14,6 +19,59 @@ afterEach(() => vi.resetAllMocks())
 const peoplePage = (users: typeof viewer[], hasMore = false, next = '') => ({ items: users.map(user => ({ key: { kind: 'users', id: user.id }, version: '1', data: user })), revision: '1', authzEpoch: 'epoch', hasMore, next })
 
 describe('people picker scope and completeness', () => {
+  it('reopens a complete workspace directory without paging and follows live changes and guest scope', () => {
+    const users = [viewer, ...Array.from({ length: 4999 }, (_, i) => ({ ...teammate, id: `person-${i + 2}` }))]
+    const members = users.map(user => ({ user, status: 'active' as const, role: 'member' as const, joinedAt: '' }))
+    let data = makeBootstrap({ users, members, issueCollectionPaged: true })
+    const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+    const open = () => renderHook(() => useResourcePeople(data.users), { wrapper })
+    api.request.mockImplementation(() => new Promise(() => {}))
+    const first = open()
+    expect(first.result.current).toEqual(users)
+    first.unmount()
+    const second = open()
+    expect(second.result.current.at(-1)?.id).toBe('person-5000')
+    data = applyMemberStatusChange(data, { userId: 'person-5000', status: 'departed' })
+    second.rerender()
+    expect(second.result.current.at(-1)?.active).toBe(false)
+    const renamed = { ...users[1], displayName: 'New name' }
+    data = makeBootstrap({ viewerRole: 'guest', users: [viewer, renamed], members: [members[0], { ...members[1], user: renamed }], issueCollectionPaged: true })
+    second.rerender()
+    expect(second.result.current).toEqual([viewer, renamed])
+    expect(api.request).not.toHaveBeenCalled()
+  })
+
+  it('uses the complete user window and respects suspended members and disposal', async () => {
+    const members = [{ user: teammate, role: 'member' as const, status: 'suspended' as const, joinedAt: '' }]
+    const core = makeBootstrap({ users: [], members })
+    const page = vi.fn().mockResolvedValue({ ...peoplePage([]), items: [viewer, teammate].map(value => ({ key: { kind: 'user', id: value.id }, version: '1', completeness: 'summary', value })) })
+    const client = new SyncClient({ schema: 2, workspaceId: core.workspace.id, viewerId: viewer.id, authzEpoch: 'epoch', head: '1', core,
+      collections: { user: { revision: '1', complete: false } }, capabilities: ['resource-windows'] }, core.workspace.urlKey, { page, batch: vi.fn(), changes: vi.fn() })
+    const data = await loadResourceSummaries(client.adapt(), { kind: 'user' })
+    const wrapper = ({ children }: { children: ReactNode }) => <WorkspaceStoreProvider data={data} session={null} account={null}>{children}</WorkspaceStoreProvider>
+    api.request.mockImplementation(() => new Promise(() => {}))
+    const view = renderHook(() => useResourcePeople(data.users), { wrapper })
+    expect(api.request).not.toHaveBeenCalled()
+    expect(view.result.current).toEqual([viewer, { ...teammate, active: false }])
+    client.dispose()
+    view.rerender()
+    expect(view.result.current).toEqual([])
+  })
+
+  it('offers a fresh retry when the owner menu needs a missing directory', async () => {
+    const data = makeBootstrap({ users: [viewer] })
+    api.request.mockRejectedValueOnce(new Error('Unavailable')).mockResolvedValueOnce(peoplePage([viewer, teammate]))
+    render(<I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}>
+      <DropdownMenu.Root defaultOpen><DropdownMenu.Trigger>Owner</DropdownMenu.Trigger><DropdownMenu.Content>
+        <PeopleMenuItems users={data.users} selectedId={viewer.id} onSelect={vi.fn()}/>
+      </DropdownMenu.Content></DropdownMenu.Root>
+    </WorkspaceStoreProvider></I18nProvider>)
+    fireEvent.click(await screen.findByText('Retry'))
+    expect(await screen.findByRole('menuitem', { name: teammate.displayName })).toBeInTheDocument()
+    expect(screen.queryByText('Retry')).toBeNull()
+    expect(api.request).toHaveBeenCalledTimes(2)
+  })
+
   it('does not search without an active workspace', () => {
     const hook = renderHook(() => useResourcePeople([viewer]))
     expect(hook.result.current).toEqual([viewer])
