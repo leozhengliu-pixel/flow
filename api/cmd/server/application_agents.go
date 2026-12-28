@@ -600,6 +600,18 @@ func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.R
 	}
 	updated, err := s.store.AppendAgentActivity(r.Context(), task.WorkspaceKey, task.ID, input.Version, activity)
 	if err == nil {
+		if codingMemberRole(role) {
+			var status string
+			role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, activity.ActorID)
+			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+				writeError(w, http.StatusConflict, "Reply saved. Membership could not be verified. Reload before deciding.")
+				return
+			}
+			if err != nil || status != "active" || !codingMemberRole(role) {
+				writeError(w, http.StatusForbidden, "Only workspace members can decide coding approvals")
+				return
+			}
+		}
 		// coding sessions (track B): stop and replies on a coding anchor drive the session.
 		activity.ID = paddedVersion(updated.Version)
 		s.codingAnchorActivity(r.Context(), updated, activity, role)

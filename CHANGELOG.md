@@ -10,7 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening, editing or running a loop reports a read failure when its details or team access are unavailable. Canceled lookups return HTTP 408.
 - Passkey listing and verification use one workspace at a time, keeping only matching keys for the request.
 - Chat notifications keep moving when an unrelated team’s authorization cannot be read.
-- Coding follow-ups reach the session without an approval check. Approval replies can be retried when membership cannot be read.
+- Coding follow-ups reach the session without an approval check. Approval replies check membership again after saving and report when the decision is still pending.
 - Agent chat keeps the worker’s claim while it retries a temporary reply read failure.
 - CSV imports group new activity records and skip redundant writes to unchanged projects.
 - Issue lists can load project and user details on PostgreSQL 15 and earlier.

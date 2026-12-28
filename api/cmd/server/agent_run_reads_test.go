@@ -330,3 +330,81 @@ func TestCodingPromptReadsRoleOnlyForDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestCodingDecisionChecksMembershipAfterAppend(t *testing.T) {
+	for _, change := range []string{"guest", "suspended", "removed", "unread", "active"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+			f := resourceAccessScaleFixture(t, repo)
+			_, member := resourceAccessScaleJoin(t, f, "Member", idgen.New("member")+"@example.com", "member", f.data.Teams[0].ID)
+			s, workspace := f.service, f.data.Workspace
+			s.coding = &codingServices{}
+			s.coding.config.Enabled = true
+			s.coding.service = coding.NewService(coding.Options{Config: s.coding.config, Store: s.codingStore()})
+			id := idgen.New("session-")
+			task := domain.AgentTask{ID: "task-" + id, WorkspaceKey: workspace.URLKey, ResourceType: codingAnchorAgentChat,
+				AppUserID: "agent", CreatorID: member.ID, CodingSessionID: id, Status: "awaitingInput"}
+			session := domain.CodingSession{ID: id, WorkspaceKey: task.WorkspaceKey, AgentSessionID: task.ID, CreatorID: member.ID,
+				Source: domain.CodingSourceAgentChat, State: domain.CodingSessionAwaitingInput, Phase: domain.CodingPhaseAwaitingApproval, ApprovalState: "required", CreatedAt: time.Now().UTC()}
+			if _, created, err := repo.CreateCodingSession(ctx, session, task, ""); err != nil || !created {
+				t.Fatal("create pending session", err)
+			}
+			task, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+			personalCheck(t, err)
+			answer := codingRejectValuePrefix + id
+			request := context.WithValue(ctx, workspaceKeyContextKey{}, task.WorkspaceKey)
+			request = context.WithValue(request, authUserContextKey{}, member)
+			body := fmt.Sprintf(`{"type":"prompt","expectedVersion":%d,"body":%q}`, task.Version, answer)
+			r := httptest.NewRequestWithContext(request, "POST", "/api/agent-tasks/"+task.ID+"/activities", strings.NewReader(body))
+			r.SetPathValue("id", task.ID)
+			fault := failRoleRead(request, "WorkspaceRole")
+			committed := false
+			// The synchronous notification runs after commit, before dispatch.
+			repo.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if committed || event.Type != "agent_task.updated" {
+					return
+				}
+				saved, err := repo.AgentTask(ctx, task.WorkspaceKey, task.ID)
+				if err != nil || saved.Version != task.Version+1 || saved.Prompt != answer {
+					t.Fatal("expected the committed prompt", err)
+				}
+				committed = true
+				switch change {
+				case "unread":
+					*r = *r.WithContext(fault)
+				case "guest":
+					personalCheck(t, repo.UpdateMemberRole(ctx, workspace.ID, member.ID, "guest"))
+				case "suspended":
+					personalCheck(t, repo.SuspendMember(ctx, workspace.ID, member.ID))
+				case "removed":
+					personalCheck(t, repo.RemoveMember(ctx, workspace.ID, member.ID))
+				}
+			})
+			defer repo.SetRealtimeSink(nil)
+			w := httptest.NewRecorder()
+			s.appendApplicationAgentActivity(w, r)
+			current, err := repo.CodingSession(ctx, task.WorkspaceKey, id)
+			if !committed || err != nil {
+				t.Fatal("expected a committed activity and a session", err)
+			}
+			if change == "active" {
+				if w.Code != 200 || current.ApprovalState != coding.ApprovalRejected || current.ApprovedBy != member.ID {
+					t.Fatalf("expected rejection, HTTP %d, state %s", w.Code, current.ApprovalState)
+				}
+				return
+			}
+			if current.Phase != session.Phase || current.ApprovalState != session.ApprovalState || current.ApprovedBy != "" {
+				t.Fatal("expected a pending decision")
+			}
+			if change == "unread" {
+				if !fault.fired.Load() {
+					t.Fatal("expected the second membership read")
+				}
+				checkSettingsFailure(t, w, 409, "Reply saved. Membership could not be verified. Reload before deciding.")
+			} else {
+				checkSettingsFailure(t, w, 403, "Only workspace members can decide coding approvals")
+			}
+		})
+	}
+}
