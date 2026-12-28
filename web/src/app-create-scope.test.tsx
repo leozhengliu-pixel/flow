@@ -34,7 +34,8 @@ const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')]
 const created = vi.fn()
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
-vi.mock('@/lib/route-pages', () => {
+vi.mock('@/lib/route-pages', async () => {
+  const { CommandMenu } = await import('@/components/command/command-menu')
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
     CreateIssueDialog: Object.assign((props: CreateIssueDialogProps) => {
@@ -44,8 +45,9 @@ vi.mock('@/lib/route-pages', () => {
         <button onClick={async () => onUpload?.((await onCreate(input)).id, file)}>Attach issue</button>
       </div> : null
     }, { preload: page.preload }),
+    AgentChatPanel: ({ open }: { open: boolean }) => open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    ProjectsPage: page, ProjectDetailPage: page, CommandMenu: page, BulkActionBar: page, SettingsPage: page,
+    ProjectsPage: page, ProjectDetailPage: page, CommandMenu, BulkActionBar: page, SettingsPage: () => <main>Preferences</main>,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
@@ -260,6 +262,30 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
     expect(issues.find(issue => issue.id === 'issue-1')?.subIssueIds).toEqual(['child'])
     expect(error).toHaveBeenCalledExactlyOnceWith('Issue created, but 1 attachment failed to upload')
   } finally { error.mockRestore() }
+})
+
+it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from the Settings command menu', async action => {
+  const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  stubEditorDom()
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  realComposer = true
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    expect(screen.getByText('Preferences')).toBeVisible()
+    fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toHaveFocus()
+    expect(screen.queryByLabelText('Command context')).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: new RegExp(action) })) })
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
+    if (action === 'Go to My issues') expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues')
+    else if (action === 'Ask Flow') expect(screen.getByText('New chat')).toBeVisible()
+    else expect(screen.getByLabelText('Issue title')).toBeVisible()
+  } finally { realComposer = false }
 })
 
 it('keeps the edited issue and attachment through a failed Projects load and retry', async () => {

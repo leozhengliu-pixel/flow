@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cmd+K opens the workspace command menu in Settings.
 - New issue keeps your edits and attachments when you retry a failed page load.
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.

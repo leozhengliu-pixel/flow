@@ -6465,7 +6465,184 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         ) : <LoadingContainer loading label="Loading issue"/>}
       </WorkspaceBootShell>
     );
-  if (route.kind === "settings" || route.kind === "new-team") {
+  const rememberResult = (type: SearchResourceType, id: string) => {
+    void recordRecentResource(type, id).catch(() => undefined);
+  };
+  const openSearchResult = (result: SearchResult, views?: ReadonlyMap<string, SavedView>) => {
+    if (result.type !== "project") rememberResult(result.type, result.id);
+    const target = searchResultLink(data, result, views);
+    const originPath = location.pathname + location.search;
+    startTransition(() => {
+      if (result.type === 'document') {
+        const url = new URL(target, window.location.origin);
+        const destination = parseAppRoute(url.pathname, url.search);
+        if (destination.kind === 'document' && destination.workspaceSlug === data.workspace.urlKey) {
+          const known = data.documents.find(document => document.id === result.id);
+          setSearchDocument({ slug: destination.documentSlugId, workspaceId: data.workspace.id, viewerId: data.viewer.id, document: {
+            id: result.id, title: result.title, icon: result.icon, color: result.color,
+            issueId: known?.issueId, teamIds: known?.teamIds ?? [],
+            projectIds: known?.projectIds ?? (result.parentType === 'project' && result.parentId ? [result.parentId] : []),
+          } });
+        }
+      }
+      navigateTo(target, { state: { returnTo: originPath, originPath } });
+    });
+  };
+  const inSettings = route.kind === "settings" || route.kind === "new-team";
+  const createFromMenu = (expanded = false) => {
+    // Settings keeps background issue drafts suspended.
+    if (inSettings) navigateTo(myIssuesPath(data.workspace.urlKey));
+    commandIssue(undefined, expanded);
+  };
+  const commandDialogs = (
+    <>
+      <Suspense fallback={null}>
+        {commandOpen && (
+          <CommandMenu
+            open={commandOpen}
+            onOpenChange={open => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }}
+            initialPage={commandPage}
+            initialCustomerPicker={commandCustomerPicker}
+            initialDocumentPicker={commandDocumentPicker}
+            initialIssuePicker={commandIssuePicker}
+            initialReleasePicker={commandReleasePicker}
+            releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: pipeline => { if (createOpen) setAboveIssue("release"); setReleaseComposer(pipeline); } } : undefined}
+            onReleasesChanged={() => refreshBehindWrite(data.workspace.urlKey)}
+            documentHost={{ reload: () => refreshBehindWrite(data.workspace.urlKey), navigate: navigateTo }}
+            onCreateIssue={() => createFromMenu()}
+            onCreateIssueFullscreen={() => createFromMenu(true)}
+            onCreateLabel={() =>
+              navigateTo(`${settingsPath(data.workspace.urlKey, "issue-labels")}?create=1`)
+            }
+            onCreateIssueTemplate={() =>
+              navigateTo(newIssueTemplatePath(data.workspace.urlKey))
+            }
+            onCreateProject={() =>
+              commandCreatePage(`${projectsPath(data.workspace.urlKey)}?create=1`)
+            }
+            onCreateProjectTemplate={() =>
+              navigateTo(newProjectTemplatePath(data.workspace.urlKey))
+            }
+            onCreateView={() =>
+              commandCreatePage(workspaceViewsNewPath(data.workspace.urlKey, "issues"))
+            }
+            onCreateInitiative={() =>
+              commandCreatePage(`${initiativesPath(data.workspace.urlKey)}?create=1`)
+            }
+            onSearchWorkspace={() =>
+              navigateTo(searchPath(data.workspace.urlKey))
+            }
+            onNavigateInbox={() => navigateTo(inboxPath(data.workspace.urlKey))}
+            onNavigateMyIssues={() =>
+              navigateTo(myIssuesPath(data.workspace.urlKey))
+            }
+            onNavigateProjects={() =>
+              navigateTo(projectsPath(data.workspace.urlKey))
+            }
+            onNavigateRecentlyDeletedProjects={() => {
+              const team = data.teams.find(item => !item.archivedAt) ?? data.teams[0]
+              if (team) navigateTo(teamArchivePath(data.workspace.urlKey, team.key, "recently-deleted-projects"))
+              else navigateTo(projectsPath(data.workspace.urlKey))
+            }}
+            onNavigateInitiatives={() =>
+              navigateTo(initiativesPath(data.workspace.urlKey))
+            }
+            onNavigateViews={() =>
+              navigateTo(workspaceViewsPath(data.workspace.urlKey))
+            }
+            onNavigateMembers={() =>
+              navigateTo(membersPath(data.workspace.urlKey))
+            }
+            onNavigateSettings={() => navigateTo(settingsPath(data.workspace.urlKey, "preferences"))}
+            onReportPerformance={() => {
+              const url = new URL('https://github.com/leozhengliu-pixel/flow/issues/new');
+              url.searchParams.set('title', translateTitle('Report performance problem'));
+              url.searchParams.set('body', `${translateTitle('Browser:')} ${navigator.userAgent}\n\n${translateTitle('Describe the problem:')}\n`);
+              window.open(url.toString(), '_blank', 'noopener,noreferrer');
+            }}
+            onCreateTeam={() => navigateTo(newTeamPath(data.workspace.urlKey))}
+            onNavigateCustomers={() =>
+              commandCreatePage(`${customersPath(data.workspace.urlKey)}?create=1`)
+            }
+            onGoToCustomers={data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "customer-requests") ? () => navigateTo(customersPath(data.workspace.urlKey)) : undefined}
+            onOpenCustomer={(customer) => navigateTo(customerPath(data.workspace.urlKey, customer))}
+            onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
+            onAskAgent={() => { if (route.kind !== "agent") { if (createOpen) setAboveIssue("agent"); setFloatingAgentOpen(true); } }}
+            onAskAgentQuery={(question) => {
+              if (route.kind === "agent") window.dispatchEvent(new CustomEvent(AGENT_PAGE_ASK_EVENT, { detail: { prompt: question } }));
+              else { if (createOpen) setAboveIssue("agent"); setFloatingAgentRequest({ id: Date.now(), prompt: question }); setFloatingAgentOpen(true); }
+            }}
+            agentSessions={data.agentSessions}
+            onOpenAgentSession={(session) => navigateTo(agentPath(data.workspace.urlKey, session.slugId))}
+            onNavigateReviews={() => navigateTo(reviewsPath(data.workspace.urlKey))}
+            onNavigatePulse={data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "pulse") ? () => navigateTo(pulseSidebarPath(data.workspace.urlKey, pulseUnread.state.count)) : undefined}
+            pulseToggle={data.viewerRole === "admin" || data.viewerRole === "owner" ? {
+              enabled: workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "pulse"),
+              run: () => void togglePulseFeature(data.workspace.urlKey, !workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "pulse"), data.workspaceSettings.featureSettings?.pulseWorkspaceSchedule),
+            } : undefined}
+            onOpenResult={openSearchResult}
+            data={data}
+            onUpdateIssue={updateIssueFromPage}
+            onUpdateIssues={updateIssuesFromPage}
+            onDeleteIssues={deleteIssuesFromPage}
+            onCreateRelation={async (issueId, type, relatedIssueId) => {
+              await run(() => createRelation(issueId, type, relatedIssueId), "Could not add relation");
+              refreshAfterConfirmedWrite(() => refreshActivity(issueId, { relatedIssueId }));
+            }}
+            onCreateIssueWith={commandIssue}
+          />
+        )}
+      </Suspense>
+      <Suspense fallback={null}>
+        {releaseComposer && (
+          <ReleaseEditorDialog
+            data={data}
+            pipeline={releaseComposer}
+            onClose={() => setReleaseComposer(undefined)}
+            onSaved={() => { setReleaseComposer(undefined); return refreshBehindWrite(data.workspace.urlKey); }}
+            onOpenRelease={(release) => navigateTo(releasePath(data.workspace.urlKey, releaseComposer.slugId, release.slugId))}
+          />
+        )}
+      </Suspense>
+    </>
+  );
+  const floatingChat = (page?: ReturnType<typeof pageForRoute>) => (
+    floatingAgentOpen !== undefined && <AgentChatPanel
+      data={data}
+      onCreateSkill={() => { setFloatingAgentOpen(false); navigateTo(newAgentSkillPath(data.workspace.urlKey)) }}
+      // The page's issue rides along; a request from an issue shown elsewhere (a peek, the inbox) brings its own.
+      issues={(() => {
+        const issue = floatingAgentRequest?.issueId ? floatingAgentIssue : selectedIssue;
+        return issue ? [issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)] : [];
+      })()}
+      key={`${data.workspace.id}:${data.viewer.id}:${floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}`}
+      initialSession={floatingAgentSession}
+      initialPrompt={floatingAgentRequest?.prompt}
+      initialQuote={floatingAgentRequest?.quote}
+      initialMentions={floatingAgentRequest?.mentions}
+      autoSubmit={Boolean(floatingAgentRequest?.prompt)}
+      pageContext={
+        // Issues ride along through `issues`; projects, initiatives and documents attach as the page entity.
+        page === "project-detail" && selectedProject
+          ? { type: "project", id: selectedProject.id, label: selectedProject.name }
+          : page === "initiative-detail" && selectedInitiative
+            ? { type: "initiative", id: selectedInitiative.id, label: selectedInitiative.name }
+            : page === "document-detail" && selectedDocument
+              ? { type: "document", id: selectedDocument.id, label: selectedDocument.title || "Untitled" }
+              : undefined
+      }
+      open={floatingAgentOpen}
+      focusComposer={createOpen && aboveIssue === "agent"}
+      onSessionChange={(next) => setClosedAgentSessionIds((current) => new Set(current).add(next.id))}
+      onSessionDeleted={removeAgentSession}
+      onSessionRestored={restoreAgentSessionInUi}
+      onClose={() => { setFloatingAgentOpen(false); setFloatingAgentRequest(undefined); }}
+      // Escape hides the chat with its draft, like the Agent button; only the X discards (and asks first).
+      onHide={() => setFloatingAgentOpen(false)}
+      onOpenFullPage={(session) => { setFloatingAgentOpen(false); navigateTo(agentPath(data.workspace.urlKey, session?.slugId)) }}
+    />
+  );
+  if (inSettings) {
     // Create a new team is a settings page: it renders inside the settings layout with Teams highlighted.
     const settingsRoute: Extract<AppRoute, { kind: "settings" }> = route.kind === "new-team" ? { kind: "settings", workspaceSlug: route.workspaceSlug, page: "teams" } : route;
     const teamsReturn = navigationReturnPath(location.state, data.workspace.urlKey, settingsPath(data.workspace.urlKey, "teams"));
@@ -6627,7 +6804,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }}
         />
       </Suspense>
-      {issueComposer}</PeopleProvider>
+      {issueComposer}
+      {commandDialogs}
+      <Suspense fallback={null}>{floatingChat()}</Suspense>
+      </PeopleProvider>
     );
   }
   const workspaceValid = routeBelongsToWorkspace(route, data.workspace.urlKey);
@@ -6673,9 +6853,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data),
         )
     : [];
-  const rememberResult = (type: SearchResourceType, id: string) => {
-    void recordRecentResource(type, id).catch(() => undefined);
-  };
   /** Paged inbox: the opened notification's full issue and history. */
   const loadInboxIssueContext = async (issueId: string) => {
     const workspace = data.workspace.urlKey, viewerId = data.viewer.id;
@@ -6796,26 +6973,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   ) => {
     rememberResult("initiative", initiative.id);
     navigateTo(initiativePath(data.workspace.urlKey, initiative, tab));
-  };
-  const openSearchResult = (result: SearchResult, views?: ReadonlyMap<string, SavedView>) => {
-    if (result.type !== "project") rememberResult(result.type, result.id);
-    const target = searchResultLink(data, result, views);
-    const originPath = location.pathname + location.search;
-    startTransition(() => {
-      if (result.type === 'document') {
-        const url = new URL(target, window.location.origin);
-        const destination = parseAppRoute(url.pathname, url.search);
-        if (destination.kind === 'document' && destination.workspaceSlug === data.workspace.urlKey) {
-          const known = data.documents.find(document => document.id === result.id);
-          setSearchDocument({ slug: destination.documentSlugId, workspaceId: data.workspace.id, viewerId: data.viewer.id, document: {
-            id: result.id, title: result.title, icon: result.icon, color: result.color,
-            issueId: known?.issueId, teamIds: known?.teamIds ?? [],
-            projectIds: known?.projectIds ?? (result.parentType === 'project' && result.parentId ? [result.parentId] : []),
-          } });
-        }
-      }
-      navigateTo(target, { state: { returnTo: originPath, originPath } });
-    });
   };
   const pendingProjectDocument = projectDocumentDraft?.locationKey === location.key && projectDocumentDraft.workspaceId === data.workspace.id &&
     projectDocumentDraft.viewerId === data.viewer.id && selectedProject && projectDocumentDraft.document.projectIds.includes(selectedProject.id)
@@ -8664,114 +8821,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           />
         )}
       </Suspense>
-      <Suspense fallback={null}>
-        {commandOpen && (
-          <CommandMenu
-            open={commandOpen}
-            onOpenChange={open => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }}
-            initialPage={commandPage}
-            initialCustomerPicker={commandCustomerPicker}
-            initialDocumentPicker={commandDocumentPicker}
-            initialIssuePicker={commandIssuePicker}
-            initialReleasePicker={commandReleasePicker}
-            releaseHost={releasesAvailable(data) ? { navigate: navigateTo, createRelease: pipeline => { if (createOpen) setAboveIssue("release"); setReleaseComposer(pipeline); } } : undefined}
-            onReleasesChanged={() => refreshBehindWrite(data.workspace.urlKey)}
-            documentHost={{ reload: () => refreshBehindWrite(data.workspace.urlKey), navigate: navigateTo }}
-            onCreateIssue={() => commandIssue()}
-            onCreateIssueFullscreen={() => commandIssue(undefined, true)}
-            onCreateLabel={() =>
-              navigateTo(`${settingsPath(data.workspace.urlKey, "issue-labels")}?create=1`)
-            }
-            onCreateIssueTemplate={() =>
-              navigateTo(newIssueTemplatePath(data.workspace.urlKey))
-            }
-            onCreateProject={() =>
-              commandCreatePage(`${projectsPath(data.workspace.urlKey)}?create=1`)
-            }
-            onCreateProjectTemplate={() =>
-              navigateTo(newProjectTemplatePath(data.workspace.urlKey))
-            }
-            onCreateView={() =>
-              commandCreatePage(workspaceViewsNewPath(data.workspace.urlKey, "issues"))
-            }
-            onCreateInitiative={() =>
-              commandCreatePage(`${initiativesPath(data.workspace.urlKey)}?create=1`)
-            }
-            onSearchWorkspace={() =>
-              navigateTo(searchPath(data.workspace.urlKey))
-            }
-            onNavigateInbox={() => navigateTo(inboxPath(data.workspace.urlKey))}
-            onNavigateMyIssues={() =>
-              navigateTo(myIssuesPath(data.workspace.urlKey))
-            }
-            onNavigateProjects={() =>
-              navigateTo(projectsPath(data.workspace.urlKey))
-            }
-            onNavigateRecentlyDeletedProjects={() => {
-              const team = data.teams.find(item => !item.archivedAt) ?? data.teams[0]
-              if (team) navigateTo(teamArchivePath(data.workspace.urlKey, team.key, "recently-deleted-projects"))
-              else navigateTo(projectsPath(data.workspace.urlKey))
-            }}
-            onNavigateInitiatives={() =>
-              navigateTo(initiativesPath(data.workspace.urlKey))
-            }
-            onNavigateViews={() =>
-              navigateTo(workspaceViewsPath(data.workspace.urlKey))
-            }
-            onNavigateMembers={() =>
-              navigateTo(membersPath(data.workspace.urlKey))
-            }
-            onNavigateSettings={() => navigateTo(settingsPath(data.workspace.urlKey, "preferences"))}
-            onReportPerformance={() => {
-              const url = new URL('https://github.com/leozhengliu-pixel/flow/issues/new');
-              url.searchParams.set('title', translateTitle('Report performance problem'));
-              url.searchParams.set('body', `${translateTitle('Browser:')} ${navigator.userAgent}\n\n${translateTitle('Describe the problem:')}\n`);
-              window.open(url.toString(), '_blank', 'noopener,noreferrer');
-            }}
-            onCreateTeam={() => navigateTo(newTeamPath(data.workspace.urlKey))}
-            onNavigateCustomers={() =>
-              commandCreatePage(`${customersPath(data.workspace.urlKey)}?create=1`)
-            }
-            onGoToCustomers={data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "customer-requests") ? () => navigateTo(customersPath(data.workspace.urlKey)) : undefined}
-            onOpenCustomer={(customer) => navigateTo(customerPath(data.workspace.urlKey, customer))}
-            onNavigateAgent={() => navigateTo(agentPath(data.workspace.urlKey))}
-            onAskAgent={() => { if (route.kind !== "agent") { if (createOpen) setAboveIssue("agent"); setFloatingAgentOpen(true); } }}
-            onAskAgentQuery={(question) => {
-              if (route.kind === "agent") window.dispatchEvent(new CustomEvent(AGENT_PAGE_ASK_EVENT, { detail: { prompt: question } }));
-              else { if (createOpen) setAboveIssue("agent"); setFloatingAgentRequest({ id: Date.now(), prompt: question }); setFloatingAgentOpen(true); }
-            }}
-            agentSessions={data.agentSessions}
-            onOpenAgentSession={(session) => navigateTo(agentPath(data.workspace.urlKey, session.slugId))}
-            onNavigateReviews={() => navigateTo(reviewsPath(data.workspace.urlKey))}
-            onNavigatePulse={data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "pulse") ? () => navigateTo(pulseSidebarPath(data.workspace.urlKey, pulseUnread.state.count)) : undefined}
-            pulseToggle={data.viewerRole === "admin" || data.viewerRole === "owner" ? {
-              enabled: workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "pulse"),
-              run: () => void togglePulseFeature(data.workspace.urlKey, !workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "pulse"), data.workspaceSettings.featureSettings?.pulseWorkspaceSchedule),
-            } : undefined}
-            onOpenResult={openSearchResult}
-            data={data}
-            onUpdateIssue={updateIssueFromPage}
-            onUpdateIssues={updateIssuesFromPage}
-            onDeleteIssues={deleteIssuesFromPage}
-            onCreateRelation={async (issueId, type, relatedIssueId) => {
-              await run(() => createRelation(issueId, type, relatedIssueId), "Could not add relation");
-              refreshAfterConfirmedWrite(() => refreshActivity(issueId, { relatedIssueId }));
-            }}
-            onCreateIssueWith={commandIssue}
-          />
-        )}
-      </Suspense>
-      <Suspense fallback={null}>
-        {releaseComposer && (
-          <ReleaseEditorDialog
-            data={data}
-            pipeline={releaseComposer}
-            onClose={() => setReleaseComposer(undefined)}
-            onSaved={() => { setReleaseComposer(undefined); return refreshBehindWrite(data.workspace.urlKey); }}
-            onOpenRelease={(release) => navigateTo(releasePath(data.workspace.urlKey, releaseComposer.slugId, release.slugId))}
-          />
-        )}
-      </Suspense>
+      {commandDialogs}
       {data.resourceDetailsOmitted && (page === 'project-detail' || page === 'document-detail' && !pageDocument && !openingSearchDocument) && <main className="main-panel" aria-busy="true"><div role="status">Loading…</div></main>}
       <Suspense fallback={null}>
       {toolbarAgentSession && (
@@ -8823,40 +8873,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           }}
         />
       )}
-      {floatingAgentOpen !== undefined && <AgentChatPanel
-        data={data}
-        onCreateSkill={() => { setFloatingAgentOpen(false); navigateTo(newAgentSkillPath(data.workspace.urlKey)) }}
-        // The page's issue rides along; a request from an issue shown elsewhere (a peek, the inbox) brings its own.
-        issues={(() => {
-          const issue = floatingAgentRequest?.issueId ? floatingAgentIssue : selectedIssue;
-          return issue ? [issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)] : [];
-        })()}
-        key={`${data.workspace.id}:${data.viewer.id}:${floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}`}
-        initialSession={floatingAgentSession}
-        initialPrompt={floatingAgentRequest?.prompt}
-        initialQuote={floatingAgentRequest?.quote}
-        initialMentions={floatingAgentRequest?.mentions}
-        autoSubmit={Boolean(floatingAgentRequest?.prompt)}
-        pageContext={
-          // Issues ride along through `issues`; projects, initiatives and documents attach as the page entity.
-          page === "project-detail" && selectedProject
-            ? { type: "project", id: selectedProject.id, label: selectedProject.name }
-            : page === "initiative-detail" && selectedInitiative
-              ? { type: "initiative", id: selectedInitiative.id, label: selectedInitiative.name }
-              : page === "document-detail" && selectedDocument
-                ? { type: "document", id: selectedDocument.id, label: selectedDocument.title || "Untitled" }
-                : undefined
-        }
-        open={floatingAgentOpen}
-        focusComposer={createOpen && aboveIssue === "agent"}
-        onSessionChange={(next) => setClosedAgentSessionIds((current) => new Set(current).add(next.id))}
-        onSessionDeleted={removeAgentSession}
-        onSessionRestored={restoreAgentSessionInUi}
-        onClose={() => { setFloatingAgentOpen(false); setFloatingAgentRequest(undefined); }}
-        // Escape hides the chat with its draft, like the Agent button; only the X discards (and asks first).
-        onHide={() => setFloatingAgentOpen(false)}
-        onOpenFullPage={(session) => { setFloatingAgentOpen(false); navigateTo(agentPath(data.workspace.urlKey, session?.slugId)) }}
-      />}
+      {floatingChat(page)}
       </Suspense>
       <div className="bottom-agent">
         {/* Minimized floating chats park here as pills's bottom bar. */}
