@@ -34,7 +34,7 @@ import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/li
 import { useListGroupCountMode } from '@/lib/list-group-count-mode'
 import { useTeamStatusOptions } from './use-team-status-options'
 import { useIdentifierColumnWidth } from './identifier-column'
-import { teamWorkflowStates } from '@/lib/team-workflow'
+import { teamHasWorkflowState, teamWorkflowStates } from '@/lib/team-workflow'
 import { AvatarImage, UserAvatar } from '@/components/ui/user-avatar'
 import { avatarColor } from '@/components/issue/avatar-color'
 import { usePeopleDirectory } from '@/components/property/people-context'
@@ -52,7 +52,7 @@ import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-car
 import type { ActivityEvent, FeatureSettings, IssueListSLA, TeamSettings } from '@/types/flow'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { fetchIssueHistory } from '@/lib/api'
-import { ApplicationStoreContext, WorkflowContext } from '@/store/application-store-contexts'
+import { ApplicationStoreContext, StatusHistoryContext, WorkflowContext } from '@/store/application-store-contexts'
 import { StatusHoverPreview } from '@/components/property/issue-property-hover'
 import { labelChips, type LabelChip } from '@/lib/labels'
 import { PersonHover } from '@/components/property/person-info'
@@ -601,44 +601,53 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
 
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
-  const scope = JSON.stringify([useContext(WorkflowContext)?.authority, issue.teamId])
+  const workflow = useContext(WorkflowContext)
+  const scope = JSON.stringify([workflow?.scope, issue.teamId])
+  const choose = (id: string) => {
+    if (options.some(option => option.id === id) && (!workflow || !issue.teamId || teamHasWorkflowState(workflow, issue.teamId, id))) onSelect(id)
+  }
   const revision = JSON.stringify([scope, issue.id, issue.state.id, issue.version ?? issue.updatedAt])
   // Opening the menu hides the preview. Escape can restore it on the same row.
-  const pending = useRef<{ controller: AbortController; done: Promise<ActivityEvent[]> } | undefined>(undefined)
-  const read = useCallback(() => {
-    if (pending.current) return pending.current.done
+  const pending = useRef<{ controller: AbortController; signal: AbortSignal; done: Promise<ActivityEvent[]> } | undefined>(undefined)
+  const read = useCallback((key: string, access?: AbortSignal) => {
+    if (pending.current && !pending.current.signal.aborted) return pending.current.done
     const controller = new AbortController()
-    const done = fetchIssueHistory(issue.id, controller.signal).then(page => {
-      if (!controller.signal.aborted) statusHistoryCache.set(revision, page.activities)
+    const signal = access ? AbortSignal.any([controller.signal, access]) : controller.signal
+    const done = fetchIssueHistory(issue.id, signal).then(page => {
+      if (!signal.aborted) statusHistoryCache.set(key, page.activities)
       return page.activities
     }).finally(() => { if (pending.current?.controller === controller) pending.current = undefined })
-    pending.current = { controller, done }
+    pending.current = { controller, signal, done }
     return done
-  }, [issue.id, revision])
+  }, [issue.id])
   const release = useCallback(() => {
     pending.current?.controller.abort()
     pending.current = undefined
   }, [])
   useEffect(() => release, [release, revision])
   return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
-    key={scope} options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={JSON.stringify([issue.id, issue.state.id])} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    key={scope} options={options} selectedIds={[issue.state.id]} onSelect={choose} hoverContent={<RowStatusHover key={JSON.stringify([issue.id, issue.state.id])} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
 const statusHistoryCache = new LoaderResultCache<ActivityEvent[]>(undefined, 64)
 registerSessionCacheClearer(() => statusHistoryCache.expire())
 
-function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; revision: string; read: () => Promise<ActivityEvent[]> }) {
+function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; revision: string; read: (key: string, access?: AbortSignal) => Promise<ActivityEvent[]> }) {
   const app = useContext(ApplicationStoreContext)
-  const cached = useMemo(() => statusHistoryCache.get(revision), [revision])
+  const access = useContext(StatusHistoryContext)
+  const [opened] = useState(access)
+  const key = JSON.stringify([revision, access?.authority])
+  const cached = useMemo(() => statusHistoryCache.get(key), [key])
   const [activities, setActivities] = useState(cached)
   if (cached && activities !== cached) setActivities(cached)
   useEffect(() => {
-    if (cached) return
+    if (cached || opened !== access) return
     let closed = false
-    void read().then(rows => { if (!closed) setActivities(rows) }, () => { if (!closed) setActivities([]) })
+    void read(key, access?.controller.signal).then(rows => { if (!closed) setActivities(rows) }, () => { if (!closed) setActivities([]) })
     return () => { closed = true }
-  }, [cached, read])
+  }, [access, cached, key, opened, read])
+  if (opened !== access) return null
   const states = app?.data && issue.teamId ? teamWorkflowStates(app.data, issue.teamId) : app?.data?.states
   return <StatusHoverPreview state={issue.state} activities={activities ?? []} loading={!activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
 }

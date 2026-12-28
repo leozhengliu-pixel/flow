@@ -243,7 +243,9 @@ describe('row context menu', () => {
       rerender(view(4))
       expect(screen.queryByText('Prior')).toBeNull()
       expect(read).toHaveBeenCalledTimes(count)
-      act(() => screen.getByLabelText(/Current status is/).focus())
+      const trigger = screen.getByLabelText(/Current status is/)
+      act(() => trigger.blur())
+      act(() => trigger.focus())
       expect(read).toHaveBeenCalledTimes(count + 1)
     }
     await act(async () => answer('Prior'))
@@ -251,6 +253,29 @@ describe('row context menu', () => {
     rerender(view(4, backlog))
     expect(screen.queryByText('Prior')).toBeNull()
     expect(read).toHaveBeenCalledTimes(9)
+  })
+
+  it('cancels a pending preview across access changes while the menu owns focus', async () => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockReturnValue(new Promise(() => {}))
+    const data = makeBootstrap()
+    const row = issueToExplorerRow(makeIssue({ id: 'access-refresh' }), 'workspace')
+    render(<I18nProvider><WorkspaceStoreProvider data={data} session={null} account={null}>
+      <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]}/>
+    </WorkspaceStoreProvider></I18nProvider>)
+    const status = screen.getByLabelText(/Current status is/)
+    act(() => status.focus())
+    await userEvent.click(status)
+    const input = await screen.findByPlaceholderText('Change status...')
+    await waitFor(() => expect(input).toHaveFocus())
+    expect(read.mock.calls[0][1]?.aborted).toBe(false)
+    act(() => clearSessionCaches(data.viewer.id, data.workspace.urlKey))
+    expect(read.mock.calls[0][1]?.aborted).toBe(true)
+    expect(input).toHaveFocus()
+    expect(read).toHaveBeenCalledTimes(1)
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(read.mock.calls[1][1]?.aborted).toBe(false)
   })
 
   it('reloads status history for a new revision and ignores an aborted reply', async () => {
