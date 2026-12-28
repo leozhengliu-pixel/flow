@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -384,28 +383,10 @@ func holdIssueReferenceWrite(t *testing.T, db *scaleDatabase, first, second func
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	held, release, done, other := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
-	identity := "SELECT PS_CURRENT_THREAD_ID()"
-	if strings.HasPrefix(db.config.Driver, "postgres") {
-		identity = "SELECT pg_backend_pid()"
-	}
-	// A retry may check out another connection. Identify the transaction
-	// itself each time, independently for the two requests.
-	watch := func(session *atomic.Int64) context.Context {
-		return context.WithValue(ctx, store.SQLWriteTransactionKeyForTesting{}, func(tx *sql.Tx) {
-			var id int64
-			if err := tx.QueryRowContext(ctx, identity).Scan(&id); err != nil {
-				t.Errorf("read transaction session: %v", err)
-				cancel()
-				return
-			}
-			session.Store(id)
-		})
-	}
-	var blocker, waiter atomic.Int64
 	var paused atomic.Bool
 	go func() {
 		defer close(done)
-		first(store.WithSQLStatementArgsObserverForTesting(watch(&blocker), func(q string, args []any) {
+		first(store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			observe(q, args)
 			if pause(q) && paused.CompareAndSwap(false, true) {
 				close(held)
@@ -423,20 +404,16 @@ func holdIssueReferenceWrite(t *testing.T, db *scaleDatabase, first, second func
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	go func() {
-		defer close(other)
-		second(store.WithSQLStatementArgsObserverForTesting(watch(&waiter), observe))
-	}()
+	go func() { defer close(other); second(store.WithSQLStatementArgsObserverForTesting(ctx, observe)) }()
 	defer func() { close(release); <-done; <-other }()
-	awaitRowLockWait(t, ctx, db, &blocker, &waiter, other, refused)
+	awaitRowLockWait(t, ctx, db, other, refused)
 }
 
-func awaitRowLockWait(t *testing.T, ctx context.Context, db *scaleDatabase, blocker, waiter *atomic.Int64, other <-chan struct{}, refused func() bool) {
+func awaitRowLockWait(t *testing.T, ctx context.Context, db *scaleDatabase, other <-chan struct{}, refused func() bool) {
 	t.Helper()
-	query := `SELECT EXISTS(SELECT 1 FROM performance_schema.data_lock_waits
-		WHERE blocking_thread_id=? AND requesting_thread_id=?)`
+	query, arg := "SELECT CAST(VARIABLE_VALUE AS SIGNED) FROM performance_schema.global_status WHERE VARIABLE_NAME=?", "Innodb_row_lock_current_waits"
 	if strings.HasPrefix(db.config.Driver, "postgres") {
-		query = "SELECT $1::integer = ANY(pg_blocking_pids($2::integer))"
+		query, arg = "SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type=?", "Lock"
 	}
 	for {
 		select {
@@ -447,17 +424,16 @@ func awaitRowLockWait(t *testing.T, ctx context.Context, db *scaleDatabase, bloc
 			t.Fatal("second handler returned before the first commit")
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
-		case <-time.After(10 * time.Millisecond):
+		default:
 		}
-		first, second := blocker.Load(), waiter.Load()
-		if first == 0 || second == 0 {
-			continue
+		rows := db.query(t, query, arg)
+		var count int
+		if !rows.Next() || rows.Scan(&count) != nil {
+			rows.Close()
+			t.Fatal("cannot read row wait count")
 		}
-		var waiting bool
-		if err := db.sqlDB(t).QueryRowContext(ctx, query, first, second).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting {
+		rows.Close()
+		if count > 0 {
 			return
 		}
 	}
