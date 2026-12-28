@@ -421,16 +421,17 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
     }
-    if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) return
-    // Losing the last match must not turn Enter into a create or first-row action.
-    if (event.key === 'Enter' && event.target === commandInputRef.current && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
-    if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
-    if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) {
-      event.preventDefault()
-      if (event.target !== commandInputRef.current || lostMilestoneQuery.current === undefined) createMilestone()
-      return
+    if (event.key === 'Enter' && event.target === commandInputRef.current) {
+      // Losing the last match must not turn Enter into a create or first-row action.
+      if (labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
+      if (!command.filteredOptions.length && (canCreateLabel || canCreateMilestone || canCreateStandard)) {
+        event.preventDefault()
+        if (canCreateLabel) createLabel()
+        else if (canCreateStandard) createStandard()
+        else if (lostMilestoneQuery.current === undefined) createMilestone()
+        return
+      }
     }
-    if (event.key === 'Enter' && canCreateStandard && !command.filteredOptions.length) { event.preventDefault(); createStandard(); return }
     if (event.key === 'ArrowRight' && !command.query) {
       const submenuOption = command.filteredOptions.find(option => option.id === command.activeId && option.submenu)
       if (submenuOption) { event.preventDefault(); setOpenSubmenuId(submenuOption.id); return }
@@ -601,7 +602,10 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
       const current = enabled.findIndex(option => option.id === activeId)
       const offset = event.key === 'ArrowDown' ? 1 : -1
       const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : (current + offset + enabled.length) % enabled.length
-      if (enabled[next]) setActiveId(enabled[next].id)
+      if (enabled[next]) {
+        inputRef.current?.focus({ preventScroll: true })
+        setActiveId(enabled[next].id)
+      }
       return
     }
     if (event.key === 'Enter') {

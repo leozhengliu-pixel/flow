@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After Tab, Enter activates the focused filter or menu option. Arrow keys still let you choose a different row.
 - Enter activates the focused Create button in property menus and label groups even when search results remain.
 - After the last matching label disappears, Tab to Create and press Enter to create the workspace label.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.

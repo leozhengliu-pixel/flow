@@ -46,6 +46,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   const inputRef = useRef<HTMLInputElement>(null)
   // A change to the active ID or its position alone is not a request to scroll.
   const [navigation, navigate] = useReducer((step: number) => step + 1, 0)
+  const navigatingFrom = useRef<HTMLButtonElement | null>(null)
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const selectionKey = JSON.stringify(selectedIds)
   const selectedSet = useMemo(() => new Set<string>(JSON.parse(selectionKey)), [selectionKey])
@@ -92,6 +93,16 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>, visibleRows?: T[]) => {
     if (event.nativeEvent.isComposing) return
     const rows = visibleRows ?? filteredOptions
+    // Tab gives a button its native Enter action. Arrow navigation can then
+    // move the highlight without moving focus, including in lists without a search.
+    const target = event.target
+    if (target instanceof HTMLButtonElement && target !== navigatingFrom.current) {
+      if (event.key === 'Enter') { event.stopPropagation(); return }
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key)) {
+        navigatingFrom.current = target
+        target.addEventListener('blur', () => { navigatingFrom.current = null }, { once: true })
+      }
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       move(event.key === 'ArrowDown' ? 1 : -1, rows)

@@ -420,6 +420,20 @@ it.each(['labels', 'milestone', 'project', 'standard'] as const)('creates from t
   expect(choose).toHaveBeenCalledExactlyOnceWith('launch')
 })
 
+it('continues arrow navigation after tabbing into a label group', async () => {
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const user = userEvent.setup()
+  const choose = vi.fn()
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area} onChange={choose}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  act(() => screen.getByRole('textbox', { name: 'Area' }).focus())
+  await user.tab()
+  expect(screen.getByRole('option', { name: 'Red' })).toHaveFocus()
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(choose).toHaveBeenCalledExactlyOnceWith('blue')
+})
+
 it('creates from the focused group button with a match still visible', async () => {
   const user = userEvent.setup()
   const create = vi.fn(), choose = vi.fn()
