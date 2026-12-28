@@ -1121,6 +1121,7 @@ dialect	./cmd/server	TestJiraLinksInstalledSourceHold
 dialect	./cmd/server	TestJiraRemoteInstalledSourceHold
 dialect	./cmd/server	TestJoiningTeamNeedsOpenParents
 dialect	./cmd/server	TestJoiningTeamWhileItsParentsChange
+dialect	./cmd/server	TestJournalFlushCost
 dialect	./cmd/server	TestKeptAccessAnswersForItsCaller
 dialect	./cmd/server	TestKeptAccessOfForeignApplication
 dialect	./cmd/server	TestKeptDocumentDelivery
@@ -3498,6 +3499,8 @@ dialect	./internal/store	TestJSONStringSourceExactBytesAndSeeks
 dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
+dialect	./internal/store	TestJournalFlushDifferential
+dialect	./internal/store	TestJournalFlushStatements
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
