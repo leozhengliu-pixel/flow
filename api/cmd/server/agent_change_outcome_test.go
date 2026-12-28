@@ -506,6 +506,192 @@ func TestAgentChangeSavedViewRename(t *testing.T) {
 	replay(false, "name", "Final plan", "Final plan", true)
 }
 
+type agentLabelEdits struct {
+	scalePlatformFixture
+	actor mcpActor
+	path  string
+	reply domain.AgentMessage
+	save  func()
+}
+
+func newAgentLabelEdits(t *testing.T) *agentLabelEdits {
+	t.Helper()
+	f, r, session, reply := agentViewChangeReply(t)
+	reply.Parts = nil
+	e := &agentLabelEdits{scalePlatformFixture: f, reply: reply,
+		actor: mcpActor{WorkspaceKey: f.data.Workspace.URLKey, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}},
+		path:  f.host.URL + "/api/agent/sessions/" + session.ID + "/messages/" + reply.ID + "/"}
+	e.save = func() {
+		if _, err := f.service.persistAgentCompletion(r, session, e.reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e
+}
+
+func (e *agentLabelEdits) label(t *testing.T, name, group string) string {
+	t.Helper()
+	return authRequest[domain.IssueLabel](t, e.admin, http.MethodPost, e.host.URL+"/api/labels",
+		map[string]string{"name": name, "groupId": group, "resourceType": "issue"}, e.actor.WorkspaceKey, http.StatusCreated).ID
+}
+
+func (e *agentLabelEdits) edit(t *testing.T, before, after []string, rename bool) string {
+	t.Helper()
+	issue := authRequest[domain.Issue](t, e.admin, http.MethodPost, e.host.URL+"/api/issue-records",
+		domain.IssueCreateInput{Title: "Original", TeamID: e.data.Teams[0].ID, LabelIDs: before}, e.actor.WorkspaceKey, http.StatusCreated)
+	snapshot, _ := agentSnapshotOf(issue, "")
+	labels := make([]any, len(after))
+	for i, id := range after {
+		labels[i] = id
+	}
+	args := map[string]any{"id": issue.ID, "labels": labels}
+	if rename {
+		args["title"] = "Edited"
+	}
+	capture := &agentChangeCapture{entity: "issue", action: "updated", before: &snapshot, args: args}
+	ctx := context.WithValue(mcpRouteContext(t.Context(), e.actor), agentChangeCaptureKey{}, capture)
+	if _, err := e.service.callFlowTool(ctx, e.actor, "save_issue", args); err != nil {
+		t.Fatal(err)
+	}
+	change := finishAgentChange(e.actor.WorkspaceKey, capture, nil)
+	if !change.Undoable || !slices.Contains(change.Fields, "labels") {
+		t.Fatalf("missing label change: %+v", change)
+	}
+	call := &domain.AgentToolCall{ID: issue.ID, Name: "save_issue", Status: "completed", Arguments: mustJSON(t, args), Change: change}
+	e.reply.Parts = append(e.reply.Parts, domain.AgentMessagePart{ID: issue.ID, Type: "toolCall", Status: "completed", ToolCall: call})
+	return issue.ID
+}
+
+func (e *agentLabelEdits) add(t *testing.T, id, label string) {
+	t.Helper()
+	authRequest[domain.Issue](t, e.admin, http.MethodPatch, e.host.URL+"/api/issue-records/"+id,
+		map[string][]string{"addedLabelIds": {label}}, e.actor.WorkspaceKey, http.StatusOK)
+}
+
+func (e *agentLabelEdits) check(t *testing.T, id string, want ...string) domain.Issue {
+	t.Helper()
+	got := authRequest[domain.Issue](t, e.admin, http.MethodGet, e.host.URL+"/api/issue-records/"+id, nil, e.actor.WorkspaceKey, http.StatusOK)
+	if !sameStringSet(issueLabelIDs(got.Labels), want) {
+		t.Fatalf("%s labels %v, want %v", id, issueLabelIDs(got.Labels), want)
+	}
+	return got
+}
+
+func (e *agentLabelEdits) replay(t *testing.T, step string) map[string]string {
+	t.Helper()
+	return authRequest[changeAnswer](t, e.admin, http.MethodPost, e.path+step, map[string]any{}, e.actor.WorkspaceKey, http.StatusOK).Outcomes
+}
+
+func TestAgentChangeLabelAddition(t *testing.T) {
+	e := newAgentLabelEdits(t)
+	a, b, c := e.label(t, "First", ""), e.label(t, "Second", ""), e.label(t, "Third", "")
+	id := e.edit(t, []string{a}, []string{b}, false)
+	e.save()
+	e.add(t, id, c)
+	if got := e.replay(t, "undo")[id]; got != "Undone" {
+		t.Fatal(got)
+	}
+	e.check(t, id, a, c)
+	e.replay(t, "restore")
+	e.check(t, id, b, c)
+}
+
+func TestAgentChangeLabelBarrier(t *testing.T) {
+	e := newAgentLabelEdits(t)
+	a, b, c := e.label(t, "Agent pick", ""), e.label(t, "Later pick", ""), e.label(t, "Last pick", "")
+	id := e.edit(t, nil, []string{a}, false)
+	call := e.reply.Parts[0].ToolCall
+	s := &server{store: e.repository, toolCallLimiter: newToolCallLimiter(1)}
+	for _, step := range []struct {
+		undo bool
+		add  string
+		want []string
+	}{{true, b, []string{b}}, {false, c, []string{a, b, c}}} {
+		var edited atomic.Bool
+		ctx := &agentViewEditContext{Context: mcpRouteContext(t.Context(), e.actor), edit: func() {
+			if !edited.Swap(true) {
+				e.add(t, id, step.add)
+			}
+		}}
+		change, err := s.applyAgentChange(ctx, e.actor, *call, step.undo)
+		if err != nil || !edited.Load() {
+			t.Fatalf("undo=%v reached barrier=%v: %v", step.undo, edited.Load(), err)
+		}
+		call.Change = &change
+		e.check(t, id, step.want...)
+	}
+}
+
+func TestAgentChangeLabelDeleted(t *testing.T) {
+	e := newAgentLabelEdits(t)
+	gone, added := e.label(t, "Former", ""), e.label(t, "Current", "")
+	id := e.edit(t, []string{gone}, []string{added}, true)
+	e.save()
+	authRequest[any](t, e.admin, http.MethodDelete, e.host.URL+"/api/labels/"+gone, nil, e.actor.WorkspaceKey, http.StatusNoContent)
+	for _, step := range []struct {
+		action, title string
+		labels        []string
+	}{{"undo", "Original", nil}, {"restore", "Edited", []string{added}}} {
+		got := e.replay(t, step.action)[id]
+		if !strings.HasPrefix(got, "Partially ") || !strings.Contains(got, gone) || !strings.Contains(got, "deleted") {
+			t.Fatalf("%s outcome %q", step.action, got)
+		}
+		if issue := e.check(t, id, step.labels...); issue.Title != step.title {
+			t.Fatal(issue.Title)
+		}
+	}
+}
+
+func TestAgentChangeLabelGroup(t *testing.T) {
+	e := newAgentLabelEdits(t)
+	group := authRequest[domain.LabelGroup](t, e.admin, http.MethodPost, e.host.URL+"/api/label-groups",
+		map[string]string{"name": "Stage", "resourceType": "issue"}, e.actor.WorkspaceKey, http.StatusCreated)
+	a, b, c := e.label(t, "Early", group.ID), e.label(t, "Middle", group.ID), e.label(t, "Late", group.ID)
+	other := e.label(t, "Unrelated", "")
+	id := e.edit(t, []string{a}, []string{b, other}, false)
+	e.save()
+	e.add(t, id, c)
+	if got := e.replay(t, "undo")[id]; !strings.Contains(got, "group") || !strings.Contains(got, "differs") {
+		t.Fatal(got)
+	}
+	e.check(t, id, c)
+	e.add(t, id, a)
+	e.replay(t, "restore")
+	e.check(t, id, a, other)
+}
+
+func TestAgentChangeLabelBatch(t *testing.T) {
+	e := newAgentLabelEdits(t)
+	a, b, c := e.label(t, "Initial", ""), e.label(t, "Replacement", ""), e.label(t, "Personal", "")
+	for _, pair := range [][2][]string{{{a}, {b}}, {nil, {a}}, {{b}, nil}} {
+		id := e.edit(t, pair[0], pair[1], false)
+		call := e.reply.Parts[len(e.reply.Parts)-1].ToolCall
+		call.Change = &domain.AgentChange{EntityType: "issue", Action: "updated", EntityID: id, Undoable: true,
+			Fields: []string{"labels"}, Before: call.Change.Before, After: call.Change.After}
+		e.add(t, id, c)
+	}
+	e.save()
+	for _, step := range []struct {
+		action, outcome string
+		want            [][]string
+	}{
+		{"undo", "Undone", [][]string{{a, c}, {c}, {b, c}}},
+		{"restore", "Restored", [][]string{{b, c}, {a, c}, {c}}},
+	} {
+		versions := map[string]int64{}
+		for attempt := range 2 {
+			outcomes := e.replay(t, step.action)
+			for i, part := range e.reply.Parts {
+				got := e.check(t, part.ID, step.want[i]...)
+				if outcomes[part.ID] != step.outcome || attempt == 1 && versions[part.ID] != got.Version {
+					t.Fatalf("%s attempt %d: %v, version %d", step.action, attempt, outcomes, got.Version)
+				}
+				versions[part.ID] = got.Version
+			}
+		}
+	}
+}
+
 func TestAgentChangeKeepSubIssues(t *testing.T) {
 	repo, f := toolWaitDatabase(t)
 	ws := f.data.Workspace.URLKey

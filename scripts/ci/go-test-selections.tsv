@@ -139,6 +139,11 @@ dialect	./cmd/server	TestAgentChangeBatchIssueUndo
 dialect	./cmd/server	TestAgentChangeDefaultWorkspace
 dialect	./cmd/server	TestAgentChangeExactID
 dialect	./cmd/server	TestAgentChangeKeepSubIssues
+dialect	./cmd/server	TestAgentChangeLabelAddition
+dialect	./cmd/server	TestAgentChangeLabelBarrier
+dialect	./cmd/server	TestAgentChangeLabelBatch
+dialect	./cmd/server	TestAgentChangeLabelDeleted
+dialect	./cmd/server	TestAgentChangeLabelGroup
 dialect	./cmd/server	TestAgentChangeLostCommitAnswer
 dialect	./cmd/server	TestAgentChangePartialUndoRestore
 dialect	./cmd/server	TestAgentChangeRequestedSteps
