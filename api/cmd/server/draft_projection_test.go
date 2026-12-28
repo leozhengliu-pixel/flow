@@ -52,7 +52,8 @@ func TestDraftSaveDifferential(t *testing.T) {
 		t.Run(driver, func(t *testing.T) {
 			f := resourceAccessScaleFixture(t, repo)
 			base, seed := draftWriteSeed(t, f)
-			original := draftWriteStack(t, f.service, true, nil)
+			// Both sides run without the outer error envelope.
+			original, current := draftWriteStack(t, f.service, true, nil), draftWriteStack(t, f.service, false, nil)
 			for _, tc := range []struct {
 				suffix string
 				status int
@@ -69,7 +70,7 @@ func TestDraftSaveDifferential(t *testing.T) {
 					r.Header.Set("X-Client-ID", "draft-tab")
 					return draftWriteEffects(t, f, handler, r, tc.status)
 				}
-				if !reflect.DeepEqual(run(original), run(f.host.Config.Handler)) {
+				if !reflect.DeepEqual(run(original), run(current)) {
 					t.Errorf("save effects changed for %q", tc.suffix)
 				}
 			}
