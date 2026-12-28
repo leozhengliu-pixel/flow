@@ -2048,3 +2048,71 @@ describe('manual order across page boundaries', () => {
     }
   })
 })
+
+describe('live page boundaries', () => {
+  beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers() })
+  afterEach(() => vi.useRealTimers())
+
+  it.each([
+    ['updatedAt', 100, 100], ['priority', 100, 100], ['sortOrder', 100, 100],
+    ['updatedAt', 100, 500], ['sortOrder', 500, 100], ['sortOrder', 1100, 100], ['steady', 100, 100],
+  ] as const)('keeps ten rows during sixty %s edits with page delays %i and %i', async (mode, first, second) => {
+    const sort = mode === 'steady' ? 'sortOrder' : mode
+    const direction = sort === 'updatedAt' ? 'desc' : 'asc'
+    const time = (i: number) => new Date(Date.UTC(2026, 7, 10) + 1000 * i).toISOString()
+    const rows = Array.from({ length: 200 }, (_, i) => makeIssue({
+      id: String(i).padStart(3, '0'), title: 'Row ' + i, state: backlog, version: 1, sortOrder: i, priority: 3, updatedAt: time(-i),
+    }))
+    const key = (row: Issue) => [sort === 'updatedAt' ? -Date.parse(row.updatedAt) : row[sort], row.id] as const
+    const compare = (a: ReturnType<typeof key>, b: ReturnType<typeof key>) =>
+      a[0] - b[0] || (direction === 'asc' ? 1 : -1) * a[1].localeCompare(b[1])
+    const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+    vi.mocked(listIssueRecordGroups).mockImplementation(async () => {
+      await delay(100)
+      return { groups: [{ value: backlog.id, count: rows.length }] }
+    })
+    vi.mocked(listIssueRecords).mockImplementation(async query => {
+      const cursor = query?.cursor && JSON.parse(query.cursor)
+      const after = rows.filter(row => !cursor || compare(key(row), cursor) > 0).sort((a, b) => compare(key(a), key(b)))
+      await delay(cursor ? second : first)
+      return { items: after.slice(0, 100), total: -1, hasMore: after.length > 100, nextCursor: after.length > 100 ? JSON.stringify(key(after[99])) : undefined }
+    })
+    let data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {} })
+    const view = () => <I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status', sort, direction }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view())
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const visible = () => Array.from(document.querySelectorAll('[data-depth]'), row => row.textContent)
+    const titles = (start: number) => Array.from({ length: 10 }, (_, i) => 'Row ' + (start + i))
+    const reads = () => [vi.mocked(listIssueRecordGroups).mock.calls.length, vi.mocked(listIssueRecords).mock.calls.length]
+    await advance(first)
+    fireEvent.click(screen.getByText('Next page viewport'))
+    await advance(second)
+    fireEvent.click(screen.getByText('Page boundary'))
+    expect(visible()).toEqual(titles(95))
+    expect(reads()).toEqual([1, 2])
+    let minRows = 10
+    const sample = async (ms: number) => {
+      await advance(ms)
+      minRows = Math.min(minRows, visible().length)
+    }
+    for (let i = 0; i < 60; i++) {
+      const j = 199 - i
+      const issue = rows[j] = {
+        ...rows[j], updatedAt: time(i + 1), version: 2,
+        ...(mode === 'priority' ? { priority: 1 as const } : mode === 'sortOrder' ? { sortOrder: -i - 1 } : {}),
+      }
+      const patch = applyRealtimePatch(data, { type: 'issue.updated', id: 'edit' + i, actorId: teammate.id, aggregateId: issue.id, createdAt: issue.updatedAt, payload: { issue } })
+      if (!patch.handled) throw Error('Expected a remote edit')
+      data = patch.data
+      rerender(view())
+      for (const ms of [80, 100, 100, 100, 100, 100, 100, 100, 220]) await sample(ms)
+    }
+    const end = reads()
+    for (let i = 0; i < 70; i++) await sample(100)
+    expect(end[0]).toBeLessThanOrEqual(13)
+    expect(end[1]).toBeLessThanOrEqual(38)
+    if (mode === 'steady') expect(reads()).toEqual([1, 2])
+    expect(visible()).toEqual(titles(mode === 'steady' ? 95 : 35))
+    expect(minRows).toBe(10)
+  })
+})

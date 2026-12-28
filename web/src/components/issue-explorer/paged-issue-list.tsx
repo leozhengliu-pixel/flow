@@ -479,8 +479,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const start = cache.start(group, index)
     const count = !page.hasMore && index && !queryRef.current.nested ? groupsRef.current.find(item => item.value === group)?.count : undefined
     if (count && start + page.items.length < count && !rebuilt.current.has(group)) {
-      // Preserve the viewport extent. Its placeholders now load the preceding page, then the new tail.
       rebuilt.current.add(group)
+      // An in-flight refresh of the preceding page already supplies the new cursor.
+      // Leave the tail on screen and let its probe retry when that refresh lands.
+      if (refreshed && request.pending.has(cache.readKey(group, index - 1))) {
+        staleKeys.current.add(key)
+        return
+      }
       cache.truncateAfter(group, index - 2)
     } else {
       page = cache.put(group, index, page, cursor, removed, dataRef.current.issues, staleKeys.current)
@@ -536,6 +541,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const revalidate = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.readKey(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(cache.key(group, pageIndex))) return
+    if (pageIndex && rebuilt.current.has(group) && request.pending.has(cache.readKey(group, pageIndex - 1))) return
     request.pending.add(key)
     const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const signal = AbortSignal.any([request.abort.signal])
