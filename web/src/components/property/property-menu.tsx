@@ -94,7 +94,7 @@ function optionPerson(option: PropertyOption, label: string, users: ReturnType<t
   return option.person ?? (isPeopleProperty(label) && option.id && !option.id.startsWith('__') && !['*','me','none','all'].includes(option.id) ? directoryPerson(users, option.id) ?? { id: option.id, label: option.label } : undefined)
 }
 
-export function PropertyMenu({ label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
+export function PropertyMenu({ label, value, icon, options: sourceOptions, onChange, onCreate, multiple = false, closeOnSelect, keepSelectedVisible = false, selectedId, selectedIds = [], compact = false, emptyLabel, hideSearch = false, createOptionLabel, searchPlaceholder, searchShortcut, showGroupHeadings = true, groupHeading, kind: explicitKind, teamName, trigger, customTrigger, triggerClassName, triggerRole = 'combobox', surfaceClassName, tree = false, roundWidth = false, highlightOnOpen = true, triggerBadge, phonePopover = false, phoneSurfaceClassName, side = 'bottom', align = 'start', alignOffset = 0, ariaLabel, hoverContent, onPreviewEnd, hoverClassName, hoverPlacement = 'left', valueIsEntityName = false, open: controlledOpen, onOpenChange, onSearchChange, labelGroupId, embedded = false, tooltip, tooltipShortcut, menuContext, disabled = false }: {
   label: string
   disabled?: boolean
   value?: string
@@ -142,6 +142,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   alignOffset?: number
   ariaLabel?: string
   hoverContent?: ReactNode
+  onPreviewEnd?: () => void
   hoverClassName?: string
   /** Where the rich hover card opens: beside the trigger (property sidebars) or below it (list rows). */
   hoverPlacement?: 'left' | 'below' | 'above'
@@ -175,6 +176,29 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const setOpen = (next: boolean) => { setLocalOpen(next); onOpenChange?.(next) }
   const [activeTrigger, setActiveTrigger] = useState<string>()
   const [hoverOpen, setHoverOpen] = useState(false)
+  // A press hides the tooltip before click opens the menu. Escape returns focus
+  // after the menu unmounts. Check for a remaining preview after each handoff.
+  const pressing = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => pressing.current?.abort(), [])
+  const releasePreview = useStableCallback(() => {
+    if (!open && !hoverOpen && !pressing.current) onPreviewEnd?.()
+  })
+  useEffect(() => {
+    if (hoverOpen && onPreviewEnd) return releasePreview
+  }, [hoverOpen, onPreviewEnd, releasePreview])
+  const press = () => {
+    if (!hoverOpen || !onPreviewEnd) return
+    pressing.current?.abort()
+    const { signal } = pressing.current = new AbortController()
+    const finish = () => {
+      pressing.current?.abort()
+      pressing.current = undefined
+      setTimeout(releasePreview, 0)
+    }
+    document.addEventListener('pointerup', finish, { signal, capture: true })
+    document.addEventListener('pointercancel', finish, { signal, capture: true })
+    window.addEventListener('blur', finish, { signal })
+  }
   const hoverSurface = useRef<HTMLDivElement>(null)
   const [openLabelGroupId, setOpenLabelGroupId] = useState<string>()
   const [openSubmenuId, setOpenSubmenuId] = useState<string>()
@@ -336,7 +360,9 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // The sheet's title is the search prompt without its ellipsis, translated whole when the prompt has an entry ("Set priority to…").
   const translatedPlaceholder = t(placeholder)
   const sheetLabel = (translatedPlaceholder === placeholder ? t(placeholder.replace(/…$/, '')) : translatedPlaceholder).replace(/…$/, '')
-  const triggerButton = <button type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+  const triggerButton = <button onPointerDownCapture={onPreviewEnd ? press : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+    // Escape can arrive before focus moves from the trigger into the menu.
+    if (onPreviewEnd && open && event.key === 'Escape') setHoverOpen(true)
     if (triggerRole === 'combobox' && !open && event.key === 'ArrowDown') {
       event.preventDefault()
       event.stopPropagation()
@@ -387,7 +413,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     return <TooltipProviderFallback><Tooltip.Root open={Boolean(tooltipContent) && !open && hoverOpen} onOpenChange={setHoverOpen}><Popover.Root open={open} onOpenChange={next => { setOpen(next); if (next) setHoverOpen(false); else { setActiveTrigger(undefined); setOpenLabelGroupId(undefined); setOpenSubmenuId(undefined) } }}>
       {menuTrigger}
       <Popover.Portal>
-        <Popover.Content ref={tree || roundWidth || opening.trackList ? setTreeSurface : undefined} data-flow-motion="floating" className={`property-command-surface property-command-${kind}${labelGroupId ? ' is-label-group' : ''}${tree ? ' is-tree' : ''}${tree === 'check' ? ' is-tree-check' : ''}${surfaceClassName ? ` ${surfaceClassName}` : ''}`} role="dialog" aria-label={t('Change {label}').replace('{label}', () => t(label))} align={align} alignOffset={alignOffset} side={side} sideOffset={4} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()}>
+        <Popover.Content onCloseAutoFocus={onPreviewEnd ? () => setTimeout(releasePreview, 0) : undefined} ref={tree || roundWidth || opening.trackList ? setTreeSurface : undefined} data-flow-motion="floating" className={`property-command-surface property-command-${kind}${labelGroupId ? ' is-label-group' : ''}${tree ? ' is-tree' : ''}${tree === 'check' ? ' is-tree-check' : ''}${surfaceClassName ? ` ${surfaceClassName}` : ''}`} role="dialog" aria-label={t('Change {label}').replace('{label}', () => t(label))} align={align} alignOffset={alignOffset} side={side} sideOffset={4} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()}>
           {content}
         </Popover.Content>
       </Popover.Portal>

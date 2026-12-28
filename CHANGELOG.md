@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Status previews start a fresh history request after you leave both the preview and its menu.
 - Back skips a full-page issue that closed automatically when it became unavailable.
 - Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
 - Selected issues stay selected when a teammate moves another issue across a page boundary.
