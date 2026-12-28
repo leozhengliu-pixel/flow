@@ -9260,6 +9260,7 @@ function IssueDetails(props: IssueDetailsProps) {
   const issueId = issue.id;
   const workspaceKey = data.workspace.urlKey;
   const removed = useRef(false);
+  const update = useStableCallback((input: IssueUpdateInput) => removed.current ? Promise.reject(new ApiError("Issue removed", 404)) : props.onUpdate(input));
   useEffect(() => {
     const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => {
       if (detail?.workspaceKey !== workspaceKey || (detail.issueId && !detail.eventId) || !detail.removedIssueIds?.includes(issueId)) return;
@@ -9283,7 +9284,7 @@ function IssueDetails(props: IssueDetailsProps) {
   return (
     <DetailPane
       {...detailProps}
-      onUpdate={input => removed.current ? Promise.reject(new ApiError("Issue removed", 404)) : props.onUpdate(input)}
+      onUpdate={update}
       data={data}
       issue={issue}
       onNavigateIssue={onNavigateIssue}
