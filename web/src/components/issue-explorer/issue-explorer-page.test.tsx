@@ -644,7 +644,7 @@ describe('complete issue grouping', () => {
 it.each(['refresh', 'idle', 'status shown'])('updates milestone colour at local midnight (%s)', mode => {
   localStorage.clear()
   vi.useFakeTimers({ now: new Date('2026-08-03T23:58:00') })
-  onTestFinished(() => vi.useRealTimers())
+  onTestFinished(() => { vi.useRealTimers() })
   const item = makeIssue({ project, projectMilestoneId: 'm', state: backlog, statusChangedAt: new Date('2026-08-03T23:50:00').toISOString() })
   const milestone = { id: 'm', projectId: project.id, name: 'Launch', description: '', targetDate: '2026-08-03', createdAt: item.createdAt, updatedAt: item.updatedAt }
   const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {}, projects: [{ ...project, milestones: [milestone] }] })
