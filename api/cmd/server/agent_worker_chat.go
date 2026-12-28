@@ -573,15 +573,11 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 	owned, closeReply := beginIndependentMetadataOutputReads(ctx)
 	defer closeReply()
 	reply := &workerChatReply{s: s, run: run, info: info, owner: owner}
-	if message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID); err != nil {
+	message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, owner.ID, info.MessageID)
+	if err != nil {
 		return nil, err
-	} else if !streaming {
-		if result != nil && (result.Status == store.AgentRunDone || result.Status == store.AgentRunAwaiting) && message.Outcome != nil &&
-			(message.Outcome.Status == agentOutcomeCanceled || message.Outcome.Status == agentOutcomeFailed) {
-			result.Status, result.Error = message.Outcome.Status, ""
-		}
-		return nil, errAgentLiveSkip
-	} else if result != nil && result.Status == store.AgentRunDone {
+	}
+	if streaming && result != nil && result.Status == store.AgentRunDone {
 		// A final post normally closes the reply. Check any pending posts before
 		// accepting an older worker's completion of a still-open reply.
 		draft, err := reply.draft(owned, message)
@@ -591,9 +587,18 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 		if _, err := draft.applyStored(ctx, true); err != nil {
 			return nil, err
 		}
-		if !draft.finished && draft.text() == "" {
+		if draft.finished {
+			message = draft.message
+		} else if draft.text() == "" {
 			result.Status, result.Error = store.AgentRunFailed, workerChatMissingAnswer
 		}
+	}
+	if message.Status == "" && result != nil && (result.Status == store.AgentRunDone || result.Status == store.AgentRunAwaiting) && message.Outcome != nil &&
+		(message.Outcome.Status == agentOutcomeCanceled || message.Outcome.Status == agentOutcomeFailed) {
+		result.Status, result.Error = message.Outcome.Status, ""
+	}
+	if !streaming {
+		return nil, errAgentLiveSkip
 	}
 	return reply, nil
 }

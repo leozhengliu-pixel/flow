@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A stopped chat stays canceled when the last response arrives before an earlier update.
 - Agent chat shows an error when a worker finishes without delivering an answer.
 - Agent runs report a startup error if the worker cannot open the session.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.

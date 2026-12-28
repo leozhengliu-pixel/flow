@@ -110,6 +110,49 @@ func TestWorkerChatMissingFinalResponse(t *testing.T) {
 	}
 }
 
+func TestWorkerChatStopBeforeResponseRetry(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, seq := range []int64{1, 2} {
+			s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			<-s.backgroundWork().stop()
+			// With a missing delta the final post is applied at completion.
+			post := func(want int) {
+				t.Helper()
+				input := workerChatActivity{Seq: seq, ActivityID: "end", Type: "response", Body: "Ready."}
+				status, _, _ := runtimeDo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					s.postWorkerChatActivity(w, r, run, info)
+				}), runtimeCall{method: http.MethodPost, path: "/activities", body: input})
+				if status != want {
+					t.Fatalf("post %d: status=%d want=%d", seq, status, want)
+				}
+			}
+			restore := s.store.SetMetadataWorkLimitForTesting(1)
+			post(http.StatusServiceUnavailable)
+			restore()
+			if current, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !current.CancelRequested {
+				t.Fatal("stop", err)
+			}
+			post(http.StatusOK)
+			postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+			current, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || current.Status != store.AgentRunCanceled {
+				t.Errorf("post %d: run status=%s err=%v", seq, current.Status, err)
+			}
+			read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := lastAgentMessage(read.Session)
+			if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || msg.Content != "Hello" {
+				t.Errorf("post %d: reply status=%s outcome=%+v text=%q", seq, msg.Status, msg.Outcome, msg.Content)
+			}
+			read.Close()
+		}
+	}
+}
+
 func TestWorkerChatReplyReadRetries(t *testing.T) {
 	for _, complete := range []bool{false, true} {
 		for _, refusals := range []int{1, 3} {
