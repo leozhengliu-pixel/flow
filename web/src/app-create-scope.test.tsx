@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
+import { Suspense } from 'react'
+import { createBrowserRouter, createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { CommandMenu } from '@/components/command/command-menu'
@@ -315,6 +316,37 @@ it.each(['metaKey', 'ctrlKey'])('closes the Settings menu on Back and accepts a 
   await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Go to Inbox/ })) })
   expect(screen.getByRole('status')).toHaveTextContent('/workspace/inbox')
   expect(menu()).toBeNull()
+})
+
+it('keeps a new command query typed while returning from Settings', async () => {
+  settingsWorkspace()
+  const original = location.href
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let returning = true
+  function Route() {
+    if (useLocation().pathname === '/workspace/my-issues/assigned' && returning) throw pending
+    return <I18nProvider><App/></I18nProvider>
+  }
+  history.replaceState(null, '', '/workspace/settings/issue-labels')
+  const router = createBrowserRouter([{ path: '*', element: <Route/> }])
+  try {
+    await act(async () => { render(<Suspense><RouterProvider router={router}/></Suspense>) })
+    await act(async () => { await router.navigate('/workspace/my-issues/assigned') })
+    expect(location.pathname).toBe('/workspace/my-issues/assigned')
+    expect(screen.getByText('Preferences')).toBeVisible()
+    fireEvent.keyDown(document.body, { ctrlKey: true, key: 'k' })
+    const menu = screen.getByLabelText('Command menu', { selector: 'input' })
+    fireEvent.change(menu, { target: { value: 'Create view' } })
+    await act(async () => { returning = false; finish() })
+    expect(screen.getByText(/^\/workspace\/my-issues\/assigned /)).toBeInTheDocument()
+    expect(menu).toHaveFocus()
+    expect(menu).toHaveValue('Create view')
+    expect(screen.getByRole('option', { name: /^Create view…/ })).toBeVisible()
+  } finally {
+    router.dispose()
+    history.replaceState(null, '', original)
+  }
 })
 
 it('opens an issue only after the Settings navigation succeeds', async () => {
