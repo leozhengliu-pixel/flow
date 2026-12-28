@@ -93,6 +93,11 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const { active } = useTriageSummary(issues, data.teamSettings, team.id, Boolean(data.issueCollectionPaged), true)
   const visible = useMemo(() => sortTriageIssues(applyExplorerFilters(display.showSnoozed ? issues : active, filters, data), display), [active, data, display, filters, issues])
   const selected = selectedKey ? visible.find(issue => issue.identifier.toUpperCase() === selectedKey) : undefined
+  const pending = loading || Boolean(error && !refused)
+  const scope = JSON.stringify([displayKey, data.viewerRole, data.sync?.authzEpoch, selectedKey])
+  const [confirmed, setConfirmed] = useState<{ scope: string; issue: Issue }>()
+  const shown = selected ?? (pending && confirmed?.scope === scope ? confirmed.issue : undefined)
+  if (confirmed?.issue !== shown || (shown && confirmed?.scope !== scope)) setConfirmed(shown ? { scope, issue: shown } : undefined)
   const showId = display.properties.includes('id')
   const showDue = display.properties.includes('dueDate')
   const favorited = Boolean(findFavorite(data.favorites, data.viewer.id, 'triage', team.id))
@@ -107,7 +112,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const focusedRow = useRef<string | undefined>(undefined)
   const previous = useRef<Issue[]>(visible)
   useEffect(() => {
-    if (loading || (error && !refused)) return
+    if (pending) return
     const before = previous.current
     previous.current = visible
     if (!selectedKey || visible.some(issue => issue.identifier.toUpperCase() === selectedKey)) return
@@ -121,7 +126,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
     }
     select(next ?? null, true)
-  }, [select, selectedKey, visible, loading, error, refused])
+  }, [select, selectedKey, visible, pending])
 
   // Document title carries the count "Team › Triage (3)".
   useEffect(() => {
@@ -160,9 +165,9 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   }, [data, favorited, select, selected, selectedKey, team.id, visible])
 
   useEffect(() => {
-    if (!selected?.id) return
-    document.querySelector(`[data-triage-row="${selected.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
-  }, [selected?.id])
+    if (!shown?.id) return
+    document.querySelector(`[data-triage-row="${shown.id}"]`)?.scrollIntoView?.({ block: 'nearest' })
+  }, [shown?.id])
 
   const settle = useStableCallback((updated: Issue) => {
     setMenuAction(undefined)
@@ -241,7 +246,12 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       onBlurCapture={() => { focusedRow.current = undefined }}>{rows}</div>
   </div>
 
-  const selection = selected ? (controlled ? detail : renderIssue?.(selected)) : undefined
+  // Portalled menu actions also pass through the detail's React capture handlers.
+  const block = pending ? (event: React.SyntheticEvent) => { event.preventDefault(); event.stopPropagation() } : undefined
+  const content = shown ? (controlled ? detail : renderIssue?.(shown)) : undefined
+  const selection = content == null ? undefined : <div key={JSON.stringify([scope, shown?.id])} style={{ display: 'contents' }}
+    inert={pending} onBlurCapture={block} onClickCapture={block} onPointerDownCapture={block} onSubmitCapture={block}
+    onKeyDownCapture={event => { if (event.key !== 'Escape') block?.(event) }}>{content}</div>
   const rightPane = selection ?? ((loading || error) && !issues.length
     ? <div className="flow-triage-not-selected" aria-busy={loading || undefined}/>
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)

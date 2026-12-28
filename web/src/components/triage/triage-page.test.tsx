@@ -1,3 +1,7 @@
+import { TriageHeaderActions } from './triage-actions'
+import { ActivityTimeline } from '@/components/activity/activity-timeline'
+import { editorViewport } from '@/test/editor-viewport'
+import type { Comment } from '@/types/flow'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import * as filters from '@/components/my-issues/my-issues-filter-menu'
@@ -171,6 +175,79 @@ describe('TriagePage', () => {
     expect(api.updateIssue).toHaveBeenCalledWith('issue-1', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() })
   })
 
+  it('pauses detail shortcuts during the read and restores them on confirmation', async () => {
+    const first = triageIssue(1)
+    const data = setup([], { issueCollectionPaged: true })
+    api.listIssueRecords.mockResolvedValue({ items: [first] })
+    renderPage({ data, selectedIdentifier: first.identifier, onSelectIssue: vi.fn(),
+      detail: <TriageHeaderActions issue={first} data={data} onDone={vi.fn()}/> })
+    await screen.findByText(first.title)
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    const accept = screen.queryByLabelText('Accept issue from triage')
+    expect(accept).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: '1' })
+    expect(accept).not.toHaveAttribute('data-state')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await screen.findByText(first.title)
+    fireEvent.keyDown(document.body, { key: '1' })
+    expect(accept).toHaveAttribute('data-state', 'open')
+  })
+
+  it('preserves an unsent comment edit, menu and scroll through a queue retry without allowing actions', async () => {
+    const first = triageIssue(1)
+    const data = setup([], { issueCollectionPaged: true })
+    const show = editorViewport()
+    const user = userEvent.setup()
+    const save = vi.fn().mockResolvedValue(undefined)
+    const comment = { id: '250', body: 'Original', version: 1, user: data.viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
+    const detail = <div data-testid="scroller"><ActivityTimeline events={[]} comments={[comment]} viewerId={data.viewer.id}
+      onReply={vi.fn()} onEdit={save} onDelete={vi.fn()} onReaction={vi.fn()}/></div>
+    api.listIssueRecords.mockResolvedValue({ items: [first] })
+    const select = vi.fn()
+    const page = (next: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage team={next.teams[0]} data={next} selectedIdentifier={first.identifier} onSelectIssue={select} detail={detail}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const { rerender } = render(page(data))
+    const pane = await screen.findByTestId('scroller')
+    show([document.getElementById('comment-250')!])
+    const options = screen.getByRole('button', { name: 'Comment options' })
+    await user.click(options)
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit comment' }))
+    const box = await screen.findByRole('textbox')
+    await user.click(box)
+    await user.keyboard('unsent')
+    const submit = screen.getByLabelText('Submit comment')
+    await user.click(options)
+    const menu = await screen.findByRole('menu')
+    pane.scrollTop = 331
+    scroll.mockClear()
+    const force = () => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+    force()
+    expect(pane).toBeInTheDocument()
+    expect(pane.closest('[inert]')).toBeInTheDocument()
+    fireEvent.click(submit)
+    expect(save).not.toHaveBeenCalled()
+    const retry = await screen.findByText('Try again')
+    expect(menu).toBeInTheDocument()
+    fireEvent.click(retry)
+    await screen.findByText(first.title)
+    expect(menu).toBeInTheDocument()
+    expect(pane.closest('[inert]')).toBeNull()
+    expect(pane.scrollTop).toBe(331)
+    expect(box).toHaveTextContent('unsent')
+    expect(scroll.mock.contexts.filter(el => el instanceof Element && el.hasAttribute('data-triage-row'))).toHaveLength(0)
+    expect(select).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    fireEvent.click(submit)
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    force()
+    rerender(page({ ...data, viewer: teammate }))
+    expect(pane).not.toBeInTheDocument()
+  })
+
   it('keeps the selection through a resync and advances only after confirmed removal', async () => {
     const data = setup([], { issueCollectionPaged: true })
     const first = triageIssue(1), second = triageIssue(2), third = triageIssue(3)
@@ -187,7 +264,7 @@ describe('TriagePage', () => {
     api.listIssueRecords.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     force()
     expect.soft(select).not.toHaveBeenCalled()
-    expect.soft(screen.queryByText('Current detail')).toBeNull()
+    expect.soft(screen.queryByText('Current detail')?.closest('[inert]')).toBeInTheDocument()
     finish({ items: [first, { ...second, title: 'Updated title' }, third] })
     await screen.findByText('Updated title')
     expect(screen.getByText('Current detail')).toBeVisible()

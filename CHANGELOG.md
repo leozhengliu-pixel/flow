@@ -2406,7 +2406,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Release Issues keeps your open picker and search text when issues are added or reordered.
 - Review updates keep your reading position after you follow a comment link. Opening the link again returns to the comment.
 - Editing the selected issue in Triage no longer scrolls the list back to it.
-- Triage keeps your place during a refresh and hides issue details until the queue confirms the selection.
+- Triage keeps your comment edits, open menu and scroll position during a refresh and pauses actions until the issue is confirmed.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
 import { matchesSearch } from '@/lib/search-match'
 import { Command } from 'cmdk'
 import { AlarmClockOff, CircleCheck, CircleX, Clock3, Copy, CornerDownLeft } from 'lucide-react'
@@ -98,9 +98,10 @@ export function TriageHeaderActions({ issue, data, onDone, shortcuts = true }: {
   const team = data.teams.find(item => item.id === issue.team.id) ?? issue.team
   const [open, setOpen] = useState<TriageActionKind>()
   const work = useTriageWork(issue, data, team, onDone, () => setOpen(undefined))
-  useTriageShortcuts(shortcuts && !open, setOpen)
+  const header = useRef<HTMLDivElement>(null)
+  useTriageShortcuts(shortcuts && !open, kind => { if (!header.current?.closest('[inert]')) setOpen(kind) })
   const snoozed = isSnoozed(issue)
-  return <div className="issue-triage-header-actions" role="group" aria-label={t('Triage actions')}>
+  return <div ref={header} className="issue-triage-header-actions" role="group" aria-label={t('Triage actions')}>
     {snoozed && issue.snoozedUntil ? <FlowTooltip label={`${t('Snoozed until')} ${formatSnoozeDate(new Date(issue.snoozedUntil))}`}>
       <button type="button" className="issue-triage-header-button is-text" disabled={work.busy} onClick={() => void work.unsnooze()}><AlarmClockOff size={14}/><span>{t('Unsnooze')}</span></button>
     </FlowTooltip> : null}
