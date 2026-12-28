@@ -1,3 +1,5 @@
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import * as filters from '@/components/my-issues/my-issues-filter-menu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import * as avatars from '@/components/ui/user-avatar'
@@ -149,6 +151,49 @@ describe('TriagePage', () => {
     expect(api.updateIssue).toHaveBeenCalledWith('issue-1', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() })
   })
 
+  it('keeps the selection through a resync and advances only after confirmed removal', async () => {
+    const data = setup([], { issueCollectionPaged: true })
+    const first = triageIssue(1), second = triageIssue(2), third = triageIssue(3)
+    const select = vi.fn()
+    const page = (id: string, next = data) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage team={next.teams[0]} data={next} selectedIdentifier={id} onSelectIssue={select} detail={<div>Current detail</div>}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const force = () => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first, second, third] })
+    const { rerender } = render(page(second.identifier))
+    await screen.findByText(second.title)
+    expect(screen.getByText('Current detail')).toBeVisible()
+    let finish!: (value: unknown) => void
+    api.listIssueRecords.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    force()
+    expect.soft(select).not.toHaveBeenCalled()
+    expect.soft(screen.queryByText('Current detail')).toBeNull()
+    finish({ items: [first, { ...second, title: 'Updated title' }, third] })
+    await screen.findByText('Updated title')
+    expect(screen.getByText('Current detail')).toBeVisible()
+    expect(select).not.toHaveBeenCalled()
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+    force()
+    await screen.findByRole('button', { name: 'Try again' })
+    expect(select).not.toHaveBeenCalled()
+    const edited = { ...third, title: 'Next title' }
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first, edited] })
+    force()
+    await screen.findByText(edited.title)
+    expect(select).toHaveBeenCalledExactlyOnceWith(edited, { replace: true, sequence: [first.id, third.id] })
+    rerender(page(third.identifier))
+    select.mockClear()
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Forbidden', 403))
+    force()
+    await screen.findByRole('button', { name: 'Try again' })
+    expect(select).toHaveBeenCalledExactlyOnceWith(null, { replace: true, sequence: [] })
+    expect(screen.queryByText('Current detail')).toBeNull()
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first] })
+    rerender(page(third.identifier, { ...data, viewer: teammate }))
+    await screen.findByText(first.title)
+    expect(screen.queryByText('Current detail')).toBeNull()
+  })
+
   it('offers a retry instead of an empty queue after a failed read', async () => {
     api.listIssueRecords.mockRejectedValueOnce(new Error('failed')).mockResolvedValue({ items: [triageIssue(1)], hasMore: false })
     renderPage({ data: setup([], { issueCollectionPaged: true }) })
@@ -248,14 +293,19 @@ describe('TriagePage', () => {
     expect(onSelectIssue).toHaveBeenLastCalledWith(null, expect.anything())
   })
 
-  it('selects the next issue once the selected one leaves triage', () => {
+  it.each([
+    ['accept', { state: started, triagedAt: new Date().toISOString() }],
+    ['decline', { state: canceled }],
+    ['duplicate', { state: canceled, triagedAt: new Date().toISOString() }],
+    ['snooze', { snoozedUntil: new Date(Date.now() + day).toISOString() }],
+  ] as const)('selects the next issue once the selected one leaves triage on %s', (_, change) => {
     const onSelectIssue = vi.fn()
     const first = triageIssue(1), second = triageIssue(2)
     const data = setup([first, second])
     const view = (next: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider><TriagePage data={next} team={next.teams[0]} onSelectIssue={onSelectIssue} selectedIdentifier="TST-1" detail={<div/>}/></TooltipProvider></I18nProvider></MemoryRouter>
     const { rerender } = render(view(data))
     const edited = { ...second, title: 'Edited while accepting' }
-    rerender(view({ ...data, issues: [{ ...first, state: started, triagedAt: new Date().toISOString() }, edited] }))
+    rerender(view({ ...data, issues: [{ ...first, ...change }, edited] }))
     expect(onSelectIssue).toHaveBeenLastCalledWith(edited, { replace: true, sequence: [second.id] })
   })
 

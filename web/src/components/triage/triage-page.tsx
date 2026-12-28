@@ -87,7 +87,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   const predicate = useCallback((issue: Issue) => isTriageCandidate(issue, team.id), [team.id])
   const query = useMemo(() => ({ teamId: team.id, archived: 'false' as const, filter: triageIssueFilter() }), [team.id])
-  const { issues, loading, error, retry } = useScopedIssueRecords(data, query, predicate, enabled)
+  const { issues, loading, error, refused, retry } = useScopedIssueRecords(data, query, predicate, enabled)
   const creator = useBylineUsers(issues, data.users, issue => issue.creator)
   const options = useMemo(() => explorerPropertyOptions(data, issues), [data, issues])
   const { active } = useTriageSummary(issues, data.teamSettings, team.id, Boolean(data.issueCollectionPaged), true)
@@ -107,6 +107,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const focusedRow = useRef<string | undefined>(undefined)
   const previous = useRef<Issue[]>(visible)
   useEffect(() => {
+    if (loading || (error && !refused)) return
     const before = previous.current
     previous.current = visible
     if (!selectedKey || visible.some(issue => issue.identifier.toUpperCase() === selectedKey)) return
@@ -120,7 +121,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       document.querySelector<HTMLElement>(`[data-triage-row="${next.id}"]`)?.focus({ preventScroll: true })
     }
     select(next ?? null, true)
-  }, [select, selectedKey, visible])
+  }, [select, selectedKey, visible, loading, error, refused])
 
   // Document title carries the count "Team › Triage (3)".
   useEffect(() => {
@@ -240,7 +241,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       onBlurCapture={() => { focusedRow.current = undefined }}>{rows}</div>
   </div>
 
-  const selection = controlled ? (selectedKey ? detail : undefined) : (selected ? renderIssue?.(selected) : undefined)
+  const selection = selected ? (controlled ? detail : renderIssue?.(selected)) : undefined
   const rightPane = selection ?? ((loading || error) && !issues.length
     ? <div className="flow-triage-not-selected" aria-busy={loading || undefined}/>
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)
