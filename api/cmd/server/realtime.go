@@ -1383,7 +1383,11 @@ func (s *server) updatePresence(w http.ResponseWriter, r *http.Request) {
 	if point == nil && input.IssueID != "" {
 		visible := false
 		if s.store.BoundedMetadataEnabled() || pagedRealtimeRequest(r) {
-			visible = s.pagedIssueVisible(r, input.IssueID)
+			var err error
+			if visible, err = s.readPagedIssueVisibility(r, input.IssueID); accessReadFailed(err) {
+				writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
+				return
+			}
 		} else {
 			data := s.workspaceData(r)
 			visible = slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == input.IssueID })
@@ -1436,7 +1440,11 @@ func (s *server) listPresence(w http.ResponseWriter, r *http.Request) {
 	if issueID != "" {
 		visible := false
 		if s.store.BoundedMetadataEnabled() || pagedRealtimeRequest(r) {
-			visible = s.pagedIssueVisible(r, issueID)
+			var err error
+			if visible, err = s.readPagedIssueVisibility(r, issueID); accessReadFailed(err) {
+				writeError(w, http.StatusServiceUnavailable, "Presence is temporarily unavailable")
+				return
+			}
 		} else {
 			data := s.workspaceData(r)
 			visible = slices.ContainsFunc(data.Issues, func(issue domain.Issue) bool { return issue.ID == issueID })

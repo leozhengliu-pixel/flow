@@ -237,9 +237,9 @@ func (s *server) dispatchCodingWebhook(ctx context.Context, workspace string, ev
 type codingCommenterResolver struct{ s *server }
 
 func (r codingCommenterResolver) ResolveCommenter(ctx context.Context, workspace, codeHost, hostName, login, email string) (coding.Commenter, error) {
-	data, ok := r.s.store.WorkspaceMetadataFields(workspace, "members", "users")
-	if !ok {
-		return coding.Commenter{}, nil
+	data, ok, err := r.s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "members", "users")
+	if err != nil || !ok {
+		return coding.Commenter{}, err
 	}
 	// A member who linked this host account is matched exactly first.
 	if login != "" && codeHost != "" {

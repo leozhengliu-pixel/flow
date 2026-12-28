@@ -20,14 +20,14 @@
       "temperatureReason": "Used by GET /api/account/settings.",
       "callers": ["server/settings_features.go:getUserSettings", "server/main.go:createTeam", "server/signing_keys.go:removeCommitSigningKey"]
     },
-    "accountCollections": {
+    "readAccountCollections": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Looks up settings and optional passkeys through the selected reader in both representations. Bounded mode reports a refused read as missing to these callers.",
+      "reason": "Looks up settings and optional passkeys through the selected reader in both representations. A failed bounded read is returned as an error; the accountCollections wrapper reports it as missing.",
       "accessors": ["AccountSettings", "AccountCollections", "BeginAccountCollectionRead"],
       "temperature": "hot",
       "temperatureReason": "Account settings, passkey and MFA reads are HOT.",
-      "callers": ["server/account_collection_settings.go:accountPanel", "server/mfa.go:accountPasskeys", "server/comment_actions.go:startCommentActions", "server/comment_actions.go:listCommentActions", "server/coding_adapters.go:CodingUser", "server/coding_llm_proxy.go:userHasLegacySigningKey"]
+      "callers": ["server/account_collection_settings.go:accountCollections", "server/account_collection_settings.go:accountPanel", "server/mfa.go:accountPasskeys"]
     }
   }
 }

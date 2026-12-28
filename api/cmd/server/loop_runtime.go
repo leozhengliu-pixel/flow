@@ -306,9 +306,12 @@ func (s *server) runLoopNow(w http.ResponseWriter, r *http.Request) {
 		}
 		var pipelines []domain.ReleasePipeline
 		if entityType == "release" {
-			if stored, ok := s.store.WorkspaceMetadataFields(workspaceKey(r), "releasePipelines"); ok {
-				pipelines = stored.ReleasePipelines
+			stored, _, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "releasePipelines")
+			if err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return
 			}
+			pipelines = stored.ReleasePipelines
 		}
 		if !s.loopEntityReadable(r, data, pipelines, entityType, entityID, issue) {
 			writeError(w, http.StatusNotFound, fmt.Sprintf("%s %q not found", entityType, input.EntityID))
