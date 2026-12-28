@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Lists and boards combine repeated checks during teammates’ edits and recheck totals when issues leave a partially loaded view.
 - Issue lists and boards show teammates’ changes to loaded rows and menus while group counts refresh.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.

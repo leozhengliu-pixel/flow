@@ -1,6 +1,6 @@
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import * as board from './issue-board'
-import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
+import { applyRealtimePatch, foreignIssueUpdates, linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { ApiError, cancelPendingReads } from '@/lib/api-client'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -330,6 +330,180 @@ describe('server-backed issue groups', () => {
     } finally { vi.useRealTimers() }
   })
 
+  describe('remote issue reads', () => {
+    beforeEach(() => { vi.useFakeTimers() })
+    afterEach(() => { vi.useRealTimers() })
+    const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const patch = (data: BootstrapData, issue: Issue, actorId = teammate.id) => {
+      const result = applyRealtimePatch(data, { id: String(issue.version), type: 'issue.updated', actorId,
+        aggregateId: issue.id, createdAt: issue.updatedAt, payload: { issue } })
+      if (!result.handled) throw new Error('Missing issue patch')
+      return result.data
+    }
+
+    it.each(['list', 'board'] as const)('bounds %s requests for 600 title edits across 20,000 issues', async layout => {
+      let data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+      // A flat list with a separate nested total, or three visible board columns.
+      const states = layout === 'list' ? [backlog] : data.states
+      const groupBy = layout === 'list' ? 'none' : 'status'
+      const value = (state: Issue['state']) => layout === 'list' ? 'all' : state.id
+      const rounds: number[] = []
+      const rows = states.map((state, i) => makeIssue({ id: String(i), state, version: 1 }))
+      vi.mocked(listIssueRecordGroups).mockImplementation(async query => {
+        if (query.nested || layout === 'board') rounds.push(Date.now())
+        return { groups: states.map(state => ({ value: value(state), count: 1 })) }
+      })
+      vi.mocked(listIssueRecords).mockImplementation(async query => ({
+        items: rows.filter(row => value(row.state) === query?.groupValue), total: -1, hasMore: false,
+      }))
+      const options = explorer.explorerPropertyOptions(data), properties = new Set(['id'] as const)
+      const view = () => <I18nProvider><PagedIssueList data={data} query={{ groupBy }} layout={layout}
+        propertyOptions={options} displayProperties={properties} nestedSubIssues onTotalChange={vi.fn()} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const { rerender } = render(view())
+      await advance()
+      expect(listIssueRecords).toHaveBeenCalledTimes(states.length)
+      vi.clearAllMocks()
+      rounds.length = 0
+      let seed = 12345
+      const start = Date.now()
+      for (let i = 0; i < 600; i++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+        const index = Math.floor(seed / 2 ** 32 * 20000)
+        const issue = makeIssue({ id: String(index), title: 'Edit ' + i, state: data.states[index % 3],
+          version: i + 2, isSummary: true, updatedAt: new Date().toISOString() })
+        if (index < rows.length) rows[index] = issue
+        data = patch(data, issue)
+        rerender(view())
+        await advance(1000)
+        expect(rounds.length).toBeLessThanOrEqual(1 + Math.floor(i / 3))
+      }
+      for (let i = 0; i < 5; i++) await advance(1000)
+      const groups = vi.mocked(listIssueRecordGroups).mock.calls.length, pages = vi.mocked(listIssueRecords).mock.calls.length
+      expect(groups).toBe(rounds.length * (layout === 'list' ? 2 : 1))
+      expect(pages).toBe(rounds.length * states.length)
+      expect(groups + pages, JSON.stringify({ groups, pages })).toBeLessThanOrEqual(layout === 'list' ? 420 : 620)
+      expect(rounds[0] - start).toBeLessThanOrEqual(1000)
+      expect(rounds.at(-1)! - start).toBeGreaterThanOrEqual(599000)
+      for (let i = 1; i < rounds.length; i++) {
+        expect(rounds[i] - rounds[i - 1]).toBeGreaterThanOrEqual(3000)
+        expect(rounds[i] - rounds[i - 1]).toBeLessThanOrEqual(5000)
+      }
+    })
+
+    it.each(['archive', 'team move'])('checks totals when a previously unseen row leaves by %s', async kind => {
+      const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+      const rows = Array.from({ length: 100 }, (_, i) => makeIssue({ id: 'kept-' + i, state: backlog }))
+      let count = 101
+      vi.mocked(listIssueRecordGroups).mockImplementation(async () => ({ groups: [{ value: backlog.id, count }] }))
+      vi.mocked(listIssueRecords).mockImplementation(async () => ({ items: rows, hasMore: count > 100, total: -1 }))
+      const total = vi.fn()
+      const view = (snapshot: BootstrapData) => <I18nProvider><PagedIssueList data={snapshot}
+        query={{ groupBy: 'status', teamId: rows[0].team.id }} onTotalChange={total} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const { rerender } = render(view(data))
+      await advance()
+      expect(total).toHaveBeenLastCalledWith(101)
+      count--
+      rerender(view(patch(data, makeIssue(kind === 'archive' ? { archivedAt: new Date().toISOString() }
+        : { team: { ...rows[0].team, id: 'other' } }))))
+      await advance(80)
+      expect(total).toHaveBeenLastCalledWith(100)
+    })
+
+    it.each(['sort', 'filter'] as const)('checks an updatedAt %s and a local edit in a mixed render', async kind => {
+      const row = makeIssue({ state: backlog, version: 1 })
+      let data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+      const query: IssueQueryInput = kind === 'sort' ? { sort: 'updatedAt' } : { filter: { field: 'updatedAt', operator: 'after', values: [row.createdAt] } }
+      vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+      vi.mocked(listIssueRecords).mockResolvedValue({ items: [row], total: 1, hasMore: false })
+      const view = () => <I18nProvider><PagedIssueList data={data} query={query} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const { rerender } = render(view())
+      await advance()
+      const edit = (version: number, actor = teammate.id) => {
+        data = patch(data, { ...row, title: 'Change ' + version, version, updatedAt: new Date(Date.now() + version).toISOString() }, actor)
+      }
+      edit(2)
+      rerender(view())
+      await advance(80)
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
+      edit(3, viewer.id)
+      edit(4)
+      rerender(view())
+      await advance(80)
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(3)
+      expect(screen.getByText('Change 4')).toBeVisible()
+      await advance(5000)
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(3)
+    })
+
+    it('matches a fresh grouped query after 150 seeded rounds of paired edits and removals', async () => {
+      let seed = 71
+      const pick = (n: number) => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) % n
+      const row = (id: number) => makeIssue({ id: String(id), title: 'Row ' + id, state: id % 2 ? started : backlog, version: 1 })
+      const rows = Array.from({ length: 8 }, (_, i) => row(i))
+      let data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+      const teamId = rows[0].team.id
+      const query: IssueQueryInput = { groupBy: 'status', teamId, sort: 'updatedAt', direction: 'desc',
+        filter: { field: 'relation:related', operator: 'isEmpty' } }
+      const visible = () => rows.filter(item => !item.archivedAt && item.team.id === teamId && !item.relations.length)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      const roots = (id?: string) => visible().filter(item => !item.parentId && item.state.id === id)
+      const page = (id?: string) => {
+        const items = roots(id)
+        return { items, descendants: visible().filter(item => items.some(parent => parent.id === item.parentId)), total: -1, hasMore: false }
+      }
+      vi.mocked(listIssueRecordGroups).mockImplementation(async input => ({ groups: input.groupBy === 'none'
+        ? [{ value: 'all', count: visible().length }]
+        : [backlog, started].map(({ id }) => {
+          const { items, descendants } = page(id)
+          return { value: id, count: items.length + descendants.length }
+        }) }))
+      vi.mocked(listIssueRecords).mockImplementation(async input => page(input?.groupValue))
+      const total = vi.fn()
+      const view = (snapshot: BootstrapData, count = total) => <I18nProvider><PagedIssueList data={snapshot} query={query}
+        nestedSubIssues onTotalChange={count} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+      const live = render(view(data))
+      const contents = (container: HTMLElement) => Array.from(container.querySelectorAll('section'), section =>
+        Array.from(section.querySelectorAll('[data-depth]'), node => [node.textContent, node.getAttribute('data-depth'), node.getAttribute('data-parent')]))
+      await advance()
+      const covered = new Set<number>()
+      for (let round = 0; round < 150; round++) {
+        for (let step = 0; step < 2; step++) {
+          const index = 2 + pick(6), current = rows[index], kind = pick(7)
+          covered.add(kind)
+          const updatedAt = new Date(Date.now() + step).toISOString()
+          if (kind === 0) {
+            act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: {
+              workspaceKey: data.workspace.urlKey, removedIssueIds: [current.id], issueId: current.id,
+            } })) })
+            data = { ...data, issues: data.issues.filter(item => item.id !== current.id) }
+            rows[index] = row(100 + 2 * round + step)
+          }
+          const changes = [
+            {}, { state: current.state === backlog ? started : backlog },
+            { archivedAt: current.archivedAt ? undefined : updatedAt },
+            { team: current.team.id === teamId ? rows[0].team : { ...current.team, id: 'other' } },
+            { parentId: current.parentId ? undefined : rows[pick(2)].id },
+            { relations: current.relations.length ? [] : [{ id: 'link', issueId: current.id, relatedIssueId: '0', type: 'related' as const }] },
+            { title: 'Renamed ' + round + '-' + step },
+          ][kind]
+          rows[index] = { ...rows[index], ...changes, updatedAt, version: rows[index].version + 1 }
+          data = patch(data, rows[index])
+        }
+        live.rerender(view(data))
+        await advance(3000)
+        const freshTotal = vi.fn()
+        const fresh = render(view({ ...data, issues: [], viewer: { ...viewer, id: 'fresh' } }, freshTotal))
+        await advance()
+        expect(contents(live.container), 'round ' + round).toEqual(contents(fresh.container))
+        expect(total.mock.lastCall).toEqual([visible().length])
+        expect(total.mock.lastCall).toEqual(freshTotal.mock.lastCall)
+        fresh.unmount()
+        clearPagedIssueListCache('fresh')
+      }
+      expect(covered.size).toBe(7)
+    })
+  })
+
   it('shares the scheduled list refresh for estimate totals after two foreign edits', async () => {
     const loaded = vi.fn()
     let issue = makeIssue({ state: backlog, version: 1, estimate: 3 })
@@ -337,15 +511,18 @@ describe('server-backed issue groups', () => {
     vi.mocked(listIssueRecordGroups).mockImplementation(async () => ({ groups: [{ value: backlog.id, count: 1, estimatePoints: issue.estimate }] }))
     vi.mocked(listIssueRecords).mockImplementation(async () => ({ items: [issue], hasMore: false, total: 1 }))
     const view = (issues: typeof data.issues) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status', sort: 'priority' }} onLoadedIssuesChange={loaded} onOpenIssueRecord={vi.fn()}/></I18nProvider>
-    const { rerender } = render(view([]))
+    const { rerender } = render(view(data.issues))
     expect(await screen.findByLabelText('3 estimate points')).toBeVisible()
     const totals = () => vi.mocked(listIssueRecordGroups).mock.calls.filter(([query]) => 'aggregate' in query).length
     vi.useFakeTimers()
     try {
+      let previous = data.issues
       for (const priority of [1, 2]) {
         issue = { ...issue, priority, version: issue.version + 1 }
-        foreignIssueUpdates.add(issue)
-        rerender(view([issue]))
+        const next = [issue]
+        linkRemoteIssues(previous, next)
+        previous = next
+        rerender(view(next))
       }
       issue = { ...issue, estimate: 5, version: 4 }
       loaded.mockClear()
@@ -357,7 +534,7 @@ describe('server-backed issue groups', () => {
     } finally { vi.useRealTimers() }
   })
 
-  it('keeps status points through ten foreign priority edits at the existing page cadence', async () => {
+  it('keeps status points through ten foreign priority edits with one trailing read', async () => {
     let rows = Array.from({ length: 10 }, (_, i) => makeIssue({ id: `row-${i}`, title: `Row ${i}`, state: backlog, estimate: 3, version: 1 }))
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } } } as never)
     const requests = { groups: [] as number[], pages: [] as number[], points: [] as number[] }
@@ -380,13 +557,16 @@ describe('server-backed issue groups', () => {
       expect(screen.getByLabelText('30 estimate points')).toBeVisible()
       for (let i = 0; i < 10; i++) {
         const edit = { ...rows[i], priority: 1, priorityLabel: 'Urgent', version: 2 }
-        foreignIssueUpdates.add(edit)
-        rows = rows.map(row => row.id === edit.id ? edit : row)
+        const next = rows.map(row => row.id === edit.id ? edit : row)
+        linkRemoteIssues(rows, next)
+        rows = next
         rerender(view())
         for (let step = 0; step < 200; step++) await advance(1)
       }
-      await advance(1000)
-      expect(requests).toEqual({ groups: [0, 80, 911, 1880], pages: [0, 80, 911, 1880], points: [0] })
+      await advance(1079)
+      expect(requests).toEqual({ groups: [0, 80], pages: [0, 80], points: [0] })
+      await advance(1)
+      expect(requests).toEqual({ groups: [0, 80, 3080], pages: [0, 80, 3080], points: [0] })
       expect(screen.getByLabelText('30 estimate points')).toBeVisible()
     } finally { vi.useRealTimers() }
   })
@@ -419,7 +599,13 @@ describe('server-backed issue groups', () => {
       const { rerender } = render(view({}))
       await advance()
       if (query.groupBy !== 'none') expect(screen.getByLabelText(`${server.points} estimate points`)).toBeVisible()
-      return { data, server, update: (patch: Partial<BootstrapData>, active = query) => rerender(view(patch, active)) }
+      let previous = known
+      return { data, server, update: (patch: Partial<BootstrapData>, active = query) => {
+        const next = patch.issues ?? known
+        if (next.some(issue => foreignIssueUpdates.has(issue)) && next.every(issue => previous.includes(issue) || foreignIssueUpdates.has(issue))) linkRemoteIssues(previous, next)
+        previous = next
+        rerender(view(patch, active))
+      } }
     }
 
     it('removes an unsubscribed row from Subscribed sorted by priority', async () => {
@@ -512,7 +698,9 @@ describe('server-backed issue groups', () => {
       update({ issues: server.visible = [second, estimated] })
       await advance(200)
       update({ issues: server.visible = [foreign(second, { priority: 3 }), estimated] })
-      await advance(800)
+      await advance(2679)
+      expect(totals()).toHaveLength(1)
+      await advance(1)
       expect(totals()).toHaveLength(2)
       expect(screen.getByLabelText('11 estimate points')).toBeVisible()
     })
@@ -575,7 +763,9 @@ describe('server-backed issue groups', () => {
       await advance(200)
       expect(totals()).toHaveLength(1)
       update({ issues: server.visible = [other, foreign(edit, { parentId: undefined })] })
-      await advance(1000)
+      await advance(2879)
+      expect(totals()).toHaveLength(1)
+      await advance(1)
       expect(totals()).toHaveLength(2)
       expect(screen.getByLabelText('8 estimate points')).toBeVisible()
     })

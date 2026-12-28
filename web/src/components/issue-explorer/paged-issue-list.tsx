@@ -1,4 +1,4 @@
-import { foreignIssueUpdates, onlyRemoteIssues } from '@/store/apply-realtime-patch'
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
@@ -101,8 +101,8 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const reloadQueued = useRef(false)
   // A load or page fetch still in flight is never abandoned for a write: on a busy workspace the next write lands
   // before a restarted load returns, so the list would never render. The list reloads once after it settles instead.
-  // Allow for the 80 ms stream drain. The normal list delay overlaps the window on trailing reads.
-  const edits = useRef(accessReadWindow(910))
+  // Keep a steady stream of edits from restarting the quiet period indefinitely.
+  const edits = useRef(accessReadWindow(3000, { quiet: 1100, maximum: 5000 }))
   const requestRefresh = useCallback((delay = 80, points = true) => {
     pointsPending.current ||= points
     const request = active.current
@@ -390,7 +390,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
       else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
         // This refresh covers all groups and marks every cached page in this list for revalidation.
-        if (detail.issueId && edits.current.pending()) edits.current.cancel()
+        if (edits.current.pending()) edits.current.cancel()
         requestRefresh()
       }
     }
@@ -401,14 +401,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   useEffect(() => {
     if (observedIssues.current === data.issues) return
     // Merging a summary creates a new object. The whole series still identifies remote edits.
-    const remoteSeries = onlyRemoteIssues(observedIssues.current, data.issues)
+    const foreign = onlyRemoteIssues(observedIssues.current, data.issues)
     const oldRecords = issueIndex(observedIssues.current)
     observedIssues.current = data.issues
-    let foreign = true, refresh = false, updated = false, estimatesChanged = false
+    let refresh = false, updated = false, estimatesChanged = false
     for (const issue of data.issues) {
       const oldRecord = oldRecords.get(issue.id)
       if (oldRecord === issue) continue
-      if (!remoteSeries && !foreignIssueUpdates.has(issue)) foreign = false
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
@@ -419,7 +418,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       if (previous) updated = true
       const query = queryRef.current
-      if (!previous && !issueMayMatchQuery(issue, query, dataRef.current) && !(oldRecord && issueMayMatchQuery(oldRecord, query, dataRef.current))) continue
+      if (!previous && !issueMayMatchQuery(issue, query, dataRef.current)) {
+        // An unseen issue could have left the result. Only a prior exclusion or a
+        // complete set of cached rows establishes that it wasn't in this query.
+        if (oldRecord && !issueMayMatchQuery(oldRecord, query, dataRef.current)) continue
+        if (!oldRecord && active.current?.ready && groupsRef.current.every(group =>
+          !group.count || !group.hasMore && cache.peek(group.value, 0)?.items.length === group.count)) continue
+      }
       if (changed) refresh = true
       // A late page can predate the most recent edit in the detail cache.
       if (!before || [previous, oldRecord].some(row => row && (row.pendingEstimate && !issue.pendingEstimate || issueQueryChanged(row, issue, query, 'points')))) estimatesChanged = true
@@ -429,8 +434,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     // alone is not a deletion; explicit deletion events invalidate the query.
     if (refresh && foreign) {
       pointsPending.current ||= estimatesChanged
-      const due = Date.now() + 80
-      edits.current.changed(() => requestRefresh(Math.max(0, due - Date.now()), false))
+      edits.current.changed(() => requestRefresh(80, false))
     } else if (refresh || (!foreign && updated && edits.current.pending())) {
       edits.current.cancel()
       requestRefresh(80, estimatesChanged)
