@@ -167,7 +167,7 @@
   [data-issue-explorer] [data-content-view-header] [data-sidebar-trigger] svg{color:var(--issue-muted)}
   button.phoneTeamFavorite svg,a.phoneTeamNotifications svg{width:14px;height:14px;color:var(--issue-muted)!important}
   [data-issue-explorer] [data-content-view-header] button[role="switch"] svg,
-  [data-issue-explorer] [data-content-view-header] a[aria-label="Setup team notifications"] svg{color:var(--issue-muted)!important;fill:var(--issue-muted)!important}
+  [data-issue-explorer] [data-content-view-header] a.phoneTeamNotifications svg{color:var(--issue-muted)!important;fill:var(--issue-muted)!important}
   [data-issue-explorer] [data-content-view-subheader] [class*="addView"] svg{color:var(--issue-dim)}
   [data-issue-explorer] [data-content-view-subheader] [class*="actions"] svg{color:var(--issue-muted)}
   [data-issue-explorer] [data-content-view-subheader] button[data-issue-display-trigger="true"][aria-pressed="true"] svg{color:var(--bright)!important}

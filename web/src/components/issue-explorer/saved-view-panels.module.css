@@ -76,7 +76,7 @@
 .mobileClose {
   display: none;
 }
-.identityCard > :global(button[aria-label$="view options"]) {
+.identityCard > :global(button[data-view-options]) {
   width: 28px;
   height: 28px;
   background: transparent;
@@ -304,8 +304,8 @@
   .panel.inline .identityCard{grid-template-columns:38px minmax(0,1fr) 28px 28px;padding:12px}
   .panel.inline .iconButton{width:28px;height:28px;padding-inline:2px;color:var(--my-issues-details-muted)}
   .panel.inline .identityCard h2{color:var(--chip-strong)}
-  .panel.inline .identityCard>:global(button[aria-label$="view options"]){width:24px;height:24px;margin-left:4px;border-width:.5px;color:var(--my-issues-details-muted)}
-  .panel.inline .iconButton:is(:hover,[aria-expanded="true"]),.panel.inline .identityCard>:global(button[aria-label$="view options"]):is(:hover,[data-state="open"]){color:var(--text)}
+  .panel.inline .identityCard>:global(button[data-view-options]){width:24px;height:24px;margin-left:4px;border-width:.5px;color:var(--my-issues-details-muted)}
+  .panel.inline .iconButton:is(:hover,[aria-expanded="true"]),.panel.inline .identityCard>:global(button[data-view-options]):is(:hover,[data-state="open"]){color:var(--text)}
   .panel.inline .metadataCard{display:flex;flex-direction:column;gap:10px;padding:12px}
   .panel.inline .metadataCard>div{height:28px}
   .panel.inline .metadataCard>div:first-child{height:22px}
