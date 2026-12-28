@@ -3019,6 +3019,7 @@ dialect	./internal/store	TestFullWriteContentAliases
 dialect	./internal/store	TestFullWriteContentBudget
 dialect	./internal/store	TestFullWriteEventScope
 dialect	./internal/store	TestFullWriteImportRollback
+dialect	./internal/store	TestFullWriteMySQLSearchPrune
 dialect	./internal/store	TestFullWritePeerComparison
 dialect	./internal/store	TestFullWriteProjectStatements
 dialect	./internal/store	TestFullWriteRowsDifferential

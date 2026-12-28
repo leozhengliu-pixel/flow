@@ -255,3 +255,83 @@ func TestFullWriteContentBudget(t *testing.T) {
 		})
 	}
 }
+
+// MySQL only. Pruning checks binary canonical keys, while the search primary
+// key can also match a different spelling. Hold the prune's DELETE open until
+// the import reaches the row, then check the committed full-text index.
+func TestFullWriteMySQLSearchPrune(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "mysql" {
+		t.Skip("MySQL search locking and full-text index")
+	}
+	for _, size := range []string{"short", "long"} {
+		t.Run(size, func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			ctx := WithColdWork(t.Context(), "workspace fixture")
+			key := f.data.Workspace.URLKey
+			projects := []domain.Project{{ID: "prune", Name: "Kestrel01"}, {ID: "other", Name: "Other"}, {ID: "last", Name: "Last"}}
+			for i := range projects {
+				projects[i].TeamIDs = []string{f.data.Teams[0].ID}
+			}
+			if size == "long" {
+				projects[0].Description = strings.Repeat("界", 900)
+			}
+			seedFullWriteProjects(t, f, projects, 2, utcDay(time.Now()))
+			const row = " FROM metadata_search_documents WHERE workspace_key=? AND field='projects' AND record_key='prune'"
+			// Use the alias on case-insensitive indexes and the exact key otherwise.
+			set := "record_key=IF(record_key='PRUNE','PRUNE',record_key)"
+			if size == "long" {
+				set += ",content='old'"
+			}
+			if _, err := f.db.ExecContext(ctx, "UPDATE metadata_search_documents SET "+set+" WHERE workspace_key=? AND field='projects' AND record_key='prune'", key); err != nil {
+				t.Fatal(err)
+			}
+			waitForImport := fixtureLockWait(t, ctx, f.SQLiteStore)
+			prune, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := writeSearchIndexRepair(ctx, prune, key, "DELETE"+row, key); err != nil {
+				prune.Rollback()
+				t.Fatal(err)
+			}
+			var locked bool
+			work := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if strings.HasPrefix(q, "SELECT ") && strings.Contains(q, " FROM metadata_search_documents") {
+					for _, arg := range args {
+						if arg == "prune" && strings.HasSuffix(q, " FOR UPDATE") {
+							locked = true
+						}
+					}
+				}
+			})
+			done := make(chan struct{})
+			var importErr error
+			go func() {
+				defer close(done)
+				importErr = f.MutateWorkspace(work, key, "import.committed", "cost-result", nil, addFullWritePair)
+			}()
+			defer func() {
+				prune.Rollback()
+				<-done
+			}()
+			if !waitForImport(done) {
+				t.Error("import completed before the search row was released")
+			}
+			if err := prune.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if importErr != nil {
+				t.Fatal(importErr)
+			}
+			if !locked {
+				t.Error("expected a locking search read for the pruned project")
+			}
+			selection, value := f.metadataTermSelection("Kestrel01")
+			ids, err := queryStrings(ctx, f.db, selection, key, "projects", value)
+			if err != nil || len(ids) != 1 || ids[0] != "prune" {
+				t.Fatalf("committed project hits=%v: %v", ids, err)
+			}
+		})
+	}
+}

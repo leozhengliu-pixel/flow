@@ -1241,7 +1241,7 @@ func writeUpdatesFieldDelta(ctx context.Context, tx *sqlTx, workspace string, re
 // original single upsert charge even when the document already matches.
 func repairImportProjectSearch(ctx context.Context, tx *sqlTx, workspace, key, content string) error {
 	var different bool
-	err := tx.QueryRowContext(ctx, "SELECT content<>? FROM metadata_search_documents WHERE workspace_key=? AND field=? AND record_key=?", content, workspace, "projects", key).Scan(&different)
+	err := tx.QueryRowContext(ctx, "SELECT content<>? FROM metadata_search_documents WHERE workspace_key=? AND field=? AND record_key=? FOR UPDATE", content, workspace, "projects", key).Scan(&different)
 	bill := len(metadataSQLStageLegacySearchSQL("mysql"))
 	if err == nil && !different {
 		return tx.admitStatementWriteBytes(bill + len(workspace) + len("projects") + len(key) + len(content))
