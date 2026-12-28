@@ -865,6 +865,7 @@ dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace
 dialect	./cmd/server	TestInboxPagesKeepTheOrderOfTheDatabase
 dialect	./cmd/server	TestInboxProjectWritersKeepEdits
 dialect	./cmd/server	TestIncompleteEventRoutingIsReported
+dialect	./cmd/server	TestInheritedCyclesIssueReads
 dialect	./cmd/server	TestInheritedEstimateMoveHistory
 dialect	./cmd/server	TestInheritedEstimateSettingsAndTemplates
 dialect	./cmd/server	TestInheritedEstimateWritesAndArchive
@@ -2045,6 +2046,8 @@ dialect	./cmd/server	TestSettingsPointSurvivesReload
 dialect	./cmd/server	TestSettingsPropertyBudgetDifferential
 dialect	./cmd/server	TestSettingsReadOnReplica
 dialect	./cmd/server	TestSettingsRedeliveryReadFailure
+dialect	./cmd/server	TestSettingsRepairConcurrentCycleAssignment
+dialect	./cmd/server	TestSettingsRepairCycleLocks
 dialect	./cmd/server	TestSettingsReplicaMatchesInstalled
 dialect	./cmd/server	TestSettingsRouteAccess
 dialect	./cmd/server	TestSettingsScopeDifferential
@@ -4826,6 +4829,7 @@ dialect	./internal/store	TestSettingsFenceSessionAndTabs
 dialect	./internal/store	TestSettingsFenceUnrelatedCommit
 dialect	./internal/store	TestSettingsPropertiesDifferential
 dialect	./internal/store	TestSettingsPropertiesSelection
+dialect	./internal/store	TestSettingsRepairProjectActivityRead
 dialect	./internal/store	TestSettingsRetrySelection
 dialect	./internal/store	TestSharedBlockCache
 dialect	./internal/store	TestSharedIssueCancellationStages

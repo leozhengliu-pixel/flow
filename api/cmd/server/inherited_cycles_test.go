@@ -15,6 +15,7 @@ import (
 )
 
 func TestInheritedCyclesIssueReads(t *testing.T) {
+	useProductionAggregateLookups(t)
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, cfg))
 	ws := f.data.Workspace.URLKey
