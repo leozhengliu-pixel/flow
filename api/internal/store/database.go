@@ -233,6 +233,7 @@ type sqlTx struct {
 	journalToken           string
 	batchIssueJournal      bool
 	batchImportJournal     bool
+	rolloverActivities     map[string]string
 	importPacket           int
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
