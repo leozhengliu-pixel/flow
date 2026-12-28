@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"flag"
 	"fmt"
 	"net/http"
@@ -230,6 +231,53 @@ func (f deletionFixture) rowCounts(t *testing.T) map[string]int {
 	return result
 }
 
+const deletionRollbackSize = 20000
+
+func (f deletionFixture) checkBudgetRefusal(t *testing.T, w *httptest.ResponseRecorder, logs *lockedBuffer) {
+	t.Helper()
+	if strings.HasPrefix(f.path, "/api/teams/") {
+		if w.Code != http.StatusRequestEntityTooLarge || decodeErrorBody(t, w)["code"] != "INVALID_INPUT" ||
+			!strings.Contains(w.Body.String(), "exceeds the configured transaction limit") {
+			t.Fatalf("expected workflow transaction limit refusal, got HTTP %d", w.Code)
+		}
+		return
+	}
+	id := w.Header().Get("X-Request-ID")
+	if w.Code != http.StatusInternalServerError || id == "" || !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, "request_id="+id) && strings.Contains(line, store.ErrTransactionWriteBudget.Error()+": maximum 33554432 bytes")
+	}) {
+		t.Fatalf("expected project transaction limit refusal, got HTTP %d", w.Code)
+	}
+}
+
+// Find the last successful size with real requests. A page can fail admission
+// as a unit and commit work is charged too, so executed tuples are not a bound.
+func deletionLargestFit(t *testing.T, name string, workflow bool) int {
+	t.Helper()
+	low, high := 10, deletionRollbackSize
+	for high-low > 1 {
+		n := (low + high) / 2
+		t.Logf("%s issues=%d projects=2500 members=800 probe", name, n)
+		if !t.Run(fmt.Sprintf("%s-probe-%d", name, n), func(t *testing.T) {
+			f := deletionSeed(t, workflow, n, true, nil)
+			logs := captureServerLogs(t)
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, f.request(t.Context()))
+			t.Logf("HTTP=%d", w.Code)
+			if w.Code == http.StatusNoContent && w.Body.Len() == 0 {
+				low = n
+			} else {
+				f.checkBudgetRefusal(t, w, logs)
+				high = n
+			}
+		}) {
+			t.Fatal("could not determine deletion limit")
+		}
+	}
+	t.Logf("%s largestFit=%d firstRefusal=%d", name, low, high)
+	return low
+}
+
 func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n, pageSize int) (time.Duration, time.Duration, int) {
 	t.Helper()
 	source := f.rowCounts(t)
@@ -239,6 +287,14 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 		}
 	}
 	t.Logf("sourceRows=%v", source)
+	var rows map[string][][]sql.NullString
+	var head string
+	var logs *lockedBuffer
+	if n == deletionRollbackSize {
+		rows = hotMutationRows(t, f.db)
+		head = journalHead(t, f.repository, f.db.workspaceID)
+		logs = captureServerLogs(t)
+	}
 	var txs atomic.Int64
 	ctx := store.WithSQLTransactionCountForTesting(t.Context(), &txs)
 	elapsed := func(telemetry.Stage) time.Duration { return 0 }
@@ -299,6 +355,15 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 		named += statements[group]
 	}
 	t.Logf("transactions=%d named=%d statements=%v keysOrTuples=%v distinctIssueWrites=%d", txs.Load(), named, statements, keys, len(written))
+	if n == deletionRollbackSize {
+		f.checkBudgetRefusal(t, w, logs)
+		current := hotMutationRows(t, f.db)
+		if len(rows["events"]) != len(current["events"]) || head != journalHead(t, f.repository, f.db.workspaceID) ||
+			!reflect.DeepEqual(rows, current) || !reflect.DeepEqual(source, f.rowCounts(t)) {
+			t.Fatal("budget rollback changed rows, events or journal head")
+		}
+		return wall, hold, w.Code
+	}
 	if w.Code != 204 || w.Body.Len() != 0 {
 		t.Errorf("delete returned %d, want empty 204", w.Code)
 		return wall, hold, w.Code
@@ -331,6 +396,7 @@ func TestDeletionIssuePages(t *testing.T) {
 		page, small, large int
 	}{{"workflow", true, 100, 10, 200}, {"project", false, 32, 16, 96}} {
 		for _, n := range []int{tc.small, tc.large} {
+			t.Logf("%s issues=%d statement counts", tc.name, n)
 			t.Run(fmt.Sprintf("%s-%d", tc.name, n), func(t *testing.T) {
 				deletionSample(t, deletionSeed(t, tc.workflow, n, false, nil), nil, n, tc.page)
 			})
@@ -351,7 +417,15 @@ func TestDeletionIssuePages(t *testing.T) {
 		if workflow {
 			name, page = "workflow", 100
 		}
-		for _, n := range []int{10, 20000} {
+		for _, sample := range []string{"small", "rollback", "largestFit"} {
+			n := 10
+			switch sample {
+			case "rollback":
+				n = deletionRollbackSize
+			case "largestFit":
+				n = deletionLargestFit(t, name, workflow)
+			}
+			t.Logf("%s %s issues=%d projects=2500 members=800 n=7", name, sample, n)
 			var requests, locks []time.Duration
 			codes := map[int]int{}
 			for i := range 7 {
@@ -366,7 +440,7 @@ func TestDeletionIssuePages(t *testing.T) {
 			if len(requests) == 7 && len(codes) == 1 {
 				slices.Sort(requests)
 				slices.Sort(locks)
-				t.Logf("%s issues=%d projects=2500 members=800 n=7 HTTP=%v request_p50=%s workspace_lock_p50=%s", name, n, codes, requests[3], locks[3])
+				t.Logf("%s %s issues=%d projects=2500 members=800 n=7 HTTP=%v request_p50=%s workspace_lock_p50=%s", name, sample, n, codes, requests[3], locks[3])
 			} else {
 				t.Errorf("%s issues=%d incomplete samples HTTP=%v", name, n, codes)
 			}
