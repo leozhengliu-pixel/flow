@@ -10,7 +10,9 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -94,9 +96,37 @@ const progressActivityRows = `FROM workspace_content_records a
 // progressActivities loads the state and estimate transitions that can affect
 // historical progress points for the given issues.
 func progressActivities(ctx context.Context, reader progressReader, workspace string, ids []string) (map[string][]domain.ActivityEvent, error) {
+	return readProgressActivities(ctx, reader, workspace, ids, false)
+}
+
+func readProgressActivities(ctx context.Context, reader progressReader, workspace string, ids []string, firstScoped bool) (map[string][]domain.ActivityEvent, error) {
 	result := map[string][]domain.ActivityEvent{}
-	for start := 0; start < len(ids); start += 500 {
-		clause, args := bindList("a.resource_id", ids[start:min(start+500, len(ids))])
+	const batchSize = 500
+	size, dialect := batchSize, ""
+	if tx, ok := reader.(*sqlTx); ok && firstScoped && len(ids) > batchSize && issueProgressWorkFrom(ctx) == nil {
+		// Keep the IDs from the issue read. Project membership can change
+		// between statements under read committed isolation.
+		size, dialect = len(ids), tx.dialect
+		// Legacy SQLite keys that cannot round-trip through a JSON list
+		// still need individual bindings.
+		if dialect == "sqlite" && slices.ContainsFunc(ids, func(id string) bool {
+			return !utf8.ValidString(id) || strings.IndexByte(id, 0) >= 0
+		}) {
+			size = batchSize
+		}
+	}
+	for part := range slices.Chunk(ids, size) {
+		var clause string
+		var args []any
+		if len(part) <= batchSize {
+			clause, args = bindList("a.resource_id", part)
+		} else {
+			list, values, err := textListSelection(dialect, part)
+			if err != nil {
+				return nil, err
+			}
+			clause, args = "a.resource_id IN ("+list+")", values
+		}
 		if work := issueProgressWorkFrom(ctx); work != nil {
 			if err := work.admitActivities(ctx, reader, workspace, clause, args); err != nil {
 				return nil, err
@@ -264,7 +294,8 @@ func rebuildProjectProgress(ctx context.Context, reader progressReader, workspac
 	for _, issue := range issues {
 		ids = append(ids, issue.id)
 	}
-	activities, err := progressActivities(ctx, reader, workspace, ids)
+	_, scoped := mutationScopeFromContext(ctx)
+	activities, err := readProgressActivities(ctx, reader, workspace, ids, scoped && len(project.ProgressHistory) == 0)
 	if err != nil {
 		return false, err
 	}
