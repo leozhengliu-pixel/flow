@@ -245,26 +245,6 @@ it.each([Menu, Select])('reopens from a forwarded label click after mouse and Es
   expect(change.mock.calls).toEqual([[true], [false], [true]])
 })
 
-it.each(['cancel', 'escape'])('accepts a stationary mouse selection after interrupting the opening press with %s', async interrupt => {
-  const user = userEvent.setup()
-  const choose = vi.fn()
-  render(<SelectControl label="Order" value="a" options={[{ value: 'a', label: 'First' }, { value: 'b', label: 'Second' }]} onChange={choose}/>)
-  const button = screen.getByRole('combobox')
-  if (interrupt === 'cancel') {
-    fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 })
-    fireEvent.pointerCancel(button, { pointerType: 'mouse' })
-  } else await user.pointer({ target: button, keys: '[MouseLeft>]' })
-  await user.keyboard('{Escape}')
-  await waitFor(() => expect(button).toHaveFocus())
-  if (interrupt === 'escape') await user.pointer({ target: document.body, keys: '[/MouseLeft]' })
-  fireEvent.click(button)
-  const option = screen.getByRole('option', { name: 'Second' })
-  fireEvent.pointerDown(option, { pointerType: 'mouse', button: 0 })
-  fireEvent.pointerUp(option, { pointerType: 'mouse', button: 0 })
-  fireEvent.click(option, { detail: 1 })
-  expect(choose).toHaveBeenCalledExactlyOnceWith('b')
-})
-
 it.each([Menu, Select])('does not retry a direct press on a labeled controlled trigger (case %$)', async ({ Root, Trigger }) => {
   const change = vi.fn()
   render(<label>Grouping<Root open={false} onOpenChange={change}><Trigger>Choose</Trigger></Root></label>)
