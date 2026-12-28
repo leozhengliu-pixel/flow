@@ -1,5 +1,7 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
@@ -431,12 +433,15 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
     onRetryMutation: issue => latest.current.onRetryMutation?.(issue),
   } satisfies Partial<RowProps>), [latest])
   const estimateSettingsFor = useTeamEstimateSettings()
-  const hasEstimateContext = Boolean(useIssueRowActions()?.data)
+  const data = useIssueRowActions()?.data, index = data && explorerDataIndex(data)
   const { propertyOptions = EMPTY_OPTIONS, ...row } = props
   const statusOptions = useTeamStatusOptions(propertyOptions.status, row.issue.teamId)
+  const project = index?.projectsById.get(row.issue.project?.id ?? '')
+  const selection = useDepsSnapshot([data?.viewerRole, data?.workspaceSettings?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
+    project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''), ...(row.issue.labels ?? []).map(label => index?.labels.get(label.id))], () => ({}))
   const { users } = usePeopleDirectory()
   const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
-  return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} creator={creator} hasEstimateContext={hasEstimateContext}
+  return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
     estimateSettings={estimateSettingsFor(props.issue.teamId)} statusOptions={statusOptions}
     onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
     onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
@@ -445,7 +450,7 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
 })
 
 const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions }: RowProps & {
-  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]; creator?: ReturnType<typeof directoryPerson>
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]; creator?: ReturnType<typeof directoryPerson>; selection: object
 }) {
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()

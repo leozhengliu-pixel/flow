@@ -99,20 +99,20 @@ it('updates agent choices in a bound assignee picker when guest settings change'
   const data = makeBootstrap({ users: [viewer, agent], viewerRole: 'guest' })
   const issue = issueToExplorerRow(makeIssue({ assignee: viewer }), 'flow', [], data)
   const properties = new Set(['assignee'] as const)
-  function List({ blocked }: { blocked: boolean }) {
-    const snapshot = { ...data, workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: blocked } }
+  const snapshotFor = (blocked: boolean) => ({ ...data, workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: blocked } })
+  function List({ snapshot }: { snapshot: typeof data }) {
     const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
     return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
       <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
     </IssueRowActionsProvider></I18nProvider>
   }
-  const page = render(<List blocked={false}/>)
+  const page = render(<List snapshot={snapshotFor(false)}/>)
   await userEvent.click(screen.getByRole('combobox'))
   expect(await screen.findByRole('option', { name: /Helper/ })).toBeVisible()
-  page.rerender(<List blocked/>)
+  page.rerender(<List snapshot={snapshotFor(true)}/>)
   expect(screen.getByRole('dialog')).toBeVisible()
   expect(screen.queryByRole('option', { name: /Helper/ })).toBeNull()
-  page.rerender(<List blocked={false}/>)
+  page.rerender(<List snapshot={snapshotFor(false)}/>)
   expect(screen.getByRole('option', { name: /Helper/ })).toBeVisible()
 })
 
