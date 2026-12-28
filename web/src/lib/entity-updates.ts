@@ -2,6 +2,7 @@ import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
@@ -113,7 +114,8 @@ export function rebaseBootstrapProjectUpdates(before: ReturnType<typeof projectU
   return { ...next, projectUpdates }
 }
 
-export const ProjectUpdateDates = createContext<Map<string, string | null> | undefined>(undefined)
+type UpdateDates = Map<string, { date: string | null; version: string }>
+export const ProjectUpdateDates = createContext<UpdateDates | undefined>(undefined)
 
 /** App-level loader: fetches requested entities' updates in paged mode. */
 export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetData) {
@@ -121,7 +123,7 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
-  const [dates, setDates] = useState(() => new Map<string, string | null>())
+  const [dates, setDates] = useState<UpdateDates>(() => new Map())
   useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => setDates(new Map()))
 
   useEffect(() => {
@@ -207,9 +209,13 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       pump()
     }
     window.addEventListener(REQUEST_EVENT, onRequest)
+    // Updates posted while the connection was down were never announced here.
+    const onReconnect = (event: Event) => { if ((event as CustomEvent<IssueQueryInvalidation>).detail?.reconnect) dates.clear() }
     window.addEventListener('flow:pulse-activity', onActivity)
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
     return () => {
       controller.abort()
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
       window.clearTimeout(timer)
       ready.clear()
       window.removeEventListener(REQUEST_EVENT, onRequest)

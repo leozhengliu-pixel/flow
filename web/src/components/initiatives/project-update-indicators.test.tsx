@@ -1,5 +1,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ProjectUpdateDates, useEntityUpdatesLoader } from '@/lib/entity-updates'
+import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project } from '@/test/fixtures'
 import type { ProjectUpdate } from '@/types/flow'
 import { useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
@@ -113,4 +116,88 @@ it('retries just the failed middle group on reconnect with unchanged directory I
   expect(fetch).toHaveBeenCalledTimes(4)
   expect(JSON.parse(new URL(fetch.mock.calls[3][0], location.origin).searchParams.get('window')!).filters[0].values).toEqual(ids.slice(100, 200))
   expect(result.current?.size).toBe(201)
+})
+
+it('keeps known and empty indicators across visits until the project changes', async () => {
+  const data = { ...paged, projects: [project, { ...project, id: 'two' }], projectUpdates: {} }
+  const fetch = vi.fn().mockResolvedValueOnce(page([project.id, 'two'], { [project.id]: at }))
+    .mockResolvedValueOnce(page(['two'], { two: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result: dates } = renderHook(() => useEntityUpdatesLoader(data, vi.fn()))
+  const visit = () => renderHook(input => useProjectHasUpdates(useProjectUpdateIndicators(input, [project.id, 'two'])), {
+    initialProps: data,
+    wrapper: ({ children }) => <ProjectUpdateDates.Provider value={dates.current}>{children}</ProjectUpdateDates.Provider>,
+  })
+  const first = visit()
+  await waitFor(() => expect(dates.current.size).toBe(2))
+  first.unmount()
+  const second = visit()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(second.result.current(project, {})).toBe(true)
+  expect(second.result.current(data.projects[1], {})).toBe(false)
+  second.rerender({ ...data, projects: [project, { ...data.projects[1], updatedAt: '2026-12-27T12:00:00Z' }] })
+  await waitFor(() => expect(second.result.current(data.projects[1], {})).toBe(true))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(new URL(fetch.mock.calls[1][0], location.origin).searchParams.get('window')!).filters[0].values).toEqual(['two'])
+})
+
+it('checks known indicators again on the next visit after a reconnect', async () => {
+  const data = { ...paged, projectUpdates: {} }
+  const fetch = vi.fn().mockResolvedValueOnce(page([project.id])).mockResolvedValueOnce(page([project.id], { [project.id]: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result: dates } = renderHook(() => useEntityUpdatesLoader(data, vi.fn()))
+  const visit = () => renderHook(() => useProjectHasUpdates(useProjectUpdateIndicators(data, [project.id])), {
+    wrapper: ({ children }) => <ProjectUpdateDates.Provider value={dates.current}>{children}</ProjectUpdateDates.Provider>,
+  })
+  const first = visit()
+  await waitFor(() => expect(dates.current.has(project.id)).toBe(true))
+  first.unmount()
+  window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true, reconnect: true } }))
+  const next = visit()
+  await waitFor(() => expect(next.result.current(project, {})).toBe(true))
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+it('refreshes a known indicator after creation and deletion, including while away', async () => {
+  const data = { ...paged, projectUpdates: {} }
+  const fetch = vi.fn().mockResolvedValueOnce(page([project.id])).mockResolvedValueOnce(page([project.id], { [project.id]: at }))
+    .mockResolvedValueOnce(page([project.id]))
+  vi.stubGlobal('fetch', fetch)
+  const { result: dates } = renderHook(() => useEntityUpdatesLoader(data, vi.fn()))
+  const visit = () => renderHook(() => useProjectHasUpdates(useProjectUpdateIndicators(data, [project.id])), {
+    wrapper: ({ children }) => <ProjectUpdateDates.Provider value={dates.current}>{children}</ProjectUpdateDates.Provider>,
+  })
+  const activity = (type: string) => window.dispatchEvent(new CustomEvent('flow:pulse-activity', { detail: { type, aggregateId: project.id } }))
+  const first = visit()
+  await waitFor(() => expect(dates.current.has(project.id)).toBe(true))
+  await act(async () => { activity('project.update_created') })
+  await waitFor(() => expect(first.result.current(project, {})).toBe(true))
+  first.unmount()
+  await act(async () => { activity('project.update_deleted') })
+  const next = visit()
+  await waitFor(() => expect(next.result.current(project, {})).toBe(false))
+  expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+it('checks again when a synced project version advances without a new timestamp', async () => {
+  const client = new SyncClient({
+    schema: 2, workspaceId: paged.workspace.id, viewerId: paged.viewer.id, core: paged,
+    authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2'], collections: {},
+  }, paged.workspace.urlKey)
+  const install = (version: string) => client.install([{ key: { kind: 'project', id: project.id }, version, completeness: 'summary', value: { ...project } }])
+  install('1')
+  const data = client.adapt()
+  const fetch = vi.fn().mockResolvedValueOnce(page([project.id])).mockResolvedValueOnce(page([project.id], { [project.id]: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result: dates } = renderHook(() => useEntityUpdatesLoader(data, vi.fn()))
+  const { result, rerender } = renderHook(input => useProjectHasUpdates(useProjectUpdateIndicators(input, [project.id])), {
+    initialProps: data,
+    wrapper: ({ children }) => <ProjectUpdateDates.Provider value={dates.current}>{children}</ProjectUpdateDates.Provider>,
+  })
+  await waitFor(() => expect(result.current(project, {})).toBe(false))
+  install('2')
+  rerender(client.adapt(data))
+  await waitFor(() => expect(result.current(project, {})).toBe(true))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  client.dispose()
 })
