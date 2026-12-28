@@ -212,3 +212,19 @@ test('opens every action submenu and applies desktop date and reminder presets',
   const saved = await (await request.get(`/api/issue-records/${issue.id}`, { headers })).json() as Issue
   expect(saved.dueDate).toMatch(/^\d{4}-\d{2}-\d{2}$/)
 })
+
+test('printing comments omits empty reply prompts and leaves them on screen', async ({ page, request, workspaceKey }) => {
+  const headers = { 'X-Workspace-Key': workspaceKey }
+  const data = await (await request.get('/api/bootstrap', { headers })).json() as BootstrapData
+  const issue = await (await request.post('/api/issues', { headers, data: { teamId: data.teams[0].id, title: 'Print comments' } })).json() as Issue
+  const comment = await request.post(`/api/issues/${issue.id}/comments`, { headers, data: { body: 'Discussion' } })
+  expect(comment.ok()).toBe(true)
+  await page.goto(`/${workspaceKey}/issue/${issue.identifier}`)
+  const reply = page.locator('.comment-thread__reply').first()
+  await expect(reply).toBeVisible()
+  await page.emulateMedia({ media: 'print' })
+  await expect(reply).toBeHidden()
+  await expect(page.locator('.comment-thread').first()).toBeVisible()
+  await page.emulateMedia({ media: 'screen' })
+  await expect(reply).toBeVisible()
+})

@@ -10,6 +10,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.
 - Flow opens with the default language when browser storage is unavailable.
+- When the last label in an open group is removed, keyboard focus returns to the label search.
+- Ask Flow focuses the message field when opened from New issue.
+- Issue counts and their drill-down lists follow live changes to issues.
+- Printing uses Light colors and restores the selected theme afterward.
+- Printed issue discussions omit empty reply prompts.
+- Mention and property menus wait for text composition to finish before accepting a choice.
+- Replies in an existing Agent chat keep the unsent text of a new chat.
+- Commands opened from New issue return to the draft and its previous control when closed.
+- Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
 - Printing issue activity shows published comments and replies and keeps unsent text private.

@@ -31,6 +31,25 @@ describe('agent page composer', () => {
     api.stopAgentSession.mockResolvedValue(undefined)
   })
 
+  it('keeps a new chat draft when a reply finishes in an existing chat', async () => {
+    const session = finishedReplySession(runningReplySession({ location: 'page' }))
+    const data = makeBootstrap({ agentSessions: [session], agentSkills: [] })
+    const key = agentPageDraftKey(data)
+    const draft = JSON.stringify({ input: 'Leave this for later' })
+    localStorage.setItem(key, draft)
+    api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'model' })
+    api.getAgentSession.mockResolvedValue(session)
+    streams.streamAgentSessionMessage.mockImplementation(async (_id, _message, onEvent) => {
+      onEvent({ type: 'session.completed', session })
+    })
+    render(<I18nProvider><AgentPage chatSlug={session.slugId} data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>)
+    const user = userEvent.setup()
+    await user.type(await screen.findByRole('textbox', { name: 'Send a message to Flow AI' }), 'Follow up')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    expect(streams.streamAgentSessionMessage).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBe(draft)
+  })
+
   it('does not restore a sent draft when starting a new chat', async () => {
     const session = finishedReplySession(runningReplySession({ location: 'page' }))
     const data = makeBootstrap({ agentSessions: [session], agentSkills: [] })
