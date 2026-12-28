@@ -142,3 +142,13 @@ it.each([79, 81])('holds the nested filter search from %i across the window boun
   expect(input).toHaveValue('Choice 177')
   expect(screen.getByText('Choice 177')).toBeVisible()
 })
+
+it('reveals issue filter choices only on keyboard input, never hover or a live reorder', async () => {
+  const { list, update } = await open('assignee', 'Assignee')
+  fireEvent.scroll(list, { target: { scrollTop: 224 } })
+  fireEvent.mouseMove(within(list).getByText('Choice 9'))
+  update(choices.slice(1))
+  expect(list.scrollTop).toBe(224)
+  fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Home' })
+  expect(list.scrollTop).toBe(0)
+})

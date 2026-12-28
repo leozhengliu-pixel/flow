@@ -393,3 +393,38 @@ it.each(['Labels', 'Project', 'Milestone'])('retains a scrolled %s viewport acro
   expect(screen.getByText('Project 56')).toBeVisible()
   expect(list.scrollTop).toBe(1700)
 })
+
+it('reveals a keyboard target but keeps the offset through hover and a live selection', () => {
+  const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+  onTestFinished(() => { scroll.mockRestore() })
+  const menu = (selectedIds: string[]) => <I18nProvider><PropertyMenu embedded label="Labels" multiple selectedIds={selectedIds} options={projects}/></I18nProvider>
+  const { rerender } = render(menu([]))
+  const input = screen.getByRole('textbox')
+  fireEvent.scroll(screen.getByRole('listbox'), { target: { scrollTop: 2750 } })
+  scroll.mockClear()
+  fireEvent.pointerMove(screen.getByText('Project 90'))
+  rerender(menu(['p90']))
+  expect(scroll).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'ArrowDown' })
+  expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+  fireEvent.change(input, { target: { value: 'Project 1' } })
+  expect(scroll).toHaveBeenCalledTimes(2)
+})
+
+it('restores a moved pointer choice without scrolling before the second pick', () => {
+  const choose = vi.fn()
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const menu = (selectedIds: string[]) => <I18nProvider><PropertyMenu embedded label="Labels" multiple selectedIds={selectedIds} options={projects} onChange={choose}/></I18nProvider>
+  const { rerender } = render(menu([]))
+  fireEvent.scroll(screen.getByRole('listbox'), { target: { scrollTop: 2750 } })
+  const first = screen.getByText('Project 90').closest('button')!
+  act(() => first.focus())
+  const focus = vi.spyOn(HTMLElement.prototype, 'focus')
+  onTestFinished(() => { focus.mockRestore() })
+  fireEvent.click(first)
+  rerender(menu(['p90']))
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+  expect(screen.getByText('Project 90').closest('button')).toHaveFocus()
+  fireEvent.click(screen.getByText('Project 91'))
+  expect(choose.mock.calls).toEqual([['p90'], ['p91']])
+})

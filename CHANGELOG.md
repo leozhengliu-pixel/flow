@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Hovering or receiving a live selection no longer scrolls a menu away from the pointer between picks.
 - Dashboard and issue filters keep keyboard focus and unfinished submenu searches through live updates.
 - Property menus and issue filters keep your place when a teammate adds or removes choices.
 - Expanding a team’s documents or renaming one skips unchanged rows and their pickers.
