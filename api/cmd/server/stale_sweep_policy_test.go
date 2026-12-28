@@ -25,6 +25,7 @@ func TestStaleSweepPeerSettings(t *testing.T) {
 				resetSweepSchedule(d, now)
 				d.States = append(d.States, first, next)
 				settings := d.TeamSettings[f.public]
+				settings.TeamID = f.public
 				settings.AutoCloseStale, settings.StaleMonths, settings.StaleStatusID = !archive, 2, first.ID
 				settings.TriageEnabled = false
 				if archive {
@@ -52,6 +53,7 @@ func TestStaleSweepPeerSettings(t *testing.T) {
 			// Open another database pool with its own installed metadata.
 			s := f.reset(t, "reopened")
 			changed := false
+			defer s.store.SetRealtimeSink(nil)
 			s.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
 				if event.Type != "issue.updated" || event.AggregateID != ids[0] {
 					return
@@ -100,6 +102,7 @@ func TestStaleSweepTeamLimit(t *testing.T) {
 			cancel := domain.WorkflowState{ID: team + "-sweep-cancel", TeamID: team, Type: "canceled", Name: "Canceled"}
 			d.States = append(d.States, cancel)
 			settings := d.TeamSettings[team]
+			settings.TeamID = team
 			settings.AutoCloseStale, settings.StaleMonths, settings.StaleStatusID = true, 2, cancel.ID
 			settings.TriageEnabled, settings.TriageRequirePriority = true, true
 			d.TeamSettings[team] = settings
@@ -124,7 +127,7 @@ func TestStaleSweepTeamLimit(t *testing.T) {
 	s := f.reset(t, "reopened")
 	attempts := 0
 	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
-		if staleSweepSQL(q) == "family" {
+		if staleSweepSQL(q) == "issueBody" {
 			attempts++
 		}
 	})
@@ -140,6 +143,6 @@ func TestStaleSweepTeamLimit(t *testing.T) {
 		}
 	}
 	if attempts != 200 {
-		t.Fatalf("family reads=%d, want 100 attempts per team", attempts)
+		t.Fatalf("issue body reads=%d, want 100 attempts per team", attempts)
 	}
 }
