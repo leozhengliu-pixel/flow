@@ -54,7 +54,7 @@ async function firstInput(
     await expect(viaRow ?? trigger).toBeVisible()
     await expect(surface).toHaveCount(0)
     if (viaRow) {
-      // View actions appears only while the row has focus. Owner precedes it on desktop.
+      // Row focus reveals View actions. Owner precedes it on desktop.
       await viaRow.focus()
       await page.keyboard.press('Tab')
       if (await viaRow.getByRole('button', { name: /^Owner:/ }).isVisible()) await page.keyboard.press('Tab')
@@ -90,7 +90,7 @@ test('first keyboard input on My issues, team issues and the board', async ({ pa
     page.locator('.property-command-surface').filter({ has: page.getByRole('option', { name: /^High/ }) }))
 })
 
-test('first keyboard input on Projects, Views and Inbox', async ({ page, request, workspaceKey, workspace }) => {
+test('first keyboard input on Projects, Views and Inbox', async ({ page, request, workspaceKey, workspace, isMobile }) => {
   const headers = { 'X-Workspace-Key': workspaceKey }
   const project = await request.post('/api/projects', { headers, data: { name: 'Keyboard project', teamIds: [workspace.teams[0].id] } })
   expect(project.status()).toBe(201)
@@ -100,8 +100,11 @@ test('first keyboard input on Projects, Views and Inbox', async ({ page, request
   const projects = `/${workspaceKey}/projects/all`
   await firstInput(projects, page.getByRole('button', { name: 'Display options', exact: true }), 'Enter',
     page.getByRole('dialog', { name: 'Display options', exact: true }))
-  await firstInput(projects, page.getByRole('button', { name: 'Project actions for Keyboard project' }), 'Space',
-    page.getByRole('menu', { name: 'Project actions' }))
+  // Phone rows hide the actions button. The row context menu is covered in mobile-submenus.
+  if (!isMobile) {
+    await firstInput(projects, page.getByRole('button', { name: 'Project actions for Keyboard project' }), 'Space',
+      page.getByRole('menu', { name: 'Project actions' }))
+  }
 
   const inbox = `/${workspaceKey}/inbox`
   const controls = page.locator('.flow-inbox__header-controls')
