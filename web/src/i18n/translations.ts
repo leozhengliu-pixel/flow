@@ -1554,7 +1554,7 @@ export const zhCN: Record<string, string> = {
   "Workspace initiatives": "工作区目标",
   "Manage loops": "管理 Loops",
   "Modify agent guidance": "修改 Agent 指导说明",
-  "API key creation": "API Key 创建",
+  "API key creation": "创建 API 密钥",
   "Integrations & applications": "集成与应用",
   "Developer applications, webhooks, and member API access.":
     "管理开发者应用、Webhook 和成员 API 访问。",
@@ -5996,6 +5996,9 @@ Object.assign(zhCN, {
   "Team visibility filter": "团队可见性筛选",
   "Go to all issues": "前往所有事项",
   "Retire": "停用",
+  "Retired": "已停用",
+  "Configure…": "配置…",
+  "MCPs": "MCP 连接器",
   "Retired teams are read-only and hidden from the sidebar.": "已停用的团队为只读，且不会显示在侧边栏中。",
   "Delete team…": "删除团队…",
   "Deleted by": "删除者",

@@ -93,3 +93,11 @@ it('skips retained team glyphs during settings search and opens the updated team
     expect(open).toHaveBeenCalledWith(changed)
   } finally { glyph.mockRestore() }
 })
+
+it('lists retired teams in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderTeams(false)
+  await userEvent.setup().click(screen.getByLabelText('团队可见性筛选'))
+  expect(screen.getByText('已停用')).toBeVisible()
+})
