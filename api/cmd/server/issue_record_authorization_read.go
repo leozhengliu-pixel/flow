@@ -123,7 +123,7 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			case patch && retry.workspace != "":
 				// Credential activity can advance SQL metadata without a Redis
 				// version bump. Refresh after the failed attempt releases its reads.
-				if err := s.store.RefreshInstalledMetadataSource(r.Context(), retry.workspace); err != nil {
+				if err := s.store.RefreshInstalledMetadataSource(r.Context(), retry.workspace); err != nil && !store.IsStaleMetadataRefresh(err) {
 					if errors.Is(err, sql.ErrNoRows) {
 						writeError(w, http.StatusNotFound, "workspace not found")
 					} else if !writeAuthorizationReadFailure(w, r, err) {
