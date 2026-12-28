@@ -383,7 +383,11 @@ func (s *SQLiteStore) writeWorkspaceMetadataDelta(ctx context.Context, tx *sqlTx
 			defer func() { tx.deltaInserts = nil }()
 			var keys []RecordKey
 			for _, r := range rows {
-				keys = append(keys, RecordKey{r.field, r.key})
+				key := RecordKey{r.field, r.key}
+				// Reuse only rows found and locked before cycle selection.
+				if r.field != "cycleSettings" || tx.cycleLockWorkspace != workspace || !tx.cycleSettingsLocks[key] {
+					keys = append(keys, key)
+				}
 				tx.deltaInserts[metadataRecordKey{r.field, r.key}] = r.insert
 			}
 			// Relative moves can renumber even rows whose payloads and

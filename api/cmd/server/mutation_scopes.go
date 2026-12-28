@@ -108,7 +108,12 @@ func projectTemplateScope(ctx context.Context, issueIDs *[]string, templateID st
 func cycleIssueScope(ctx context.Context, allCycles bool, teams func(domain.Bootstrap) []string) context.Context {
 	return store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
 		wanted := map[string]bool{}
-		for _, id := range teams(data) {
+		var settings []store.RecordKey
+		for i, id := range teams(data) {
+			// Settings edits also update descendants that inherit cycles.
+			if !allCycles && (i == 0 || data.TeamSettings[id].InheritCycles) {
+				settings = append(settings, store.RecordKey{Kind: "cycleSettings", ID: id})
+			}
 			wanted[id] = true
 		}
 		ids := []string{}
@@ -120,7 +125,7 @@ func cycleIssueScope(ctx context.Context, allCycles bool, teams func(domain.Boot
 		if len(ids) == 0 {
 			return store.MutationScope{}
 		}
-		return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: ids}}, Retires: retiredRecords("cycles", ids...)}
+		return store.MutationScope{IssueColumns: []store.IssueColumnScope{{Column: "cycle_id", Values: ids}}, Retires: retiredRecords("cycles", ids...), CycleSettings: settings}
 	}})
 }
 

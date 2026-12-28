@@ -586,6 +586,7 @@ dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCustomerWebhookReadRetry
 dialect	./cmd/server	TestCycleAuthorizationOutcomes
 dialect	./cmd/server	TestCycleCalendarFollowsTeamAccess
+dialect	./cmd/server	TestCycleCapacityAndInheritanceLockOrder
 dialect	./cmd/server	TestCycleCapacityDifferential
 dialect	./cmd/server	TestCycleCapacityScope
 dialect	./cmd/server	TestCycleGraphFormerIssueLimit

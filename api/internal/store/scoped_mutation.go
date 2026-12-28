@@ -81,6 +81,8 @@ type MutationScope struct {
 	// a write that references one either commits first and is loaded here, or
 	// waits and finds the row gone (see lockReferencedRecords).
 	Retires []RecordKey
+	// CycleSettings are locked before cycles, as in a team settings cascade.
+	CycleSettings []RecordKey
 	// Resources own comments, activities and notifications the callback may
 	// read or change, in addition to the loaded issues.
 	Resources []string
@@ -113,6 +115,7 @@ func (scope MutationScope) merge(extra MutationScope) MutationScope {
 	scope.IssueAttributes = append(slices.Clone(scope.IssueAttributes), extra.IssueAttributes...)
 	scope.LabelIssues = append(slices.Clone(scope.LabelIssues), extra.LabelIssues...)
 	scope.Retires = append(slices.Clone(scope.Retires), extra.Retires...)
+	scope.CycleSettings = append(slices.Clone(scope.CycleSettings), extra.CycleSettings...)
 	if len(extra.IssueDataContains) > 0 {
 		// One bound covers every fragment: keep the earliest, and none at all
 		// when either side scans without one.
@@ -284,6 +287,13 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		}
 		if err := tx.lockIssueFamilySession(ctx, workspaceKey, stored.Workspace.ID); err != nil {
 			return err
+		}
+		if tx.dialect != "sqlite" && len(scope.CycleSettings) > 0 {
+			tx.cycleSettingsLocks, err = lockRecordRows(ctx, tx, workspaceKey, scope.CycleSettings, true)
+			if err != nil {
+				return err
+			}
+			tx.cycleLockWorkspace = workspaceKey
 		}
 		// Lock workflow rows with the discovered projects before locking issues and numbering.
 		var workflow []RecordKey
