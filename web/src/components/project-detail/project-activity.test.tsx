@@ -326,6 +326,48 @@ describe('ProjectActivity', () => {
       expect(field()).toHaveTextContent(/^$/)
     })
 
+    it.for([false, true])('clears only the opened device draft before its first save (replaced %s)', (replaced, { onTestFinished }) => {
+      vi.useFakeTimers()
+      announceSessionChange(viewer.id)
+      onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+      const data = makeBootstrap()
+      const local = { ...draft, id: undefined }
+      writeComposerDraft(local, data.workspace.id)
+      const mount = () => render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      const page = mount()
+      expect(field()).toHaveTextContent(draft.body)
+      if (replaced) writeComposerDraft({ ...local, body: 'Another edit' }, data.workspace.id)
+      vi.clearAllMocks()
+      write('')
+      window.dispatchEvent(new PageTransitionEvent('pagehide'))
+      page.unmount()
+      resetDraftAutosaves()
+      mount()
+      tab(current)
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      expect(field()).toHaveTextContent(replaced ? 'Another edit' : /^$/)
+    })
+
+    it.for(['Undo', 'Retype'])('saves text entered immediately after clearing a device draft (%s)', (action, { onTestFinished }) => {
+      vi.useFakeTimers()
+      announceSessionChange(viewer.id)
+      onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+      const data = makeBootstrap()
+      writeComposerDraft({ ...draft, id: undefined, updatedAt: new Date().toISOString() }, data.workspace.id)
+      const page = render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      vi.clearAllMocks()
+      write('')
+      if (action === 'Undo') act(() => { field().editor.commands.undo() })
+      else write('Typed again')
+      const body = action === 'Undo' ? draft.body : 'Typed again'
+      expect(field()).toHaveTextContent(body)
+      page.unmount()
+      expect(apiMocks.createDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type, body }), expect.any(String))
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+    })
+
     it('leaves an untouched whitespace draft alone on mount', () => {
       apiMocks.deleteDraft.mockClear()
       open([{ ...draft, body: '   ' }]).unmount()
@@ -787,6 +829,29 @@ describe('ProjectActivity comment cards', () => {
     editor.editor!.commands.setContent('<p>Thanks!</p>')
     await user.click(within(thread).getByRole('button', { name: 'Submit comment' }))
     await waitFor(() => expect(props.onCommentProject).toHaveBeenCalledWith(props.project.id, 'Thanks!', expect.objectContaining({ type: 'doc' }), root.id))
+  })
+
+  it('keeps later typing in a project comment while an earlier edit saves', async ({ onTestFinished }) => {
+    stubEditorEnvironment()
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    let finish!: () => void
+    const save = vi.fn().mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve })).mockResolvedValue(undefined)
+    const props = commentProps([root], { onUpdateProjectComment: save })
+    render(<I18nProvider><ProjectActivity {...props}/></I18nProvider>)
+    await userEvent.click(screen.getByLabelText('Comment options'))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    const box = await screen.findByRole('textbox', { name: 'Edit comment…' }) as HTMLElement & { editor: Editor }
+    const send = within(box.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment')
+    act(() => { box.editor.commands.setContent('First') })
+    fireEvent.click(send)
+    expect(save).toHaveBeenCalledWith(props.project.id, root.id, 'First', expect.anything())
+    act(() => { box.editor.commands.setContent('Later') })
+    await act(async () => { finish() })
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Later')
+    fireEvent.click(send)
+    expect(save).toHaveBeenLastCalledWith(props.project.id, root.id, 'Later', expect.anything())
+    await waitFor(() => expect(box).not.toBeInTheDocument())
   })
 
   it('offers edit and delete only on own comments and routes them to the project handlers', async () => {

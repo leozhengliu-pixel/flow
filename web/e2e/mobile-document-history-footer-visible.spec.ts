@@ -42,7 +42,7 @@ for (const theme of ['light', 'dark'] as const) {
         // Not clipped by an ancestor: the element at its centre is the element itself.
         expect(await target.evaluate(element => {
           const rect = element.getBoundingClientRect()
-          const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+          const hit = window.document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
           return hit === element || element.contains(hit)
         })).toBe(true)
       }

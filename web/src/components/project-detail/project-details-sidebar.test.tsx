@@ -1,5 +1,9 @@
+import * as tips from '@/components/ui/tooltip'
 import { addDays, format, startOfDay } from 'date-fns'
-import { render, screen, waitFor } from '@testing-library/react'
+import * as api from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -274,10 +278,11 @@ describe('project sidebar activity', () => {
 })
 
 describe('project sidebar parity', () => {
-  function renderSidebar(overrides: Partial<typeof project> = {}, options: { tab?: 'overview' | 'activity'; projectIssues?: Issue[]; initiatives?: Initiative[]; otherProjects?: (typeof project)[]; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void } = {}) {
+  function renderSidebar(overrides: Partial<typeof project> = {}, options: { data?: ReturnType<typeof makeBootstrap>; tab?: 'overview' | 'activity'; projectIssues?: Issue[]; initiatives?: Initiative[]; otherProjects?: (typeof project)[]; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void } = {}) {
     const data = makeBootstrap()
     const current = { ...project, id: 'project-parity', lead: undefined, memberIds: [], startDate: undefined, targetDate: undefined, slackChannelName: undefined, initiatives: [], milestones: [{ id: 'milestone-alpha', name: 'Alpha', sortOrder: 0 }], createdAt: '2026-09-27T00:00:00.000Z', updatedAt: '2026-09-27T00:00:00.000Z', ...overrides } as typeof project
     return render(<I18nProvider><ProjectDetailsSidebar
+      data={options.data}
       initiatives={options.initiatives ?? []}
       integrationConnections={[]}
       labelGroups={[]}
@@ -353,6 +358,55 @@ describe('project sidebar parity', () => {
     expect(screen.getByText('Launch')).toBeInTheDocument()
   })
 
+  it('keeps the chart for ordinary issue events and clears it on forced refresh or refusal', async () => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    const date = format(addDays(new Date(), -7), 'yyyy-MM-dd')
+    const history = (value: number) => ({
+      scopeHistory: [{ date, value }], completedScopeHistory: [{ date, value: 0 }],
+      progressHistory: [], issueCountHistory: [], inProgressScopeHistory: [],
+    })
+    let answer!: (value: number) => void
+    let refuse!: () => void
+    const read = vi.spyOn(api, 'fetchProjectProgressHistory').mockImplementation(() => new Promise((resolve, reject) => {
+      answer = value => resolve(history(value))
+      refuse = () => reject(new ApiError('refused', 403))
+    }))
+    onTestFinished(() => read.mockRestore())
+    const { container } = renderSidebar({ ...project, startDate: date }, { data, projectIssues: [{ ...data.issues[0], project }] })
+    const chart = () => container.querySelector('.project-details-sidebar__chart')
+    const invalidate = (change: Omit<IssueQueryInvalidation, 'workspaceKey'>) => act(() => {
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, ...change } }))
+    })
+    await act(async () => answer(1))
+    const original = chart()
+    expect(original).toBeInTheDocument()
+    invalidate({ issueId: 'outside' })
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(chart()).toBe(original)
+    await act(async () => answer(2))
+    invalidate({ issueIds: [data.issues[0].id] })
+    expect(chart()).toBe(original)
+    await act(async () => answer(0))
+    expect(chart()).toBeNull()
+    invalidate({ issueId: 'outside' })
+    await act(async () => answer(1))
+    expect(chart()).toBeInTheDocument()
+    invalidate({ issueId: 'outside', force: true })
+    expect(chart()).toBeNull()
+    expect(screen.getByText(/Loading progress history/)).toBeVisible()
+    await act(async () => answer(1))
+    expect(chart()).toBeInTheDocument()
+    invalidate({ issueId: data.issues[0].id, removedIssueIds: [data.issues[0].id] })
+    expect(chart()).toBeNull()
+    await act(async () => answer(1))
+    expect(chart()).toBeInTheDocument()
+    invalidate({ issueId: 'outside' })
+    await act(async () => refuse())
+    expect(chart()).toBeNull()
+    expect(screen.getByText('Could not load progress history')).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(7)
+  })
+
   it('shows the initiatives without a menu when the viewer may not edit them', async () => {
     setViewerCanEditInitiatives(false)
     onTestFinished(() => setViewerCanEditInitiatives(true))
@@ -363,6 +417,28 @@ describe('project sidebar parity', () => {
     await userEvent.setup().click(value)
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  it('keeps dependency options idle and offers a newly available project on first open', async () => {
+    const tip = vi.spyOn(tips, 'FlowTooltip')
+    try {
+      const data = makeBootstrap()
+      const props = { ...data, project: { ...project, createdAt: '2026-01-01T00:00:00Z' }, projects: [project], projectIssues: [], projectUpdates: [], integrationConnections: [] }
+      const page = (projects = props.projects) => <I18nProvider><ProjectDetailsSidebar {...props} projects={projects}
+        data={{ ...data }} onUpdate={vi.fn()} onUpdateProject={vi.fn()} onCreateMilestone={vi.fn()} onConvertMilestone={vi.fn()}
+        onDeleteMilestone={vi.fn()} onMoveMilestone={vi.fn()} onOpenIssueFilter={vi.fn()} onOpenMilestoneIssues={vi.fn()}
+        onReorderMilestones={vi.fn()} onTabChange={vi.fn()} onUpdateMilestone={vi.fn()}/></I18nProvider>
+      const view = render(page())
+      const labels = () => tip.mock.calls.map(([props]) => props.label)
+      expect(labels()).toContain('All projects are related to this project')
+      tip.mockClear()
+      view.rerender(page())
+      expect.soft(labels()).not.toContain('All projects are related to this project')
+      view.rerender(page([project, { ...project, id: 'new', name: 'New dependency' }]))
+      await userEvent.click(screen.getByLabelText('Add dependency'))
+      await userEvent.hover(await screen.findByText('Blocked by…'))
+      expect(await screen.findByText('New dependency')).toBeVisible()
+    } finally { tip.mockRestore() }
   })
 
   it('disables Add dependency when there is no other active project', async () => {

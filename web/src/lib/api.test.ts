@@ -8,6 +8,7 @@ import {
   fetchInboxNotifications,
   fetchSyncManifest,
   listDocuments,
+  listInsightCounts,
   listIssueRecords,
   listIssues,
   listProjectRecords,
@@ -35,6 +36,23 @@ describe('API client contract', () => {
     window.history.replaceState({}, '', '/workspace/issues/all')
   })
   afterEach(() => vi.unstubAllGlobals())
+
+  it('preserves the list selection and workspace in a versioned Insights group request', async () => {
+    const filter = { and: [{ field: 'priority', values: ['1', '3'] }] }
+    const fallback = { kind: 'insightCountsV1', complete: false, fallback: 'pages' }
+    fetchMock.mockResolvedValue(response(fallback))
+    const result = await listInsightCounts({ filter, teamId: ['one', 'two'], includeSubTeams: true, archived: 'all', q: 'A+B' },
+      { slice: 'statusType', segment: 'priority', hideEmptySegment: true }, new AbortController().signal, 'other')
+    expect(result).toEqual(fallback)
+    const [path, init] = fetchMock.mock.calls[0]
+    const url = new URL(path, window.location.origin)
+    expect(url.pathname).toBe('/api/issue-records/groups')
+    expect(new Headers(init.headers).get('X-Workspace-Key')).toBe('other')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      filter: JSON.stringify(filter), teamId: 'one,two', includeSubTeams: 'true', archived: 'all', q: 'A+B',
+      slice: 'statusType', segment: 'priority', hideEmptySegment: 'true', aggregate: 'insightCountsV1', groupBy: 'none',
+    })
+  })
 
   it('sends the document header filters only when requested', async () => {
     fetchMock.mockResolvedValue(response([]))

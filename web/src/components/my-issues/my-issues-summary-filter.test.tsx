@@ -14,7 +14,7 @@ import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-m
 import * as bulk from './my-issues-bulk-action-bar'
 import * as surface from './my-issues-surface'
 import { toast } from '@/lib/toast'
-import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
 import { MyIssuesPage } from './my-issues-page'
 import { myIssuesMembership } from './use-my-issues-controller'
 
@@ -49,6 +49,30 @@ it('keeps the team status choices of a mounted My issues row across page edits',
   rerender(view({ ...data, states: [{ ...other.state, name: 'New status' }] }))
   expect(reads).toBeGreaterThan(0)
   expect(props().propertyOptions!.status[0].label).toBe('New status')
+})
+
+it('removes a just confirmed label in an Assigned drill before the next page arrives', async () => {
+  localStorage.clear()
+  const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+  const toolbar = vi.spyOn(surface, 'MyIssuesSurface')
+  onTestFinished(() => { panel.mockRestore(); list.mockRestore(); toolbar.mockRestore() })
+  const alpha = { ...label, id: 'alpha', name: 'Alpha', groupId: undefined }
+  const beta = { ...alpha, id: 'beta', name: 'Beta' }
+  const issue = makeIssue({ version: 1, labels: [beta] })
+  const saved = { ...issue, version: 2, labels: [alpha, beta] }
+  const data = makeBootstrap({ issueCollectionPaged: true, labels: [alpha, beta] })
+  const update = vi.fn().mockResolvedValue(saved)
+  const view = (issues: typeof data.issues) => <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={{ ...data, issues }} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view([]))
+  act(() => toolbar.mock.calls.at(-1)![0].onInsightsOpenChange!(true))
+  act(() => panel.mock.calls.at(-1)![0].onDrillChange!([issueToExplorerRow(issue, data.workspace.urlKey)]))
+  fireEvent.click(screen.getByLabelText(/Change labels.*Beta/))
+  const toggle = async () => fireEvent.click(await screen.findByRole('option', { name: /Alpha/ }))
+  await toggle()
+  rerender(view([saved]))
+  await toggle()
+  expect(update.mock.calls).toEqual([[issue.id, { addedLabelIds: ['alpha'] }], [issue.id, { removedLabelIds: ['alpha'] }]])
 })
 
 it.each(['success', 'conflict', 'disabled', 'moved'])('estimates an Insights selection outside loaded pages (%s)', async outcome => {
@@ -163,6 +187,8 @@ it('projects only the changed My issues page record and defers menu counts', () 
   expect(options('dates')?.length).toBeGreaterThan(0)
   expect(counts).toHaveBeenCalledTimes(1)
   rerender(view({ ...data, states: [...data.states] }))
+  expect(reads).toBe(0)
+  rerender(view({ ...data, states: data.states.map(state => ({ ...state, name: `${state.name} renamed` })) }))
   expect(reads).toBeGreaterThan(0)
 })
 

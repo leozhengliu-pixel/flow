@@ -1,19 +1,25 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { controlAnimationFrames } from '@/test/animation-frames'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap } from '@/test/fixtures'
+import { mergeAgentSession } from '@/lib/agent-session-merge'
 import type { AgentMessage, AgentSession, BootstrapData } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
   createAgentSession: vi.fn(), createAgentSessionMessage: vi.fn(), deleteAgentSession: vi.fn(),
-  fetchAgentStatus: vi.fn(), getAgentSession: vi.fn(), markAgentSessionRead: vi.fn(), stopAgentSession: vi.fn(), updateAgentSession: vi.fn(), updateAgentSessionMessage: vi.fn(), resolveAgentApproval: vi.fn(),
+  fetchAgentStatus: vi.fn(), getAgentSession: vi.fn(), markAgentSessionRead: vi.fn(), stopAgentSession: vi.fn(), updateAgentSession: vi.fn(), updateAgentSessionMessage: vi.fn(), updateAgentMessageFeedback: vi.fn(), resolveAgentApproval: vi.fn(),
 }))
 const streams = vi.hoisted(() => ({ streamNewAgentSession: vi.fn(), streamAgentSessionMessage: vi.fn(), streamAgentSessionMessageEdit: vi.fn() }))
 vi.mock('@/lib/api', () => api)
 vi.mock('@/lib/agent-stream', () => streams)
 
 import { AgentPage } from './agent-page'
+import { AgentRichText } from './agent-rich-text'
+import { applyAgentStreamEvent } from './agent-stream-state'
+
+vi.mock('./agent-rich-text', { spy: true })
 
 class StatusError extends Error {
   status: number
@@ -36,7 +42,7 @@ const chat = (overrides: Partial<AgentSession> = {}): AgentSession => ({
 })
 const summaryOf = (session: AgentSession, overrides: Partial<AgentSession> = {}): AgentSession => ({ ...session, messages: [], messagesOmitted: true, ...overrides })
 const bubbles = () => document.querySelectorAll('[data-message-id]').length
-const page = (data: BootstrapData, chatSlug = 'chat') => <I18nProvider><AgentPage chatSlug={chatSlug} data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={vi.fn()}/></I18nProvider>
+const page = (data: BootstrapData, chatSlug = 'chat', onSessionChange = vi.fn()) => <I18nProvider><AgentPage chatSlug={chatSlug} data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onSessionChange={onSessionChange}/></I18nProvider>
 
 beforeEach(() => {
   Object.values(api).forEach(mock => mock.mockReset())
@@ -48,6 +54,257 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('a chat read whole and a refreshed list', () => {
+  function transcript() {
+    const viewport = screen.getByRole('group', { name: 'Agent conversation' })
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 300 }, scrollHeight: { value: 1500 },
+      scrollTo: { value: () => { viewport.scrollTop = 1200 } },
+    })
+    return viewport
+  }
+
+  async function reading(saved: AgentSession) {
+    const frame = controlAnimationFrames()
+    api.getAgentSession.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const { rerender } = render(page(data))
+    await act(async () => {})
+    const viewport = transcript()
+    frame()
+    const scroll = (top: number) => fireEvent.scroll(viewport, { target: { scrollTop: top } })
+    scroll(35)
+    return { viewport, frame, scroll, update: (next: AgentSession, flush = true) => {
+      if (next.id !== saved.id) api.getAgentSession.mockResolvedValue(next)
+      rerender(page({ ...data, agentSessions: [next] }, next.slugId))
+      if (flush) frame()
+    } }
+  }
+
+  it('keeps the reading position for remote questions and follows when opening another chat', async () => {
+    // Older unanswered questions have no pending reply placeholder.
+    const saved = chat({ messages: [message('q1', 'user', 'Plan the release', -900)] })
+    const { viewport, update, scroll } = await reading(saved)
+    update({ ...saved, title: 'Renamed', updatedAt: at(4) })
+    expect(viewport.scrollTop).toBe(35)
+    update(chat({ messages: [...saved.messages, message('a1', 'assistant', 'Plan', -800)], updatedAt: at(5) }))
+    expect(viewport.scrollTop).toBe(35)
+    update({ ...saved, updatedAt: at(6) })
+    expect(viewport.scrollTop).toBe(35)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Next', -700)], updatedAt: at(7) }))
+    expect.soft(viewport.scrollTop).toBe(35)
+    scroll(35)
+    update(chat({ messages: [...saved.messages, message('q4', 'user', 'Recent question', 8)], updatedAt: at(8) }))
+    expect.soft(viewport.scrollTop).toBe(35)
+    scroll(35)
+    update(chat({ messages: [...saved.messages, message('q5', 'user', 'From elsewhere', 9), message('a5', 'assistant', 'Ready', 10)], updatedAt: at(10) }))
+    expect(viewport).toHaveTextContent('Ready')
+    expect.soft(viewport.scrollTop).toBe(35)
+    scroll(35)
+    update(chat({ id: 'different', slugId: 'other', updatedAt: at(11) }))
+    expect(viewport).toHaveTextContent('The dates are set.')
+    expect(viewport.scrollTop).toBe(1200)
+    await act(async () => {})
+  })
+
+  it('checks the reading position again before a queued scroll', async () => {
+    const saved = chat()
+    const { viewport, update, frame, scroll } = await reading(saved)
+    scroll(1200)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Remote', 4)], updatedAt: at(4) }), false)
+    scroll(35)
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    scroll(1190)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Remote', 4), message('a3', 'assistant', 'Done', 5)], updatedAt: at(5) }))
+    expect(viewport.scrollTop).toBe(1200)
+  })
+
+  it.each(['send', 'edit', 'retry'])('follows a local %s once and respects a scroll before acknowledgement', async action => {
+    const saved = chat()
+    if (action === 'retry') saved.messages[3] = message('a2', 'assistant', '', 3, { parts: [{ id: 'error', type: 'error', status: 'error', text: 'Provider timed out' }] })
+    const asked = chat({ messages: action === 'send' ? [...saved.messages, message('q3', 'user', 'Next', 4)] : saved.messages.slice(0, -1) })
+    let acknowledge!: () => void, finish!: () => void
+    const hold = (emit: (event: unknown) => void) => new Promise<void>(resolve => {
+      acknowledge = () => emit({ type: 'session.started', session: asked, messageId: 'a3' })
+      finish = () => { emit({ type: 'session.completed', session: chat({ messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] }) }); resolve() }
+    })
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => hold(emit))
+    streams.streamAgentSessionMessageEdit.mockImplementation((_id, _question, _message, emit) => hold(emit))
+    const { viewport, frame, scroll } = await reading(saved)
+    const user = userEvent.setup()
+    if (action === 'send') await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    if (action === 'edit') await user.click(screen.getAllByRole('button', { name: 'Edit message' }).at(-1)!)
+    await user.click(screen.getByRole('button', { name: action === 'retry' ? 'Retry' : 'Send message' }))
+    frame()
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1200)
+    scroll(35)
+    act(acknowledge)
+    frame()
+    expect.soft(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport).toHaveTextContent('Done')
+    expect(viewport.scrollTop).toBe(35)
+    expect(streams.streamAgentSessionMessage.mock.calls.length + streams.streamAgentSessionMessageEdit.mock.calls.length).toBe(1)
+  })
+
+  it('keeps the reading position when the first send receives its saved chat ID', async () => {
+    const frame = controlAnimationFrames()
+    const asked = chat({ messages: [message('q1', 'user', 'Plan the release', 0)] })
+    let acknowledge!: () => void, finish!: () => void
+    streams.streamNewAgentSession.mockImplementation((_input, emit) => new Promise<void>(resolve => {
+      acknowledge = () => emit({ type: 'session.started', session: asked, messageId: 'a1' })
+      finish = () => { emit({ type: 'session.completed', session: chat() }); resolve() }
+    }))
+    render(page(makeBootstrap({ agentSessions: [] }), ''))
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Plan the release')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    const viewport = transcript()
+    frame()
+    expect(viewport.scrollTop).toBe(1200)
+    fireEvent.scroll(viewport, { target: { scrollTop: 35 } })
+    act(acknowledge)
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport).toHaveTextContent('The dates are set.')
+    expect(viewport.scrollTop).toBe(35)
+  })
+
+  it('follows a send and streaming text until the reader scrolls up', async () => {
+    const saved = chat()
+    const asked = chat({ messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })
+    let delta!: () => void, finish!: () => void
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => new Promise<void>(resolve => {
+      emit({ type: 'session.started', session: asked, messageId: 'a3' })
+      delta = () => emit({ type: 'text.delta', messageId: 'a3', delta: 'Working' })
+      finish = () => { emit({ type: 'session.completed', session: chat({ messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] }) }); resolve() }
+    }))
+    const { viewport, frame, scroll } = await reading(saved)
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    frame()
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1200)
+    scroll(1190)
+    delta()
+    frame()
+    frame()
+    expect(viewport).toHaveTextContent('Working')
+    expect(viewport.scrollTop).toBe(1200)
+    scroll(35)
+    delta()
+    frame()
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+  })
+
+  it('does not redraw unchanged history on workspace refresh, send or completion', async () => {
+    const saved = chat()
+    const data = makeBootstrap({ agentSessions: [summaryOf(saved)] })
+    api.getAgentSession.mockResolvedValue(saved)
+    const view = render(page(data))
+    await screen.findByText('The dates are set.')
+    const renders = vi.mocked(AgentRichText)
+    const history = saved.messages.slice(0, -1).map(item => item.content)
+    const repeated = () => renders.mock.calls.map(([props]) => props.content).filter(text => text && history.includes(text))
+    expect(repeated()).toContain('Here is the release plan.')
+    renders.mockClear()
+    view.rerender(page(makeBootstrap({ agentSessions: data.agentSessions })))
+    expect.soft(repeated()).toEqual([])
+    const asked = chat({ messages: [...chat().messages, message('q3', 'user', 'Next', 4)] })
+    const done = chat({ messages: [...structuredClone(asked.messages), message('a3', 'assistant', 'Done', 5)] })
+    let finish!: () => void
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, onEvent) => new Promise<void>(resolve => {
+      onEvent({ type: 'session.started', session: asked, messageId: 'a3' })
+      finish = () => { onEvent({ type: 'session.completed', session: done }); resolve() }
+    }))
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    renders.mockClear()
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    await screen.findByText('Thinking…')
+    expect.soft(repeated()).toEqual([])
+    renders.mockClear()
+    await act(async () => finish())
+    expect(await screen.findByText('Done')).toBeVisible()
+    expect(repeated()).toEqual([])
+  })
+
+  it.each(['session.started', 'session.completed'] as const)('keeps only fully equal messages on %s', type => {
+    const saved = chat()
+    const incoming = structuredClone(saved)
+    incoming.messages[1].parts![0].text = 'Edited elsewhere'
+    incoming.messages[3].outcome = { status: 'interrupted' }
+    const next = applyAgentStreamEvent(saved, { type, session: incoming })!
+    expect(next.messages.slice(0, 4)).toEqual(incoming.messages)
+    expect(next.messages.filter((item, index) => item === saved.messages[index]).map(item => item.id)).toEqual(['q1', 'q2'])
+  })
+
+  it('refreshes links after remote renames and edits the current prompt on the first click', async () => {
+    const saved = chat()
+    saved.messages[1] = message('a1', 'assistant', 'TST-1 for @teammate', 1)
+    api.getAgentSession.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const view = render(page(data))
+    await waitFor(() => expect(document.querySelector('a[data-agent-entity="issue"]')).toHaveTextContent('Test issue'))
+    const edited = { ...data, issues: structuredClone(data.issues), users: structuredClone(data.users) }
+    edited.issues[0].title = 'Revised scope'
+    edited.users[1].displayName = 'New name'
+    view.rerender(page(edited))
+    await waitFor(() => expect(document.querySelector('a[data-agent-entity="issue"]')).toHaveTextContent('Revised scope'))
+    expect(document.querySelector('a[data-agent-entity="user"]')).toHaveTextContent('New name')
+    const updated = structuredClone(saved)
+    updated.messages[2].content = 'Add the owners'
+    view.rerender(page({ ...edited, agentSessions: [updated] }))
+    const row = document.querySelector<HTMLElement>('[data-message-id="q2"]')!
+    await userEvent.setup().click(within(row).getByRole('button', { name: 'Edit message' }))
+    expect(screen.getByRole('textbox', { name: /Send a message/ })).toHaveTextContent('Add the owners')
+  })
+
+  it('copies the current sentence on first click after a remote edit replaces formatted text', async () => {
+    const user = userEvent.setup()
+    const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const saved = chat()
+    saved.messages[1] = message('a1', 'assistant', '**Draft**', 1)
+    api.getAgentSession.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const view = render(page(data))
+    await screen.findByText('Draft', { selector: 'strong' })
+    const updated = chat({ updatedAt: at(9) })
+    const text = 'Reviewed, ready to ship.'
+    updated.messages[1] = message('a1', 'assistant', text, 1)
+    view.rerender(page({ ...data, agentSessions: [updated] }))
+    const row = (await screen.findByText(text)).closest('article')!
+    await user.click(within(row).getByRole('button', { name: 'Copy message' }))
+    expect(write).toHaveBeenCalledWith(text)
+  })
+
+  it('uses the latest callback on the first feedback click without redrawing a linked reply', async () => {
+    const saved = chat()
+    saved.messages[1] = message('a1', 'assistant', 'See TST-1', 1)
+    api.getAgentSession.mockResolvedValue(saved)
+    api.updateAgentMessageFeedback.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const previous = vi.fn(), current = vi.fn()
+    const view = render(page(data, 'chat', previous))
+    await screen.findByText('Test issue')
+    const renders = vi.mocked(AgentRichText)
+    renders.mockClear()
+    view.rerender(page({ ...data, agentSessions: [summaryOf(saved)] }, 'chat', current))
+    expect(renders).not.toHaveBeenCalled()
+    const row = document.querySelector<HTMLElement>('[data-message-id="a1"]')!
+    await userEvent.setup().click(within(row).getByRole('button', { name: 'This was helpful' }))
+    expect(api.updateAgentMessageFeedback).toHaveBeenCalledWith(saved.id, 'a1', { rating: 'positive' })
+    expect(current).toHaveBeenCalledWith(saved.id, saved)
+    expect(previous).not.toHaveBeenCalled()
+  })
+
   it('keeps the messages when a metadata refresh sends the chat as a summary again', async () => {
     api.getAgentSession.mockResolvedValue(chat())
     const view = render(page(makeBootstrap({ agentSessions: [summaryOf(chat())] })))
@@ -251,4 +508,166 @@ describe('a reply whose stream breaks', () => {
     expect(screen.getByText('Other answer.')).toBeVisible()
     expect(screen.queryByText('Created the checklist.')).not.toBeInTheDocument()
   })
+})
+
+it.each(['workspace refresh', 'timer'])('relabels yesterday after a midnight %s without redrawing bodies', async source => {
+  const saved = chat()
+  const date = new Date(2026, 9, 21, 23, 50)
+  saved.messages.forEach(message => { message.createdAt = date.toISOString() })
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  vi.setSystemTime(date)
+  api.getAgentSession.mockResolvedValue(saved)
+  const view = render(page(makeBootstrap({ agentSessions: [saved] })))
+  expect(screen.getByText('The dates are set.')).toBeVisible()
+  const header = () => screen.getByRole('group', { name: 'Agent conversation' }).querySelector('time')
+  expect(header()).toHaveTextContent('Today')
+  vi.mocked(AgentRichText).mockClear()
+  if (source === 'timer') {
+    act(() => vi.advanceTimersByTime(10 * 60_000))
+  } else {
+    vi.setSystemTime(new Date(2026, 9, 22, 0, 5))
+    view.rerender(page(makeBootstrap({ agentSessions: [saved] })))
+  }
+  expect(header()).not.toHaveTextContent('Today')
+  expect(AgentRichText).not.toHaveBeenCalled()
+})
+
+it('late feedback does not hide a newer reply', async () => {
+  const saved = chat()
+  const newer = chat({ messages: [...saved.messages, message('q3', 'user', 'Follow up', 12), message('a3', 'assistant', 'Newer reply', 13)], updatedAt: at(13) })
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValue(new Promise(resolve => { finish = () => resolve({ ...saved, updatedAt: at(7) }) }))
+  const view = render(page(makeBootstrap({ agentSessions: [saved] })))
+  const row = (await screen.findByText('Here is the release plan.')).closest('article')!
+  await userEvent.click(within(row).getByRole('button', { name: 'This was helpful' }))
+  view.rerender(page(makeBootstrap({ agentSessions: [newer] })))
+  expect(await screen.findByText('Newer reply')).toBeVisible()
+  await act(async () => finish())
+  expect(screen.getByText('Newer reply')).toBeVisible()
+})
+
+function ratedChat(...ids: string[]) {
+  const saved = chat()
+  saved.messages = saved.messages.map(item => ids.includes(item.id)
+    ? { ...item, feedback: { rating: 'positive', updatedAt: at(30) } } : item)
+  return saved
+}
+
+it('applies tied feedback responses to just the rated reply, including the shared chat', async () => {
+  const saved = chat()
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ ...ratedChat('a1'), title: 'Old title' })
+  })).mockResolvedValueOnce(ratedChat('a1', 'a2'))
+  const shared = vi.fn()
+  render(page(makeBootstrap({ agentSessions: [saved] }), 'chat', shared))
+  await screen.findByText('The dates are set.')
+  const user = userEvent.setup()
+  for (const text of ['Here is the release plan.', 'The dates are set.']) {
+    await user.click(within(screen.getByText(text).closest('article')!).getByRole('button', { name: 'This was helpful' }))
+  }
+  expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(2)
+  await act(async () => finish())
+  expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(2)
+  expect(shared.mock.calls.at(-1)?.[1]).toEqual(ratedChat('a1', 'a2'))
+})
+
+it.each([true, false])('ignores a superseded feedback response when removing first is %s', async removeFirst => {
+  const saved = removeFirst ? ratedChat('a1') : chat()
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve(removeFirst ? chat() : ratedChat('a1'))
+  })).mockResolvedValueOnce(saved)
+  const shared = vi.fn()
+  render(page(makeBootstrap({ agentSessions: [saved] }), 'chat', shared))
+  const row = within((await screen.findByText('Here is the release plan.')).closest('article')!)
+  const user = userEvent.setup()
+  for (const remove of [removeFirst, !removeFirst]) {
+    await user.click(row.getByRole('button', { name: remove ? 'Remove feedback' : 'This was helpful' }))
+  }
+  expect(api.updateAgentMessageFeedback).toHaveBeenCalledTimes(2)
+  shared.mockClear()
+  await act(async () => finish())
+  expect(shared).not.toHaveBeenCalled()
+  expect(row.getByRole('button', { name: removeFirst ? 'Remove feedback' : 'This was helpful' })).toBeVisible()
+})
+
+it('ignores a rating after switching chats', async () => {
+  const saved = chat()
+  const other = chat({ id: 'other', slugId: 'other', messages: [message('a1', 'assistant', 'Other reply', 4)] })
+  const data = makeBootstrap({ agentSessions: [saved, other] })
+  api.getAgentSession.mockImplementation(async id => id === other.id ? other : saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(ratedChat('a1')) }))
+  const shared = vi.fn()
+  const view = render(page(data, 'chat', shared))
+  await userEvent.click((await screen.findAllByRole('button', { name: 'This was helpful' }))[0])
+  view.rerender(page(data, 'other', shared))
+  expect(await screen.findByText('Other reply')).toBeVisible()
+  shared.mockClear()
+  await act(async () => finish())
+  expect(shared).not.toHaveBeenCalled()
+  expect(screen.getByText('Other reply')).toBeVisible()
+})
+
+it('removes only the requested rating from a newer shared session', async () => {
+  const saved = ratedChat('a1', 'a2')
+  const data = makeBootstrap({ agentSessions: [saved] })
+  api.getAgentSession.mockResolvedValue(saved)
+  api.updateAgentMessageFeedback.mockResolvedValueOnce(chat())
+  const local = vi.fn()
+  const newer = { ...saved, title: 'Current title', updatedAt: at(40) }
+  let shared = newer
+  render(<I18nProvider><AgentPage chatSlug="chat" data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()}
+    onSessionChange={local} onMessageFeedback={(next, id) => { shared = mergeAgentSession(shared, next, id) }}/>
+  </I18nProvider>)
+  const first = within((await screen.findByText('Here is the release plan.')).closest('article')!)
+  await userEvent.click(first.getByRole('button', { name: 'Remove feedback' }))
+  expect(shared).toEqual({ ...newer, messages: ratedChat('a2').messages })
+  expect(local).not.toHaveBeenCalled()
+  expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(1)
+})
+
+it.each([
+  { remove: false, first: true },
+  { remove: true, first: true },
+  { remove: false, first: false },
+])('keeps feedback through a new reply (remove: $remove, feedback saved first: $first)', async ({ remove, first }) => {
+  const saved = remove ? ratedChat('a1') : chat()
+  const updated = remove ? chat() : ratedChat('a1')
+  const asked = chat({ updatedAt: at(4), messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })
+  const done = chat({ updatedAt: at(5), messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] })
+  const shared = vi.fn()
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void, progress!: () => void, rate!: () => void
+  streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => new Promise<void>(resolve => {
+    emit({ type: 'session.started', session: asked, messageId: 'a3' })
+    progress = () => emit({ type: 'text.delta', messageId: 'a3', delta: 'Working' })
+    finish = () => { emit({ type: 'session.completed', session: done }); resolve() }
+  }))
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => { rate = () => resolve(updated) }))
+  render(page(makeBootstrap({ agentSessions: [saved] }), 'chat', shared))
+  await screen.findByText('The dates are set.')
+  const user = userEvent.setup()
+  await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+  await user.click(screen.getByRole('button', { name: 'Send message' }))
+  await screen.findByText('Thinking…')
+  const row = () => within(screen.getByText('Here is the release plan.').closest('article')!)
+  await user.click(row().getByRole('button', { name: remove ? 'Remove feedback' : 'This was helpful' }))
+  const choice = () => row().queryByRole('button', { name: remove ? 'This was helpful' : 'Remove feedback' })
+  if (first) {
+    await act(async () => rate())
+    expect(choice()).toBeVisible()
+    act(progress)
+    await screen.findByText('Working')
+    expect.soft(choice()).toBeInTheDocument()
+  }
+  await act(async () => finish())
+  if (!first) await act(async () => rate())
+  expect(await screen.findByText('Done')).toBeVisible()
+  expect.soft(choice()).toBeInTheDocument()
+  expect(shared.mock.calls.at(-1)?.[1].messages).toEqual([...updated.messages, ...done.messages.slice(4)])
 })

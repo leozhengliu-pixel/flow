@@ -1,3 +1,5 @@
+import { EditorShell } from './mention-field-shell'
+import * as navigationDialogs from '@/components/ui/action-dialog-service'
 import { VirtuosoMockContext } from "react-virtuoso";
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import type { ComponentProps } from 'react'
@@ -19,7 +21,7 @@ import userEvent from '@testing-library/user-event'
 import { I18nProvider } from '@/i18n/i18n'
 import type { SettingsPageId } from '@/lib/app-routes'
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import { MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 
 const api = vi.hoisted(() => ({
@@ -552,6 +554,20 @@ describe('personal settings workflows', () => {
     expect(input.onEditAPIKey).toHaveBeenCalledWith(expect.objectContaining({ id: 'key-detail' }))
   })
 
+  it.each(['apiKeyMode', 'signingKeyMode'] as const)('leaves a handled Escape to the top dialog in %s', async mode => {
+    const input = props('account-security')
+    input[mode] = 'new'
+    api.fetchCommitSigningKey.mockResolvedValue(null)
+    render(<MemoryRouter><I18nProvider><PersonalSettings {...input}/></I18nProvider></MemoryRouter>)
+    await screen.findByRole('textbox', { name: 'Key name' })
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })
+    escape.preventDefault()
+    window.dispatchEvent(escape)
+    expect(input.onNavigate).not.toHaveBeenCalled()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(input.onNavigate).toHaveBeenCalledWith('account-security')
+  })
+
   it('completes the API key creation flow with scoped team access', async () => {
     const user = userEvent.setup()
     const input = props('account-security')
@@ -718,4 +734,17 @@ describe('personal settings workflows', () => {
     expect(screen.getByRole('textbox', { name: 'Full name' })).toHaveValue('Renamed Elsewhere')
     expect(screen.queryByRole('button', { name: 'Update' })).not.toBeInTheDocument()
   })
+})
+
+it('keeps unsaved changes on canceled navigation', async () => {
+  const confirm = vi.spyOn(navigationDialogs, 'confirmAction').mockResolvedValue(false)
+  try {
+    const input = props('profile')
+    render(<EditorShell data={input.data}><Link to="/other">Leave editor</Link><PersonalSettings {...input}/></EditorShell>)
+    const field = screen.getByRole('textbox', { name: 'Full name' })
+    fireEvent.change(field, { target: { value: 'Example' } })
+    await userEvent.click(screen.getByText('Leave editor'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(field).toHaveValue('Example')
+  } finally { confirm.mockRestore() }
 })

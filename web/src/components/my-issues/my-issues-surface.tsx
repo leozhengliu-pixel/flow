@@ -1,4 +1,5 @@
-import { forwardRef, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import { useOptionalAction } from '@/hooks/use-latest-ref'
+import { forwardRef, useMemo, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { DetailsIcon, FilterIcon, TabsOverflowIcon } from './my-issues-icons'
@@ -122,7 +123,7 @@ const filterGroups = [
 
 export function MyIssuesSurface({
   activeView = 'assigned', children, filterBar, detailsOpen = false, insightsOpen = false, displayOptions = defaultMyIssuesDisplayOptions, filterOpenSignal = 0, filters = [], viewCounts, viewHref,
-  filterOptions, issueCountScope, onAdvancedFilter, onDetailsOpenChange, onInsightsOpenChange, onDisplayOptionsChange, onFilterSelect, onFilterToggle, onViewChange, onOpenSidebar, onCreateIssue, displayMenuProps,
+  filterOptions, issueCountScope, onAdvancedFilter, onDetailsOpenChange, onInsightsOpenChange, onDisplayOptionsChange, onFilterSelect, onFilterToggle, onViewChange, onOpenSidebar: openSidebar, onCreateIssue: createIssue, displayMenuProps,
 }: MyIssuesSurfaceProps) {
   const {changeDisplayOpen,changeFilterOpen,displayOpen,filterOpen}=useIssueSurfaceControls(filterOpenSignal,detailsOpen,onDetailsOpenChange)
   const phone = usePhoneLayout()
@@ -180,11 +181,20 @@ export function MyIssuesSurface({
     : t('{count} more').replace('{count}', () => String(overflowViews.length))
   const overflowVisibleLabel = activeHidden ? views[activeIndex].label : overflowLabel
   useEffect(() => { if (!overflowOpen) itemRefs.current = [] }, [overflowOpen])
-  return <ContentViewContainer framed inset="tall" data-my-issues-surface="true">
+  const onOpenSidebar = useOptionalAction(openSidebar)
+  const onCreateIssue = useOptionalAction(createIssue)
+  const toggleDetails = useOptionalAction(onDetailsOpenChange)
+  const header = useMemo(() => (
     <ContentViewHeader compact insetRow onOpenSidebar={onOpenSidebar} onCreateIssue={onCreateIssue}>
       <ContentViewHeaderTitle title="My issues" />
       {onCreateIssue ? <FlowTooltip label="Create new issue" shortcut="C" align="end"><button className={styles.headerNewIssue} type="button" onClick={onCreateIssue}><PlusIcon width={14} height={14} /><span>{t('New issue')}</span></button></FlowTooltip> : null}
     </ContentViewHeader>
+  ), [onOpenSidebar, onCreateIssue, t])
+  const detailsButton = useMemo(() => (
+    <FlowTooltip label={detailsOpen ? 'Close details' : 'Open details'} shortcut="⌘ I"><ToolbarButton label={detailsOpen ? 'Close details' : 'Open details'} pressed={detailsOpen} aria-expanded={detailsOpen} onClick={() => toggleDetails?.(!detailsOpen)}><DetailsIcon open={detailsOpen}/></ToolbarButton></FlowTooltip>
+  ), [detailsOpen, toggleDetails])
+  return <ContentViewContainer framed inset="tall" data-my-issues-surface="true">
+    {header}
     <ContentViewSubheader
       borderless
       className={styles.viewsSubheader}
@@ -228,7 +238,7 @@ export function MyIssuesSurface({
           <MyIssuesFilterMenu surface="my-issues" open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} issueCountScope={issueCountScope} onAdvanced={onAdvancedFilter} onToggle={(field, option) => { if (onFilterToggle) onFilterToggle(field, option); else onFilterSelect?.(field, option) }} trigger={<ToolbarButton label="Add filter"><FilterIcon/></ToolbarButton>}/>
           <MyIssuesDisplayMenu {...displayMenuProps} phoneExtraActions={<DisplayMenuActionRow label="Insights" checked={insightsOpen} onChange={value => onInsightsOpenChange?.(value)}/>} open={displayOpen} onOpenChange={changeDisplayOpen} options={displayOptions} onChange={options => onDisplayOptionsChange?.(options)}/>
           {!phone && <ToolbarButton className={styles.insightsButton} label={insightsOpen ? 'Close insights' : 'Open insights'} pressed={insightsOpen} aria-expanded={insightsOpen} onClick={() => onInsightsOpenChange?.(!insightsOpen)}><InsightsIcon/></ToolbarButton>}
-          <FlowTooltip label={detailsOpen ? 'Close details' : 'Open details'} shortcut="⌘ I"><ToolbarButton label={detailsOpen ? 'Close details' : 'Open details'} pressed={detailsOpen} aria-expanded={detailsOpen} onClick={() => onDetailsOpenChange?.(!detailsOpen)}><DetailsIcon open={detailsOpen}/></ToolbarButton></FlowTooltip>
+          {detailsButton}
         </ToolbarButtonsNavigation>
       }
     />

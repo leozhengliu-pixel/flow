@@ -53,7 +53,7 @@ export const pulseUnread = {
 }
 
 export function usePulseUnread(workspaceKey: string | undefined, enabled: boolean) {
-  const snapshot = useSyncExternalStore(pulseUnread.subscribe, () => state, () => state)
+  const count = () => enabled && state.workspaceKey === workspaceKey ? state.count : 0
   useEffect(() => {
     if (!enabled || !workspaceKey) return
     void pulseUnread.refresh(workspaceKey)
@@ -61,7 +61,7 @@ export function usePulseUnread(workspaceKey: string | undefined, enabled: boolea
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
   }, [enabled, workspaceKey])
-  return enabled && snapshot.workspaceKey === workspaceKey ? snapshot.count : 0
+  return useSyncExternalStore(pulseUnread.subscribe, count, count)
 }
 
 /** Realtime event types that can change the Pulse feed. */

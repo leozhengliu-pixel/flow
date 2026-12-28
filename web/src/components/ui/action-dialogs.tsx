@@ -152,6 +152,7 @@ export function ActionDialogHost() {
     }
   };
 
+  if (!displayRequest) return null;
   return (
     <Dialog open={Boolean(request)} onOpenChange={open => !open && onCancel()}>
       <DialogContent

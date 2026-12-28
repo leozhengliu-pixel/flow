@@ -3,6 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { createAgentSessionFeedback, updateAgentMessageFeedback } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { copyAgentMessage } from './agent-copy'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { ScopedFlowTooltip as FlowTooltip } from '@/components/ui/tooltip'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { AttachmentRemoveButton } from '@/components/ui/attachment-remove-button'
@@ -13,14 +14,15 @@ import { AgentAttachIcon } from './agent-icons'
 import { AGENT_ATTACHMENT_ACCEPT, agentFileContext, attachAgentFiles } from './agent-attachments'
 import styles from './agent-message-actions.module.css'
 
+const pendingRatings = new Map<string, symbol>()
 type Rating = NonNullable<AgentFeedback['rating']>
 
 function ActionButton({ label, pressed, onClick, children }: { label: string; pressed?: boolean; onClick: () => void; children: React.ReactNode }) {
-  return <FlowTooltip label={label} sideOffset={8}>
+  return <DeferredMenu trigger={
     <button aria-label={label} aria-pressed={pressed} className={styles.action} data-pressed={pressed || undefined} onClick={onClick} type="button">
       <span aria-hidden="true">{children}</span>
     </button>
-  </FlowTooltip>
+  }>{slot => <FlowTooltip label={label} sideOffset={8}>{slot}</FlowTooltip>}</DeferredMenu>
 }
 
 /**
@@ -32,7 +34,7 @@ export function AgentReplyActions({ content, message, sessionId, onSessionChange
   content: string
   message: Pick<AgentMessage, 'id' | 'feedback'>
   sessionId?: string
-  onSessionChange?: (session: AgentSession) => void
+  onSessionChange?: (session: AgentSession, ratedMessageId?: string) => void
   className?: string
 }) {
   const { t } = useI18n()
@@ -49,12 +51,18 @@ export function AgentReplyActions({ content, message, sessionId, onSessionChange
     const previous = rating
     setRating(next || undefined)
     if (!persisted) return
+    const key = JSON.stringify([sessionId, message.id])
+    const request = Symbol()
+    pendingRatings.set(key, request)
     try {
       const session = await updateAgentMessageFeedback(sessionId!, message.id, comment === undefined ? { rating: next } : { rating: next, comment })
-      onSessionChange?.(session)
+      if (pendingRatings.get(key) === request && session.id === sessionId) onSessionChange?.(session, message.id)
     } catch (error) {
+      if (pendingRatings.get(key) !== request) return
       setRating(previous)
       toast.error(error instanceof Error ? error.message : t('Could not save feedback'))
+    } finally {
+      if (pendingRatings.get(key) === request) pendingRatings.delete(key)
     }
   }
   return <div className={`${styles.replyActions}${className ? ` ${className}` : ''}`} data-agent-reply-actions="">

@@ -198,7 +198,7 @@ function InsightBarChart({ rows, insight, config, data, expanded, hover, target,
     const segmentIndex = segmented && cell.segment !== undefined ? insight.segments.findIndex(segment => segment.id === cell.segment) : -1
     const segment = insight.segments[segmentIndex]
     const value = segment ? row.segments[segment.id] ?? 0 : row.total
-    const share = segment ? row.total ? value / row.total : 0 : insight.samples.length ? row.total / insight.samples.length : 0
+    const share = segment ? row.total ? value / row.total : 0 : insight.issueCount ? row.total / insight.issueCount : 0
     let base = 0
     if (segment) for (const [position, item] of insight.segments.entries()) { if (position >= segmentIndex) break; base += row.segments[item.id] ?? 0 }
     return { index, label: segment ? segment.label : row.label, color: insightColor(config, segment?.color, row.color, segment ? segmentIndex : index), value, share, y: y(base + value / 2) }

@@ -23,7 +23,7 @@ type Person = { id: string; name: string; avatarUrl?: string; color?: string }
  */
 export function IssueAssigneeSlot({ issue, options, onChange, triggerClassName, avatarClassName, emptyClassName, label, hoverPlacement = 'above', sessionLabel }: {
   issue: { assignee?: Person; delegate?: Person; agentSessionState?: string }
-  options: MyIssuesContextOption[]
+  options: MyIssuesContextOption[] | (() => MyIssuesContextOption[])
   onChange: (id: string) => void | Promise<void>
   triggerClassName?: string
   avatarClassName: string
@@ -61,7 +61,7 @@ export function IssueAssigneeSlot({ issue, options, onChange, triggerClassName, 
     onAssign={onChange}
     onDelegate={id => onChange(id || NO_AGENT_ID)}
     onUnassignAll={() => onChange(CLEAR_ASSIGNEE_AND_AGENT_ID)}
-    people={() => rowPeople(options, users)}
+    people={() => rowPeople(typeof options === 'function' ? options() : options, users)}
     trigger={trigger}
     triggerClassName={sessionLabel ? `${baseTriggerClassName} ${styles.sessionPillTrigger}` : baseTriggerClassName}
     value={assignee?.name}

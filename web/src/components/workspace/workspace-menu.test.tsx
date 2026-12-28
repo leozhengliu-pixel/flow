@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { makeBootstrap, viewer } from "@/test/fixtures";
 import type { AccountBootstrap, BootstrapData } from "@/types/flow";
@@ -12,6 +12,13 @@ vi.mock('@/lib/route-preload', () => ({ preloadRoute: vi.fn().mockResolvedValue(
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: vi.fn(() => false) }));
 beforeEach(() => { vi.mocked(usePhoneLayout).mockReturnValue(false) });
 afterEach(() => { vi.unstubAllGlobals() });
+
+function openSwitcher() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  fireEvent.keyDown(window, { key: 'o' });
+  fireEvent.keyDown(window, { key: 'w' });
+}
 
 async function openMenu(role: BootstrapData["viewerRole"]) {
   const data = makeBootstrap({ viewerRole: role });
@@ -65,8 +72,7 @@ describe("workspace menu", () => {
     const account = { viewer, workspaces: [{ workspace: data.workspace, role: "Member", joinedAt: "" }] } as unknown as AccountBootstrap;
     render(<WorkspaceMenu account={account} data={data} onSettings={vi.fn()} onSwitch={vi.fn()} onCreate={vi.fn()} onLogout={onLogout} />);
 
-    fireEvent.keyDown(window, { key: "o" });
-    fireEvent.keyDown(window, { key: "w" });
+    openSwitcher();
     expect(await screen.findByText("Settings", { exact: true })).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "q", altKey: true, shiftKey: true });
@@ -80,13 +86,17 @@ describe("workspace menu", () => {
     const account = { viewer, workspaces: [{ workspace: data.workspace, role: 'Member', joinedAt: '' }] } as unknown as AccountBootstrap;
     render(<WorkspaceMenu account={account} data={data} onSettings={vi.fn()} onSwitch={vi.fn()} onCreate={vi.fn()} onLogout={vi.fn().mockResolvedValue(undefined)} />);
     const settingsFocus = vi.fn();
-    document.addEventListener('focusin', event => { if ((event.target as Element).textContent?.startsWith('Settings') && (event.target as Element).getAttribute('role') === 'menuitem') settingsFocus() });
-    fireEvent.keyDown(window, { key: 'o' });
-    fireEvent.keyDown(window, { key: 'w' });
+    const controller = new AbortController();
+    onTestFinished(() => controller.abort());
+    document.addEventListener('focusin', event => {
+      const target = event.target as Element;
+      if (target.textContent?.startsWith('Settings') && target.getAttribute('role') === 'menuitem') settingsFocus();
+    }, { signal: controller.signal });
+    openSwitcher();
     const trigger = await screen.findByRole('menuitem', { name: /Switch workspace/ });
     await waitFor(() => expect(trigger).toHaveFocus());
     await waitFor(() => expect(trigger).toHaveAttribute('data-state', 'open'));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)) });
+    expect(await screen.findByText(viewer.email)).toBeVisible();
     expect(settingsFocus).not.toHaveBeenCalled();
     expect(trigger).toHaveFocus();
     expect(trigger).toHaveAttribute('data-state', 'open');

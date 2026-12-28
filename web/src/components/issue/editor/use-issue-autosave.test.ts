@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { clearSessionCaches, flushBeforeSessionEnd } from '@/lib/session-cache-registry'
+import { keepTitleRecovery, readTitleRecovery } from '@/lib/issue-title-recovery'
 import { useIssueAutosave } from './use-issue-autosave'
 
 afterEach(() => vi.useRealTimers())
@@ -34,6 +35,31 @@ describe('issue autosave state machine', () => {
     expect(save).toHaveBeenLastCalledWith({ title: 'First', description: 'Newer body' })
     expect(result.current.state).toBe('saved')
   })
+})
+
+it.each(['typed', 'recovered', 'saved', 'signed out'])('settles an unmounted failure after a newer title was %s', async order => {
+  const key = 'flow:title-recovery:viewer:workspace:issue'
+  let reject!: () => void
+  const first = renderHook(() => useIssueAutosave(() => new Promise<void>((_, fail) => {
+    reject = () => fail(new Error('Refused'))
+  }), 600, key))
+  act(() => first.result.current.schedule({ title: 'First' }))
+  let sent!: Promise<boolean>
+  act(() => { sent = first.result.current.flush() })
+  if (order === 'typed') act(() => first.result.current.schedule({ title: 'Latest' }))
+  first.unmount()
+  if (order === 'recovered') keepTitleRecovery(key, 'Latest')
+  if (order === 'signed out') clearSessionCaches()
+  if (order === 'saved') {
+    const next = renderHook(() => useIssueAutosave(async () => {}, 600, key))
+    act(() => next.result.current.schedule({ title: 'Saved' }))
+    await act(() => next.result.current.flush())
+    next.unmount()
+  }
+  reject()
+  expect(await sent).toBe(false)
+  expect(readTitleRecovery(key) ?? '').toBe(['typed', 'recovered'].includes(order) ? 'Latest' : '')
+  keepTitleRecovery(key)
 })
 
 it('saves a title before the debounce expires and forgets the editor on unmount', async () => {

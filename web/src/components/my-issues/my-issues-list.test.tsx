@@ -1,18 +1,161 @@
+import { useState } from 'react'
+import * as menus from '@/components/property/property-menu'
+import { clearNavigationCache } from '@/lib/navigation-cache'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import * as people from '@/components/property/people-context'
+import * as issueIcons from '@/components/issue/issue-icons'
+import { labelChoice } from '@/lib/labels'
+import { IssueBoard } from '@/components/issue-explorer/issue-board'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import userEvent from '@testing-library/user-event'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider, useAccountLanguage } from '@/i18n/i18n'
 import { loadChineseDictionary } from '@/i18n/translate'
-import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { PeopleProvider } from '@/components/property/people-provider'
+import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
+import { backlog, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
 import { IssueRowActionsProvider } from './issue-row-actions'
 import { MyIssuesList, MyIssuesRow, type MyIssuesGroupData } from './my-issues-list'
+
+it('keeps a closed status trigger idle across unrelated issue edits', () => {
+  const status = vi.spyOn(issueIcons, 'StatusIcon')
+  try {
+    const data = makeBootstrap()
+    const row = <MyIssuesRow issue={issueToExplorerRow(data.issues[0], 'flow')} displayProperties={new Set(['status'])}/>
+    const tree = (title: string) => <I18nProvider><WorkspaceStoreProvider session={null} account={null}
+      data={{ ...data, issues: [data.issues[0], makeIssue({ id: 'other', title })] }}>{row}</WorkspaceStoreProvider></I18nProvider>
+    const view = render(tree('Before'))
+    expect(status).toHaveBeenCalled()
+    status.mockClear()
+    view.rerender(tree('After'))
+    expect(status).not.toHaveBeenCalled()
+  } finally { status.mockRestore() }
+})
+
+it.each(['membership', 'epoch'])('keeps all status triggers and an open search through a %s update', async event => {
+  const menu = vi.spyOn(menus, 'PropertyMenu')
+  try {
+    const data = makeBootstrap({ sync: { schema: 2, head: '1', authzEpoch: '1', capabilities: [], collections: {}, revision: 1 } })
+    const issues = Array.from({ length: 300 }, (_, index) => issueToExplorerRow(makeIssue({ id: 'row-' + index, state: backlog }), 'flow'))
+    const change = vi.fn()
+    const rows = <VirtuosoMockContext.Provider value={{ viewportHeight: 16000, itemHeight: 44 }}>
+      <MyIssuesList groups={[{ id: 'all', label: 'All', issues }]} displayProperties={new Set(['status'])}
+        propertyOptions={explorerPropertyOptions(data)} onPropertyChange={change}/>
+    </VirtuosoMockContext.Provider>
+    const page = (snapshot: typeof data) => <I18nProvider><WorkspaceStoreProvider session={null} account={null} data={snapshot}>{rows}</WorkspaceStoreProvider></I18nProvider>
+    const view = render(page(data))
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('button[data-property="status"]')]
+    expect(buttons).toHaveLength(300)
+    fireEvent.click(buttons[0])
+    const input = await screen.findByPlaceholderText<HTMLInputElement>('Change status...')
+    await waitFor(() => expect(input).toHaveFocus())
+    fireEvent.change(input, { target: { value: 'in' } })
+    menu.mockClear()
+    if (event === 'membership') act(() => {
+      clearNavigationCache(data.viewer.id, data.workspace.urlKey)
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } }))
+    })
+    else view.rerender(page({ ...data, sync: { ...data.sync!, authzEpoch: '2' } }))
+    expect({ detached: buttons.filter(button => !button.isConnected).length, calls: menu.mock.calls.filter(([props]) => props.label === 'Status').length,
+      focused: document.activeElement === input, query: input.isConnected && input.value }).toEqual({ detached: 0, calls: 0, focused: true, query: 'in' })
+    expect(change).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(change).toHaveBeenCalledExactlyOnceWith(issues[0], 'status', started.id)
+  } finally { menu.mockRestore() }
+})
+
+it('checks the current workflow before applying a previously listed status', async () => {
+  const data = makeBootstrap()
+  const issue = issueToExplorerRow(makeIssue({ state: backlog }), 'flow')
+  const change = vi.fn()
+  const row = <MyIssuesRow issue={issue} displayProperties={new Set(['status'])} propertyOptions={explorerPropertyOptions(data)} onPropertyChange={change}/>
+  const page = (states: typeof data.states) => <I18nProvider><WorkspaceStoreProvider session={null} account={null} data={{ ...data, states }}>{row}</WorkspaceStoreProvider></I18nProvider>
+  const view = render(page(data.states))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  const input = await screen.findByPlaceholderText('Change status...')
+  fireEvent.change(input, { target: { value: 'in' } })
+  view.rerender(page([backlog]))
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(change).not.toHaveBeenCalled()
+})
+
+it('uses a changed team workflow and the newest action on the first status selection', async () => {
+  const teamId = 'team-1'
+  const data = makeBootstrap()
+  const issue = issueToExplorerRow(makeIssue({ state: started }), 'flow')
+  const options = explorerPropertyOptions(data, data.issues)
+  const tree = (own: string, change: () => void) => <I18nProvider><WorkspaceStoreProvider session={null} account={null}
+    data={{ ...data, states: data.states.map(s => ({ ...s, teamId: s.id === own ? teamId : 'another' })) }}>
+    <MyIssuesRow issue={issue} displayProperties={new Set(['status'])} propertyOptions={options} onPropertyChange={change}/>
+  </WorkspaceStoreProvider></I18nProvider>
+  const old = vi.fn(), current = vi.fn()
+  const view = render(tree(started.id, old))
+  view.rerender(tree(backlog.id, current))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  await userEvent.click(await screen.findByRole('option', { name: /Backlog/ }))
+  expect(current).toHaveBeenCalledWith(issue, 'status', backlog.id)
+  expect(old).not.toHaveBeenCalled()
+})
+
+it('builds only the opened picker once across rows and leaves filter counts cold', async () => {
+  const reads = { people: 0, projects: 0, labels: 0, cycles: 0, counts: 0 }
+  const data = makeBootstrap({
+    users: [{ ...viewer, get displayName() { reads.people++; return viewer.displayName } }],
+    projects: [{ ...project, get name() { reads.projects++; return project.name } }],
+    labels: [{ ...label, get name() { reads.labels++; return label.name } }],
+    cycles: [{ id: 'c', get name() { reads.cycles++; return 'Sprint' } }] as never,
+    issues: [{ ...makeIssue(), get priority() { reads.counts++; return 2 } }],
+  })
+  function Rows() {
+    const { pickerOptions } = useRowPickerOptions(data, data.issues)
+    return <I18nProvider>{['a', 'b'].map(id => <MyIssuesRow key={id} issue={issueToExplorerRow(makeIssue({ id, project, cycleId: 'c' }), 'flow')}
+      displayProperties={new Set(['assignee', 'labels', 'project', 'cycle'])} propertyOptions={pickerOptions}/>)}</I18nProvider>
+  }
+  render(<Rows/>)
+  expect(reads).toEqual({ people: 0, projects: 0, labels: 0, cycles: 0, counts: 0 })
+  for (const button of screen.getAllByRole('combobox', { name: /Change project/ })) {
+    await userEvent.click(button)
+    expect(await screen.findByRole('option', { name: new RegExp(project.name) })).toBeVisible()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(reads).toEqual({ people: 0, projects: 1, labels: 0, cycles: 0, counts: 0 })
+  }
+})
+
+it('keeps row inputs idle but follows a renamed label and newest menu choices', async () => {
+  const read = vi.spyOn(people, 'usePeopleDirectory')
+  try {
+    const data = makeBootstrap()
+    const issue = issueToExplorerRow(makeIssue({ labels: [label] }), 'flow')
+    const display = new Set(['labels'] as const)
+    const list = (snapshot: typeof data, options = initial) => <I18nProvider>
+      <IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={issue} displayProperties={display} propertyOptions={options}/>
+      </IssueRowActionsProvider>
+    </I18nProvider>
+    const initial = explorerPropertyOptions(data)
+    const view = render(list(data))
+    expect(read).toHaveBeenCalled()
+    read.mockClear()
+    view.rerender(list({ ...data, issues: [makeIssue({ id: 'other', title: 'Remote change' })] }))
+    expect.soft(read).not.toHaveBeenCalled()
+    const changed = { ...data, labels: [{ ...label, name: 'Renamed' }] }
+    view.rerender(list(changed))
+    expect(read).toHaveBeenCalled()
+    view.rerender(list(changed, explorerPropertyOptions(changed)))
+    await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+    expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
+  } finally { read.mockRestore() }
+})
 
 it('renders only the changed row while using the latest list actions', async () => {
   const user = userEvent.setup()
@@ -39,6 +182,84 @@ it('renders only the changed row while using the latest list actions', async () 
   await user.click(screen.getAllByRole('checkbox')[0])
   expect(select).toHaveBeenCalledWith(first.id, true, false)
   expect(initial).not.toHaveBeenCalled()
+})
+
+it('redraws only the affected list row on directory renames and refreshes the other picker', async () => {
+  const data = makeBootstrap()
+  const store = createIssueChoices()
+  const properties = new Set(['labels', 'project', 'assignee', 'creator'] as const)
+  const changed = makeIssue({ project, assignee: viewer })
+  const other = { ...label, id: 'other', name: 'Other', groupId: undefined }
+  const stable = issueToExplorerRow(makeIssue({ id: 'second', labels: [other], assignee: undefined }), 'flow', [], data)
+  const title = vi.fn(() => stable.title)
+  const row = { ...stable, get title() { return title() } }
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><PeopleProvider users={snapshot.users} projects={snapshot.projects}>
+      <IssueChoices.Provider value={{ store, directory: snapshot, write: vi.fn() }}>
+        <IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+          <MyIssuesRow issue={issueToExplorerRow(changed, 'flow', [], snapshot)} displayProperties={properties} propertyOptions={pickerOptions}/>
+          <MyIssuesRow issue={row} displayProperties={properties} propertyOptions={pickerOptions}/>
+        </IssueRowActionsProvider>
+      </IssueChoices.Provider>
+    </PeopleProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={{ ...data, labels: [label, other] }}/>)
+  expect(title).toHaveBeenCalled()
+  title.mockClear()
+  page.rerender(<List snapshot={{ ...data, labels: [label, other], states: [{ ...data.states[0], color: '#112233' }, ...data.states.slice(1)] }}/>)
+  expect(title).not.toHaveBeenCalled()
+  page.rerender(<List snapshot={{ ...data, labels: [{ ...label, name: 'Blueberry', groupId: undefined }, other],
+    projects: [{ ...project, name: 'Winter' }], users: [teammate, { ...viewer, displayName: 'Ari' }] }}/>)
+  expect.soft(title).not.toHaveBeenCalled()
+  expect(screen.getByText('Winter')).toBeVisible()
+  expect(screen.getByText('Blueberry')).toBeVisible()
+  expect(screen.getByLabelText(/Current assignee is Ari/)).toBeVisible()
+  await userEvent.click(screen.getByText('Other'))
+  expect(await screen.findByRole('option', { name: /Blueberry/ })).toBeVisible()
+})
+
+it('refreshes an open project picker without rereading the title when its selected entry is replaced', async () => {
+  const data = makeBootstrap({ projects: [project] })
+  const stable = issueToExplorerRow(makeIssue({ project }), 'flow', [], data)
+  const title = vi.fn(() => stable.title)
+  const issue = { ...stable, get title() { return title() } }
+  const properties = new Set(['project'] as const)
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
+    </IssueRowActionsProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={data}/>)
+  await userEvent.click(screen.getByRole('combobox', { name: /Change project/ }))
+  expect(await screen.findByRole('option', { name: new RegExp(project.name) })).toBeVisible()
+  title.mockClear()
+  page.rerender(<List snapshot={{ ...data, projects: [{ ...project }, { ...project, id: 'new', name: 'Winter' }] }}/>)
+  expect(screen.getByRole('option', { name: /Winter/ })).toBeVisible()
+  expect(title).not.toHaveBeenCalled()
+})
+
+it('updates agent choices in a bound assignee picker when guest settings change', async () => {
+  const agent = { ...teammate, id: 'app_review', name: 'Helper', displayName: 'Helper', app: true, active: true, appScopes: ['app:assignable'] }
+  const data = makeBootstrap({ users: [viewer, agent], viewerRole: 'guest' })
+  const issue = issueToExplorerRow(makeIssue({ assignee: viewer }), 'flow', [], data)
+  const properties = new Set(['assignee'] as const)
+  const snapshotFor = (blocked: boolean) => ({ ...data, workspaceSettings: { ...data.workspaceSettings, preventGuestAgents: blocked } })
+  function List({ snapshot }: { snapshot: typeof data }) {
+    const { pickerOptions } = useRowPickerOptions(snapshot, snapshot.issues)
+    return <I18nProvider><IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+      <MyIssuesRow issue={issue} displayProperties={properties} propertyOptions={pickerOptions}/>
+    </IssueRowActionsProvider></I18nProvider>
+  }
+  const page = render(<List snapshot={snapshotFor(false)}/>)
+  await userEvent.click(screen.getByRole('combobox'))
+  expect(await screen.findByRole('option', { name: /Helper/ })).toBeVisible()
+  page.rerender(<List snapshot={snapshotFor(true)}/>)
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(screen.queryByRole('option', { name: /Helper/ })).toBeNull()
+  page.rerender(<List snapshot={snapshotFor(false)}/>)
+  expect(screen.getByRole('option', { name: /Helper/ })).toBeVisible()
 })
 
 it('redraws a stable row for language and estimate settings', async () => {
@@ -95,6 +316,120 @@ it('builds no project options for 30 closed issue badges', async () => {
 })
 
 describe('MyIssuesList label preview', () => {
+  it('filters once on first use per team and previews only the edited row', async () => {
+    const user = userEvent.setup()
+    const extra = { ...label, id: 'extra', name: 'Extra', groupId: undefined }
+    const data = makeBootstrap({ labels: [label, extra] })
+    const store = createIssueChoices()
+    const options = explorerPropertyOptions(data)
+    const filter = vi.spyOn(options.labels, 'filter')
+    const first = issueToExplorerRow(makeIssue({ labels: [label] }), 'flow')
+    const title = vi.fn(() => 'Unchanged')
+    const second = { ...first, id: 'second', get title() { return title() } }
+    render(<I18nProvider><IssueChoices.Provider value={{ store, directory: data, write: vi.fn() }}>
+      <IssueRowActionsProvider value={{ data, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={first} propertyOptions={options}/>
+        <MyIssuesRow issue={second} propertyOptions={options}/>
+      </IssueRowActionsProvider>
+    </IssueChoices.Provider></I18nProvider>)
+    expect.soft(filter).not.toHaveBeenCalled()
+    title.mockClear()
+    act(() => { store.begin([first.id], { addedLabelIds: [extra.id] }) })
+    expect(screen.getAllByText('Extra')).toHaveLength(1)
+    expect(title).not.toHaveBeenCalled()
+    const chips = screen.getAllByRole('combobox', { name: /Change labels/ })
+    expect(chips).toHaveLength(2)
+    for (const chip of chips) {
+      await user.click(chip)
+      expect(await screen.findByRole('option', { name: /Extra/ })).toBeVisible()
+      expect.soft(filter).toHaveBeenCalledTimes(1)
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+  })
+
+  it('reuses the row with a pending label when another issue changes', () => {
+    const data = makeBootstrap({ labels: [label] })
+    const store = createIssueChoices()
+    const choices = { store, directory: data, write: vi.fn() }
+    const title = vi.fn(() => 'Saving')
+    const row = { ...issueToExplorerRow(makeIssue({ labels: [] }), 'flow'), get title() { return title() } }
+    const list = (other: string) => <I18nProvider><IssueChoices.Provider value={choices}>
+      <IssueRowActionsProvider value={{ data: { ...data, issues: [makeIssue({ id: 'other', title: other })] }, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={row}/>
+      </IssueRowActionsProvider>
+    </IssueChoices.Provider></I18nProvider>
+    const page = render(list('Before'))
+    act(() => { store.begin([row.id], { addedLabelIds: [label.id] }) })
+    expect(screen.getByText(label.name)).toBeVisible()
+    expect(title).toHaveBeenCalled()
+    title.mockClear()
+    page.rerender(list('After'))
+    expect(title).not.toHaveBeenCalled()
+  })
+
+  it('follows description edits and removal while the same row preview is open', async () => {
+    const user = userEvent.setup()
+    const label = { id: 'bug', name: 'Bug', color: '#eb5757', description: 'Original' }
+    const issue = makeIssue({ labels: [label] })
+    const data = makeBootstrap({ issues: [issue], labels: [label] })
+    const list = <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [issueToExplorerRow(issue, 'flow')] }]} propertyOptions={explorerPropertyOptions(data)}/>
+    const page = (description?: string) => <WorkspaceStoreProvider data={{ ...data, labels: [{ ...label, description }] }} account={null} session={null}>
+      <I18nProvider>{list}</I18nProvider>
+    </WorkspaceStoreProvider>
+    const view = render(page(label.description))
+    await user.hover(screen.getByText('Bug'))
+    const preview = await screen.findByRole('tooltip')
+    expect(preview).toHaveTextContent('Original')
+    view.rerender(page('Edited elsewhere'))
+    expect(preview).toHaveTextContent('Edited elsewhere')
+    view.rerender(page())
+    expect(preview).toHaveTextContent('No description')
+    expect(preview).not.toHaveTextContent('Original')
+  })
+
+  it.each(['list', 'board'])('keeps the %s picker open when the last label is removed', async layout => {
+    const bug = { id: 'bug', name: 'Bug', color: '#eb5757' }
+    const issue = makeIssue({ labels: [bug] })
+    const data = makeBootstrap({ issues: [issue], labels: [bug] })
+    const row = issueToExplorerRow(issue, 'flow')
+    const store = createIssueChoices()
+    const change = vi.fn((_: typeof row, property: string, id: string | string[]) => {
+      store.begin([row.id], labelChoice(String(id), property === 'labels'))
+    })
+    const open = vi.fn()
+    const props = { propertyOptions: explorerPropertyOptions(data), onPropertyChange: change }
+    render(<I18nProvider><IssueChoices.Provider value={{ store, directory: data, write: vi.fn() }}>
+      {layout === 'list' ? <MyIssuesRow issue={row} {...props} onOpen={open}/> :
+        <IssueBoard {...props} groups={[{ id: 'one', label: 'One', issues: [row] }]} properties={new Set(['labels'])}
+          selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={open} onSelectIssue={vi.fn()}/>}
+    </IssueChoices.Provider></I18nProvider>)
+    const user = userEvent.setup()
+    await user.click(screen.getByText('Bug'))
+    const option = () => screen.getByRole('option', { name: /Bug/ })
+    const picker = await screen.findByRole('listbox')
+    expect(option()).toHaveAttribute('aria-checked', 'true')
+    await user.click(option())
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'removeLabel', bug.id)
+    expect(picker).toBeVisible()
+    expect(option()).toHaveAttribute('aria-checked', 'false')
+    await user.click(option())
+    expect(change).toHaveBeenLastCalledWith(row, 'labels', bug.id)
+    expect(option()).toHaveAttribute('aria-checked', 'true')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull())
+    expect(screen.getByText('Bug')).toBeVisible()
+    await user.click(screen.getByText('Bug'))
+    await screen.findByRole('listbox')
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
+    await user.keyboard('Bug{Enter}')
+    expect(option()).toHaveAttribute('aria-checked', 'false')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('link', { name: new RegExp(issue.identifier) })).toHaveFocus())
+    await user.keyboard(' ')
+    expect(open).toHaveBeenCalledOnce()
+  })
+
   it.each(['chip', 'context menu'])('sends the clicked ID from the %s and limits choices to the row team', async source => {
     const user = userEvent.setup()
     const label = { id: 'bug', name: 'Bug', color: '#eb5757' }
@@ -125,7 +460,7 @@ describe('MyIssuesList label preview', () => {
     const list = (count?: number) => {
       const data = makeBootstrap({ issues: [issue], labels: [
         { ...label, id: 'other', issueCount: 9 },
-        ...(count === undefined ? [] : [{ ...label, name: 'Defect', issueCount: count }]),
+        ...(count === undefined ? [] : [{ ...label, name: 'Defect', issueCount: count, description: 'Current description' }]),
       ] })
       return <I18nProvider><MyIssuesList groups={groups} propertyOptions={explorerPropertyOptions(data)}/></I18nProvider>
     }
@@ -133,6 +468,7 @@ describe('MyIssuesList label preview', () => {
     await user.hover(screen.getByText('Bug'))
     const preview = await screen.findByRole('tooltip')
     expect(preview).toHaveTextContent('4 labeled issues')
+    expect(preview).toHaveTextContent('Current description')
     view.rerender(list(1))
     expect(preview).toHaveTextContent('1 labeled issue')
     view.rerender(list())
@@ -141,6 +477,73 @@ describe('MyIssuesList label preview', () => {
 })
 
 describe('MyIssuesList virtualization', () => {
+  it.each([false, true])('keeps a selected row’s Priority search when its group changes (virtual=%s)', async virtual => {
+    const data = makeBootstrap()
+    const row = issueToExplorerRow(makeIssue({ state: started }), 'flow')
+    const change = vi.fn()
+    const others = virtual ? Array.from({ length: 80 }, (_, i) => ({ ...row, id: 'other-' + i })) : []
+    const list = (moved: boolean) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+      <MyIssuesList selectedIds={new Set([row.id])} onPropertyChange={change}
+        displayProperties={new Set(['priority', 'status'])} propertyOptions={explorerPropertyOptions(data)}
+        groups={[{ id: started.id, label: started.name, issues: moved ? [] : [row] },
+          { id: backlog.id, label: backlog.name, issues: moved ? [{ ...row, state: backlog }] : [] },
+          { id: 'other', label: 'Other', issues: others }]}/>
+    </VirtuosoMockContext.Provider></I18nProvider>
+    const view = render(list(false))
+    await userEvent.click(view.container.querySelector('[data-property="priority"]')!)
+    const search = await screen.findByRole('textbox')
+    await userEvent.type(search, 'Hi')
+    expect(search).toHaveValue('Hi')
+    expect(search).toHaveFocus()
+    view.rerender(list(true))
+    expect(view.container.querySelector('[data-issue-row-id]')).toHaveAttribute('data-selected', 'true')
+    expect(view.container.querySelector('[data-property="status"]')).toHaveAttribute('aria-label', expect.stringContaining('Backlog'))
+    const movedSearch = await screen.findByRole('textbox')
+    await waitFor(() => expect(movedSearch).toHaveFocus())
+    expect(movedSearch).toHaveValue('Hi')
+    expect(screen.getByRole('option', { name: /High/ })).toBeVisible()
+    if (virtual) {
+      await userEvent.keyboard('{Enter}')
+      expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: row.id, state: backlog }), 'priority', '2')
+    } else {
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => expect(view.container.querySelector('[data-property="priority"]')).toHaveFocus())
+      view.rerender(list(false))
+      expect(screen.queryByRole('textbox')).toBeNull()
+    }
+  })
+
+  it('keeps the labels menu when the row moves to No label without its last chip', async () => {
+    const row = issueToExplorerRow(makeIssue({ labels: [label] }), 'flow')
+    const options = explorerPropertyOptions(makeBootstrap({ labels: [label] }))
+    const list = (removed: boolean) => <I18nProvider><MyIssuesList propertyOptions={options}
+      displayProperties={new Set(['labels'])} groups={removed
+        ? [{ id: 'none', label: 'No label', issues: [{ ...row, labels: [] }] }]
+        : [{ id: label.id, label: label.name, issues: [row] }]}/></I18nProvider>
+    const view = render(list(false))
+    await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+    await userEvent.type(await screen.findByRole('textbox'), label.name)
+    view.rerender(list(true))
+    expect(screen.getByRole('textbox')).toHaveValue(label.name)
+    expect(screen.getByRole('combobox', { name: 'Change labels' })).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull())
+  })
+
+  it('does not transfer a search to multiple appearances or a later return', async () => {
+    const row = issueToExplorerRow(makeIssue(), 'flow')
+    const list = (...ids: string[]) => <I18nProvider><MyIssuesList propertyOptions={explorerPropertyOptions(makeBootstrap())}
+      displayProperties={new Set(['priority'])} groups={ids.map(id => ({ id, label: id, issues: [row] }))}/></I18nProvider>
+    const view = render(list('first'))
+    await userEvent.click(screen.getByRole('combobox'))
+    await userEvent.type(await screen.findByRole('textbox'), 'Hi')
+    view.rerender(list('second', 'third'))
+    expect(screen.getAllByRole('combobox')).toHaveLength(2)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    view.rerender(list('first'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
   it('keeps repeated issues in separate groups independently keyed', async () => {
     const row: MyIssuesGroupData['issues'][number] = { id: 'shared', identifier: 'FLOW-1', title: 'Shared issue', href: '#shared', priority: 0, state: { id: 'started', name: 'In progress', type: 'started', color: '#f2c94c' }, createdAt: '', updatedAt: '' }
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -333,4 +736,59 @@ it.each([30, 200, 201, 3000])('shows the same nested guide with hidden headers a
   await waitFor(() => expect(container.querySelector('[data-issue-row-id="1"]')).toBeInTheDocument())
   expect(container.querySelector('[data-issue-row-id="1"]')).toHaveAttribute('data-nested', 'true')
   expect(container.querySelector('[data-issue-row-id="2"]')).toHaveAttribute('data-nested', 'false')
+})
+
+it.each(['kept', 'removed', 'disabled', 'renamed'])('transfers the highlighted label across two moves when %s', async state => {
+  localStorage.setItem('flow:locale', 'en-US')
+  const alpha = { ...label, id: 'a', name: 'Alpha', groupId: undefined }
+  const alpine = { ...alpha, id: 'b', name: 'Alpine' }
+  const row = issueToExplorerRow(makeIssue({ labels: [alpha] }), 'flow')
+  const change = vi.fn()
+  const list = (id: string) => {
+    const options = explorerPropertyOptions(makeBootstrap({ labels: [alpha, alpine] }))
+    const labels = options.labels.filter(item => id !== 'third' || state !== 'removed' || item.id !== 'b').map(item =>
+      id === 'third' && item.id === 'b' ? { ...item, disabled: state === 'disabled', label: state === 'renamed' ? 'Blue' : item.label } : item)
+    return <I18nProvider><MyIssuesList groups={[{ id, label: id, issues: [row] }]} onPropertyChange={change}
+      displayProperties={new Set(['labels'])} propertyOptions={{ ...options, labels }}/></I18nProvider>
+  }
+  const view = render(list('first'))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+  await userEvent.type(await screen.findByRole('textbox'), 'Al{End}')
+  const current = () => document.getElementById(screen.getByRole('textbox').getAttribute('aria-activedescendant') ?? '')
+  expect(current()).toHaveTextContent('Alpine')
+  view.rerender(list('second'))
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
+  expect.soft(current()).toHaveTextContent('Alpine')
+  view.rerender(list('third'))
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
+  if (state === 'kept') {
+    await userEvent.keyboard('{Enter}')
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'labels', 'b')
+  } else {
+    expect(screen.getByRole('textbox')).not.toHaveAttribute('aria-activedescendant')
+    await userEvent.keyboard('{Enter}')
+    expect(change).not.toHaveBeenCalled()
+    await userEvent.keyboard('{Home}{Enter}')
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'removeLabel', 'a')
+  }
+})
+
+it('closes the status picker before its own choice moves the row', async () => {
+  localStorage.setItem('flow:locale', 'en-US')
+  const change = vi.fn()
+  const options = explorerPropertyOptions(makeBootstrap())
+  function List() {
+    const [moved, setMoved] = useState(false)
+    const state = moved ? backlog : started
+    const row = issueToExplorerRow(makeIssue({ state }), 'flow')
+    return <MyIssuesList propertyOptions={options} groups={[{ id: state.id, label: state.name, issues: [row] }]}
+      displayProperties={new Set(['status'])} onPropertyChange={(_, property, id) => { change(property, id); setMoved(true) }}/>
+  }
+  render(<I18nProvider><List/></I18nProvider>)
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  await userEvent.type(await screen.findByRole('textbox'), 'Backlog{Enter}')
+  const trigger = await screen.findByRole('combobox', { name: /Current status is Backlog/ })
+  expect.soft(trigger).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.keyboard('{Enter}')
+  expect(change).toHaveBeenCalledExactlyOnceWith('status', backlog.id)
 })

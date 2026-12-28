@@ -75,11 +75,11 @@ function sameChord(left: ShortcutChord, right: ShortcutChord) {
   return left.key === right.key && left.meta === right.meta && left.ctrl === right.ctrl && left.alt === right.alt && left.shift === right.shift
 }
 
-let queued: { shortcut: string; at: number } | null = null
+let queued: { shortcut: string; at: number; row?: WeakRef<HTMLElement> } | null = null
 /** Runs `shortcut` in the next row menu that opens (used when a hint is pressed over a row). */
-export function queueFlowMenuShortcut(shortcut: string) { queued = { shortcut, at: Date.now() } }
+export function queueFlowMenuShortcut(shortcut: string, row?: HTMLElement) { queued = { shortcut, row: row && new WeakRef(row), at: Date.now() } }
 export function takeQueuedShortcut() {
-  const value = queued && Date.now() - queued.at < 1000 ? queued.shortcut : undefined
+  const value = queued && (!queued.row || queued.row.deref()?.isConnected) && Date.now() - queued.at < 1000 ? queued.shortcut : undefined
   queued = null
   return value
 }
@@ -103,13 +103,13 @@ export function useFlowRowShortcuts(shortcuts: readonly string[], enabled = true
       if (document.querySelector(BLOCKING_OVERLAYS)) return
       const focused = target?.closest<HTMLElement>('[data-flow-menu-row]')
       const hovered = [...document.querySelectorAll<HTMLElement>('[data-flow-menu-row]')].find(row => safeMatches(row, ':hover'))
-      const row = focused ?? hovered
+      const row = focused ?? (target?.hasAttribute('data-row-focus-fallback') ? null : hovered)
       if (!row) { matcher.reset(); return }
       const result = matcher.match(event, specs)
       if (!result || result === 'pending') return
       event.preventDefault()
       event.stopImmediatePropagation()
-      queueFlowMenuShortcut(result)
+      queueFlowMenuShortcut(result, row)
       const box = row.getBoundingClientRect()
       const inside = !focused && pointer && pointer.y >= box.top && pointer.y <= box.bottom
       const x = inside && pointer ? pointer.x : box.left + Math.min(240, box.width / 3)

@@ -1,11 +1,16 @@
 import { useBulkChoices } from '@/lib/issue-label-choices'
 import { isIssueChoice } from '@/lib/labels'
+import { withReadCancellation } from '@/lib/api-client'
+import { accessReadWindow } from '@/lib/inbox-unread'
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { startTransition, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from '@/components/my-issues/display-property-availability'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { useActionGroupsForSelection } from '@/hooks/use-action-groups-for-selection'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { useLocalDay } from '@/components/my-issues/use-milestone-overdue'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { clearSelectedModels, setSelectedModels } from '@/lib/selected-models-store'
@@ -23,6 +28,7 @@ import { defaultMyIssuesDisplayOptions, desktopDisplayDefaults, issueDisplayEqua
 import type { MyIssuesDisplayOptions, MyIssuesFilterKey, MyIssuesFilterOption, MyIssuesProperty } from '@/components/my-issues/my-issues-surface'
 import { useMyIssuesSelection } from '@/components/my-issues/use-my-issues-state'
 import { issueFiltersToQueryAst, toggleFilterOption, updateFilterOperator, updateFilterValues } from '@/components/my-issues/my-issues-filter-types'
+import { loadingDrillRows } from './use-insight-source'
 import { PagedIssueList } from './paged-issue-list'
 import { orderingCommandLabel, useRegisterDisplayCommands } from '@/components/command/display-commands'
 import { fetchIssueRecord, listIssueRecords, updateStructuredTeamSettings } from '@/lib/api'
@@ -43,7 +49,7 @@ import { InsightHiddenNotice, SavedViewDetailsPanel, SavedViewInsightsPanel, typ
 import { confirmAction } from '@/components/ui/action-dialog-service'
 import type { ViewVisual } from '@/components/views/view-icon-picker'
 import {
-  ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions, explorerFilterOptions,
+  ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, displayRowOverrides, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions,
   explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
   stateIdForExplorerGroup, teamEstimateChanges, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
@@ -52,7 +58,7 @@ import { useIsSplitView } from '@/components/split-view'
 import { MyIssuesSummaryCard } from '@/components/my-issues/my-issues-summary-card'
 import { SkeletonRows } from '@/components/state/state-view'
 import { useIssueViewSummary } from '@/components/my-issues/use-issue-view-summary'
-import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from './issue-grouping'
+import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from './issue-grouping'
 import { readScopedIssueRecords, useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { isActiveSubscription } from '@/lib/subscription-records'
 import { BacklogEmptyState } from './backlog-empty-state'
@@ -165,6 +171,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [pagedTotal, setPagedTotal] = useState(0)
   const [pagedIssues, setPagedIssues] = useState<Issue[]>([])
   const [pagedGroups, setPagedGroups] = useState<IssueGroupSummary[]>([])
+  const receiveGroups = useCallback((groups: IssueGroupSummary[]) => {
+    setPagedGroups(current => groups.length || current.length ? groups : current)
+  }, [])
   const [viewEditor, setViewEditor] = useState<'create' | 'edit' | undefined>(creatingView ? 'create' : editingView ? 'edit' : undefined)
   const [viewSaving, setViewSaving] = useState(false)
   const [pendingView, setPendingView] = useState<Pick<SavedView, 'name' | 'color' | 'icon'>>()
@@ -220,12 +229,16 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const usesPagedList = data.issueCollectionPaged && !scopedDisplay && !drillRows
   const bandActive = Boolean(savedView && !viewEditor)
   const effectiveFilters = useMemo(() => bandActive && extraFilters.length ? [...filters, ...extraFilters] : filters, [bandActive, extraFilters, filters])
+  const rolling = data.issueCollectionPaged && (display.completedWindow.startsWith('past') || effectiveFilters.some(filter => ['dates', 'releases', 'ai', 'advanced'].includes(filter.field)))
+  const day = useLocalDay(Boolean(rolling))
+  const openedAt = useDepsSnapshot([display, effectiveFilters, preferencesKey, savedView?.id, view, JSON.stringify([storageScope, initialInsightFilters?.teamIds, scopeConditions])], Date.now)
+  const cutoff = Math.max(openedAt, day)
   const scopedDisplayQuery = {
     teamId: scope.kind === 'team' ? scope.team.id : initialInsightFilters?.teamIds,
     includeSubTeams: scope.kind === 'team' && showSubTeams,
     archived: display.showArchived ? 'all' as const : 'false' as const,
     includeViewerActivity: display.ordering === 'myActivity' || display.grouping === 'activityDate' || display.subGrouping === 'activityDate' || display.properties.has('myActivity') || undefined,
-    filter: { and: [issueFiltersToQueryAst(effectiveFilters, { data }), ...(scopeConditions ?? []),
+    filter: { and: [issueFiltersToQueryAst(effectiveFilters, { data, now: cutoff }), ...(scopeConditions ?? []),
       ...(view === 'backlog' ? [{ field: 'status', values: ['backlog'] }] : view === 'active' ? [{ field: 'status', values: ['unstarted', 'started'] }] : [])] },
   }
   const scopedDisplayResult = useScopedIssueRecords(data, scopedDisplayQuery, undefined, scopedDisplay && !drillRows, true)
@@ -233,49 +246,79 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const insightIssues = useMemo(() => insightsOpen ? filterInsightTeams(issuesForScope(data.issues, scope, view, true, scopeTeamIds), initialInsightFilters?.teamIds).filter(issue => !scopeFilter || scopeFilter(issue)) : [], [data.issues, initialInsightFilters?.teamIds, insightsOpen, scope, scopeFilter, scopeTeamIds, view])
   const issueRecords = scopedDisplay ? scopedDisplayResult.issues : pagedIssues
   const issuesById = useMemo(() => new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue])), [data.issues, issueRecords])
-  const { pickerOptions, rowOptions } = useRowPickerOptions(data, scopedIssues)
+  const { pickerOptions, rowOptions, filterOptions } = useRowPickerOptions(data, scopedIssues)
   const visibleIssues = useMemo(() => data.issueCollectionPaged ? issueRecords : applyExplorerFilters(scopedIssues, effectiveFilters, data), [data, effectiveFilters, scopedIssues, issueRecords])
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
-  const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData).map((row, index) => rowOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, rowOverrides, visibleIssues])
+  const trackStatusTime = display.properties.has('timeInStatus') || display.ordering === 'timeInStatus'
+  const displayedOverrides = useMemo(() => displayRowOverrides(rowOverrides, data.labels, data.states), [rowOverrides, data.labels, data.states])
+  const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData, trackStatusTime).map((row, index) => displayedOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, displayedOverrides, visibleIssues, trackStatusTime])
   const rows = useMemo(() => drillRows?.map(row => {
     const current = issuesById.get(row.id)
     return current && current.version > (row.version ?? 0)
       ? issueToExplorerRow(current, data.workspace.urlKey, data.issues, data) : row
   }) ?? baseRows, [baseRows, data, drillRows, issuesById])
-  const insightRows = useMemo(() => insightsOpen ? applyExplorerFilters(insightIssues, effectiveFilters, data).map(issue => rowOverrides.get(issue.id) ?? issueToExplorerRow(issue, data.workspace.urlKey,data.issues,data)) : [], [data, effectiveFilters, insightIssues, insightsOpen, rowOverrides])
+  const insightRows = useMemo(() => insightsOpen ? applyExplorerFilters(insightIssues, effectiveFilters, data).map(issue => displayedOverrides.get(issue.id) ?? issueToExplorerRow(issue, data.workspace.urlKey,data.issues,data)) : [], [data, effectiveFilters, insightIssues, insightsOpen, displayedOverrides])
   const activeInsightRows = useMemo(() => insightRows.filter(row => !row.archivedAt), [insightRows])
   const groups = useMemo(() => buildExplorerIssueGroups(rows, display, data, view, manualOrder), [data, display, manualOrder, rows, view])
   const summaryRows = useMemo(() => [...new Map(groups.flatMap(group => group.issues).map(row => [row.id, row])).values()], [groups])
-  const buildPagedQuery = useCallback((list: MyIssuesAppliedFilter[]) => {
+  const buildPagedQuery = useCallback((list: MyIssuesAppliedFilter[], now = cutoff) => {
     const triageTeamIds = Object.values(data.teamSettings ?? {}).filter(settings => settings.triageEnabled).map(settings => settings.teamId)
-    const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(display, Date.now(), triageTeamIds, data, labelGroupOptions(data, 'issue', scopeTeamIds ? [...scopeTeamIds] : undefined)[0]?.id)
+    const { sort, direction, groupBy, groupCases, labelGroupId, archived, conditions } = pagedDisplayQuery(display, now, triageTeamIds, data, labelGroupOptions(data, 'issue', scopeTeamIds ? [...scopeTeamIds] : undefined)[0]?.id)
     if (view === 'backlog') conditions.push({ field: 'status', operator: 'is', values: ['backlog'] })
     if (view === 'active') conditions.push({ field: 'status', operator: 'in', values: ['unstarted', 'started'] })
     const includeSubTeams = scope.kind === 'team' && display.showSubTeamIssues !== false
-    return { teamId: scope.kind === 'team' ? scope.team.id : initialInsightFilters?.teamIds, includeSubTeams, archived, groupBy, groupCases, labelGroupId, sort, direction, includeViewerActivity: display.properties.has('myActivity') || undefined, filter: { and: [issueFiltersToQueryAst(list, { data }), ...conditions, ...(scopeConditions ?? [])] } }
-  }, [data, display, initialInsightFilters?.teamIds, scope, scopeConditions, scopeTeamIds, view])
+    return { teamId: scope.kind === 'team' ? scope.team.id : initialInsightFilters?.teamIds, includeSubTeams, archived, groupBy, groupCases, labelGroupId, sort, direction, includeViewerActivity: display.properties.has('myActivity') || undefined, filter: { and: [issueFiltersToQueryAst(list, { data, now }), ...conditions, ...(scopeConditions ?? [])] } }
+  }, [cutoff, data, display, initialInsightFilters?.teamIds, scope, scopeConditions, scopeTeamIds, view])
   const pagedQuery = useMemo(() => buildPagedQuery(effectiveFilters), [buildPagedQuery, effectiveFilters])
   // Compare the same scope and display settings, clearing only personal filters, never the saved view's filters.
   const clearableFilters = bandActive ? extraFilters : filters
-  const baseQuery = useMemo(() => clearableFilters.length && data.issueCollectionPaged ? buildPagedQuery(bandActive ? filters : []) : undefined, [bandActive, buildPagedQuery, data.issueCollectionPaged, clearableFilters.length, filters])
-  if (!baseQuery && baseTotal !== undefined) setBaseTotal(undefined)
+  const workspaceKey = data.workspace.urlKey
+  const baseQuery = clearableFilters.length && data.issueCollectionPaged
+    ? JSON.stringify({ ...buildPagedQuery(bandActive ? filters : []), groupBy: undefined, limit: 1, includeTotal: true }) : undefined
+  const baseRequest = useRef<AbortController>(undefined)
+  useResetOnChange([baseQuery, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch], () => setBaseTotal(undefined))
+  const readBaseTotal = useCallback(async (signal: AbortSignal) => {
+    if (!baseQuery || signal.aborted) return
+    baseRequest.current?.abort()
+    const request = new AbortController()
+    baseRequest.current = request
+    const current = withReadCancellation(signal, request.signal)
+    const page = await listIssueRecords(JSON.parse(baseQuery), current, workspaceKey).catch(() => undefined)
+    if (!current.aborted) setBaseTotal(page?.total)
+  }, [baseQuery, workspaceKey])
+  // Scoped displays and drills have no mounted paged list to schedule this read.
+  const previousIssues = useRef(data.issues)
+  const scheduleBase = useRef<(foreign: boolean) => void>(undefined)
   useEffect(() => {
-    if (!baseQuery) return
+    if (usesPagedList || !baseQuery) return
     const abort = new AbortController()
-    void listIssueRecords({ ...baseQuery, groupBy: undefined, limit: 1, includeTotal: true }, abort.signal).then(page => setBaseTotal(page.total)).catch(() => undefined)
-    return () => abort.abort()
-  }, [baseQuery])
+    const edits = accessReadWindow(3000, { quiet: 1100, maximum: 5000 })
+    const read = () => { void readBaseTotal(abort.signal) }
+    scheduleBase.current = foreign => {
+      if (foreign) edits.changed(read)
+      else { edits.cancel(); read() }
+    }
+    read()
+    return () => { edits.cancel(); abort.abort(); scheduleBase.current = undefined }
+  }, [baseQuery, readBaseTotal, usesPagedList, data.workspace.id, data.viewer.id, data.sync?.authzEpoch])
+  useEffect(() => {
+    const before = previousIssues.current
+    previousIssues.current = data.issues
+    if (before !== data.issues) scheduleBase.current?.(onlyRemoteIssues(before, data.issues))
+  }, [data.issues])
   const clientBaseCount = useMemo(() => {
     if (!clearableFilters.length || data.issueCollectionPaged) return undefined
     const issues = applyExplorerFilters(scopedIssues, bandActive ? filters : [], data).map(issue => issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data))
     return new Set(buildExplorerIssueGroups(issues, display, data, view).flatMap(group => group.issues.map(issue => issue.id))).size
   }, [bandActive, data, clearableFilters.length, display, filters, scopedIssues, view])
   // Keep the same scope as the list. Insights has its own archived-issues option.
-  const insightQuery = useDepsSnapshot([effectiveFilters, view, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
+  const insightQuery = useDepsSnapshot([effectiveFilters, view, data.projects, data.labels, data.releases, data.users, data.viewer.id, data.states, data.teams, data.teamSettings,
+    scopedDisplayQuery.includeViewerActivity, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => (now: number) => ({
     teamId: scopedDisplayQuery.teamId,
     includeSubTeams: scopedDisplayQuery.includeSubTeams,
-    filter: scopedDisplayQuery.filter,
+    includeViewerActivity: scopedDisplayQuery.includeViewerActivity,
+    filter: { and: [issueFiltersToQueryAst(effectiveFilters, { data, now }), ...scopedDisplayQuery.filter.and.slice(1)] },
   }))
   const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
   const selection = useMyIssuesSelection(listGroups, !usesPagedList)
@@ -311,7 +354,6 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   ], [data.teams])
   const initialSaveTarget = saveTargets.find(target => target.scope === (sourceView?.scope ?? defaultSaveScope ?? scope.kind) && (target.scope !== 'team' || target.teamId === (sourceView?.teamId ?? (scope.kind === 'team' ? scope.team.id : undefined)))) ?? saveTargets[0]
 
-  const workspaceKey = data.workspace.urlKey
   // A saved view painted from a cached snapshot (or edited by a member meanwhile) shows the server's filters and
   // layout once they change; an open edit card and the personal display layer keep the user's own choices.
   useResetOnChange([savedView?.id, JSON.stringify(savedView?.filters ?? null), JSON.stringify(savedView?.display ?? null)], () => {
@@ -336,7 +378,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (!detailsOpen && !split) setPreviewIssueId(undefined)
   }
   // Split layout (the reference app `split`: narrow list beside the selected issue) always has a selection.
-  const flatRowIds = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.id)), [groups])
+  const flatRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   if (split && !usesPagedList && (!previewIssueId || !flatRowIds.includes(previewIssueId)) && flatRowIds[0]) setPreviewIssueId(flatRowIds[0])
   useEffect(() => {
     if (!split || usesPagedList) return
@@ -381,16 +423,16 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (url.href !== location.href) history.replaceState(history.state, '', url)
   }, [extraFilters, savedView, viewEditor])
   const viewDefault = savedView ? displayFromSavedView(savedView, savedView.view) : creatingView ? draftDisplay(view, boardRoute, teamDefault, defaultDisplayOverrides) : withTeamDefault({ ...defaultDisplay(view, defaultDisplayOverrides), ...(boardRoute ? BOARD_ROUTE_DISPLAY : {}) }, teamDefault)
-  const changeDisplay = (next: MyIssuesDisplayOptions) => {
+  const changeDisplay = useStableCallback((next: MyIssuesDisplayOptions) => {
     setDisplay(next)
     // Never write through to a shared saved view; "Save as default for view" does that explicitly.
     // A new view draft starts from the defaults every time; only a saved view or team page remembers its display.
     if (!creatingView) writeValue(personalViewKey ?? `${preferencesKey}:display`, JSON.stringify({ ...next, properties: [...next.properties] }))
-  }
-  const resetDisplay = () => {
+  })
+  const resetDisplay = useStableCallback(() => {
     setDisplay(viewDefault)
     if (!creatingView) removeValue(personalViewKey ?? `${preferencesKey}:display`)
-  }
+  })
   const saveDisplayAsViewDefault = savedView && onUpdateSavedView ? () => {
     void onUpdateSavedView(savedView.id, { display: displaySnapshot(display) })
       .then(() => { if (personalViewKey) removeValue(personalViewKey); toast.success('Saved as default for view') })
@@ -401,9 +443,11 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       .then(() => { setTeamDefault(snapshot); removeValue(`${preferencesKey}:display`); toast.success(`Saved as ${scope.team.name} default`) })
       .catch(() => toast.error('Could not save team default'))
   } : undefined
-  const menuGroups = usesPagedList ? pagedGroups : groupSummaries(groups)
+  const saveDefault = useStableCallback(() => saveDisplayAsViewDefault?.())
+  const canSaveDefault = Boolean(saveDisplayAsViewDefault)
+  const menuGroups = useMemo(() => usesPagedList ? pagedGroups : groupSummaries(groups), [usesPagedList, pagedGroups, groups])
   const displayModified = !issueDisplayEqual(display, viewDefault)
-  const displayMenuProps = {
+  const displayMenuProps = useMemo(() => ({
     phoneIssueMenu: true,
     desktopIssueMenu: desktop,
     hiddenProperties: desktop ? unavailableDisplayProperties(data, scopeTeamIds ? [...scopeTeamIds] : undefined) : undefined,
@@ -415,9 +459,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     modified: displayModified,
     onReset: displayModified ? resetDisplay : undefined,
     resetLabel: desktop ? 'Reset' : savedView ? 'Reset to view default' : teamDefault ? 'Reset to team default' : 'Reset to default',
-    onSaveDefault: displayModified ? saveDisplayAsViewDefault : undefined,
+    onSaveDefault: displayModified && canSaveDefault ? saveDefault : undefined,
     saveDefaultLabel: desktop && scope.kind === 'team' && !savedView ? 'Set default for everyone' : savedView ? 'Save as default for view' : 'Save as team default',
-  }
+  }), [desktop, data, scopeTeamIds, view, menuGroups, scope, displayModified, resetDisplay, savedView, teamDefault, canSaveDefault, saveDefault])
   // ⌘K: the reference app's customer display commands (Grouping › Customer, View ordering › By customer count…).
   useRegisterDisplayCommands(!refreshing && data.workspaceSettings.featureFlags['customer-requests'] !== false ? () => [
     { id: 'display-grouping-customer', kind: 'grouping', path: ['Grouping', 'Customer'], value: 'customer', current: display.grouping === 'customer', run: () => changeDisplay({ ...display, grouping: 'customer', subGrouping: display.subGrouping === 'customer' ? 'none' : display.subGrouping }) },
@@ -470,7 +514,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     key={filter.id}
     defaultOpen={filter.id === openAdvancedId}
     filter={filter}
-    filterOptions={field => explorerFilterOptions(field, rowOptions)}
+    filterOptions={filterOptions}
     onChange={tree => updateList(list, current => current.map(item => item.id === filter.id ? { ...item, tree } : item))}
     onOpenChange={open => { if (!open) setOpenAdvancedId(current => current === filter.id ? undefined : current) }}
     onRemove={() => updateList(list, current => current.filter(item => item.id !== filter.id))}
@@ -479,7 +523,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     const current = list === 'extra' ? extraFilters : filters
     return {
       filters: current,
-      filterOptions: (filter: MyIssuesAppliedFilter) => explorerFilterOptions(filter.field, rowOptions),
+      filterOptions: (filter: MyIssuesAppliedFilter) => filterOptions(filter.field),
       renderFilter: renderAdvanced(list),
       onAdd: () => setFilterOpenSignal(value => value + 1),
       onClear: () => setListFilters(list, []),
@@ -639,6 +683,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     ? <BacklogEmptyState onCreateIssue={onCreateIssue ? () => onCreateIssue({ teamId: scope.team.id, stateId: data.states.find(state => state.type === 'backlog' && (!state.teamId || state.teamId === scope.team.id))?.id }) : undefined}/>
     : undefined)
   const editorCard = editorMode && ((controls: ViewEditorControls) => <SavedViewEditor
+    key={editorMode === 'edit' ? savedView?.id : duplicateFrom?.id}
     mode={editorMode}
     ariaLabel={editorMode === 'edit' ? 'Edit view' : 'New view'}
     initialName={editorMode === 'edit' ? savedView!.name : duplicateFrom?.name ?? ''}
@@ -673,7 +718,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     onUpdate={onUpdateSavedView ? input => { void onUpdateSavedView(savedView.id, input) } : undefined}
     onSetSubscriptionEvents={onSetSavedViewSubscriptionEvents ? events => { void onSetSavedViewSubscriptionEvents(savedView, events) } : undefined}
     onCopy={() => { void navigator.clipboard.writeText(window.location.href) }}
-    onExport={() => {
+    onExport={drillRows === loadingDrillRows ? undefined : () => {
       if (!usesPagedList) {
         exportIssuesCsv(rows, savedView.name)
         return
@@ -717,7 +762,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       insightsOpen={insightsOpen}
       itemCount={visibleCount}
       filterOpenSignal={filterOpenSignal}
-      filterOptions={refreshing ? undefined : field => explorerFilterOptions(field, rowOptions)}
+      filterOptions={refreshing ? undefined : filterOptions}
       issueCountScope={refreshing ? undefined : { data, query: { teamId: scopedDisplayQuery.teamId, includeSubTeams: scopedDisplayQuery.includeSubTeams, archived: scopedDisplayQuery.archived, filter: { and: [...(scopeConditions ?? []), ...(view === 'backlog' ? [{ field: 'status', values: ['backlog'] }] : view === 'active' ? [{ field: 'status', values: ['unstarted', 'started'] }] : [])] } } }}
       onFilterToggle={addFilter}
       onDisplayOptionsChange={changeDisplay}
@@ -751,7 +796,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         // The reference app: with no issue open, details sit beside the list — the view's
         // card stack on saved views, the shared summary card elsewhere (same
         // component as My issues); custom detailsPanel pages keep their own.
-        aside={detailsOpen && editorMode !== 'create' && !previewIssue && !split && !insightsOpen && !detailsPanel && !savedView && !summaryLoading ? <MyIssuesSummaryCard summary={summary} onItemSelect={summaryFilter}/> : savedView && detailsOpen && !previewIssue && !split && !insightsOpen ? <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
+        aside={detailsOpen && editorMode !== 'create' && !previewIssue && !split && !insightsOpen && !detailsPanel && !savedView
+          ? summaryLoading ? <MyIssuesDetailsPane open loading summary={summary} width={detailsWidth} onWidthChange={setDetailsWidth} onClose={() => changeDetails(false)}/>
+            : <MyIssuesSummaryCard summary={summary} onItemSelect={summaryFilter}/>
+          : savedView && detailsOpen && !previewIssue && !split && !insightsOpen ? <SavedViewDetailsPanel viewerId={data.viewer.id} viewerRole={data.viewerRole} authzEpoch={data.sync?.authzEpoch}
           inline
           belowFilterBar={Boolean((bandActive && extraFilters.length > 0) || viewEditor)}
           favorite={savedViewFavorite}
@@ -763,7 +811,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           rows={desktop ? summaryRows : rows}
           summaryQuery={usesPagedList ? pagedQuery : undefined}
           summaryRevision={data.issueCollectionRevision}
-          summaryOptions={rowOptions()}
+          summaryOptions={pickerOptions}
           team={data.teams.find(team => team.id === savedView.teamId)}
           users={data.users}
           view={shownSavedView!}
@@ -773,6 +821,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       {usesPagedList ? <PagedIssueList
         data={data}
         query={pagedQuery}
+        queryAtOpen={cutoff === openedAt ? undefined : buildPagedQuery(effectiveFilters, openedAt)}
         layout={display.layout === 'board' ? 'board' : 'list'}
         emptyGroups={groups.filter(group => !group.issues.length)}
         showEmptyGroups={display.showEmptyGroups}
@@ -782,8 +831,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onShowGroup={id => changeDisplay({ ...display, hiddenGroupIds: display.hiddenGroupIds.filter(value => value !== id) })}
         onMoveIssueRecord={(issue, input) => onUpdateIssue(issue.id, input)}
         onTotalChange={setPagedTotal}
-        onLoadedIssuesChange={setPagedIssues}
-        onGroupSummariesChange={setPagedGroups}
+        readBaseTotal={baseQuery ? readBaseTotal : undefined}
+        onLoadedIssuesChange={issues => setPagedIssues(current => issues.length || current.length ? issues : current)}
+        onGroupSummariesChange={desktop ? undefined : receiveGroups}
         emptyState={viewEmptyState}
         collapsedGroupIds={collapsedGroups}
         displayProperties={split || (detailsOpen && previewIssueId) ? splitProperties : display.properties}
@@ -851,7 +901,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               onClose={() => setPreviewIssueId(undefined)}
             />
           ) : savedView ? (
-            <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
+            <SavedViewDetailsPanel viewerId={data.viewer.id} viewerRole={data.viewerRole} authzEpoch={data.sync?.authzEpoch}
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}
@@ -861,7 +911,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions()}
+              summaryOptions={pickerOptions}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -891,7 +941,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               onSummaryItemSelect={summaryFilter}
             />}
             {detailsPanel && detailsOpen && !previewIssue && !insightsOpen && detailsPanel}
-            {savedView && detailsOpen && !previewIssue && <SavedViewDetailsPanel viewerId={data.viewer.id} authzEpoch={data.sync?.authzEpoch}
+            {savedView && detailsOpen && !previewIssue && <SavedViewDetailsPanel viewerId={data.viewer.id} viewerRole={data.viewerRole} authzEpoch={data.sync?.authzEpoch}
               favorite={savedViewFavorite}
               menu={savedViewMenu}
               onClose={() => changeDetails(false)}
@@ -901,7 +951,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions()}
+              summaryOptions={pickerOptions}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -910,7 +960,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           </>
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => changeDisplay({ ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(flatRowIds).size} onShow={() => changeDisplay(showDrillMatches(display, drillRows))}/>}
       {insightsView && insightsOpen && <SavedViewInsightsPanel
         allRows={insightRows}
         data={data}
@@ -919,7 +969,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         canSetDefault={canSetInsightsDefault}
         viewTitle={savedView ? savedView.name : creatingView ? t('New view') : scope.kind === 'team' ? t(view === 'active' ? 'Active' : view === 'backlog' ? 'Backlog' : 'All issues') : t('All issues')}
         viewIcon={!savedView && scope.kind === 'team' ? <TeamIcon team={scope.team} size={14}/> : undefined}
-        filterControl={{ filters: filterTarget === 'extra' ? extraFilters : filters, options: field => explorerFilterOptions(field, rowOptions), onToggle: addFilter, onAdvanced: addAdvancedFilter }}
+        filterControl={{ filters: filterTarget === 'extra' ? extraFilters : filters, options: filterOptions, onToggle: addFilter, onAdvanced: addAdvancedFilter }}
         rows={activeInsightRows}
         query={data.issueCollectionPaged ? insightQuery : undefined}
         onDrillChange={setDrillRows}

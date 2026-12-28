@@ -1,6 +1,7 @@
 import * as Popover from '@radix-ui/react-popover'
 import { X } from 'lucide-react'
 import { useState, type ReactNode, type SyntheticEvent } from 'react'
+import { useLocalDay } from '@/components/my-issues/use-milestone-overdue'
 import { CalendarIcon } from '@/components/issue/issue-icons'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
@@ -56,12 +57,12 @@ export function DueDateCommand({ value, onSelect, className = '', autoFocus = tr
   const [query, setQuery] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [dates] = useState(() => ({
-    tomorrow: isoDate(addDays(new Date(), 1)),
-    endOfWeek: isoDate(endOfWorkWeek(new Date())),
-    week: isoDate(addDays(new Date(), 7)),
-    today: isoDate(new Date()),
-  }))
+  const today = new Date(useLocalDay(true))
+  const dates = {
+    tomorrow: isoDate(addDays(today, 1)),
+    endOfWeek: isoDate(endOfWorkWeek(today)),
+    week: isoDate(addDays(today, 7)),
+  }
   const choose = async (next: string) => {
     if (busy) return
     setBusy(true)

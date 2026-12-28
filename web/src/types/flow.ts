@@ -372,6 +372,7 @@ export interface Issue {
   isSummary?: boolean;
   // A complete cached document remains visible while a newer list version is fetched.
   needsDetailRefresh?: boolean;
+  needsTitleCheck?: boolean;
   pendingEstimate?: boolean;
   id: UUID;
   version: number;
@@ -2241,6 +2242,9 @@ export interface IssueSLA {
   remainingMinutes: number;
   status: "active" | "paused" | "breached" | "completed" | "removed";
 }
+export type IssueListSLA = IssueSLA | (Pick<IssueSLA, "issueId" | "ruleId" | "breachedAt"> & (
+  { status: "active"; dueAt: string } | { status: "paused"; remainingMinutes: number } | { status: "completed" } | { status: "breached" }
+));
 export interface SLAEvent {
   id: UUID;
   issueId: UUID;
@@ -2755,7 +2759,8 @@ export interface BootstrapData {
   asks: Ask[];
   loops: Loop[];
   slaRules: SLARule[];
-  issueSlas: IssueSLA[];
+  issueSlas: IssueListSLA[];
+  issueSlasUnavailable?: boolean;
   slaEvents: SLAEvent[];
   drafts: Draft[];
   favorites: Favorite[];

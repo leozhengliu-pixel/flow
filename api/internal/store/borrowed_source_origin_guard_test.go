@@ -287,7 +287,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/issue_record_authorization_read.go": "64fcb7ac8219a14acfe6890cbcbf3aae4627177ef92d3fc45641638068433a94",
 		"../../cmd/server/issue_update_targets.go":            "f97d45f85ef76625541320c76b887643cb0c3f1f2827dd0d7fab2b993920c1df",
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
-		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",
+		"../../cmd/server/settings_features.go":               "4af7e10aa062a93a50828ade445cef34520e20f0c053dd14b410f52fd6d065cb",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "1e95ef90be4d1a9ee00934f99f3a7109650a6e53f8b18a284a6a15bdc523ed74",
 		"database.go":                                         "da219c615d38803e7d3db848097045a7a5f251957bfe95e1b9889c1b4c727e19",
@@ -469,6 +469,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Cancellation and transaction teardown share one release. An unmatched
 		// source stays private until the connection has been returned.
 		"issue_read_snapshot.go": "adb5488d41a52bf08a8824b7952e0e91f048c5c8324dcb95905762997285de98",
+		// Insights lends only a SQL reader to the selection and its state lookup.
+		"insight_counts.go": "df65186f95fa3afa3d424f697c516726f74fa03973a4c05d6a95311c871f9062",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "84353a8f39683c68c417bfaf20886d31347d185077494892414b71976b93f53e",
 		// Only a matching database, workspace and repeatable snapshot can supply the viewer again.
@@ -526,6 +528,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"authz_epoch.go:AuthzEpoch:clear":                                   1,
 		"general_bootstrap_read.go:ValidateDelivery:clear":                  1,
 		"bounded_issue_lifecycle.go:checkAccess:metadata":                   1,
+		"insight_counts.go:QueryInsightCounts:sql":                          1,
 		"issue_read_snapshot.go:BeginIssueReadSnapshot:metadata":            1,
 		"issue_field_history.go:checkIssueBatchVersions:sql":                1,
 		"issue_read_snapshot.go:BeginIssueReadSnapshot:sql":                 1,

@@ -6,6 +6,18 @@ import type { BootstrapData, Issue, IssueLabel, Project, RealtimeEvent, Workflow
 
 export const foreignIssueUpdates = new WeakSet<Issue>()
 
+// A render may combine several patches. A local write breaks the sequence
+// because its new issue array has no marker from the preceding array.
+const remoteSeries = new WeakMap<Issue[], symbol>()
+export function linkRemoteIssues(before: Issue[], after: Issue[]) {
+  const series = remoteSeries.get(before) ?? Symbol()
+  remoteSeries.set(before, series)
+  remoteSeries.set(after, series)
+}
+export function onlyRemoteIssues(before: Issue[], after: Issue[]) {
+  return before !== after && remoteSeries.has(before) && remoteSeries.get(before) === remoteSeries.get(after)
+}
+
 export type RealtimePatchResult =
   | { handled: true; data: BootstrapData }
   | { handled: false }
@@ -86,10 +98,12 @@ export function applyRealtimePatch(
   if (issues.length || removed.length) {
     const drop = new Set(removed)
     let next = current.issues.filter(item => !drop.has(item.id))
+    const remote = !removed.length && event.type === 'issue.updated' && event.actorId && event.actorId !== current.viewer.id && !mixedIssueEdits.has(event)
     for (const issue of issues) {
-      if (!removed.length && event.type === 'issue.updated' && event.actorId && event.actorId !== current.viewer.id && !mixedIssueEdits.has(event)) foreignIssueUpdates.add(issue)
+      if (remote) foreignIssueUpdates.add(issue)
       next = current.issueCollectionPaged ? mergeIssueRecords(next, [issue]) : upsertById(next, issue)
     }
+    if (remote) linkRemoteIssues(current.issues, next)
     return { handled: true, data: deriveResourceCounts({ ...current, issues: next }) }
   }
 

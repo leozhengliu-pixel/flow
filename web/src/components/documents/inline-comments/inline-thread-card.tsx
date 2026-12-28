@@ -5,7 +5,8 @@
  */
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ArrowUp, Bell, BellOff, Check, CircleDot, Copy, FilePlus2, Link2, MoreHorizontal, Pencil, RotateCcw, SmilePlus, Trash2 } from 'lucide-react'
-import { forwardRef, useState, type ReactNode } from 'react'
+import { forwardRef, memo, useState, type ReactNode } from 'react'
+import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { toast } from '@/lib/toast'
 
 import { ActivityComment } from '@/components/activity/rich-comment'
@@ -43,8 +44,9 @@ export interface ThreadCardProps {
   /** The viewer unsubscribed from this thread. */
   muted: boolean
   actions: ThreadActions
-  onActivate: () => void
-  style?: React.CSSProperties
+  onActivate: (id: string) => void
+  top?: number
+  left?: number
   /** Resolved-comments panel: show the quote and "Reopen thread" instead of resolve. */
   variant?: 'gutter' | 'resolved'
   /** The agent session a comment of this thread started; like the reference app it answers in the card and takes its reply row. */
@@ -53,8 +55,9 @@ export interface ThreadCardProps {
   source?: string
 }
 
-export const InlineThreadCard = forwardRef<HTMLDivElement, ThreadCardProps>(function InlineThreadCard({ thread, viewer, users, active, canComment, canModerate, muted, actions, onActivate, style, variant = 'gutter', renderAgentThread, source }, ref) {
+export const InlineThreadCard = memo(forwardRef<HTMLDivElement, ThreadCardProps>(function InlineThreadCard({ thread, viewer, users, active, canComment, canModerate, muted, actions, onActivate, top, left, variant = 'gutter', renderAgentThread, source }, ref) {
   const { t } = useI18n()
+  const activate = () => onActivate(thread.root.id)
   const resolved = variant === 'resolved'
   const agentThreads = useAgentCommentThreadIds()
   const threadIds = [thread.root.id, ...thread.replies.map(reply => reply.id)]
@@ -64,11 +67,11 @@ export const InlineThreadCard = forwardRef<HTMLDivElement, ThreadCardProps>(func
   return <TooltipProvider><div
     className={`document-thread-card${active ? ' is-active' : ''}${resolved ? ' is-resolved' : ''}`}
     data-thread-id={thread.root.id}
-    onMouseDown={event => { if (!(event.target as HTMLElement).closest('button,[role=menuitem],.ProseMirror')) onActivate() }}
+    onMouseDown={event => { if (!(event.target as HTMLElement).closest('button,[role=menuitem],.ProseMirror')) activate() }}
     ref={ref}
     role="group"
     aria-label={t('Comment thread')}
-    style={style}
+    style={{ top, left }}
   >
     {resolved && thread.root.quotedText && <blockquote className="document-thread-quote" data-i18n-ignore>{source && <cite className="document-thread-quote-source">{source}</cite>}{thread.root.quotedText}</blockquote>}
     <ThreadComment
@@ -94,13 +97,13 @@ export const InlineThreadCard = forwardRef<HTMLDivElement, ThreadCardProps>(func
         <UserAvatar avatarUrl={viewer.avatarUrl} className="document-thread-avatar" name={viewer.displayName || viewer.name} userId={viewer.id}/>
         <div className="document-thread-reply-composer"><Composer compact users={users} placeholder={t('Reply…')} onSubmit={(body, bodyData) => actions.reply(thread, body, bodyData)}/></div>
       </div>
-      : <button aria-label={t('Reply…')} className="document-thread-reply-trigger" onClick={onActivate} type="button">
+      : <button aria-label={t('Reply…')} className="document-thread-reply-trigger" onClick={activate} type="button">
         <UserAvatar avatarUrl={viewer.avatarUrl} className="document-thread-avatar" name={viewer.displayName || viewer.name} userId={viewer.id}/>
         <span>{t('Reply…')}</span>
         <span aria-hidden className="document-thread-send"><ArrowUp size={14}/></span>
       </button>))}
   </div></TooltipProvider>
-})
+}))
 
 function ThreadComment({ comment, viewer, users, canComment, canModerate, actions, thread, root = false, extraMenu, headerExtra }: {
   comment: Comment
@@ -115,6 +118,8 @@ function ThreadComment({ comment, viewer, users, canComment, canModerate, action
   headerExtra?: ReactNode
 }) {
   const { t, formatRelative, formatDate } = useI18n()
+  // The card is memoized, so its ages need their own minute tick.
+  useCurrentTimeMs(60_000)
   const [editing, setEditing] = useState(false)
   const own = comment.user.id === viewer.id
   const canManage = own || canModerate
@@ -152,7 +157,7 @@ function ThreadComment({ comment, viewer, users, canComment, canModerate, action
     </header>
     <div className="document-thread-body">
       {editing
-        ? <Composer compact users={users} initialValue={comment.body} initialData={comment.bodyData} placeholder={t('Edit comment…')} onCancel={() => setEditing(false)} onSubmit={async (body, bodyData) => { await actions.edit(comment, body, bodyData); setEditing(false) }}/>
+        ? <Composer compact users={users} initialValue={comment.body} initialData={comment.bodyData} placeholder={t('Edit comment…')} onCancel={() => setEditing(false)} onSubmit={(body, bodyData) => actions.edit(comment, body, bodyData)} onSent={() => setEditing(false)}/>
         : <ActivityComment body={comment.body} data={comment.bodyData} version={comment.version}/>}
     </div>
     <ReactionPills reactions={comment.reactions} viewerId={viewer.id} onToggle={emoji => canComment ? actions.react(comment, emoji) : undefined}/>

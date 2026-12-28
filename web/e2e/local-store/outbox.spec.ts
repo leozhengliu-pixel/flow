@@ -47,7 +47,7 @@ for (const fallback of [false, true]) {
         const original = IDBFactory.prototype.deleteDatabase
         IDBFactory.prototype.deleteDatabase = function (name) {
           if (name.startsWith('flow-ls:')) {
-            const fixture = window as Window & { fixtureStoreDeletion(stack: string): Promise<void> }
+            const fixture = window as typeof window & { fixtureStoreDeletion(stack: string): Promise<void> }
             void fixture.fixtureStoreDeletion(new Error().stack ?? '')
           }
           return original.call(this, name)
@@ -103,7 +103,7 @@ for (const fallback of [false, true]) {
       expect(coordination).toEqual({ locks: !fallback, channel: !fallback })
       if (!fallback) {
         await expect.poll(() => page.evaluate(async () => (
-          (await navigator.locks.query()).held?.filter(lock => lock.name.startsWith('flow-sync:')).length
+          (await navigator.locks.query()).held?.filter(lock => lock.name?.startsWith('flow-sync:')).length
         ))).toBe(1)
       }
       await expect.poll(() => page.evaluate(() => performance.getEntriesByName('flow:local-store:checksum-match').length)).toBeGreaterThan(0)

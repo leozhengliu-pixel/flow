@@ -514,7 +514,7 @@ class SharedRealtime {
 
   private answerHello(to: string) {
     this.post({ k: 'status', from: this.tabId, to, connected: this.stream !== undefined && this.connectedNow })
-    if (this.presence) this.post({ k: 'msg', from: this.tabId, to, ...this.presence })
+    if (this.stream && this.connectedNow && this.presence) this.post({ k: 'msg', from: this.tabId, to, ...this.presence })
     const cutoff = Date.now() - SHARED_REPLAY_WINDOW_MS
     for (const item of this.replay) if (item.at >= cutoff) this.post({ k: 'msg', from: this.tabId, to, ...item.message })
   }

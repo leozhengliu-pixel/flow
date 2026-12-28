@@ -1,6 +1,6 @@
 import { acceptanceCrop, acceptanceProfiles, acceptanceShot, expectAcceptanceAppearance, setAcceptanceAppearance, withinBudget, workspaceBootstrap, workspaceHeaders } from './acceptance-fixture'
 import { test } from './workspace-fixture'
-import { expect } from '@playwright/test'
+import { expect, type Request } from '@playwright/test'
 import type { Project } from '../src/types/flow'
 
 for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
@@ -52,13 +52,24 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
     const held = new Promise<void>(resolve => { release = resolve })
     let releasePost!: () => void
     const postHeld = new Promise<void>(resolve => { releasePost = resolve })
+    // Simulate an old reply that still arrives after the initial realtime sync cancels its read.
+    const lateReply = await page.addInitScript(path => {
+      const fetch = window.fetch
+      window.fetch = (input, init) => {
+        if (input !== path || (init?.method ?? 'GET') !== 'GET') return fetch(input, init)
+        window.fetch = fetch
+        return fetch(input, { ...init, signal: null })
+      }
+    }, updates)
+    let heldRead: Request | undefined
     let snapshotCaptured = false
     await page.route(url => url.pathname === updates, async route => {
       if (route.request().method() === 'POST') {
         await postHeld
         return route.continue()
       }
-      if (route.request().method() !== 'GET' || snapshotCaptured) return route.continue()
+      if (route.request().method() !== 'GET' || heldRead) return route.continue()
+      heldRead = route.request()
       const stale = await route.fetch()
       snapshotCaptured = true
       await held
@@ -72,6 +83,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       if (profile.phone && await close.count()) await close.click()
       await page.getByRole('tab', { name: /^(Update|更新)$/ }).click()
       await expect.poll(() => snapshotCaptured).toBe(true)
+      await lateReply.dispose()
       const body = 'Delivered the first milestone.'
       await page.locator('.project-activity__editor .ProseMirror').fill(body)
       const posted = page.waitForResponse(response => new URL(response.url()).pathname === updates && response.request().method() === 'POST')
@@ -85,7 +97,7 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await entry.getByRole('button', { name: /Open update menu|打开更新菜单/ }).click()
       const edit = page.getByRole('menuitem', { name: /^(Edit|编辑)$/ })
       await expect(edit).toBeVisible()
-      const old = page.waitForResponse(response => new URL(response.url()).pathname === updates && response.request().method() === 'GET')
+      const old = page.waitForResponse(response => response.request() === heldRead)
       release()
       expect(await (await old).json()).toEqual([])
       await edit.click({ timeout: 4000 })

@@ -242,3 +242,23 @@ it.each(['bootstrap', 'account'].flatMap(source =>
   })
   expect(document.documentElement.dataset.theme).toBe('dark')
 })
+
+it('installs only the submitted group keys from a preferences reply', async () => {
+  const data = makeBootstrap({ userSettings: { [viewer.id]: { userId: viewer.id, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } as UserSettings } })
+  const current = { ...data.workspaceSettings, scimTeamGroupMapping: { first: 'A', second: 'Peer' }, scimRoleGroups: { admin: 'Leads' } }
+  const saved = { ...current, scimTeamGroupMapping: { second: 'B' }, scimRoleGroups: { admin: 'Old' } }
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json({ ...data, workspaceSettings: current })
+    if (url === '/api/workspace/preferences') return Response.json(saved)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App /></I18nProvider></MemoryRouter>)
+  })
+  expect(shown.data.workspaceSettings.scimTeamGroupMapping).toEqual(current.scimTeamGroupMapping)
+  await act(async () => { await updateWorkspacePreferences({ scimTeamGroupMapping: { first: '' } }, data.workspace.urlKey) })
+  expect(shown.data.workspaceSettings.scimTeamGroupMapping).toStrictEqual({ second: 'Peer' })
+  expect(shown.data.workspaceSettings.scimRoleGroups).toEqual(current.scimRoleGroups)
+})

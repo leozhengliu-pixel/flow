@@ -1,6 +1,7 @@
 import { toast } from '@/lib/toast'
 import type { ComponentProps } from 'react'
 import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
+import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
 import { flushBeforeSessionEnd } from '@/lib/session-cache-registry'
 import type { Editor } from '@tiptap/react'
@@ -13,6 +14,7 @@ import type { User } from '@/types/flow'
 import { makeBootstrap } from '@/test/fixtures'
 import { DraftAutosave } from '@/lib/draft-autosave'
 import { Composer } from '@/components/editor/composer'
+import * as header from '@/components/issue/issue-header'
 import { DetailPane } from './detail-pane'
 vi.mock('@/components/issue/issue-description-editor',()=>({IssueDescriptionEditor:({readOnly}:{readOnly?:boolean})=> <div data-testid="description" data-readonly={Boolean(readOnly)}/>}))
 vi.mock('@/components/editor/composer',()=>({Composer:vi.fn(()=> <div/>)}))
@@ -81,6 +83,67 @@ function titlePane() {
   localStorage.clear()
   return { props, view, key }
 }
+
+it.each([true, false])('keeps the header and composer idle during continued title input (desktop %s)', async desktop => {
+  layout.desktop = desktop
+  const { props, view } = titlePane()
+  const media = window.matchMedia
+  const match = vi.spyOn(window, 'matchMedia').mockImplementation(q => ({ ...media(q), matches: !desktop && q === '(max-width: 767px)' }))
+  const renders = vi.spyOn(header, 'IssueHeader')
+  try {
+    const page = render(view())
+    const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+    const breadcrumb = screen.getByLabelText('Issue breadcrumb')
+    vi.useFakeTimers()
+    act(() => { field.focus(); field.editor.commands.setContent('New') })
+    expect(screen.getByText('Saving...')).toBeVisible()
+    expect(Composer).toHaveBeenCalled()
+    renders.mockClear()
+    vi.mocked(Composer).mockClear()
+    act(() => { field.editor.commands.setContent('New title') })
+    expect(field).toHaveTextContent('New title')
+    expect(breadcrumb).toHaveTextContent(props.issue.title)
+    expect.soft(renders).not.toHaveBeenCalled()
+    expect.soft(Composer).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(599) })
+    expect(props.onUpdate).not.toHaveBeenCalled()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'New title' })
+    if (!desktop) {
+      fireEvent.click(screen.getByRole('combobox', { name: /^Change status/ }))
+      expect(document.querySelector('.phone-menu-context')).toHaveTextContent('New title')
+    }
+    page.rerender(view({ ...props.issue, title: 'New title' }))
+    expect(breadcrumb).toHaveTextContent('New title')
+  } finally {
+    vi.useRealTimers()
+    renders.mockRestore()
+    match.mockRestore()
+    layout.desktop = false
+  }
+})
+
+it('reads current cycle progress only for the visible triage controls', async () => {
+  const { props, view } = titlePane()
+  const { data, issue } = props
+  const { createdAt, updatedAt } = issue
+  props.triageView = true
+  props.issue = { ...issue, cycleId: 'current' }
+  data.issueCollectionPaged = true
+  data.cycleSettings[issue.team.id] = { enabled: true } as typeof data.cycleSettings[string]
+  data.cycles = [{ id: 'current', number: 1, name: 'Sprint', description: '', teamId: issue.team.id, status: 'current',
+    startsAt: createdAt, endsAt: updatedAt, capacity: 4, favorite: false, resources: [], createdAt, updatedAt }]
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async query => ({
+    groups: [{ value: 'current', count: query.filter ? 1 : 4 }],
+  }))
+  try {
+    const { container } = render(view())
+    await act(async () => {})
+    expect(groups).toHaveBeenCalledTimes(2)
+    const ring = container.querySelector('.issue-mobile-properties .cycle-progress-icon__value')
+    expect(parseFloat(ring!.getAttribute('stroke-dashoffset')!)).toBeCloseTo(30.095, 2)
+  } finally { groups.mockRestore() }
+})
 
 it('keeps sub-issue rows mounted while typing and uses the latest navigation callback', async () => {
   const { props, view } = titlePane()
@@ -325,4 +388,42 @@ it('keeps copy success and reports one edit error for the detail branch shortcut
     expect(success).toHaveBeenCalledExactlyOnceWith('Copied to clipboard')
     expect(error).toHaveBeenCalledExactlyOnceWith('Could not update issue')
   } finally { success.mockRestore(); error.mockRestore() }
+})
+
+it('keeps a focused title selection out of teammate updates and Undo', async () => {
+  const { props, view } = titlePane()
+  const page = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.focus(); field.editor.commands.setTextSelection({ from: 1, to: 5 }) })
+  page.rerender(view({ ...props.issue, title: props.issue.title + ' appended' }))
+  expect(field.editor.state.selection).toMatchObject({ from: 1, to: 5 })
+  act(() => { field.editor.commands.undo() })
+  expect(field).toHaveTextContent(props.issue.title)
+  await act(async () => field.blur())
+  expect(props.onUpdate).not.toHaveBeenCalled()
+  expect(field).toHaveTextContent('appended')
+  act(() => { field.focus(); field.editor.commands.undo() })
+  await act(async () => field.blur())
+  expect(props.onUpdate).not.toHaveBeenCalled()
+})
+
+it('flushes unsent issue title typing once on Escape after a rename', async () => {
+  const { props, view } = titlePane()
+  const page = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.focus(); field.editor.commands.insertContent('Local ') })
+  page.rerender(view({ ...props.issue, title: 'Latest' }))
+  expect(field).toHaveTextContent('Local')
+  const title = 'Local ' + props.issue.title
+  await act(async () => { fireEvent.keyDown(field, { key: 'Escape' }) })
+  expect(field).not.toHaveFocus()
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title })
+  page.rerender(view({ ...props.issue, title }))
+  expect(field).toHaveTextContent(title)
+  await act(async () => { await flushBeforeSessionEnd() })
+  expect(props.onUpdate).toHaveBeenCalledOnce()
+  act(() => { field.focus(); field.editor.commands.setContent('Next') })
+  await act(async () => field.blur())
+  expect(props.onUpdate).toHaveBeenCalledTimes(2)
+  expect(props.onUpdate).toHaveBeenLastCalledWith({ title: 'Next' })
 })

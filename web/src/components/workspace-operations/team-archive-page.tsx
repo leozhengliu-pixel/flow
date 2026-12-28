@@ -1,6 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Archive, ArchiveRestore, CircleDashed, FilePenLine, Menu, MoreHorizontal, Rocket } from 'lucide-react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEditorPrinting } from '@/components/editor/editor-viewport'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import type { BootstrapData, FlowDocument, Team, TrashEntry } from '@/types/flow'
 import { restoreTrashEntry, updateCycle, updateIssue, updateProject } from '@/lib/api'
@@ -13,6 +14,7 @@ import { teamArchivePath, type TeamArchiveTab } from '@/lib/app-routes'
 import { useArchivedModelsLoader } from '@/hooks/use-archived-models-loader'
 import { FilterIcon } from '@/components/ui/view-action-icons'
 import './workspace-operations.css'
+import { WindowedRows } from '@/components/ui/windowed-rows'
 import { GridLoader } from '@/components/ui/grid-loader'
 import { DocumentGlyph } from '@/components/documents/document-icon'
 import { documentDisplayTitle, documentParent, type DocumentActionContext } from '@/components/documents/document-actions'
@@ -59,6 +61,30 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
   const trash=tab.resource?data.trash.filter(item=>item.resourceType===tab.resource&&item.teamIds?.includes(team.id)):[]
   const count = trash.length + archivedIssues.length + archivedProjects.length + archivedCycles.length
   const { loadMore } = archivedLoader
+  const list = useRef<HTMLDivElement>(null)
+  const page = useRef<HTMLElement>(null)
+  const [focused, setFocused] = useState<{ id: string; index: number }>()
+  const index = focused ? trash.findIndex(item => item.id === focused.id) : -1
+  if (focused && index >= 0 && index !== focused.index) setFocused({ ...focused, index })
+  const removed = focused && index < 0
+  const target = removed ? trash[Math.min(focused.index, trash.length - 1)]?.id : undefined
+  useLayoutEffect(() => {
+    // The window commits its new range after the parent layout effect.
+    if (removed) queueMicrotask(() => {
+      if (document.activeElement !== document.body) return
+      const row = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-trash-id]') ?? [])
+        .find(item => item.dataset.trashId === target)
+      const control = row?.querySelector('button') ?? page.current?.querySelector<HTMLElement>('[aria-current="page"]')
+      control?.focus()
+    })
+  }, [removed, target])
+  const printing = useEditorPrinting()
+  useLayoutEffect(() => {
+    const node = list.current
+    if (!printing || !node) return
+    const top = node.scrollTop
+    return () => { node.scrollTop = top }
+  }, [printing])
 
   // Each archive tab starts without filters.
   const[filtersTab,setFiltersTab]=useState(tab.id)
@@ -71,7 +97,11 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
   const restoreTrash=async(item:TrashEntry)=>{await restoreTrashEntry(item.id);refreshAfterConfirmedWrite(async () => onReload(item.resourceType==='issue'?[item.resourceId]:undefined))}
   const date=(value:string)=>formatDate(value,{month:'short',day:'numeric',year:'numeric'})
 
-  return <main className="main-panel operations-page archive-page" aria-label={`${team.name} archive`}>
+  return <main ref={page} onFocusCapture={event => {
+    const id = event.target.closest<HTMLElement>('[data-trash-id]')?.dataset.trashId
+    setFocused(id ? { id, index: trash.findIndex(item => item.id === id) } : undefined)
+  }} onBlurCapture={event => { if (event.relatedTarget) setFocused(undefined) }}
+    className="main-panel operations-page archive-page" aria-label={`${team.name} archive`}>
     <header className="operations-header operations-special-header archive-header">
       <button className="operations-mobile-menu" aria-label={t('Open sidebar')} data-sidebar-trigger onClick={onOpenSidebar}><Menu/></button>
       <div className="operations-heading"><h2>{t(tab.title)}</h2><span className="archive-count">{tab.id==='issues' && archivedLoader.totalCount != null ? archivedLoader.totalCount : count}</span></div>
@@ -91,14 +121,18 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
       />}
     </div>
     {tab.id==='issues'&&filters.length>0&&<div className="archive-applied-filters"><MyIssuesFilterBar filters={filters} filterOptions={filter=>explorerFilterOptions(filter.field,issueOptions)} onAdd={()=>setFilterOpen(true)} onClear={()=>setFilters([])} onOperatorChange={(id,operator)=>setFilters(current=>updateFilterOperator(current,id,operator))} onRemove={id=>setFilters(current=>current.filter(filter=>filter.id!==id))} onValuesChange={(id,options)=>setFilters(current=>updateFilterValues(current,id,options))}/></div>}
-    {count>0&&<div className="archive-list" onScroll={event => {
+    {count>0&&<div ref={list} className="archive-list" onScroll={event => {
       const { scrollHeight, scrollTop, clientHeight } = event.currentTarget
       if (tab.id === 'issues') loadMore(scrollHeight - scrollTop - clientHeight)
     }}>
       {archivedIssues.map(item=><ArchiveRow icon={<CircleDashed/>} key={item.id} title={<span data-i18n-ignore>{item.identifier} {item.title}</span>} meta={<>{t('Issue')} · {t('archived')} {date(item.archivedAt!)}</>} onRestore={async()=>{await updateIssue(item.id,{archived:false});refreshAfterConfirmedWrite(async () => onReload([item.id]))}}/>)}
       {archivedProjects.map(item=><ArchiveRow icon={<Rocket/>} key={item.id} title={<span data-i18n-ignore>{item.name}</span>} meta={<>{t('Project')} · {t('archived')} {date(item.archivedAt!)}</>} onRestore={async()=>{await updateProject(item.id,{archived:false});refreshAfterConfirmedWrite(onReload)}}/>)}
       {archivedCycles.map(item=><ArchiveRow icon={<Archive/>} key={item.id} title={<span data-i18n-ignore>{item.name}</span>} meta={<>{t('Cycle')} · {t('ended')} {date(item.endsAt)}</>} onRestore={async()=>{await updateCycle(item.id,{status:'upcoming'});refreshAfterConfirmedWrite(onReload)}}/>)}
-      {trash.map(item=>item.resourceType==='document'?<DeletedDocumentRow data={data} entry={item} key={item.id} onNavigate={onNavigate} onReload={onReload}/>:<TrashRow data={data} entry={item} key={item.id} icon={archiveIcon(item.resourceType)} meta={<>{t(typeLabel(item.resourceType))} · {t('deleted by')} <span data-i18n-ignore>{item.deletedBy.displayName}</span> · {date(item.deletedAt)} · {withTrashRetention(t('deleted permanently after {days} days'),data)}</>} onRestore={()=>restoreTrash(item)}/>)}
+      {tab.resource && <WindowedRows target={target} printing={printing} items={trash} itemKey={item => item.id} height={tab.resource === 'document' ? 48 : 45} scrollParent=".archive-list" fillViewport>
+        {item => item.resourceType === 'document'
+          ? <DeletedDocumentRow data={data} entry={item} key={item.id} onNavigate={onNavigate} onReload={onReload}/>
+          : <TrashRow data={data} entry={item} key={item.id} icon={archiveIcon(item.resourceType)} meta={<>{t(typeLabel(item.resourceType))} · {t('deleted by')} <span data-i18n-ignore>{item.deletedBy.displayName}</span> · {date(item.deletedAt)} · {withTrashRetention(t('deleted permanently after {days} days'),data)}</>} onRestore={()=>restoreTrash(item)}/>}
+      </WindowedRows>}
       {tab.id==='issues' && archivedLoader.loading && <div className="archive-row archive-loading-row"><GridLoader size={14}/><span/><div><strong>{t('Loading…')}</strong></div></div>}
       {tab.id==='issues' && archivedLoader.hasMore && !archivedLoader.loading && <div className="archive-row"><span/><span/><div><button type="button" className="ui-pill" onClick={()=>archivedLoader.loadMore(0)}>{t('Load more')}</button></div></div>}
     </div>}

@@ -157,6 +157,8 @@ describe('directory invalidations in the local issue journal', () => {
     ['a write that also invalidates issues', [{ invalidations: ['labels', 'issues'] }], {}],
     ['an unknown set of collections', [{ invalidations: ['*'] }], {}],
     ['an authorization record', [{ invalidations: ['@authz'] }], {}],
+    ['an SLA rule change', [{ invalidations: ['slaRules'] }], {}],
+    ['an SLA clock change', [{ invalidations: ['issueSlas'] }], {}],
     ['a team membership', [{ invalidations: ['teamMembers'] }], {}],
     ['a workspace membership', [{ invalidations: ['members'] }], {}],
     ['team access settings', [{ invalidations: ['teamSettings'] }], {}],

@@ -1,4 +1,6 @@
-import { renderHook } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
+import { act, render, renderHook, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { OPEN_FLOATING_AGENT_EVENT } from '@/components/agent/agent-floating-request'
@@ -11,6 +13,36 @@ import { useDescriptionSelectionActions } from './description-selection-actions'
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 describe('issue description selection actions', () => {
+  it('keeps later typing on the selected text when the first comment finishes', async ({ onTestFinished }) => {
+    stubEditorEnvironment()
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const data = makeBootstrap()
+    const selection = { from: 1, to: 5, text: 'Note' }
+    let finish!: () => void
+    const comment = vi.fn().mockImplementationOnce(() => new Promise<void>(done => { finish = done })).mockResolvedValue(undefined)
+    function Description() {
+      const { actions, panels } = useDescriptionSelectionActions(data.issues[0], data, comment)
+      return <><button onClick={() => actions.onComment?.(selection)}>Comment</button>{panels}</>
+    }
+    const user = userEvent.setup()
+    render(<I18nProvider><Description/></I18nProvider>)
+    await user.click(screen.getByText('Comment'))
+    const editor = await screen.findByRole('textbox', { name: 'Add a comment…' })
+    const send = () => user.click(screen.getByLabelText('Submit comment'))
+    await user.type(editor, 'First')
+    await send()
+    expect(comment.mock.calls[0][0]).toBe('First')
+    await user.type(editor, 'Second')
+    expect(editor).toHaveTextContent('Second')
+    await act(async () => finish())
+    expect(editor).toBeVisible()
+    expect(editor).toHaveTextContent('Second')
+    await send()
+    expect(comment.mock.calls[1][0]).toBe('Second')
+    expect(comment.mock.calls[1][1].selection).toMatchObject(selection)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('makes a sub-issue in place (no New issue dialog) and asks the floating chat with the issue as context', () => {
     const data = makeBootstrap()
     const issue = { ...data.issues[0], project: { id: 'project-2', name: 'Beta' } } as Issue

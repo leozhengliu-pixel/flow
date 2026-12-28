@@ -21,6 +21,22 @@ describe('heartbeat roster negotiation', () => {
     state.message?.({ data: JSON.stringify(event), lastEventId: id }, () => undefined)
   }
 
+  it('does not redraw an empty roster on connection and still publishes joins and departures', () => {
+    state.heartbeat.mockResolvedValue(undefined)
+    const draw = vi.fn()
+    const { result } = renderHook(() => {
+      draw()
+      return useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'me', route: '/acme/team/TST/all', onRemoteSync: async () => undefined })
+    })
+    act(() => presence('connected', []))
+    act(() => presence('presence.updated', []))
+    expect(draw).toHaveBeenCalledTimes(1)
+    act(() => presence('presence.updated', ['other']))
+    expect(result.current.presence[0].clientId).toBe('other')
+    act(() => presence('presence.updated', []))
+    expect(result.current.presence).toEqual([])
+  })
+
   it('keeps initial and broadcast rosters after 204 and follows joins/moves/leaves', async () => {
     state.heartbeat.mockResolvedValue(undefined)
     const { result, unmount } = open()

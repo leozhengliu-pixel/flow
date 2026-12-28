@@ -9,7 +9,7 @@ import type { LocalStoreScope } from './local-store-notice'
 
 export const confirmedIssueChoices = new WeakSet<Issue>()
 
-type Row = { id: string; labels?: IssueLabel[] }
+type Row = { id: string; labels?: IssueLabel[]; version?: number }
 type Directory = { labels: IssueLabel[]; labelGroups: LabelGroup[] }
 type Finish = (keep: Set<string>) => void
 type Write = (ids: string[], input: IssueUpdateInput, finish?: Finish) => Promise<Issue[]>
@@ -26,8 +26,10 @@ function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory)
 
 // One instance per viewer and workspace. Only chips and menu checks subscribe.
 export function createIssueChoices() {
+  const confirmed = new Map<string, Pick<Issue, 'labels' | 'version'>>()
+  const readbacks = new Map<string, Set<string>>()
   const restored = new Map<string, Map<string, IssueUpdateInput>>()
-  const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string }[]; failed: boolean; inFlight: number }>()
+  const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string; checking: Set<string> }[]; failed: boolean; inFlight: number }>()
   const listeners = new Set<() => void>()
   let revision = 0
   const notify = () => { revision++; listeners.forEach(listener => listener()) }
@@ -40,6 +42,7 @@ export function createIssueChoices() {
     return value
   }
   return {
+    confirmed, readbacks, checks: new Set<Map<string, Issue>>(),
     session: new AbortController().signal,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     snapshot: (id?: string) => id && !restored.has(id) ? pending.get(id)?.choices : revision,
@@ -52,7 +55,10 @@ export function createIssueChoices() {
       notify()
     },
     preview(row: Row, data: Directory) {
-      return projectChoices(row.id, row.labels ?? [], (labels, input) => project(labels, input, data))
+      const saved = confirmed.get(row.id)
+      const labels = saved && saved.version > (row.version ?? 0)
+        ? saved.labels.map(item => data.labels.find(label => label.id === item.id)).filter(label => label !== undefined) : row.labels ?? []
+      return projectChoices(row.id, labels, (labels, input) => project(labels, input, data))
     },
     subscribers(row: Pick<Issue, 'id' | 'subscriberIds'>) {
       return projectChoices(row.id, row.subscriberIds, (ids, { clearSubscribers, removedSubscriberIds, addedSubscriberIds }) => {
@@ -62,8 +68,9 @@ export function createIssueChoices() {
       })
     },
     begin(ids: string[], input: IssueUpdateInput, mutationId?: string) {
-      const token = { input, mutationId }
+      const token = { input, mutationId, checking: new Set<string>() }
       for (const id of ids) {
+        readbacks.delete(id)
         const entry = pending.get(id) ?? { choices: [], failed: false, inFlight: 0 }
         entry.inFlight++
         entry.choices = [...entry.choices, token]
@@ -71,6 +78,7 @@ export function createIssueChoices() {
       }
       notify()
       return {
+        checking: token.checking,
         finish() {
           const keep = new Set<string>()
           for (const id of ids) {
@@ -85,7 +93,9 @@ export function createIssueChoices() {
             const entry = pending.get(id)!
             if (mutationId) restored.get(id)?.delete(mutationId)
             entry.failed ||= failed
-            entry.choices = entry.choices.filter(item => item !== token)
+            // A newer confirmation includes earlier writes still awaiting a visibility check.
+            const index = entry.choices.indexOf(token)
+            entry.choices = entry.choices.filter((item, i) => item !== token && (failed || i >= index || !item.checking.delete(id)))
           }
           notify()
         },

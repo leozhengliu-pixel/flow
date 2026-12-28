@@ -6,7 +6,7 @@ import { teamHierarchy } from '@/lib/team-hierarchy';
 import { teamJoinRefused } from '@/lib/team-access';
 import { personMatchesQuery, personSearchText, personUsername } from '@/lib/people';
 import { memberProfileHandle, memberProfilePath } from '@/lib/app-routes';
-import { compareDirectoryTeams, indexTeamPeople, matchesTeamDate, matchesTeamFilters, teamDateChoices, teamDirectoryRows, teamTimestamp, type TeamFilterField, type TeamOrdering } from './team-directory-model';
+import { compareDirectoryTeams, indexTeamPeople, matchesTeamDate, matchesTeamFilters, teamDateChoices, teamDirectoryRows, teamTimestamp, type TeamDirectoryRow, type TeamFilterField, type TeamOrdering } from './team-directory-model';
 import { TreeCurve } from '@/components/property/property-menu';
 import { DisclosureTriangle } from '@/components/ui/disclosure-triangle';
 import { FilledCheckIcon, PlusIcon, SidebarLeftIcon } from '@/components/ui/view-action-icons';
@@ -23,11 +23,13 @@ import {
   X,
 } from "lucide-react";
 import {
-  Fragment,
+  Fragment, memo, useCallback,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
+import { sameJsonValue } from '@/lib/same-json-value';
+import { useStableCallback } from '@/hooks/use-latest-ref';
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { VirtualColumnList } from '@/components/ui/virtual-column-list';
 import { toggleFavoriteFor } from "@/lib/favorites";
@@ -592,6 +594,10 @@ function DirectorySortHeader({
   );
 }
 
+const DirectoryTeamRow = memo(function DirectoryTeamRow({ row, render }: { row: TeamDirectoryRow; render: (row: TeamDirectoryRow) => ReactNode }) {
+  return render(row);
+}, sameJsonValue);
+
 function TeamsDirectory({
   data,
   onMembers,
@@ -611,7 +617,7 @@ function TeamsDirectory({
   onReload: (teamId?: string) => Promise<void>;
 }) {
   const {t, locale}=useI18n();
-  const joinTeam = async (teamId: string) => {
+  const joinTeam = useStableCallback(async (teamId: string) => {
     try {
       await setTeamMembership(data.workspace.urlKey, teamId, data.viewer.id, true, 'member');
       onJoined?.(teamId);
@@ -619,14 +625,14 @@ function TeamsDirectory({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not join team'));
     }
-  };
+  });
   const { filters, setFilters, preferences, setPreferences } = useTeamDirectoryControls(data.workspace.id, data.viewer.id);
   const hierarchy = useMemo(() => teamHierarchy(data.teams, data.teamSettings), [data.teams, data.teamSettings]);
   const joinRefused = useMemo(() => new Set(data.teams.filter(team => teamJoinRefused(data, team)).map(team => team.id)), [data]);
   const collapsedTeams = useMemo(() => new Set(preferences.collapsed), [preferences.collapsed]);
-  const toggleCollapsed = (teamId: string) => setPreferences(current => ({ ...current, collapsed: current.collapsed.includes(teamId) ? current.collapsed.filter(id => id !== teamId) : [...current.collapsed, teamId] }));
+  const toggleCollapsed = useStableCallback((teamId: string) => setPreferences(current => ({ ...current, collapsed: current.collapsed.includes(teamId) ? current.collapsed.filter(id => id !== teamId) : [...current.collapsed, teamId] })));
   const { descending, ordering } = preferences;
-  const columns = new Set(preferences.columns);
+  const columns = useMemo(() => new Set(preferences.columns), [preferences.columns]);
   const [dateOpen, setDateOpen] = useState(false);
   const [query, setQuery] = useState("");
   const people = useMemo(() => indexTeamPeople(data.teamMembers), [data.teamMembers]);
@@ -637,7 +643,6 @@ function TeamsDirectory({
   const teamMetrics = useMemo(() => {
     const usersById = new Map(data.users.map(user => [user.id, user]));
     const metrics = new Map(data.teams.map(team => [team.id, {
-      memberIds: new Set<string>(),
       users: [] as User[],
       owners: [] as User[],
       viewerMember: false,
@@ -649,7 +654,6 @@ function TeamsDirectory({
     for (const membership of data.teamMembers) {
       const metric = metrics.get(membership.teamId);
       if (!metric) continue;
-      metric.memberIds.add(membership.userId);
       const user = usersById.get(membership.userId);
       if (user) metric.users.push(user);
       if (membership.role === "owner" && user) metric.owners.push(user);
@@ -770,6 +774,55 @@ function TeamsDirectory({
   const clearFilters = () => {
     setFilters({ members: [], owners: [], private: [], created: [], operators: {}, conjunction: 'and', advanced: false });
   };
+  const renderTeam = useCallback(({ team, depth, hasChildren, context, through, branchBelow }: TeamDirectoryRow) => {
+    const { users = [], owners = [], cycleCount = 0, projectCount = 0, viewerMember, favorite, subscribed } = teamMetrics.get(team.id) ?? {};
+    const description = data.teamSettings?.[team.id]?.description?.trim();
+    return (
+      <div className="workspace-team-row" data-context={context || undefined} role="link" tabIndex={0}
+        style={{ "--team-depth": depth } as React.CSSProperties}
+        onClick={() => onOpen(team)} onKeyDown={event => { if (event.key === "Enter") onOpen(team); }}>
+        <div className="workspace-team-identity" title={hierarchy.path(team.id)}>
+          {/* Tree guides: a level's line runs on while a later sibling follows, the row's own level ends in the curve. */}
+          {through.filter(level => level < depth).map(level => <i key={level} className="workspace-team-tree-line" data-continues="" style={{ "--tree-level": level } as React.CSSProperties} aria-hidden="true"/>)}
+          {depth > 0 && <>
+            <i className="workspace-team-tree-line" data-continues={through.includes(depth) ? "" : undefined} style={{ "--tree-level": depth } as React.CSSProperties} aria-hidden="true"/>
+            <TreeCurve className="workspace-team-tree-elbow" style={{ "--tree-level": depth } as React.CSSProperties}/>
+          </>}
+          {branchBelow && <i className="workspace-team-tree-line" data-branch="" style={{ "--tree-level": depth + 1 } as React.CSSProperties} aria-hidden="true"/>}
+          <span className="workspace-team-glyph-slot"><TeamGlyph team={team} /></span>
+          <strong>{team.name}</strong>
+          {columns.has("id") && <small>{team.key}</small>}
+          {hasChildren && <button type="button" className="workspace-team-expand" aria-label={t(collapsedTeams.has(team.id) ? "Expand team" : "Collapse team")} aria-expanded={!collapsedTeams.has(team.id)} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); toggleCollapsed(team.id); }}><DisclosureTriangle open={!collapsedTeams.has(team.id)}/></button>}
+        </div>
+        <span className="workspace-team-description" title={description || undefined}>{description}</span>
+        {columns.has("membership") && (
+          viewerMember ? <span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" disabled={joinRefused.has(team.id)} title={joinRefused.has(team.id) ? t('This team requires an invitation') : undefined} onClick={event=>{event.stopPropagation();void joinTeam(team.id)}}>{t('Join')}</button>
+        )}
+        {columns.has("owners") && (
+          <span className="workspace-team-owner">
+            {owners.map(owner => <DirectoryUserAvatar key={owner.id} user={owner} />)}
+            {owners.map(owner => owner.displayName).join(', ') || 'No owner'}
+          </span>
+        )}
+        {columns.has("members") && (
+          <button className="workspace-team-members" type="button" aria-label="Open team member page"
+            onClick={event => { event.stopPropagation(); onMembers(team); }}>
+            {users.slice(0, 3).map(user => <DirectoryUserAvatar key={user.id} user={user} />)}
+          </button>
+        )}
+        {columns.has("cycle") && <button className="workspace-team-projects" type="button" aria-label={`Open Cycle ${cycleCount} ${cycleCount===1?'cycle':'cycles'}`} onClick={event=>{event.stopPropagation();onCycles(team)}}><Circle/>{cycleCount}</button>}
+        {columns.has("projects") && (
+          <button className="workspace-team-projects" type="button" aria-label="Open team projects page"
+            onClick={event => { event.stopPropagation(); onProjects(team); }}>
+            <FlowProjectIcon />{projectCount}
+          </button>
+        )}
+        {columns.has("created") && <time dateTime={team.createdAt}>{formatTeamDate(team, 'created')}</time>}
+        {columns.has("updated") && <time dateTime={team.updatedAt}>{formatTeamDate(team, 'updated')}</time>}
+        <TeamRowMenu data={data} team={team} workspaceKey={data.workspace.urlKey} favorite={Boolean(favorite)} subscribed={Boolean(subscribed)} />
+      </div>
+    );
+  }, [collapsedTeams, columns, data, hierarchy, joinRefused, joinTeam, locale, onCycles, onMembers, onOpen, onProjects, t, teamMetrics, toggleCollapsed]);
   return (
     <>
       <div className="workspace-directory__toolbar workspace-teams-toolbar">
@@ -857,96 +910,9 @@ function TeamsDirectory({
             {columns.has("projects") && <span>{t('Active projects')}</span>}
             {(['created', 'updated'] as const).map(field => columns.has(field) && <button key={field} aria-label={`Order by ${field === 'created' ? 'Created' : 'Updated'}`} className={ordering === field ? "is-sorted" : undefined} type="button" onClick={() => { if (ordering === field) setDescending(value => !value); else setOrdering(field); }}>{field === 'created' ? 'Created' : 'Updated'}{ordering === field && (descending ? <ArrowUp aria-hidden="true"/> : <ArrowDown aria-hidden="true"/>)}</button>)}
             <span />
-          </div>} items={teamRows} itemKey={row => row.team.id} render={({team, depth, hasChildren, context, through, branchBelow}) => {
-            const metric = teamMetrics.get(team.id);
-            const viewerMembership = metric?.viewerMember;
-            const teamUsers = metric?.users ?? [];
-            const owners = metric?.owners ?? [];
-            const cycleCount = metric?.cycleCount ?? 0;
-            const projectCount = metric?.projectCount ?? 0;
-            const description = data.teamSettings?.[team.id]?.description?.trim();
-            return (
-              <div
-                className="workspace-team-row"
-                data-context={context || undefined}
-                key={team.id}
-                role="link"
-                tabIndex={0}
-                style={{ "--team-depth": depth } as React.CSSProperties}
-                onClick={() => onOpen(team)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") onOpen(team);
-                }}
-              >
-                <div className="workspace-team-identity" title={hierarchy.path(team.id)}>
-                  {/* Tree guides: a level's line runs on while a later sibling follows, the row's own level ends in the curve. */}
-                  {through.filter(level => level < depth).map(level => <i key={level} className="workspace-team-tree-line" data-continues="" style={{ "--tree-level": level } as React.CSSProperties} aria-hidden="true"/>)}
-                  {depth > 0 && <>
-                    <i className="workspace-team-tree-line" data-continues={through.includes(depth) ? "" : undefined} style={{ "--tree-level": depth } as React.CSSProperties} aria-hidden="true"/>
-                    <TreeCurve className="workspace-team-tree-elbow" style={{ "--tree-level": depth } as React.CSSProperties}/>
-                  </>}
-                  {branchBelow && <i className="workspace-team-tree-line" data-branch="" style={{ "--tree-level": depth + 1 } as React.CSSProperties} aria-hidden="true"/>}
-                  <span className="workspace-team-glyph-slot"><TeamGlyph team={team} /></span>
-                  <strong>{team.name}</strong>
-                  {columns.has("id") && <small>{team.key}</small>}
-                  {hasChildren && !searching && <button type="button" className="workspace-team-expand" aria-label={t(collapsedTeams.has(team.id) ? "Expand team" : "Collapse team")} aria-expanded={!collapsedTeams.has(team.id)} onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); toggleCollapsed(team.id); }}><DisclosureTriangle open={!collapsedTeams.has(team.id)}/></button>}
-                </div>
-                <span className="workspace-team-description" title={description || undefined}>{description}</span>
-                {columns.has("membership") && (
-                  viewerMembership?<span className="workspace-team-joined" data-i18n-ignore><FilledCheckIcon/><span>{locale === 'zh-CN' ? '已加入' : 'Joined'}</span></span>:<button className="workspace-team-joined" disabled={joinRefused.has(team.id)} title={joinRefused.has(team.id) ? t('This team requires an invitation') : undefined} onClick={event=>{event.stopPropagation();void joinTeam(team.id)}}>{t('Join')}</button>
-                )}
-                {columns.has("owners") && (
-                  <span className="workspace-team-owner">
-                    {owners.map(owner => <DirectoryUserAvatar key={owner.id} user={owner} />)}
-                    {owners.map(owner => owner.displayName).join(', ') || 'No owner'}
-                  </span>
-                )}
-                {columns.has("members") && (
-                  <button
-                    className="workspace-team-members"
-                    type="button"
-                    aria-label="Open team member page"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onMembers(team);
-                    }}
-                  >
-                    {teamUsers.slice(0, 3).map((user) => (
-                      <DirectoryUserAvatar key={user.id} user={user} />
-                    ))}
-                  </button>
-                )}
-                {columns.has("cycle") && <button className="workspace-team-projects" type="button" aria-label={`Open Cycle ${cycleCount} ${cycleCount===1?'cycle':'cycles'}`} onClick={event=>{event.stopPropagation();onCycles(team)}}><Circle/>{cycleCount}</button>}
-                {columns.has("projects") && (
-                  <button
-                    className="workspace-team-projects"
-                    type="button"
-                    aria-label="Open team projects page"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onProjects(team);
-                    }}
-                  >
-                    <FlowProjectIcon />
-                    {projectCount}
-                  </button>
-                )}
-                {columns.has("created") && (
-                  <time dateTime={team.createdAt}>{formatTeamDate(team, 'created')}</time>
-                )}
-                {columns.has("updated") && (
-                  <time dateTime={team.updatedAt}>{formatTeamDate(team, 'updated')}</time>
-                )}
-                <TeamRowMenu
-                  data={data}
-                  team={team}
-                  workspaceKey={data.workspace.urlKey}
-                  favorite={Boolean(metric?.favorite)}
-                  subscribed={Boolean(metric?.subscribed)}
-                />
-              </div>
-            );
-          }}/>
+          </div>} items={teamRows} itemKey={row => row.team.id} render={row => (
+            <DirectoryTeamRow row={searching && row.hasChildren ? { ...row, hasChildren: false } : row} render={renderTeam}/>
+          )}/>
         </div>
       )}
     </>

@@ -1,7 +1,11 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
+import { readQueryWindow, type ProjectServerWindowPage } from '@/lib/query-window-api'
+import { accessReadWindow } from '@/lib/inbox-unread'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
@@ -27,16 +31,37 @@ export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (str
   }
 }
 
+const VISIBLE_EVENT = 'flow:visible-update-histories'
+const TEAM_CHANGED = 'flow:team-history-changed'
+function visibleHistories() {
+  const visible: Request[] = []
+  window.dispatchEvent(new CustomEvent(VISIBLE_EVENT, { detail: visible }))
+  return visible
+}
+
+function useVisibleHistory(kind: EntityUpdatesKind, key?: string, mode?: 'team' | 'request') {
+  useEffect(() => {
+    if (!key) return
+    const ids = key.split(',')
+    const include = (event: Event) => (event as CustomEvent<Request[]>).detail.push({ kind, ids, mode: mode === 'team' ? mode : undefined })
+    window.addEventListener(VISIBLE_EVENT, include)
+    if (mode === 'request') requestEntityUpdates(kind, ids)
+    if (mode === 'team') window.dispatchEvent(new Event(TEAM_CHANGED))
+    return () => {
+      window.removeEventListener(VISIBLE_EVENT, include)
+      if (mode === 'team') window.dispatchEvent(new Event(TEAM_CHANGED))
+    }
+  }, [key, kind, mode])
+}
+
 /** Requests updates for the given entities whenever the id list changes. */
 export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[], mode?: 'team') {
-  const key = ids.filter(Boolean).join(',')
-  useEffect(() => {
-    if (key) requestEntityUpdates(kind, key.split(','), mode)
-  }, [key, kind, mode])
+  useVisibleHistory(kind, ids.filter(Boolean).join(','), kind === 'project' && mode === 'team' ? mode : 'request')
 }
 
 export function useProjectHistory(id?: string, kind: EntityUpdatesKind = 'project') {
   const data = useContext(ApplicationStoreContext)?.data
+  useVisibleHistory(kind, id)
   const missing = Boolean(id && data?.issueCollectionPaged && !entityUpdates(data, kind, id))
   const [failed, setFailed] = useState<string>()
   const error = missing && failed === id
@@ -113,7 +138,8 @@ export function rebaseBootstrapProjectUpdates(before: ReturnType<typeof projectU
   return { ...next, projectUpdates }
 }
 
-export const ProjectUpdateDates = createContext<Map<string, string | null> | undefined>(undefined)
+type UpdateDates = Map<string, { date: string | null; version: string }>
+export const ProjectUpdateDates = createContext<UpdateDates | undefined>(undefined)
 
 /** App-level loader: fetches requested entities' updates in paged mode. */
 export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetData) {
@@ -121,12 +147,35 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
-  const [dates, setDates] = useState(() => new Map<string, string | null>())
-  useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => setDates(new Map()))
+  const pending = useRef<AbortController | undefined>(undefined)
+  const [{ dates, resume }, reset] = useState<{ dates: UpdateDates; resume: Request[] }>(() => ({ dates: new Map(), resume: [] }))
+  useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => reset({ dates: new Map(), resume: [] }))
 
   useEffect(() => {
     if (!paged || !workspaceKey || !viewerId) return
-    const controller = new AbortController()
+    const reads = accessReadWindow()
+    const onReconnect = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail?.workspaceKey !== workspaceKey || !detail.reconnect) return
+      reads.changed(() => {
+        pending.current?.abort()
+        const visible = visibleHistories()
+        const keep = new Set(visible.flatMap(({ kind, ids }) => ids.map(id => `${kind}:${id}`)))
+        const retain = <T,>(kind: EntityUpdatesKind, rows: Record<string, T> = {}) =>
+          Object.fromEntries(Object.entries(rows).filter(([id]) => keep.has(`${kind}:${id}`)))
+        // Keep displayed rows during the read. A fresh loader retires pending reads and loaded IDs together.
+        setData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId && current.issueCollectionPaged
+          ? { ...current, projectUpdates: retain('project', current.projectUpdates), initiativeUpdates: retain('initiative', current.initiativeUpdates) } : current)
+        reset({ dates: new Map(), resume: visible })
+      })
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
+    return () => { reads.cancel(); window.removeEventListener(ISSUE_QUERY_INVALIDATED, onReconnect) }
+  }, [paged, workspaceKey, viewerId, data?.sync?.authzEpoch, setData])
+
+  useEffect(() => {
+    if (!paged || !workspaceKey || !viewerId) return
+    const controller = pending.current = new AbortController()
     const loaded = new Set<string>()
     const inflight = new Map<string, Request['mode']>()
     const ready = new Map<string, (current: BootstrapData) => BootstrapData>()
@@ -197,24 +246,60 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       detail.ids.slice(0, MAX_PER_REQUEST).forEach(id => enqueue(detail.kind, id, detail.mode))
       pump()
     }
+    let team: AbortController | undefined
+    let projects = new Set<string>()
+    const checkTeam = async () => {
+      team?.abort()
+      projects = new Set(visibleHistories().flatMap(row => row.mode === 'team' ? row.ids : []))
+      const ids = [...projects]
+      for (const id of ids) loaded.delete('project:' + id)
+      if (ids.length < 2) return requestEntityUpdates('project', ids, 'team')
+      team = new AbortController()
+      const signal = AbortSignal.any([team.signal, controller.signal, currentReadSession()])
+      let epoch = latest.current?.sync?.authzEpoch
+      const populated = new Set<string>()
+      try {
+        for (let i = 0; i < ids.length; i += 100) {
+          const values = ids.slice(i, i + 100)
+          const query = { schema: 1 as const, display: { grouping: 'No grouping', subGrouping: 'No grouping', showClosed: 'All' },
+            filters: [{ field: 'project', operator: 'is', values }] }
+          const page = await singleReadAttempt(signal, () => readQueryWindow<ProjectServerWindowPage>(workspaceKey, 'projects', query, undefined, signal))
+          if (signal.aborted) return
+          epoch ??= page.authzEpoch
+          const returned = new Set(page.items.map(row => row.id))
+          const dates = Object.entries(page.latestUpdates ?? {})
+          if (page.hasMore || page.offset || page.total !== values.length || page.items.length !== values.length ||
+              page.authzEpoch !== epoch || values.some(id => !returned.has(id)) ||
+              dates.some(([id, at]) => !returned.has(id) || !Number.isFinite(Date.parse(at)))) return requestEntityUpdates('project', ids, 'team')
+          for (const [id] of dates) populated.add(id)
+        }
+      } catch { populated.clear() }
+      // A server without update dates and an entirely empty team look alike.
+      if (!signal.aborted) requestEntityUpdates('project', populated.size
+        ? ids.filter(id => populated.has(id) || latest.current?.projectUpdates[id]?.length) : ids, 'team')
+    }
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
       if (!target) return
       if (target.kind === 'project') dates.delete(target.id)
       const key = `${target.kind}:${target.id}`
-      if (!loaded.has(key) && !inflight.has(key)) return
+      if (!loaded.has(key) && !inflight.has(key) && !(target.kind === 'project' && projects.has(target.id))) return
       enqueue(target.kind, target.id, 'refresh')
       pump()
     }
     window.addEventListener(REQUEST_EVENT, onRequest)
     window.addEventListener('flow:pulse-activity', onActivity)
+    window.addEventListener(TEAM_CHANGED, checkTeam)
+    for (const { kind, ids, mode } of resume) if (mode !== 'team') requestEntityUpdates(kind, ids, mode)
+    void checkTeam()
     return () => {
       controller.abort()
       window.clearTimeout(timer)
       ready.clear()
+      window.removeEventListener(TEAM_CHANGED, checkTeam)
       window.removeEventListener(REQUEST_EVENT, onRequest)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
-  }, [dates, latest, paged, setData, viewerId, workspaceKey])
+  }, [dates, latest, paged, resume, setData, viewerId, workspaceKey])
   return dates
 }

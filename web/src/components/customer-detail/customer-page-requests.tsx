@@ -1,5 +1,6 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { useLocation } from 'react-router-dom'
 import { Paperclip } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
@@ -67,17 +68,18 @@ export function CustomerPageRequests({ data, customer, groups, archivedCount, sh
   const hiddenByDisplayOptions = groups.length - visible.length
 
   // A `#customerRequest-{id}` link opens and reveals that request (the reference app highlights it).
-  const [seenGroupCount, setSeenGroupCount] = useState<number>()
-  if (seenGroupCount !== groups.length) {
-    setSeenGroupCount(groups.length)
-    const key = hashedRequestGroupKey(groups)
+  const navigation = JSON.stringify([useLocation().key, customer.id, window.location.hash])
+  const [reveal, setReveal] = useState<{ navigation: string; key?: string }>()
+  if (reveal?.navigation !== navigation || !reveal.key) {
+    const key = hashedRequestGroupKey(visible)
+    if (key || reveal?.navigation !== navigation) setReveal({ navigation, key })
     if (key) setExpanded(current => new Set([...current, key]))
   }
   useEffect(() => {
-    const key = hashedRequestGroupKey(groups)
+    const key = reveal?.key
     if (!key) return
     requestAnimationFrame(() => document.querySelector(`[data-customer-need="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'center' }))
-  }, [groups.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [reveal])
 
   const toggle = (key: string, open?: boolean) => setExpanded(current => {
     const next = new Set(current)

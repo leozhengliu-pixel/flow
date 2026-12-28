@@ -958,6 +958,12 @@ dialect	./cmd/server	TestInitiativeUpdatesDuringPeerLag
 dialect	./cmd/server	TestInitiativeUpdatesSlugDuringPeerLag
 dialect	./cmd/server	TestInitiativesManifestBudgetFallback
 dialect	./cmd/server	TestInlineDocumentEditorSnapshot
+dialect	./cmd/server	TestInsightCountAnswers
+dialect	./cmd/server	TestInsightCountBounds
+dialect	./cmd/server	TestInsightCountCost
+dialect	./cmd/server	TestInsightCountDifferential
+dialect	./cmd/server	TestInsightCountOrdinary
+dialect	./cmd/server	TestInsightCountWorkspaceRename
 dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime
@@ -2183,6 +2189,7 @@ dialect	./cmd/server	TestSessionLifecycleRevokedMembership
 dialect	./cmd/server	TestSettingsDeveloperTokenReadFailure
 dialect	./cmd/server	TestSettingsFenceHTTP
 dialect	./cmd/server	TestSettingsFenceSeenTime
+dialect	./cmd/server	TestSettingsPatchClearsOnlyNamedSCIMGroups
 dialect	./cmd/server	TestSettingsPatchKeyCase
 dialect	./cmd/server	TestSettingsPointFailures
 dialect	./cmd/server	TestSettingsPointSurvivesReload
@@ -5415,6 +5422,7 @@ dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
+mysql-capture	./internal/store	TestMovedDocumentsDifferential
 mysql-capture	./internal/store	TestMySQLAccountLockOrderUpgrade
 mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
 mysql-capture	./internal/store	TestMySQLRootVersionDifferential

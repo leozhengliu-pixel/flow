@@ -5,6 +5,7 @@ import { reviewAgentPath, reviewPath } from "@/lib/app-routes";
 import type { BootstrapData, CodeReview } from "@/types/flow";
 
 import { EMBEDDED_REVIEW_NARROW_WIDTH, nextEmbeddedAgentShown, parseEmbeddedReviewPath } from "./embedded-review-model";
+import { ReviewDraftHost } from "./review-drafts";
 import { ReviewsPage } from "./reviews-page";
 
 /**
@@ -50,7 +51,7 @@ export function EmbeddedReview({
   );
   return (
     <div ref={rootRef} className="reviews-embedded-host" style={{ height: "100%", minHeight: 0 }}>
-      <ReviewsPage
+      <ReviewDraftHost><ReviewsPage
         data={data}
         view="for-you"
         review={review}
@@ -60,7 +61,7 @@ export function EmbeddedReview({
         onNavigate={navigate}
         onReload={onReload}
         embedded={{ onOpenFull: () => onNavigate(sessionId ? reviewAgentPath(workspaceKey, review, sessionId, { tab: state.tab, showAgent: state.showAgent }) : reviewPath(workspaceKey, review, state.tab)) }}
-      />
+      /></ReviewDraftHost>
     </div>
   );
 }

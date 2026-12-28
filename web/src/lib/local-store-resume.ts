@@ -1,4 +1,5 @@
-import type { AccountBootstrap, AuthSession, BootstrapData, SyncChanges } from '@/types/flow'
+import type { AccountBootstrap, AuthSession, BootstrapData, IssueListSLA, SyncChanges } from '@/types/flow'
+import { slaFeatureEnabled } from '@/components/settings/sla-model'
 import type { AppRoute } from './app-routes'
 import { ApiError, requestRetryingBusy } from './api-client'
 import { localStoreBootstrap } from './local-store-bootstrap'
@@ -51,7 +52,7 @@ const directoryFields = [
   'projects', 'projectStatuses', 'projectDisplayDefault', 'initiatives', 'cycles', 'cycleSettings', 'customers',
   'customerStatuses', 'customerTiers', 'savedViews', 'favorites', 'favoriteFolders', 'subscriptions',
   'threadSubscriptions', 'teamResourceSections', 'teamPinnedResources', 'releases', 'releasePipelines',
-  'issueTemplates', 'customEmojis', 'inboxUnreadCount', 'reviewCount',
+  'slaRules', 'issueTemplates', 'customEmojis', 'inboxUnreadCount', 'reviewCount',
 ] as const satisfies readonly (keyof BootstrapData)[]
 
 function emptyCollections(data: BootstrapData) {
@@ -70,6 +71,15 @@ function listDirectory(data: BootstrapData) {
   const directory = emptyCollections(data)
   Object.assign(directory, Object.fromEntries(directoryFields.map(key => [key, data[key]])))
   directory.documents = (data.documents ?? []).map(document => ({ ...document, content: '', contentState: undefined, contentData: undefined }))
+  directory.settings = { sla: data.settings?.sla }
+  directory.issueSlas = (data.issueSlas ?? []).flatMap((sla): IssueListSLA | [] => {
+    if (sla.status === 'removed') return []
+    const clock = { issueId: sla.issueId, ruleId: sla.ruleId, ...(sla.breachedAt && { breachedAt: sla.breachedAt }) }
+    if (sla.status === 'paused') return { ...clock, status: sla.status, remainingMinutes: sla.remainingMinutes }
+    if (sla.status === 'active') return { ...clock, status: sla.status, dueAt: sla.dueAt }
+    if (sla.status === 'completed') return { issueId: sla.issueId, ruleId: sla.ruleId, status: 'completed' }
+    return { issueId: sla.issueId, ruleId: sla.ruleId, status: 'breached' }
+  })
   directory.issueCollectionPaged = false
   return directory
 }
@@ -179,6 +189,7 @@ async function renderWorkspace(db: LocalStoreDB, checkpoint: LocalMeta, seeded =
 function workspaceView(db: LocalStoreDB, checkpoint: LocalMeta, view: Awaited<ReturnType<LocalStoreDB['readIssueWorkspace']>>, seeded = false) {
   if (!view || !db.valid) return undefined
   const data = { ...view.directory, issues: view.issues }
+  data.issueSlasUnavailable = !Object.hasOwn(data.settings ?? {}, 'sla') || (!data.issueSlas.length && slaFeatureEnabled(data))
   confirmed.set(data, { checkpoint, seeded })
   return data
 }
@@ -217,6 +228,7 @@ async function seedWorkspace(scope: Scope, started: number, signal?: AbortSignal
   if (current !== localStoreGeneration()) return undefined
   // allow-post-write-read: a saved timezone restarts bootstrap before reaching these baseline reads
   const issues = await loadIssues(scope, manifest, signal)
+  directory.issueSlas = directory.issueSlas.filter(sla => issues.has(sla.issueId))
   // allow-post-write-read: only needed to verify the checkpoint of the baseline just loaded
   const page = await readLocalIssueChanges(scope, manifest, signal)
   if (page.next !== manifest.head || page.revision !== manifest.revision) throw new LocalStoreRefreshRequired('checkpoint-changed', 'Workspace changed during bootstrap')

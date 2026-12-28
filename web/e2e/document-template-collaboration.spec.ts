@@ -23,7 +23,8 @@ function encodedTemplateBody() {
     const fragment = doc.getXmlFragment('prosemirror')
     const title = new XmlElement<{ level: number }>('heading')
     const body = new XmlElement('paragraph')
-    fragment.push([title, body])
+    // The fragment signature assumes string attributes. ProseMirror stores heading levels as numbers.
+    fragment.push([title as unknown as XmlElement, body])
     title.setAttribute('level', 1)
     title.push([new XmlText(heading)])
     body.push([new XmlText(paragraph)])

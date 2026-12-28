@@ -1,3 +1,4 @@
+import { useStableCallback } from "@/hooks/use-latest-ref";
 import { MyIssuesListError } from '@/components/my-issues/my-issues-list'
 import { LoadingContainer } from '@/components/ui/loading-caret'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
@@ -8,6 +9,9 @@ import * as ContextMenu from "@radix-ui/react-context-menu";
 import { Layers2, Link2, Pencil, Star, Trash2 } from "lucide-react";
 import { FlowFavoriteFilledIcon, FlowFavoriteIcon, FlowUrlIcon } from "@/components/issue/flow-header-icons";
 import { toast } from "@/lib/toast";
+import { sameJsonValue } from '@/lib/same-json-value';
+import { liveReads } from '@/lib/live-reads';
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch';
 import { fetchProjectIssueSummary, type IssueRecordSummary } from '@/lib/api';
 import { projectPulseSubscribed } from '@/lib/pulse-subscriptions';
 import { ViewGlyph } from "@/components/views/view-icon-picker";
@@ -76,6 +80,8 @@ import {
 
 export type { ProjectDetailTab } from "./project-detail-types";
 
+const NO_LABELS: string[] = [];
+
 export function ProjectDetailPage(props: ProjectDetailProps) {
   const { t } = useI18n();
   const [slackOpen,setSlackOpen] = useState(false);
@@ -123,17 +129,26 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     teamMembers: props.issueData?.teamMembers,
     initiatives: props.initiatives,
   }), [project, viewer.id, props.issueData?.subscriptions, props.issueData?.teamMembers, props.subscription, props.initiatives]);
-  const labelSelection = useLabelSelection(project.labelIds ?? []);
+  const labelSelection = useLabelSelection(project.labelIds ?? NO_LABELS);
   const [issueSummary, setIssueSummary] = useState<IssueRecordSummary>();
+  const previousIssues = useRef(issues);
+  const summaries = useMemo(() => liveReads(signal => fetchProjectIssueSummary(project.id, signal).then(
+    value => { if (!signal.aborted) setIssueSummary(previous => sameJsonValue(previous, value) ? previous : value) },
+  ), error => toast.error('Could not load project issue totals', { description: error instanceof Error ? error.message : undefined })), [project.id]);
+  useEffect(() => summaries.cancel, [summaries, props.issueData?.issueCollectionPaged, props.issueData?.issueCollectionRevision]);
   useEffect(() => {
     if (!props.issueData?.issueCollectionPaged) return;
-    const abort = new AbortController();
-    void fetchProjectIssueSummary(project.id, abort.signal).then(setIssueSummary).catch(error => {
-      if (!abort.signal.aborted) toast.error('Could not load project issue totals', { description: error.message });
-    });
-    return () => abort.abort();
-  }, [project.id, props.issueData?.issueCollectionPaged, props.issueData?.issueCollectionRevision, issues]);
-  const displayedProject = { ...project, labelIds: labelSelection.selectedIds, ...(issueSummary ? { issueCount: issueSummary.total, progress: issueSummary.total ? issueSummary.completed / issueSummary.total * 100 : 0 } : {}) };
+    summaries.refresh(onlyRemoteIssues(previousIssues.current, issues));
+    previousIssues.current = issues;
+  }, [summaries, props.issueData?.issueCollectionPaged, props.issueData?.issueCollectionRevision, issues]);
+  const displayedProject = useMemo(() => ({
+    ...project,
+    labelIds: labelSelection.selectedIds,
+    ...(issueSummary ? {
+      issueCount: issueSummary.total,
+      progress: issueSummary.total ? issueSummary.completed / issueSummary.total * 100 : 0,
+    } : {}),
+  }), [project, labelSelection.selectedIds, issueSummary]);
   const issueStateKey = `flow:project:${project.id}:issues`;
   // The Issues tab keeps its own filters and display (remembered per project); a saved view
   // shows its own, which never leak into the Issues tab.
@@ -414,6 +429,10 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
 
   const [routedSavedViewId, setRoutedSavedViewId] = useState(savedView?.id);
   useResetOnChange([issueLabels, project.id, savedView], () => {
+    if (savedView?.projectId === project.id)
+      setViewIssueFilters(filtersFromSavedView(savedView.filters, issueLabels));
+  });
+  useResetOnChange([project.id, savedView], () => {
     const previous = routedSavedViewId;
     setRoutedSavedViewId(savedView?.id);
     // Leaving a saved view's route (e.g. for the Issues tab) leaves the view.
@@ -423,11 +442,10 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
     }
     if (savedView.projectId !== project.id) return;
     setActiveSavedViewId(savedView.id);
-    setViewIssueFilters(filtersFromSavedView(savedView.filters, issueLabels));
     setViewIssueDisplay(displayFromSavedView(savedView.display));
   }, { runOnMount: true });
 
-  const save = async (input: Parameters<ProjectDetailProps["onUpdate"]>[1]) => {
+  const save = async (input: Parameters<ProjectDetailProps["onUpdate"]>[1], rethrow = false) => {
     try {
       if (input.labelIds !== undefined) await labelSelection.save(input.labelIds, () => onUpdate(project.id, input));
       else await onUpdate(project.id, input);
@@ -435,6 +453,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
       toast.error("Could not update project", {
         description: error instanceof Error ? error.message : undefined,
       });
+      if (rethrow) throw error;
     }
   };
   const toggleFavorite = async () => {
@@ -456,6 +475,47 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
       throw error;
     }
   };
+
+  const changeDetails = useStableCallback(setDetailsOpen);
+  const panelButtons = useMemo(() => <>
+    {!phone && <FlowTooltip label={t(insightsOpen ? "Close project insights" : "Open project insights")}>
+      <button
+        aria-label={t(insightsOpen ? "Close project insights" : "Open project insights")}
+        aria-pressed={insightsOpen}
+        data-project-insights=""
+        className="project-detail-page__toolbar-button ui-pill"
+        onClick={() => {
+          setInsightsOpen((value) => !value);
+          changeDetails(false);
+          setResolvedCommentsOpen(false);
+        }}
+        type="button"
+      >
+        <InsightsIcon height={14} width={14} />
+      </button>
+    </FlowTooltip>}
+    <FlowTooltip
+      label={t(detailsOpen ? "Close project details" : "Open project details")}
+      shortcut={shortcutLabels.toggleDetails}
+    >
+      <button
+        aria-label={
+          detailsOpen ? "Close project details" : "Open project details"
+        }
+        aria-pressed={detailsOpen}
+        className="project-detail-page__toolbar-button ui-pill"
+        onClick={() => {
+          changeDetails((value) => !value);
+          setInsightsOpen(false);
+          setResolvedCommentsOpen(false);
+        }}
+        type="button"
+      >
+        <SidebarIcon className="project-overview__desktop-icon" />
+        <SidebarRightIcon className="project-overview__mobile-icon" open={detailsOpen} />
+      </button>
+    </FlowTooltip>
+  </>, [phone, t, insightsOpen, detailsOpen, shortcutLabels.toggleDetails, changeDetails]);
 
   return (
     // An issue made from a comment's selection goes to this project (and its first team).
@@ -730,43 +790,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
               }}
             />
           )}
-          {!phone && <FlowTooltip label={t(insightsOpen ? "Close project insights" : "Open project insights")}>
-            <button
-              aria-label={t(insightsOpen ? "Close project insights" : "Open project insights")}
-              aria-pressed={insightsOpen}
-              data-project-insights=""
-              className="project-detail-page__toolbar-button ui-pill"
-              onClick={() => {
-                setInsightsOpen((value) => !value);
-                setDetailsOpen(false);
-                setResolvedCommentsOpen(false);
-              }}
-              type="button"
-            >
-              <InsightsIcon height={14} width={14} />
-            </button>
-          </FlowTooltip>}
-          <FlowTooltip
-            label={t(detailsOpen ? "Close project details" : "Open project details")}
-            shortcut={shortcutLabels.toggleDetails}
-          >
-            <button
-              aria-label={
-                detailsOpen ? "Close project details" : "Open project details"
-              }
-              aria-pressed={detailsOpen}
-              className="project-detail-page__toolbar-button ui-pill"
-              onClick={() => {
-                setDetailsOpen((value) => !value);
-                setInsightsOpen(false);
-                setResolvedCommentsOpen(false);
-              }}
-              type="button"
-            >
-              <SidebarIcon className="project-overview__desktop-icon" />
-              <SidebarRightIcon className="project-overview__mobile-icon" open={detailsOpen} />
-            </button>
-          </FlowTooltip>
+          {panelButtons}
         </div>
       </div>
       </div>
@@ -793,6 +817,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
               }
               projectIssues={projectIssues}
               save={save}
+              saveText={input => save(input, true)}
             />
           )}
           {tab === "requests" && props.issueData && (
@@ -809,6 +834,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
             (props.editingSavedView && activeSavedView ? (
               <ProjectNewView
                 {...props}
+                key={activeSavedView.id}
                 editingView
                 savedView={activeSavedView}
                 labels={issueLabels}
@@ -958,7 +984,8 @@ function ProjectTab({
     /\/(overview|activity|requests|issues|view\/new|view\/[^/]+(?:\/edit)?)$/,
     "",
   );
-  return (
+  const change = useStableCallback(onChange);
+  return useMemo(() => (
     <FlowTooltip label={tooltip ? t(tooltip) : undefined} shortcut={shortcut}>
     <a
       aria-current={active ? "page" : undefined}
@@ -969,13 +996,13 @@ function ProjectTab({
       onClick={(event) => {
         if (event.metaKey || event.ctrlKey || event.shiftKey) return;
         event.preventDefault();
-        onChange(id);
+        change(id);
       }}
     >
       <div>{children}</div>
     </a>
     </FlowTooltip>
-  );
+  ), [active, change, children, id, projectBase, shortcut, t, tooltip]);
 }
 
 const PROJECT_TAB_SHORTCUTS: Record<string, ProjectDetailTab> = {

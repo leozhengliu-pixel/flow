@@ -11,7 +11,7 @@ vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof 
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import { Shell } from './mention-field-shell'
+import { EditorShell as Shell } from './mention-field-shell'
 import { stubEditorDom } from './mention-field-test-kit'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 

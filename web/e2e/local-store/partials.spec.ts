@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { join } from 'node:path'
 import { readLocalRow, reloadDocument, test } from './fixture'
 import { measureDetailOpen } from './timing'

@@ -7,9 +7,8 @@ import type { ActorBot } from "@/types/flow";
 import "./via-app.css";
 
 /** Muted " via <App>" suffix shown next to the name of a record created through an application. */
-export function ViaApp({ user, botActor }: { user?: { app?: boolean } | null; botActor?: ActorBot | null }) {
+export function ViaApp({ user, botActor, app = viaAppName(user, botActor) }: { app?: string; user?: { app?: boolean } | null; botActor?: ActorBot | null }) {
   const t = useOptionalTranslate();
-  const app = viaAppName(user, botActor);
   if (!app) return null;
   return (
     <span className="via-app">
