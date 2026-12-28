@@ -112,10 +112,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		}
 		return work.reserve(ctx, cost)
 	}
-	lock := ""
-	if s.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
+	lock := fenceLock(tx, true)
 	field := "labels"
 	if group {
 		field = "labelGroups"
@@ -134,7 +131,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 		return event, nil, nil, err
 	}
 	if group {
-		if err := visitLabelReferenceRecords(ctx, tx, workspace, []string{"labels"}, []string{id}, func(_ metadataRecordKey, row metadataRecord) error {
+		if err := visitLabelReferenceRecords(ctx, tx, workspace, []string{"labels"}, []string{id}, func(_ metadataRecordKey, row metadataRecord, _ func([]byte)) error {
 			var label domain.IssueLabel
 			if err := json.Unmarshal(row.data, &label); err != nil {
 				return err
@@ -202,7 +199,7 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 	}
 	var removed map[string]bool
 	fields := []string{"projects", "initiatives", "issueTemplates", "projectTemplates", "triageRoutingRules", "savedViews", "favorites", "subscriptions", "workflowDefinitions", "loops"}
-	if err := visitLabelReferenceRecords(ctx, tx, workspace, fields, referenceIDs, func(key metadataRecordKey, row metadataRecord) error {
+	if err := visitLabelReferenceRecords(ctx, tx, workspace, fields, referenceIDs, func(key metadataRecordKey, row metadataRecord, queue func([]byte)) error {
 		next := cloneBootstrap(base)
 		if key.field == "projects" && work != nil {
 			if err := tx.checkProjectWriter(ctx, workspace); err != nil {
@@ -264,6 +261,8 @@ func (s *SQLiteStore) labelDeletionWrite(ctx context.Context, tx *sqlTx, workspa
 			}
 			if automation {
 				err = writeMetadataRecordRow(ctx, tx, workspace, key, metadataRecord{order: row.order, data: updated}, row.data)
+			} else if queue != nil {
+				queue(updated)
 			} else {
 				_, err = tx.ExecContext(ctx, `UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?`, []byte(updated), workspace, key.field, key.key)
 			}
@@ -290,9 +289,11 @@ func labelReferenceText(dialect string) string {
 	}
 }
 
+type labelReferenceVisitor func(metadataRecordKey, metadataRecord, func([]byte)) error
+
 // Visit candidate rows in bounded pages. A row can name several of the
 // labels, so visit it once and let the callback check its actual references.
-func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
+func visitLabelReferenceRecords(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, visit labelReferenceVisitor, work *ResourceRead) error {
 	var indexed, canonical []string
 	for _, field := range fields {
 		if work != nil && work.store.metadataResidency.requireCoverage && (field == "projects" || field == "initiatives") {
@@ -342,7 +343,7 @@ func labelReferenceMatch(dialect string, part []string, indexed bool) (string, s
 	return table, matches, patterns
 }
 
-func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, indexed bool, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead) error {
+func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace string, fields, ids []string, indexed bool, visit labelReferenceVisitor, work *ResourceRead) error {
 	if len(fields) == 0 || len(ids) == 0 {
 		return nil
 	}
@@ -350,37 +351,24 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 		return visitPostgresLabelReferences(ctx, tx, workspace, ids, visit, work, labelReferenceSource{fields, indexed})
 	}
 	clause, fieldArgs := bindList("field", fields)
-	lock := ""
-	if tx.dialect != "sqlite" {
-		lock = " FOR UPDATE"
-	}
 	const pageSize = 100
-	columns := "field,record_key,collection_order,data"
 	const cursor = "(field>? OR (field=? AND record_key>?))"
-	const order = "field,record_key"
-	scanLock := lock
-	keysOnly := work != nil
-	if keysOnly {
-		columns = "field,record_key"
-		scanLock = ""
-	}
-	// A group can refer to the same project through multiple children. Search
-	// for a page of keys together, then lock and project each matched record
-	// once. The callback removes all children, including those in later pages.
-	batchSize := 1
+	// A group can refer to the same project through multiple children.
+	// Deduplicate candidate keys before locking each page.
+	columns, scanLock, batchSize := "field,record_key,collection_order,data", fenceLock(tx, true), 1
 	if work != nil {
-		batchSize = MetadataRecordBatchMaxKeys
+		columns, scanLock, batchSize = "field,record_key", "", MetadataRecordBatchMaxKeys
 	}
 	seen := map[metadataRecordKey]bool{}
 	for part := range slices.Chunk(ids, batchSize) {
 		table, matches, patterns := labelReferenceMatch(tx.dialect, part, indexed)
 		query := `SELECT ` + columns + ` FROM ` + table + ` WHERE workspace_key=? AND ` + clause +
-			` AND ` + cursor + ` AND ` + matches + ` ORDER BY ` + order + ` LIMIT 100` + scanLock
+			` AND ` + cursor + ` AND ` + matches + ` ORDER BY field,record_key LIMIT 100` + scanLock
 		last := metadataRecordKey{}
 		for {
 			args := append([]any{workspace}, fieldArgs...)
 			args = append(args, last.field, last.field, last.key)
-			batch, err := readLabelReferencePage(ctx, tx, query, append(args, patterns...), keysOnly)
+			batch, err := readLabelReferencePage(ctx, tx, query, append(args, patterns...), work != nil)
 			if err != nil {
 				return err
 			}
@@ -388,35 +376,45 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 				break
 			}
 			last = batch[len(batch)-1].key
+			var keys []RecordKey
 			for _, item := range batch {
 				key := item.key
-				if !seen[key] {
-					if work != nil {
-						if err := work.reserve(ctx, uint64(len(key.key))+128); err != nil {
-							return err
-						}
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				if work == nil {
+					if err := visit(key, item.row, nil); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := work.reserve(ctx, uint64(len(key.key))+128); err != nil {
+					return err
+				}
+				if ctx.Value(labelPointReadsKey{}) == true || len(batch) == 1 {
+					err := func() error {
 						scratch := &ResourceRead{store: work.store}
-						err := func() error {
-							defer scratch.Close()
-							row, err := readLabelCascadeRow(ctx, tx, workspace, key, lock, scratch)
-							if errors.Is(err, sql.ErrNoRows) {
-								return ErrConcurrentWrite
-							}
-							if err != nil {
-								return err
-							}
-							return visit(key, row)
-						}()
+						defer scratch.Close()
+						row, err := readLabelCascadeRow(ctx, tx, workspace, key, fenceLock(tx, true), scratch)
+						if errors.Is(err, sql.ErrNoRows) {
+							return ErrConcurrentWrite
+						}
 						if err != nil {
 							return err
 						}
-						seen[key] = true
-						continue
-					}
-					if err := visit(key, item.row); err != nil {
+						return visit(key, row, nil)
+					}()
+					if err != nil {
 						return err
 					}
-					seen[key] = true
+					continue
+				}
+				keys = append(keys, RecordKey{key.field, key.key})
+			}
+			if len(keys) > 0 {
+				if err := (labelReferenceBatch{}).lockAndVisit(ctx, tx, workspace, keys, visit, work, "", nil); err != nil {
+					return err
 				}
 			}
 			if len(batch) < pageSize {
@@ -463,13 +461,9 @@ func readLabelCascadeRow(ctx context.Context, tx *sqlTx, workspace string, key m
 	var row metadataRecord
 	const where = ` FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
 	if work != nil {
-		length := "octet_length(data)"
-		if tx.dialect == "sqlite" {
-			length = "length(data)"
-		}
 		var size uint64
 		load := func() error {
-			return tx.QueryRowContext(ctx, `SELECT `+length+where+lock, workspace, key.field, key.key).Scan(&size)
+			return tx.QueryRowContext(ctx, `SELECT `+labelDataLength(tx)+where+lock, workspace, key.field, key.key).Scan(&size)
 		}
 		var err error
 		if lock != "" && (key.field == "labels" || key.field == "labelGroups") {
