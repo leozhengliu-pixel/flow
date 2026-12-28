@@ -687,10 +687,11 @@ func authMatrixSeed(t *testing.T, repo *store.SQLiteStore) authMatrixFixture {
 }
 
 func (f authMatrixFixture) restoreGrant(ctx context.Context, repo *store.SQLiteStore, revoke bool) error {
-	if err := repo.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
-		return err
-	}
 	return scaleRetryWrite(ctx, func() error {
+		// Credential telemetry can publish while the fixture reloads.
+		if err := repo.ReloadWorkspace(ctx, f.data.Workspace.URLKey); err != nil {
+			return err
+		}
 		return repo.MutateWorkspace(workspaceFixtureContext(ctx), f.data.Workspace.URLKey, "scale_p21.sw215_grant_change", f.grantIssue, nil, func(data *domain.Bootstrap) error {
 			for index := range data.Issues {
 				if data.Issues[index].ID == f.grantIssue {
