@@ -16,6 +16,7 @@ import { LoopAgentPanel } from "./loop-agent-panel";
 import { LoopIcon } from "./loop-glyph";
 import { loopIconColor } from "./loop-template-visuals";
 import { LoopInstructionsEditor } from "./loop-instructions-editor";
+import { LoopRefreshNotice } from "./loop-refresh-notice";
 import { ENTITY_NAMES, LOOP_PERMISSION_COPY, configStrings, isLoopDraft, loopEditPolicyLabel, loopTeam, relativeTime } from "./loop-model";
 import { LoopCommandPicker, RunLoopOnPicker, type PickerItem } from "./loop-pickers";
 import { LoopTriggerEditor } from "./loop-trigger";
@@ -99,7 +100,7 @@ export function LoopDetail({
   onReload: (changed?: Loop) => Promise<void>;
 }) {
   const { t } = useI18n();
-  const { loop, setLoop, missing } = useLoopRecord(data, loopId);
+  const { loop, setLoop, missing, notice } = useLoopRecord(data, loopId);
   const [expanded, setExpanded] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(() => new URLSearchParams(window.location.search).get("versions") === "1");
   // "?versions=1&version=<id>" (a run's "Ran version N") opens with that version selected.
@@ -197,6 +198,7 @@ export function LoopDetail({
           </button>
         </div>
       </header>
+      {notice && <LoopRefreshNotice {...notice} />}
       <div className="loops-detail-body">
       <div className="loops-detail-scroll">
         <div className="loops-detail">

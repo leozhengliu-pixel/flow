@@ -20,6 +20,7 @@ import { LoopCreateDialog, LoopCreateHub } from "./loop-create-hub";
 import { LoopIcon } from "./loop-glyph";
 import { loopIconColor } from "./loop-template-visuals";
 import { loopOwner, useLoops } from "./loop-data";
+import { LoopRefreshNotice } from "./loop-refresh-notice";
 import { ENTITY_NAMES, compactAge, isLoopDraft, loopTeam, loopTeamId, triggerSummary } from "./loop-model";
 import { TriggerIcon } from "./loop-trigger";
 import { LoopDisplayMenu, LoopFilterBar } from "./loop-list-controls";
@@ -81,7 +82,7 @@ export function LoopList({
   view?: LoopsRouteView;
 }) {
   const { t } = useI18n();
-  const [allLoops, setLoops] = useLoops(data);
+  const [allLoops, setLoops, notice] = useLoops(data);
   const [storedTab, setTab] = useState<"mine" | "all">(() => readTab());
   // The team page has no tabs; it lists every loop of the team.
   const tab = embedded ? "all" : view ?? storedTab;
@@ -404,6 +405,7 @@ export function LoopList({
           setDateOpen(false);
         }}
       />
+      {notice && <LoopRefreshNotice {...notice} />}
       {empty ? (
         <div className="loops-hub-scroll">
           <LoopCreateHub data={data} originTeamKey={originTeamKey} onNavigate={onNavigate} onReload={onReload} />
