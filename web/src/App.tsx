@@ -1730,14 +1730,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
-    const cancel = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented || document.querySelector(".command-dialog")) return;
-      e.preventDefault(); e.stopPropagation(); changeCommandOpen(false);
-    };
-    if (commandOpen) window.addEventListener("keydown", cancel, true);
     window.addEventListener(OPEN_COMMAND_MENU_EVENT, open);
-    return () => { window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open); window.removeEventListener("keydown", cancel, true); };
-  }, [commandOpen, changeCommandOpen]);
+    return () => window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open);
+  }, []);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;

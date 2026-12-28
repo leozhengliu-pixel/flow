@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { makeBootstrap } from '@/test/fixtures'
 import { AgentChatPanel, BulkActionBar, CreateIssueDialog } from './route-pages'
@@ -28,9 +28,14 @@ it('opens the selection bar and agent chat without suspending their empty bounda
 it('opens the composer during a preload without suspending its empty boundary', async () => {
   const Fallback = vi.fn(() => null)
   const loading = CreateIssueDialog.preload()
-  render(<Suspense fallback={<Fallback/>}>
-    <CreateIssueDialog open data={makeBootstrap()} onCreate={vi.fn()} onOpenChange={vi.fn()}/>
-  </Suspense>)
+  const change = vi.fn()
+  const show = (suspended: boolean) => <Suspense fallback={<Fallback/>}>
+    <CreateIssueDialog open suspended={suspended} data={makeBootstrap()} onCreate={vi.fn()} onOpenChange={change}/>
+  </Suspense>
+  const view = render(show(true))
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(change).not.toHaveBeenCalled()
+  view.rerender(show(false))
   await act(() => loading)
   expect(screen.getByText('Composer')).toBeInTheDocument()
   expect(Fallback).not.toHaveBeenCalled()

@@ -1,5 +1,9 @@
 import { lazy, useLayoutEffect, useState, type ComponentType } from 'react'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { reloadForStaleChunk } from './stale-chunk-reload'
+
+const openings = new Set<(event: KeyboardEvent) => void>()
+const layers = () => document.querySelectorAll(':is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]):not([data-state="closed"], [hidden])')
 
 type PageProps<T> = T extends ComponentType<infer Props> ? Props : never
 
@@ -48,16 +52,26 @@ export function lazyPage<Module, Name extends keyof Module>(
         })
         return () => { active = false }
       }, [loading])
+      const close = useLatestRef(dismiss || undefined)
+      const listening = !!dismiss
       useLayoutEffect(() => {
-        if (!dismiss) return
+        if (!listening) return
+        // A menu or dialog opened later gets the first Escape.
+        const below = new Set(layers())
         const escape = (event: KeyboardEvent) => {
           if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+          if ([...openings].at(-1) !== escape || [...layers()].some(layer => !below.has(layer))) return
           event.preventDefault()
-          dismiss()
+          event.stopPropagation()
+          close.current?.()
         }
+        openings.add(escape)
         window.addEventListener('keydown', escape, true)
-        return () => window.removeEventListener('keydown', escape, true)
-      }, [dismiss])
+        return () => {
+          openings.delete(escape)
+          window.removeEventListener('keydown', escape, true)
+        }
+      }, [close, listening])
       if (!current) return null
       if ('error' in current) throw current.error
       return <current.default {...props} />
