@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Document and project comments keep text you type while an earlier edit is saving.
 - Older issue activity shows other people’s changes even when you save or delete a comment during reconnect.
 - Reconnecting keeps saved replies and their open edits with the older issue comments they answer.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.

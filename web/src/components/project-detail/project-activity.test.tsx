@@ -831,6 +831,29 @@ describe('ProjectActivity comment cards', () => {
     await waitFor(() => expect(props.onCommentProject).toHaveBeenCalledWith(props.project.id, 'Thanks!', expect.objectContaining({ type: 'doc' }), root.id))
   })
 
+  it('keeps later typing in a project comment while an earlier edit saves', async ({ onTestFinished }) => {
+    stubEditorEnvironment()
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    let finish!: () => void
+    const save = vi.fn().mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve })).mockResolvedValue(undefined)
+    const props = commentProps([root], { onUpdateProjectComment: save })
+    render(<I18nProvider><ProjectActivity {...props}/></I18nProvider>)
+    await userEvent.click(screen.getByLabelText('Comment options'))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    const box = await screen.findByRole('textbox', { name: 'Edit comment…' }) as HTMLElement & { editor: Editor }
+    const send = within(box.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment')
+    act(() => { box.editor.commands.setContent('First') })
+    fireEvent.click(send)
+    expect(save).toHaveBeenCalledWith(props.project.id, root.id, 'First', expect.anything())
+    act(() => { box.editor.commands.setContent('Later') })
+    await act(async () => { finish() })
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Later')
+    fireEvent.click(send)
+    expect(save).toHaveBeenLastCalledWith(props.project.id, root.id, 'Later', expect.anything())
+    await waitFor(() => expect(box).not.toBeInTheDocument())
+  })
+
   it('offers edit and delete only on own comments and routes them to the project handlers', async () => {
     const user = userEvent.setup()
     const props = commentProps([root, { ...root, id: 'c-other', body: 'Not mine', user: other, reactions: {} }])
