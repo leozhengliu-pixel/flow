@@ -2383,6 +2383,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Team notification switches stay disabled until the channel name is saved and nonempty.
 - Team status counts and sorting recover after a successful refresh, and older reads no longer undo a rename.
 - Saving identity provider groups updates only edited mappings. Clearing a name removes its mapping.
 - Settings text fields keep later edits through earlier replies. Leaving a field unchanged no longer repeats a save.

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useServerDraft } from '@/hooks/use-server-draft'
 
@@ -8,16 +8,16 @@ type Session = { active: boolean; pending?: string; queued?: () => void; saved?:
 // An edit has its own identity even when it restores the snapshot preceding a pending write.
 export function useSettingsText(server: string, scope: string, save: (text: string) => Promise<unknown>, trim = false) {
   const [draft, setDraft] = useServerDraft<string | Edit>(server)
-  const session = useMemo<Session>(() => ({ active: true }), [scope])
-  useResetOnChange([session], () => setDraft(server))
+  const active = useRef<Session>({ active: true })
+  useResetOnChange([scope], () => setDraft(server))
   useResetOnChange([server], () => {
     if (typeof draft !== 'string' && (draft.text === server || draft.accepted && server !== draft.preceding)) setDraft(server)
   })
   useLayoutEffect(() => {
-    session.active = true
+    const session = active.current = { active: true } as Session
     return () => { session.active = false }
-  }, [session])
-  useLayoutEffect(() => { session.saved = server }, [server, session])
+  }, [scope])
+  useLayoutEffect(() => { active.current.saved = server }, [server, scope])
   const value = typeof draft === 'string' ? draft : draft.text
   const onChange = (text: string) => setDraft({ text, changed: true })
   const onBlur = () => {
@@ -25,6 +25,7 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
     const text = trim ? value.trim() : value
     const sent = { text: value, changed: false }
     setDraft(sent)
+    const session = active.current
     const preceding = session.pending
     const submit = async () => {
       if (text === session.saved) {
@@ -46,5 +47,5 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
     if (session.pending !== undefined) session.queued = submit
     else void submit()
   }
-  return { value, onChange, onBlur }
+  return { value, onChange, onBlur, confirmed: typeof draft === 'string' || draft.accepted === true }
 }

@@ -1439,6 +1439,7 @@ function SlackSettings({
   );
   const scope = JSON.stringify([data.workspace.id, data.viewer.id, team.id, slack?.id, chat.provider]);
   const channel = useSettingsText(data.teamSettings?.[team.id]?.slackChannelName ?? "", scope, value => saveText({ slackChannelName: value }), true);
+  const connected = Boolean(slack && channel.confirmed && channel.value.trim());
   const choices = [
     ["projectUpdates", "New project update is posted"],
     ["issueCreated", "An issue is added to the team"],
@@ -1475,7 +1476,7 @@ function SlackSettings({
         )}
       </TeamSection>
       <>
-        <TeamSection title="Notifications" disabled={!slack || !channel.value}>
+        <TeamSection title="Notifications" disabled={!connected}>
           {choices.map(([key, label]) => (
             <ToggleRow
               key={key}
@@ -1486,13 +1487,13 @@ function SlackSettings({
                   : settings.slackNotifications[key] ?? false
               }
               onChange={(value) =>
-                save({
+                connected ? save({
                   slackNotifications: {
                     ...settings.slackNotifications,
                     [key]: value,
                     ...(key === "issueCompleted" ? { issueCanceled: value } : {}),
                   },
-                })
+                }) : undefined
               }
             />
           ))}

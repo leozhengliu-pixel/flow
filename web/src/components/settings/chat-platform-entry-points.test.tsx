@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
@@ -98,7 +98,7 @@ describe('chat platform entry points', () => {
     expect(chatApi.fetchChatIntegration).not.toHaveBeenCalled()
   })
 
-  it('keeps a channel draft across refreshed team settings and clears it for a new connection', () => {
+  function channelPage() {
     const data = workspace('slack')
     const team = data.teams[0]
     const page = (name: string, id = 'one') => {
@@ -108,6 +108,11 @@ describe('chat platform entry points', () => {
       return <MemoryRouter><I18nProvider><TeamWorkflowSettings data={current} team={team} section="notifications"
         onNavigate={vi.fn()} onReload={vi.fn()}/></I18nProvider></MemoryRouter>
     }
+    return { page, data, team }
+  }
+
+  it('keeps a channel draft across refreshed team settings and clears it for a new connection', () => {
+    const { page } = channelPage()
     const { rerender } = render(page('#before'))
     const channel = screen.getByDisplayValue('#before')
     channel.focus()
@@ -122,6 +127,48 @@ describe('chat platform entry points', () => {
     rerender(page('#new', 'two'))
     expect(screen.getByRole('textbox')).toHaveValue('#new')
     expect(api.updateStructuredTeamSettings).not.toHaveBeenCalled()
+  })
+
+  it('only enables switches after a trimmed channel has been confirmed', async () => {
+    const { page, data, team } = channelPage()
+    const save = api.updateStructuredTeamSettings.mockReset()
+    const { rerender } = render(page(''))
+    const channel = screen.getByRole('textbox')
+    const first = () => screen.getByRole('checkbox', { name: 'New project update is posted' })
+    const type = (value: string) => {
+      channel.focus()
+      fireEvent.change(channel, { target: { value } })
+    }
+    type('   ')
+    await act(async () => channel.blur())
+    expect(first()).toBeDisabled()
+    fireEvent.click(first())
+    expect(save).not.toHaveBeenCalled()
+    save.mockRejectedValueOnce(new Error('Refused'))
+    type('#bad')
+    await act(async () => channel.blur())
+    expect(first()).toBeDisabled()
+    fireEvent.click(first())
+    expect(save).toHaveBeenCalledOnce()
+    let finish!: () => void
+    const saved = { ...data.teamSettings[team.id], slackChannelName: '#mine' }
+    save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(saved) })).mockResolvedValue(saved)
+    type(' #mine ')
+    act(() => channel.blur())
+    expect(first()).toBeDisabled()
+    fireEvent.click(first())
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith(team.id, { slackChannelName: '#mine' })
+    await act(async () => finish())
+    rerender(page('#mine'))
+    expect(channel).toHaveValue('#mine')
+    expect(first()).toBeEnabled()
+    await act(async () => { fireEvent.click(first()) })
+    expect(save).toHaveBeenLastCalledWith(team.id, { slackNotifications: { projectUpdates: true } })
+    type('#next')
+    expect(first()).toBeDisabled()
+    rerender(page('#new', 'two'))
+    expect(first()).toBeEnabled()
   })
 
   it('lists the team chat page under its Lark name in the team settings overview', async () => {
