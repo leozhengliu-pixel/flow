@@ -152,9 +152,8 @@ func (s *server) scaleWindow(w http.ResponseWriter, r *http.Request) {
 	revision := snapshot.Revision
 	binding := values.Get("window") + ":" + revision
 	// Offsets from the previous order must restart at the first page.
-	d := query.Display
-	if values.Get("kind") == "projects" && (d.Ordering == "Health updated" || scaleDateField(d.Ordering) || scaleDateField(d.Grouping) || scaleDateField(d.SubGrouping)) {
-		binding = "project-order-v2:" + binding
+	if values.Get("kind") == "projects" {
+		binding = "project-order-v3:" + binding
 	}
 	position, err := s.store.OpenScaleCursor(r.Context(), access, values.Get("kind"), binding, values.Get("cursor"))
 	if err != nil {
@@ -363,6 +362,9 @@ noCustomers:
 	leadRows := []scaleInsightRow{}
 	leadIndex := map[string]int{}
 	for _, project := range data.Projects {
+		if project.ArchivedAt != nil {
+			continue
+		}
 		if len(query.TeamIDs) > 0 && !slices.ContainsFunc(project.TeamIDs, func(id string) bool { return slices.Contains(query.TeamIDs, id) }) {
 			continue
 		}

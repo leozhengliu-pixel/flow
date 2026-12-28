@@ -121,3 +121,42 @@ func TestProjectOrderWindows(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectWindowExcludesArchived(t *testing.T) {
+	scaleOptions(t)
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			workspace := f.data.Workspace.URLKey
+			early, late := "2026-01-02", "2026-05-01"
+			archived := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+			if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "project.archive", "", nil, func(data *domain.Bootstrap) error {
+				team := []string{data.Teams[0].ID}
+				data.Projects = []domain.Project{
+					{ID: "old", Name: "Old", TeamIDs: team, Status: data.ProjectStatuses[0], TargetDate: &early, ArchivedAt: &archived, Health: "atRisk"},
+					{ID: "active", Name: "Active", TeamIDs: team, Status: data.ProjectStatuses[0], TargetDate: &late, Health: "onTrack"},
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			q := scaleProjectQuery()
+			q.Display.Ordering = "Target date"
+			active := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, scalePath("projects", q, "", 1), workspace)
+			var page scaleWindowPage
+			var rows struct{ Items []domain.Project }
+			if active.Code != http.StatusOK || json.Unmarshal(active.Body.Bytes(), &page) != nil || json.Unmarshal(active.Body.Bytes(), &rows) != nil {
+				t.Fatalf("active window status %d", active.Code)
+			}
+			if page.Total != 1 || page.HasMore || page.NextCursor != "" || len(rows.Items) != 1 || rows.Items[0].ID != "active" ||
+				len(page.Groups) != 1 || page.Groups[0].Total != 1 || page.Counts["health"]["at-risk"] != 0 || page.Counts["health"]["on-track"] != 1 ||
+				len(page.Insights["leads"]) != 1 || page.Insights["leads"][0].Count != 1 || !slices.Equal(page.Timeline, []string{late, late}) {
+				t.Fatalf("active window total %d, groups %v, counts %v, timeline %v", page.Total, page.Groups, page.Counts, page.Timeline)
+			}
+			archive := resourceAccessScaleRead(t, f, f.admin, "", http.MethodGet, "/api/projects?archived=true&limit=1&includeTotal=true", workspace)
+			if archive.Code != http.StatusOK || json.Unmarshal(archive.Body.Bytes(), &rows) != nil || len(rows.Items) != 1 || rows.Items[0].ID != "old" {
+				t.Fatalf("archive status %d", archive.Code)
+			}
+		})
+	}
+}
