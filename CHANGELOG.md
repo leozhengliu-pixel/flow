@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Mention and property menus wait for text composition to finish before accepting a choice.
 - Replies in an existing Agent chat keep the unsent text of a new chat.
 - Commands opened from New issue return to the draft and its previous control when closed.
 - Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.

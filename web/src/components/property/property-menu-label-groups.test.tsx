@@ -91,9 +91,22 @@ describe('label group rows', () => {
     await user.click(groupRow(dialog, longGroup))
     const submenu = await waitFor(() => { const element = document.querySelector<HTMLElement>('.property-command-label-submenu'); expect(element).not.toBeNull(); return element! })
     expect(within(submenu).getAllByRole('option').map(option => option.textContent)).toEqual(['缺陷', '功能请求'])
+    expect(fireEvent.keyDown(within(submenu).getByRole('textbox'), { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onChange).not.toHaveBeenCalled()
     await user.click(within(submenu).getByRole('option', { name: '功能请求' }))
     expect(onChange).toHaveBeenCalledWith('request')
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Change Labels' })).not.toBeInTheDocument())
+  })
+
+  it('waits for composition before creating a label from search', async () => {
+    const { onCreate } = renderMenu()
+    const { user, dialog } = await openMenu()
+    const input = within(dialog).getByRole('textbox')
+    await user.type(input, '性能')
+    expect(fireEvent.keyDown(input, { key: 'Enter', isComposing: true })).toBe(true)
+    expect(onCreate).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(onCreate).toHaveBeenCalledWith('性能')
   })
 
   it('create a label inside the group from its submenu', async () => {
