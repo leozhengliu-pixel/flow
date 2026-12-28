@@ -1126,7 +1126,8 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 			q := &f.peer.waitingEvents
 			q.running = true
 			first, healthy := f.commentEvent(f.issue), f.commentEvent(f.issue)
-			if !f.peer.waitForRoom(&routedEvent{workspace: ws, event: first}) ||
+			pending := &routedEvent{workspace: ws, event: first}
+			if !f.peer.waitForRoom(pending) ||
 				!f.peer.waitForRoom(&routedEvent{workspace: f.workspace, event: healthy}) {
 				t.Fatal("events were not queued")
 			}
@@ -1153,21 +1154,45 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 					attempts++
 				} else if args[0] == f.workspace && !passed {
 					passed = true
-					// A waiting event may retry after 10 ms, which a busy machine can use up.
-					if attempts != 1 && (mode == "too large" || attempts > 3) {
+					if attempts != 1 {
 						t.Errorf("first workspace made %d attempts before healthy one", attempts)
 					}
 					restore()
+					pending.readyAt = time.Time{}
 				}
 			})
 			logs := captureChatLogs(t)
+			if mode == "contended" {
+				// Both entries are due. Run the first turn here so its retry
+				// becomes due only when the healthy receiver starts reading.
+				q.mu.Lock()
+				index, last, _, _ := f.peer.nextEventLocked(&q.eventQueue, false, false)
+				q.mu.Unlock()
+				if index != 0 || last {
+					t.Fatalf("first dispatch index=%d last=%t", index, last)
+				}
+				attempt, demand := f.reader.WithMetadataReadDemand(ctx)
+				if err := f.peer.routeEvent(attempt, pending, last); !store.MetadataWorkContended(err) {
+					t.Fatalf("expected contention on first dispatch: %v", err)
+				}
+				if demand.Contended() {
+					pending.demand = demand
+				}
+				pending.readyAt, _ = ctx.Deadline()
+			}
 			f.peer.routeWaitingEvents(ctx)
-			if !passed || ctx.Err() != nil || !f.queued(t, hook, healthy.ID) {
+			if !passed || !f.queued(t, hook, healthy.ID) {
 				t.Fatal("healthy workspace did not make progress")
 			}
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("routing exceeded two seconds: %v", err)
+			}
 			drops := len(logs.records(t, "event routing incomplete"))
-			if mode == "too large" && (attempts != 1 || drops != 1) || mode == "contended" && (attempts < 2 || drops != 0) {
-				t.Fatalf("attempts=%d drops=%d", attempts, drops)
+			if mode == "too large" && (attempts != 1 || drops != 1) {
+				t.Fatalf("oversized event: attempts=%d drops=%d", attempts, drops)
+			}
+			if mode == "contended" && (attempts != 2 || drops != 0) {
+				t.Fatalf("due retry: attempts=%d drops=%d", attempts, drops)
 			}
 		})
 	}
