@@ -62,14 +62,24 @@ func (s *SQLiteStore) QueueTriageRecoveryPages(ctx context.Context, workspace st
 		}
 		if enabled > 4 {
 			const probeLimit = 64
+			sample := `SELECT field,value FROM issue_attribute_records WHERE workspace_key=?
+				AND field>='triageH' AND field<'triageQ' ORDER BY field,value,issue_id LIMIT ?`
+			args := []any{workspace, probeLimit}
+			if s.dialect == "mysql" {
+				// Equal bounds keep the workspace in the range scan instead of a
+				// workspace-only lookup. Any full sample triggers the page reads.
+				sample = `SELECT field,value FROM issue_attribute_records FORCE INDEX (issue_attributes_value_idx)
+					WHERE workspace_key>=? AND workspace_key<=?
+					AND (field LIKE 'triageHeuristic:%' OR field LIKE 'triagePending:%') LIMIT ?`
+				args = []any{workspace, workspace, probeLimit}
+			}
+			args = append(args, probeLimit, pending.UTC().Format(issueRecordTimestamp), heuristic.UTC().Format(issueRecordTimestamp))
 			var count int
 			err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-				SELECT field,value FROM issue_attribute_records WHERE workspace_key=?
-				AND field>='triageH' AND field<'triageQ' ORDER BY field,value,issue_id LIMIT ?
+				`+sample+`
 			) entries HAVING COUNT(*)>=? OR MAX(CASE WHEN
 				(field LIKE 'triagePending:%' AND value<=?) OR (field LIKE 'triageHeuristic:%' AND value<=?)
-				THEN 1 ELSE 0 END)=1`, workspace, probeLimit, probeLimit,
-				pending.UTC().Format(issueRecordTimestamp), heuristic.UTC().Format(issueRecordTimestamp)).Scan(&count)
+				THEN 1 ELSE 0 END)=1`, args...).Scan(&count)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil
 			}
