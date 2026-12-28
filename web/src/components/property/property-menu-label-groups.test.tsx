@@ -294,3 +294,17 @@ it('wraps Page Up over three visible label rows when the groups contain more tha
   expect(groupRow(dialog, longGroup)).toHaveAttribute('aria-selected', 'true')
   expect(onChange).not.toHaveBeenCalled()
 })
+
+it('returns from the group search to the parent search on keyboard Escape', async () => {
+  renderMenu()
+  const { user, dialog } = await openMenu()
+  const search = within(dialog).getByRole('textbox')
+  await user.hover(groupRow(dialog, longGroup))
+  const nested = await screen.findByRole('textbox', { name: longGroup })
+  await user.type(nested, '缺')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(search).toHaveFocus())
+  expect(dialog).toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+})

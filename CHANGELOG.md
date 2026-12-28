@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Escape in a label group returns the keyboard to the parent label search.
 - When the highlighted label disappears, Enter uses the next highlighted choice and never creates a label from a lost match.
 - Cancelling a label rename returns focus to its menu button. If the row disappears, focus moves to the name filter.
 - Long dashboard filters provide item positions while keeping each checkbox’s name and checked state.
