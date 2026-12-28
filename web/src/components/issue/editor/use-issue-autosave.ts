@@ -7,7 +7,7 @@ import { newWriteHold, registerSessionEditor } from '@/lib/session-cache-registr
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
-const titleSaves = new Map<string, Pending['send']>()
+const titleDrafts = new WeakMap<AbortSignal, Map<string, Pending['send']>>()
 type Pending = { input: IssueUpdateInput; session: AbortSignal; send: () => Promise<void>; hold?: Promise<void>; admitted?: Pending }
 
 export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string | undefined) {
@@ -21,9 +21,13 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     // A held edit can replace other held typing, but the queued save still has to finish.
     const previous = pendingRef.current
     if (pending.hold && previous) pending.admitted = previous.hold ? previous.admitted : previous
+    if (recoveryKey && input.title !== undefined) {
+      const drafts = titleDrafts.get(session) ?? new Map<string, Pending['send']>()
+      titleDrafts.set(session, drafts.set(recoveryKey, pending.send))
+    }
     pendingRef.current = pending
     void pending.hold?.then(() => { pending.hold = undefined })
-  }, [saveRef])
+  }, [saveRef, recoveryKey])
   const timerRef = useRef<number | undefined>(undefined)
   const drainRef = useRef<Promise<boolean> | null>(null)
   const mountedRef = useRef(true)
@@ -49,13 +53,15 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
         else pendingRef.current = null
         if (mountedRef.current) setState('saving')
         const key = input.title !== undefined ? recoveryKey : undefined
+        const drafts = titleDrafts.get(session)
+        // A reopened preview can supersede this draft before either debounce fires.
+        if (key && drafts?.get(key) !== send) continue
         const previous = key && readTitleRecovery(key)
-        if (key) titleSaves.set(key, send)
         try {
           await send()
         } catch (error) {
-          if (endedRef.current || session.aborted || (key && titleSaves.get(key) !== send)) return false
           const newer = pendingRef.current as Pending | null
+          if (endedRef.current || session.aborted || (key && drafts?.get(key) !== (newer?.send ?? send))) return false
           const conflict = error instanceof ApiError && error.status === 409
           if (input.title !== undefined && (conflict || !mountedRef.current)) {
             const latest = newer?.input.title ?? input.title
@@ -65,6 +71,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
               return false
             }
             pendingRef.current = null
+            if (key) drafts?.delete(key)
             const saved = conflict ? (error.current as { title?: string })?.title : undefined
             if (key && latest !== saved && readTitleRecovery(key) === previous) keepTitleRecovery(key, latest)
             if (mountedRef.current) setState('idle')
@@ -74,7 +81,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
           if (mountedRef.current) setState('error')
           return false
         } finally {
-          if (key && titleSaves.get(key) === send) titleSaves.delete(key)
+          if (key && drafts?.get(key) === send) drafts.delete(key)
         }
       }
 
@@ -105,6 +112,8 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     mountedRef.current = true
     const unregister = registerSessionEditor(flush, () => {
       endedRef.current = true
+      const pending = pendingRef.current
+      if (pending && recoveryKey && titleDrafts.get(pending.session)?.get(recoveryKey) === pending.send) titleDrafts.get(pending.session)?.delete(recoveryKey)
       window.clearTimeout(timerRef.current)
       pendingRef.current = null
     }, undefined, () => !!(pendingRef.current || drainRef.current))
@@ -115,7 +124,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
       window.clearTimeout(idleTimerRef.current)
       void flush()
     }
-  }, [flush])
+  }, [flush, recoveryKey])
 
   return { state, schedule, flush, retry: flush }
 }

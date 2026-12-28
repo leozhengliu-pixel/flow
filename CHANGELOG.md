@@ -2379,6 +2379,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 - Reopening a removed issue checks the current record and history, including after an edit finishes.
+- Switching issue previews keeps the most recently typed title when earlier saves finish.
 - If a title save fails after you switch issue previews, reopen the issue to download the unsaved title.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.

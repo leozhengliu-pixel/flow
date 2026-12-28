@@ -134,7 +134,7 @@ type Probe = {
   setupLabels?: (rows: Issue[], data: BootstrapData) => void
   edit?: (id: string, input: IssueUpdateInput, key: string | null) => Promise<Response>
   pending?: OutboxEdit[]
-  titleSave?: (body: { title: string }) => Promise<Response>
+  titleSave?: (body: { title: string; expectedVersion?: number }) => Promise<Response>
   recordLabels?: Issue['labels']
   editReply?: (issue: Issue, body: unknown) => Issue
   truncatedGraph?: boolean
@@ -2316,6 +2316,33 @@ it.each(['unsupported', 'limited'] as const)('settles an unsupported durable cho
   expect(error).toHaveBeenCalledOnce()
   expect(error).toHaveBeenCalledWith('Could not update selected issue labels')
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
+})
+
+it.each(['Third', 'Two', 'draft'])('keeps the newest preview title through an earlier queue (%s)', async newest => {
+  const reply = pending<Response>()
+  let first!: Issue
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>().mockReturnValueOnce(reply.promise)
+    .mockImplementation(async ({ title, expectedVersion }) => Response.json({ ...first, title, version: Number(expectedVersion) + 1 }))
+  await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  const field = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  const type = (title: string) => act(() => { field().focus(); field().editor.commands.setContent(title) })
+  await openPreview(1)
+  type('One')
+  await advance(700)
+  type('Two')
+  await openPreview(2)
+  await openPreview(1)
+  type(newest)
+  if (newest !== 'draft') act(() => field().blur())
+  reply.resolve(Response.json({ ...first, version: 2, title: 'One' }))
+  await advance(1200)
+  expect(titleSave.mock.calls.map(([body]) => body.title)).toEqual(['One', newest])
+  expect(field()).toHaveTextContent(newest)
+  expect(screen.queryByText('Download local changes')).toBeNull()
+  type('Final')
+  act(() => field().blur())
+  await advance(1000)
+  expect(titleSave.mock.lastCall?.[0]).toMatchObject({ title: 'Final', expectedVersion: 3 })
 })
 
 it.each([403, 500, 409])('recovers a refused title after switching previews (%i) and saves the next edit', async status => {
