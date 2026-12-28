@@ -115,7 +115,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
   );
   const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
   const rowCount = job?.rowsTotal ?? job?.rows?.length ?? 0;
-  const teamId = replacementTeamId || job?.teamId;
+  const teamId = replacementTeamId || job?.teamId || "";
   const team = teamId ? data.teams.find(item => item.id === teamId) : data.teams[0];
   const updateDraft = (next: MappingDraft) => {
     if (job) mappingDrafts.set(draftKey(job.id), next);
