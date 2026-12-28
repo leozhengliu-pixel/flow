@@ -1,3 +1,4 @@
+import './table-body.css'
 import './table.css'
 
 export { FlowTable, FlowTableCell, FlowTableHeader, flowTableKit } from './flow-table'

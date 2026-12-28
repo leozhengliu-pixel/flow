@@ -1,6 +1,8 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
 import { Editor } from '@tiptap/core'
 import { StrictMode } from 'react'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { Composer } from '@/components/editor/composer'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
@@ -143,4 +145,49 @@ it('shows a linked comment immediately and mounts its hidden rich views during b
     window.history.replaceState(null, '', previous)
     vi.unstubAllGlobals()
   }
+})
+
+it.each(['file', 'image'])('closes only the replaced %s menu on a saved comment refresh', async type => {
+  stubEditorEnvironment()
+  try {
+    const show = (first: string, second: string) => <>{[first, second].map((src, index) =>
+      <ActivityComment key={index} body="Removed" data={src ? { type: 'doc', content: [
+        { type, attrs: { src, title: src, alt: src } },
+        { type: 'paragraph', content: [{ type: 'text', text: first || 'Refreshed' }] },
+      ] } : undefined}/>)}</>
+    const { container, rerender } = render(show('/first', '/second'))
+    const cards = container.querySelectorAll('.description-file, .description-image')
+    fireEvent.contextMenu(cards[0])
+    fireEvent.contextMenu(cards[1])
+    const menu = screen.getByRole('menu')
+    rerender(show('', '/second'))
+    await screen.findByText('Refreshed')
+    expect(screen.getByRole('menu')).toBe(menu)
+    rerender(show('', '/updated'))
+    await waitFor(() => expect(menu).not.toBeInTheDocument())
+    fireEvent.contextMenu(container.querySelector('.description-file, .description-image')!)
+    const updatedMenu = screen.getByRole('menu')
+    rerender(show('', ''))
+    await waitFor(() => expect(updatedMenu).not.toBeInTheDocument())
+  } finally {
+    fireEvent.keyDown(window, { key: 'Escape' })
+    vi.unstubAllGlobals()
+  }
+})
+
+it('gives saved details a clickable toggle that opens and closes the content', () => {
+  const descriptionStyles = readFileSync('src/components/issue/issue-description-editor.css', 'utf8')
+  const details = { type: 'details', content: [
+    { type: 'detailsSummary', content: [{ type: 'text', text: 'Summary' }] },
+    { type: 'detailsContent', content: data.content },
+  ] }
+  render(<><style>{descriptionStyles}</style><ActivityComment body="" data={{ type: 'doc', content: [details] }}/></>)
+  const toggle = screen.getByRole('button', { name: 'Expand details content' })
+  expect(toggle).toHaveStyle({ width: '21px', height: '20px', cursor: 'pointer' })
+  const content = screen.getByText('Review')
+  expect(content).not.toBeVisible()
+  fireEvent.click(toggle)
+  expect(content).toBeVisible()
+  fireEvent.click(toggle)
+  expect(content).not.toBeVisible()
 })

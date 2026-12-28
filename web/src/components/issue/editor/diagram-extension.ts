@@ -7,6 +7,7 @@ export const DescriptionDiagram = Node.create({
   group: 'block',
   atom: true,
   selectable: true,
+  addOptions() { return { previewOnly: false } },
   addAttributes() {
     return { source: { default: defaultSource } }
   },
@@ -55,7 +56,8 @@ export const DescriptionDiagram = Node.create({
         }
       })
       toolbar.append(edit)
-      dom.append(toolbar, preview, source)
+      if (this.options.previewOnly) dom.append(preview)
+      else dom.append(toolbar, preview, source)
       return {
         dom,
         update(updated) {

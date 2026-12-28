@@ -1,6 +1,6 @@
+import { ensureViewIconSprite } from '@/components/views/view-icon-sprite'
+import { FLOW_VIEW_ICON_ALIASES, FLOW_VIEW_ICON_NAMES } from '@/components/views/flow-view-icon-data'
 import { Node, mergeAttributes } from '@tiptap/core'
-import { ReactNodeViewRenderer } from '@tiptap/react'
-import { CalloutView } from '@/components/editor/callout/callout-node-view'
 import { isCalloutColorName, normalizeCalloutColor, parseCalloutAttrs, serializeCalloutAttrs } from '@/components/editor/callout/callout-model'
 import '@/components/editor/callout/callout.css'
 
@@ -23,6 +23,7 @@ export const DescriptionCalloutSchema = Node.create({
   parseHTML() {
     return [{
       tag: 'aside[data-callout]',
+      contentElement: aside => aside.querySelector<HTMLElement>(':scope > .description-callout-content') ?? aside,
       getAttrs: element => {
         const aside = element as HTMLElement
         return { color: normalizeCalloutColor(aside.dataset.color), icon: aside.dataset.icon ?? '' }
@@ -33,13 +34,20 @@ export const DescriptionCalloutSchema = Node.create({
     const color = normalizeCalloutColor(HTMLAttributes.color)
     const icon = typeof HTMLAttributes.icon === 'string' ? HTMLAttributes.icon : ''
     const { color: _color, icon: _icon, ...rest } = HTMLAttributes
-    return ['aside', mergeAttributes(rest, {
+    const attrs = mergeAttributes(rest, {
       'data-callout': '',
       'data-color': color,
       ...(icon ? { 'data-icon': icon } : {}),
       class: `description-callout${isCalloutColorName(color) ? ` is-${color}` : ''}`,
       ...(isCalloutColorName(color) ? {} : { style: `--callout-color:${color}` }),
-    }), 0]
+    })
+    if (!this.options.preview) return ['aside', attrs, 0]
+    const svg = 'http://www.w3.org/2000/svg', emoji = /\p{Extended_Pictographic}/u.test(icon)
+    if (!emoji) void ensureViewIconSprite()
+    const name = FLOW_VIEW_ICON_ALIASES[icon] ?? (FLOW_VIEW_ICON_NAMES.find(value => value === icon) || 'LightBulb')
+    return ['aside', attrs, ['span', { class: 'description-callout-controls', 'aria-hidden': 'true' },
+      emoji ? icon : [`${svg} svg`, { viewBox: '0 0 16 16', fill: 'var(--callout-color)' }, [`${svg} use`, { href: `#${name}` }]]],
+      ['div', { class: 'description-callout-content' }, 0]]
   },
   markdownTokenName: 'descriptionCallout',
   parseMarkdown: (token, helpers) => {
@@ -59,12 +67,5 @@ export const DescriptionCalloutSchema = Node.create({
       const body = match[2] ?? ''
       return { type: 'descriptionCallout', raw: match[0], color, icon, text: body, tokens: lexer.blockTokens(body) }
     },
-  },
-})
-
-/** The callout with its icon-picker view, for the React editors. */
-export const DescriptionCallout = DescriptionCalloutSchema.extend({
-  addNodeView() {
-    return ReactNodeViewRenderer(CalloutView)
   },
 })

@@ -12,6 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers. Confirming Chinese text in dropdown filters or phone Document options leaves the selection unchanged.
 - An open project notification menu follows changes to your Pulse preference and shows your selection while saving. If the bell fails to save, it respects newer confirmations. Changing Inbox notifications in either project header menu preserves your saved Pulse choice.
 - If a refresh and its first retry both fail, the loop list and loop details now offer Retry while keeping the last known data visible.
+- Opening a review loads saved tables and callouts without the editing controls.
+- Wide tables in saved comments fit the printed page.
+- Invalid diagrams show their source without leaving an error graphic on the page.
+- Saved comments and the issue loading preview show tables, callouts and diagrams along with the surrounding text.
+- You can expand and collapse sections in saved comments with the mouse.
+- File and image menus in comments close when someone replaces or removes the attachment.
 - Team Overview keeps saved parent and sub-team names in the Chinese interface, including the parent link tooltip.
 - Switching a loop from weeks to days clears weekday choices and keeps the interval editable. English and Chinese summaries show the days selected on existing schedules.
 - Issues with many formatted comments open faster, including when you load older activity.

@@ -8,10 +8,14 @@ import { ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list'
 import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react'
 import { ClipboardOrigin, withClipboardMarker } from '@/components/editor/clipboard-origin'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
+import { TableKit, TableView } from '@tiptap/extension-table'
+import '@/components/editor/table/table-body.css'
 import { LinkBehavior } from '@/components/editor/link-behavior'
 import { EmbedNode } from '@/components/editor/embeds/embed-extension'
 import { MentionChipNode } from '@/components/editor/mentions/mention-chip-extension'
 import { useMentionConversion } from '@/components/editor/mentions/use-mention-conversion'
+import { DescriptionCalloutSchema } from '@/components/issue/editor/callout-extension'
+import { DescriptionDiagram } from '@/components/issue/editor/diagram-extension'
 import { DescriptionImage } from '@/components/issue/editor/image-extension'
 import { DescriptionFile, DescriptionVideo } from '@/components/issue/editor/file-extension'
 import { structuredBlocks } from '@/components/issue/editor/structured-blocks'
@@ -19,6 +23,15 @@ import { MathBlock } from '@/components/issue/editor/math-extension'
 import '@/components/issue/issue-description-editor.css'
 import '@/components/editor/rich-text-body.css'
 import { useOptionalTranslate } from '@/i18n/i18n'
+
+class SavedTableView extends TableView {
+  constructor(...args: ConstructorParameters<typeof TableView>) {
+    super(...args)
+    const outer = Object.assign(document.createElement('div'), { className: 'flow-table' })
+    outer.append(this.dom)
+    this.dom = outer
+  }
+}
 
 type CommentProps = { body: string; data?: Record<string, unknown>; version?: number }
 
@@ -112,7 +125,12 @@ export function RichComment({ body, data, version, immediate = false }: CommentP
   const editor = useEditor({
     immediatelyRender: immediate,
     editable: false,
-    extensions: [FlowStarterKit.configure({ link: { openOnClick: false, autolink: true, linkOnPaste: true } }), LinkBehavior, ClipboardOrigin, editorMarkdown(), MathBlock, MentionChipNode, EmbedNode, DescriptionImage, DescriptionFile.configure({ preview: false }), DescriptionVideo, ...structuredBlocks],
+    extensions: [
+      FlowStarterKit.configure({ link: { openOnClick: false, autolink: true, linkOnPaste: true } }),
+      LinkBehavior, ClipboardOrigin, editorMarkdown(), MathBlock, MentionChipNode, EmbedNode,
+      DescriptionImage, DescriptionFile.configure({ preview: false }), DescriptionVideo,
+      DescriptionCalloutSchema.configure({ preview: true }), DescriptionDiagram.configure({ previewOnly: true }), TableKit.configure({ table: { View: SavedTableView } }), ...structuredBlocks,
+    ],
     content: initial.content,
     contentType: initial.contentType,
     editorProps: { attributes: { role: 'document', 'aria-label': t('Comment') } },
