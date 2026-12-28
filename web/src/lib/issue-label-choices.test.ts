@@ -107,3 +107,17 @@ it('bounds separate edits, settles failures immediately and reserves overlapping
   expect(await second).toHaveLength(2)
   expect(batches).toEqual([ids, ['1', '13']])
 })
+
+it('uses disk order once when a live choice also appears before another tab’s removal', () => {
+  const store = createLabelChoices(), row = makeIssue({ labels: [] })
+  const input = labelChoice(label.id, true)
+  const live = store.begin([row.id], input, 'local')
+  const edit = { issueId: row.id, editor: 'tab', createdAt: 0, bytes: 300 }
+  store.restore([{ ...edit, id: 'local', input, order: 1 },
+    { ...edit, id: 'other', input: labelChoice(label.id, false), order: 2 }])
+  expect(store.preview(row, makeBootstrap())).toEqual([])
+  live.settle([row.id])
+  live.finish()
+  store.restore()
+  expect(store.snapshot(row.id)).toBeUndefined()
+})

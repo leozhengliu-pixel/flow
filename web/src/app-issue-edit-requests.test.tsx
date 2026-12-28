@@ -1193,9 +1193,9 @@ it('keeps a late issue edit out of a paged list after switching workspaces', asy
   expect(stores.mock.lastCall?.[0]).toMatchObject({ workspace: { id: 'other-id' }, issueCollectionPaged: true, issues: [] })
 })
 
-async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
-  const board = mode === 'drag'
-  const durable = mode === 'close' || mode === 'unsupported'
+async function labelList(mode: 'reload' | 'drag' | 'rollback' | 'close' | 'unsupported') {
+  const board = mode === 'drag' || mode === 'reload'
+  const durable = mode === 'reload' || mode === 'close' || mode === 'unsupported'
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   const pending: OutboxEdit[] = [], writes: { id: string; input: IssueUpdateInput; key: string | null }[] = []
@@ -1205,6 +1205,8 @@ async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
     ...(durable && { pending, batches: [] }),
     setupLabels(issues, workspace) {
       data = workspace
+      if (mode === 'reload') pending.push({ id: 'retained', issueId: issues[0].id, input: { addedLabelIds: ['Berry'] },
+        createdAt: Date.now() - 7200000, editor: 'previous', order: 1, bytes: 300 })
       rows.push(...issues)
       data.labels = ['Apricot', 'Berry', 'Cherry'].map((id, i) => ({
         id, name: id, color: '#aaa', resourceType: 'issue', scope: 'Workspace', groupId: board && i < 2 ? 'type' : undefined,
@@ -1217,7 +1219,7 @@ async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
     },
     async edit(id, input, key) {
       writes.push({ id, input, key })
-      if (!durable && writes.length === 1) await gate
+      if ((!durable || mode === 'reload') && writes.length === 1) await gate
       if (offline) throw new TypeError('Failed to fetch')
       if (mode === 'unsupported' && input.addedLabelIds) return Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
       if (mode === 'rollback' && input.stateId) return Response.json({ error: 'Invalid' }, { status: 400 })
@@ -1238,8 +1240,8 @@ async function labelList(mode: 'drag' | 'rollback' | 'close' | 'unsupported') {
   return { release, pending, writes, rows, data, setOffline: (value: boolean) => { offline = value } }
 }
 
-it('removes the preceding queued label on a second board drop into No label', async () => {
-  const { release, writes, rows } = await labelList('drag')
+it.each(['drag', 'reload'] as const)('removes the preceding queued label on a second board drop into No label (%s)', async mode => {
+  const { release, writes, rows } = await labelList(mode)
   const card = (n: number) => document.querySelector<HTMLElement>('[data-board-card][aria-label^="TST-' + n + ' "]')!
   const drag = async (n: number) => {
     const event = { dataTransfer: { setData() {} } }
@@ -1249,7 +1251,8 @@ it('removes the preceding queued label on a second board drop into No label', as
     if (card(1)) fireEvent.dragEnd(card(1), event)
     await advance(300)
   }
-  await drag(2)
+  if (mode === 'drag') await drag(2)
+  else expect(writes[0].key).toBe('retained')
   await drag(3)
   release()
   await advance(6000)

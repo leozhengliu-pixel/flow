@@ -3352,6 +3352,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     choices.session = controller.signal;
     return () => controller.abort();
   }, [choices]);
+  useLayoutEffect(() => choices.restore(visibleEdits), [choices, visibleEdits]);
   const writeLabels = async (targets: string[], { sortOrder, ...input }: IssueUpdateInput, finish?: (keep: Set<string>) => void) => {
     const ids = [...new Set(targets)], session = currentWriteSession(AbortSignal.any([currentReadSession(), choices.session]));
     const active = () => !session.aborted && sameWorkspace(dataRef.current) && sessionViewerRef.current === data?.viewer.id;
@@ -3360,7 +3361,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       toast.error(translateTitle("Could not update selected issue labels"));
       throw new Error("batch updates are limited to 1000 issues");
     }
-    const { finish: finishChoice, settle } = choices.begin(ids, input);
+    const mutationId = ids.length === 1 && localRealtimeScope ? crypto.randomUUID() : undefined;
+    const { finish: finishChoice, settle } = choices.begin(ids, input, mutationId);
     const pending = new Set(ids), refresh: string[] = [];
     let uncertain = false;
     const saved = (rows: Issue[]) => {
@@ -3379,7 +3381,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       settle(keys.filter(id => pending.delete(id)), true);
     };
     const workspace = data.workspace.urlKey;
-    const rows = await sendLabelChoices(ids, input, workspace, localRealtimeScope, session, saved, failed)
+    const rows = await sendLabelChoices(ids, input, workspace, localRealtimeScope, session, saved, failed, mutationId)
       .catch(error => { failed([...pending], error); return []; });
     if (pending.size) failed([...pending], new Error("Could not update issue"));
     const keep = finishChoice();

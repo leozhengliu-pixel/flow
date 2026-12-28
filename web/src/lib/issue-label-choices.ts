@@ -2,7 +2,8 @@ import { createContext, useContext, useSyncExternalStore } from 'react'
 import type { Issue, IssueLabel, IssueUpdateInput, LabelGroup } from '@/types/flow'
 import { abortableDelay, ApiError, isConnectivityError, jsonRequest, request } from './api-client'
 import { queueIssuesWrite } from './issue-mutation-queue'
-import { labelChoice, unsupportedChoice } from './labels'
+import type { OutboxEdit } from './local-store-outbox-model'
+import { isLabelChoice, labelChoice, unsupportedChoice } from './labels'
 import { drainIssueEdits, queueDurableIssueEdit } from './local-store-outbox'
 import type { LocalStoreScope } from './local-store-notice'
 
@@ -24,17 +25,34 @@ function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory)
 
 // One instance per viewer and workspace. Only chips and menu checks subscribe.
 export function createLabelChoices() {
-  const pending = new Map<string, { choices: IssueUpdateInput[]; failed: boolean; inFlight: number }>()
+  const restored = new Map<string, Map<string, IssueUpdateInput>>()
+  const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string }[]; failed: boolean; inFlight: number }>()
   const listeners = new Set<() => void>()
   let revision = 0
   const notify = () => { revision++; listeners.forEach(listener => listener()) }
   return {
     session: new AbortController().signal,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
-    snapshot: (id?: string) => id ? pending.get(id)?.choices : revision,
-    preview: (row: Row, data: Directory) => pending.get(row.id)?.choices.reduce((labels, edit) => project(labels, edit, data), row.labels ?? []) ?? row.labels ?? [],
-    begin(ids: string[], input: IssueUpdateInput) {
-      const token = { ...input }
+    snapshot: (id?: string) => id && !restored.has(id) ? pending.get(id)?.choices : revision,
+    restore(edits: OutboxEdit[] = []) {
+      restored.clear()
+      for (const { id, issueId, input } of edits) if (isLabelChoice(input)) {
+        const choices = restored.get(issueId) ?? new Map<string, IssueUpdateInput>()
+        restored.set(issueId, choices.set(id, input))
+      }
+      notify()
+    },
+    preview(row: Row, data: Directory) {
+      const disk = restored.get(row.id)
+      let labels = row.labels ?? []
+      for (const edit of disk?.values() ?? []) labels = project(labels, edit, data)
+      for (const edit of pending.get(row.id)?.choices ?? []) {
+        if (!edit.mutationId || !disk?.has(edit.mutationId)) labels = project(labels, edit.input, data)
+      }
+      return labels
+    },
+    begin(ids: string[], input: IssueUpdateInput, mutationId?: string) {
+      const token = { input, mutationId }
       for (const id of ids) {
         const entry = pending.get(id) ?? { choices: [], failed: false, inFlight: 0 }
         entry.inFlight++
@@ -55,6 +73,7 @@ export function createLabelChoices() {
         settle(done: string[], failed = false) {
           for (const id of done) {
             const entry = pending.get(id)!
+            if (mutationId) restored.get(id)?.delete(mutationId)
             entry.failed ||= failed
             entry.choices = entry.choices.filter(item => item !== token)
           }
@@ -83,7 +102,7 @@ export function useBulkLabels() {
 }
 
 export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspace: string, scope: LocalStoreScope | undefined,
-  signal: AbortSignal, saved: (issues: Issue[]) => void, failed: (ids: string[], error: unknown) => void) {
+  signal: AbortSignal, saved: (issues: Issue[]) => void, failed: (ids: string[], error: unknown) => void, mutationId?: string) {
   // Start one deadline at dispatch, shared by the batch, separate edits and retry delays.
   const timeout = new AbortController()
   const sending = AbortSignal.any([signal, timeout.signal])
@@ -133,7 +152,7 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
         if (sending.aborted) return
         try {
           const path = '/api/issue-records/' + encodeURIComponent(id)
-          const queued = ids.length === 1 && scope && await queueDurableIssueEdit(scope, id, input)
+          const queued = ids.length === 1 && scope && await queueDurableIssueEdit(scope, id, input, mutationId)
           if (queued) {
             // The outbox orders delivery. Release the queue slot as soon as this choice is on disk.
             receipt = queued.acknowledged.then(async result => {

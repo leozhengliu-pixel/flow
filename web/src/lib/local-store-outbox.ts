@@ -23,13 +23,13 @@ export const drainIssueEdits = (scope: LocalStoreScope, ids: Set<string>, signal
   tabs.get(localStoreOwnerName(scope))?.drain(ids, signal)
 
 export const hasPendingIssueEdit = (scope: LocalStoreScope, ids: Set<string>) => tabs.get(localStoreOwnerName(scope))?.hasPending(ids)
-export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput) {
+export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput, mutationId?: string) {
   // A team move can retire the outbox's own grant. Its caller also needs the
   // server's new issue identifier, which the cross-tab receipt doesn't carry.
   if (input.teamId !== undefined || (input.expectedVersion === undefined && !isLabelChoice(input)) || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
   if (!tab) return undefined
-  const staged = sessionWrite(() => tab.enqueue(issueId, input))()
+  const staged = sessionWrite(() => tab.enqueue(issueId, input, mutationId))()
   tab.staging.set(staged, issueId)
   return staged.then(edit => {
     if (!edit) allowIssueFallback(issueQueueKey(scope.workspaceKey, issueId))
@@ -331,7 +331,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         return await pass
       } finally { appended = undefined }
     },
-    async enqueue(issueId: string, input: IssueUpdateInput) {
+    async enqueue(issueId: string, input: IssueUpdateInput, mutationId?: string) {
       if (!(eligible ?? await eligibility())) return undefined
       const db = await open()
       // A retired outbox can decline a fresh edit before staging it. The
@@ -342,7 +342,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
       }
       if (!db) throw new ApiError('Could not update issue', 503)
       const bytes = JSON.stringify(input).length * 2 + 256
-      const edit = { issueId, input, id: crypto.randomUUID(), editor: realtimeClientId(), createdAt: Date.now(), bytes }
+      const edit = { issueId, input, id: mutationId ?? crypto.randomUUID(), editor: realtimeClientId(), createdAt: Date.now(), bytes }
       try {
         if (bytes > 64_000 || !await db.writeWithinBudget(bytes, budget => db.appendEdit(edit, budget))) {
           throw new ApiError('Could not update issue', 503)
