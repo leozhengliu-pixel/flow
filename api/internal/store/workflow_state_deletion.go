@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -59,13 +60,8 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		if !ok {
 			return ErrAuthForbidden
 		}
-		lock := ""
-		if s.dialect != "sqlite" {
-			lock = " FOR UPDATE"
-		}
-		metadata := domain.Bootstrap{}
-		metadata.Teams = slices.Clone(current.Teams)
-		metadata.TeamSettings = current.TeamSettings
+		lock := s.lockClause()
+		metadata := domain.Bootstrap{Teams: slices.Clone(current.Teams), TeamSettings: current.TeamSettings}
 		teamClause, teamArgs := deletionTeamClause(current.TeamSettings, teamID)
 		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace)
 		if err != nil {
@@ -84,9 +80,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			}
 			metadata.States = append(metadata.States, state)
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		state, replacement, err := validate(&metadata, false)
@@ -145,9 +139,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 					page.add(lastID, raw, textID)
 					batch = append(batch, issue)
 				}
-				err = rows.Err()
-				rows.Close()
-				if err != nil {
+				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 					return err
 				}
 				if len(batch) == 0 {
@@ -244,13 +236,47 @@ func (s *SQLiteStore) DeletionTooLarge(ctx context.Context, workspace, id, teamI
 		return false
 	}
 	if validate != nil {
-		read, release, err := s.BeginWorkspaceRead(WithMetadataRecords(ctx, MetadataRecordScope{Fields: []string{"states", "teamSettings"}}), workspace)
+		read, release, err := s.BeginWorkspaceRead(WithMetadataRecords(ctx, MetadataRecordScope{}), workspace)
 		if err != nil {
 			return false
 		}
 		defer release()
 		ctx = read
 		_, data, _ := s.workspaceReadSource(ctx, workspace)
+		// Page only this team's status headers and the links needed to follow inheritance.
+		data.TeamSettings = make(map[string]domain.TeamSettings)
+		flag := func(name string) string { return "COALESCE(" + s.jsonText("data", name) + ",'false')" }
+		parent, owner := s.writeNameSQL("parentTeamId"), s.writeNameSQL("teamId")
+		headers := "SELECT field,record_key,COALESCE(" + owner + ",''),COALESCE(" + s.writeNameSQL("type") + ",'')," + flag("default") + "," + flag("reserved") + ",COALESCE(" + parent + ",'')," + flag("inheritWorkflowStatuses") +
+			" FROM workspace_metadata_records WHERE workspace_key=? AND ((field='states' AND " + owner + "=?)" +
+			" OR (field='teamSettings' AND (" + owner + "=? OR " + parent + " IS NOT NULL))) ORDER BY field,record_key LIMIT ? OFFSET ?"
+		for offset, n := 0, MetadataRecordBatchMaxKeys; n == MetadataRecordBatchMaxKeys; offset += n {
+			rows, err := s.db.QueryContext(ctx, headers, workspace, teamID, teamID, MetadataRecordBatchMaxKeys, offset)
+			if err != nil {
+				return false
+			}
+			n = 0
+			for rows.Next() {
+				var field, key string
+				var state domain.WorkflowState
+				var settings domain.TeamSettings
+				if rows.Scan(&field, &key, &state.TeamID, &state.Type, &state.Default, &state.Reserved, &settings.ParentTeamID, &settings.InheritWorkflowStatuses) != nil {
+					rows.Close()
+					return false
+				}
+				if field == "states" {
+					state.ID = key
+					data.States = append(data.States, state)
+				} else {
+					settings.TeamID = state.TeamID
+					data.TeamSettings[key] = settings
+				}
+				n++
+			}
+			if rows.Close() != nil || rows.Err() != nil {
+				return false
+			}
+		}
 		state, _, err := validate(&data, true)
 		if err != nil {
 			return false
