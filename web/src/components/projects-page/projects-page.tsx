@@ -1040,7 +1040,7 @@ export function ProjectsPage({
     <div className={`lp-projects__workspace ${sidebarOpen ? 'has-insights' : ''}`}>
       <div className="lp-projects__data" ref={directoryRoot}><ProjectWindowTimelineContext.Provider value={projectWindow.enabled ? projectWindow.metadata?.timeline : undefined}><ProjectsDataView
         {...view.dataViewProps}
-        groups={projectWindow.enabled ? projectWindowGroups(view.groups, leadScopedVisibleItems, projectWindow.metadata) : view.dataViewProps.groups}
+        groups={projectWindow.enabled ? projectWindowGroups(view.groups, leadScopedVisibleItems, projectWindow.metadata, view.state.display) : view.dataViewProps.groups}
         loading={loading || (projectWindow.enabled ? projectWindow.loading : directoryLoading) && !items.length}
         error={error ?? (projectWindow.enabled ? projectWindow.error : directoryError)}
         hasMore={!projectWindow.enabled && directoryHasMore}

@@ -347,6 +347,12 @@ function isDateOrdering(ordering: string) {
   return ordering === 'Start date' || ordering === 'Target date' || ordering === 'Health updated'
 }
 
+export function compareTeamWindowDates(a: ProjectPageItem, b: ProjectPageItem, { ordering, orderingDirection }: ProjectsDisplaySettings) {
+  if (!isDateOrdering(ordering)) return 0
+  const desc = orderingDirection === 'desc'
+  return compareDates(orderDate(a, ordering), orderDate(b, ordering), desc, ordering === 'Health updated') * (desc ? -1 : 1)
+}
+
 function orderDate(project: ProjectPageItem, ordering: string) {
   // The picker stores the first day of a start period and the last day of a target period.
   if (ordering === 'Start date') return project.rawStartDate

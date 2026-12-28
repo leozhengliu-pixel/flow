@@ -361,6 +361,7 @@ noCustomers:
 	latest := map[string]time.Time{}
 	leadRows := []scaleInsightRow{}
 	leadIndex := map[string]int{}
+	hasSharedTeam := false
 	for _, project := range data.Projects {
 		if project.ArchivedAt != nil {
 			continue
@@ -403,6 +404,7 @@ noCustomers:
 		}
 		project = store.ProjectListProjection(project)
 		projects = append(projects, project)
+		hasSharedTeam = hasSharedTeam || len(project.TeamIDs) > 1
 		if updates := data.ProjectUpdates[project.ID]; len(updates) > 0 {
 			latest[project.ID] = updates[0].CreatedAt
 		}
@@ -415,7 +417,17 @@ noCustomers:
 			page.Insights["health"] = append(page.Insights["health"], row)
 		}
 	}
-	if query.Display.Grouping == "" || query.Display.Grouping == "No grouping" {
+	if query.Display.Grouping == "" || query.Display.Grouping == "No grouping" || query.Display.Grouping == query.Display.SubGrouping {
+		query.Display.SubGrouping = ""
+	}
+	// A shared project occupies one slot. Page the common order within
+	// the other grouping so each team's rows are a sorted subsequence.
+	teamFirst := query.Display.Grouping == "Team"
+	shared := hasSharedTeam && (teamFirst || query.Display.SubGrouping == "Team")
+	if shared {
+		if teamFirst {
+			query.Display.Grouping, query.Display.GroupOrder = query.Display.SubGrouping, "asc"
+		}
 		query.Display.SubGrouping = ""
 	}
 	groups := scaleProjectGroups(projects, query.Display.Grouping, query.Display.ShowEmptyGroups, data, query)
@@ -425,7 +437,7 @@ noCustomers:
 	flat := []domain.Project{}
 	for _, group := range groups {
 		page.Groups = append(page.Groups, scaleGroup{ID: group.ID, Name: group.Name, Total: len(group.Projects)})
-		if query.Display.SubGrouping != "" && query.Display.SubGrouping != "No grouping" && query.Display.SubGrouping != query.Display.Grouping {
+		if query.Display.SubGrouping != "" && query.Display.SubGrouping != "No grouping" {
 			for _, sub := range scaleProjectGroups(group.Projects, query.Display.SubGrouping, query.Display.ShowEmptyGroups, data, query) {
 				page.Groups = append(page.Groups, scaleGroup{ID: sub.ID, Name: sub.Name, ParentID: group.ID, Total: len(sub.Projects)})
 				scaleSortProjects(sub.Projects, query, data, customers, latest)
@@ -486,6 +498,9 @@ noCustomers:
 		}
 		return group.Total > 0 && !wantedGroups[key]
 	})
+	if shared {
+		page.Groups = scaleSharedTeamGroups(groups, data.Teams, teamFirst, offset, offset+scalePageCount(page))
+	}
 	page.HasMore = offset+scalePageCount(page) < len(flat)
 	page.CustomerSummaries = map[string]*store.ProjectCustomerSummary{}
 	page.LatestUpdates = map[string]time.Time{}
@@ -514,6 +529,52 @@ noCustomers:
 		}
 	}
 	return page, nil
+}
+
+func scaleSharedTeamGroups(groups []scaleGroup, teams []domain.Team, teamFirst bool, start, end int) []scaleGroup {
+	byID := map[string]scaleGroup{"": {ID: "team-none", Name: "No team"}}
+	for _, team := range teams {
+		byID[team.ID] = scaleGroup{ID: "team-" + team.ID, Name: team.Name}
+	}
+	var visible []scaleGroup
+	totals := map[[2]string]int{}
+	seen := map[[2]string]bool{}
+	count := func(index int, parent string, g scaleGroup) {
+		key := [2]string{parent, g.ID}
+		totals[key]++
+		if index >= start && index < end && !seen[key] {
+			visible = append(visible, scaleGroup{ID: g.ID, Name: g.Name, ParentID: parent})
+			seen[key] = true
+		}
+	}
+	for _, group := range groups {
+		for i := range group.Projects {
+			if !teamFirst {
+				count(i, "", group)
+			}
+			ids := group.Projects[i].TeamIDs
+			if len(ids) == 0 {
+				ids = []string{""}
+			}
+			for _, id := range ids {
+				if team, ok := byID[id]; ok {
+					if !teamFirst {
+						count(i, group.ID, team)
+						continue
+					}
+					count(i, "", team)
+					if group.ID != "all-projects" {
+						count(i, team.ID, group)
+					}
+				}
+			}
+		}
+		start, end = start-len(group.Projects), end-len(group.Projects)
+	}
+	for i, g := range visible {
+		visible[i].Total = totals[[2]string{g.ParentID, g.ID}]
+	}
+	return visible
 }
 
 func scaleIncrement(counts map[string]map[string]int, field, value string) {
