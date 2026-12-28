@@ -204,7 +204,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Workflow key checks retain only an occupied number across attempts.
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
-		"issue_records.go":      "58a95c4f0904e2b9bcff148f6bf824b7f5b37fc0438cea57f323ee88c5ccb827",
+		"issue_records.go":      "d03599451a74550dba71e9e2c02fc371b099252b9a1f51ddf0fc0e143160acce",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
 		// Release membership comes from the bound transaction at its original
@@ -285,8 +285,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "ffcde06819fd6dceca89a5b6582dd68bbdfa7e752c9d21055b576d522b0f0282",
-		"database.go":                                         "405cdc128035707d8720157c2e58390fc66c6485bce80425e144ddfc20470c05",
+		"content_records.go":                                  "313795837f4cdc2578680cc7d9177113cca175fe5b3e236c7a5ae87ec9f5a120",
+		"database.go":                                         "d9da15fd8654697e0f7e3877d87c932e84d672d60fa703faccfd5089e885555a",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
 		"metadata_delta.go":                                   "57c454baa12a1beffb40a301fb12030b3647bdbca6fb2e97d1beb1af50230824",
