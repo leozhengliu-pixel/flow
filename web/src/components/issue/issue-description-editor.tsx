@@ -76,7 +76,7 @@ interface DescriptionEditorProps {
   loadingFallback?: ReactNode
   state?: string
   onChange?: (snapshot: DescriptionSnapshot) => void
-  /** Standalone fields keep changed text through refreshes until blur. */
+  /** Standalone fields keep edits until confirmed. */
   blurDraft?: React.RefObject<string | undefined>
   onBlur?: () => void
   onSubmit?: () => void
@@ -388,7 +388,7 @@ function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, o
     },
     onTransaction: ({ editor: current }) => { liveEditorRef.current = current; syncSlashState(current); syncMentionState(current) },
     onSelectionUpdate: ({ editor: current }) => { syncSlashState(current); syncMentionState(current) },
-    onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession && !outboxScope) void persistRef.current(); onBlur?.(); if (blurDraft) blurDraft.current = undefined },
+    onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession && !outboxScope) void persistRef.current(); onBlur?.() },
   }, collaboration?.allowDisconnectedSave || outboxScope ? [collaborationSession] : [])
 
   useEffect(() => {
@@ -613,12 +613,15 @@ function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, o
   useEffect(() => {
     if (!editor) return
     if (collaborationSession) return
-    if (blurDraft && blurDraft.current === value) blurDraft.current = undefined
-    // A server echo must not replace the active document and collapse its selection.
-    if (sameDocument(editor, state) || (!state && editor.getMarkdown() === value)) return
-    if (editor.isFocused && (!blurDraft || blurDraft.current !== undefined)) return
-    const next = parseDescriptionContent(value, state)
-    editor.commands.setContent(next.content, { emitUpdate: false, contentType: next.contentType })
+    const sync = () => {
+      if (editor.isDestroyed || editor.isFocused || blurDraft?.current !== undefined) return
+      if (sameDocument(editor, state) || (!state && editor.getMarkdown() === value)) return
+      const next = parseDescriptionContent(value, state)
+      editor.chain().setMeta('addToHistory', false).setContent(next.content, { emitUpdate: false, contentType: next.contentType }).run()
+    }
+    if (!editor.isFocused || !blurDraft) return sync()
+    editor.on('blur', sync)
+    return () => { editor.off('blur', sync) }
   }, [blurDraft, collaborationSession, editor, state, value])
   useEffect(() => {
     // Another editor's saved snapshot merges into this Yjs document even while this one has unsaved edits (merging
