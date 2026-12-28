@@ -403,7 +403,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue })
   }
-  return { confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -414,7 +414,7 @@ it('keeps newer names from an edit until the matching directory entries change',
     ...issue, title: 'Updated task', version: 2, labels: [{ ...label, name: 'Berry' }, { ...label, id: 'new', name: 'Fresh' }],
     state: { ...started, type: 'completed' as const, name: 'Shipped' }, assignee: { ...viewer, displayName: 'Ari', name: 'Ari' },
   }))
-  const { send } = await openPage({ page: 'issue', local: false, inbox: 'none' }, { editReply })
+  const { data, send, reads } = await openPage({ page: 'issue', local: false, inbox: 'none' }, { editReply })
   const field = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/react').Editor }
   act(() => { field.editor.commands.setContent('Updated task') })
   await advance(2000)
@@ -422,8 +422,12 @@ it('keeps newer names from an edit until the matching directory entries change',
   const properties = document.querySelector('aside.issue-properties')
   expect(properties).toHaveTextContent('Fresh')
   for (const value of ['Berry', 'Shipped', 'Ari']) expect.soft(properties).toHaveTextContent(value)
-  send('label.updated', { label: { ...label, name: 'Blueberry' } }, label.id)
+  data.labels = [{ ...label, name: 'Blueberry' }]
+  send('label.updated', { label: data.labels[0] }, label.id)
   await advance(100)
+  expect(properties).toHaveTextContent('Blueberry')
+  await advance(1000)
+  expect(reads('/api/issue-records/bootstrap')).toBe(1)
   expect(properties).toHaveTextContent('Blueberry')
 })
 
