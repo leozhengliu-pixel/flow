@@ -1624,6 +1624,8 @@ export const zhCN: Record<string, string> = {
   Suspended: "已停用",
   Exponential: "指数",
   Fibonacci: "斐波那契",
+  "T-Shirt": "衣服尺码",
+  "({points} Points)": "({points} 点)",
   "Assign to issue creator": "分配给事项创建者",
   "Assign to team owner": "分配给团队负责人",
   "Use responsibility": "使用责任人规则",
