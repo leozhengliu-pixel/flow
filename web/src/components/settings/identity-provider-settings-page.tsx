@@ -68,7 +68,7 @@ export function IdentityProviderSettingsPage({
   const provider = data.identityProviders.find((item) => item.id === providerId);
   const [settings, setSettings] = useState(data.workspaceSettings);
   const [tokens, setTokens] = useState<SCIMToken[]>([]);
-  const [roleGroups, setRoleGroups] = useState({
+  const [roleGroups, setRoleGroups] = useState<Record<string, string>>({
     admin: data.workspaceSettings.scimRoleGroups?.admin ?? "",
     member: data.workspaceSettings.scimRoleGroups?.member ?? "",
     guest: data.workspaceSettings.scimRoleGroups?.guest ?? "",
@@ -80,16 +80,21 @@ export function IdentityProviderSettingsPage({
   const [revealedSecret, setRevealedSecret] = useState("");
 
   useResetOnChange([data.workspaceSettings], () => setSettings(data.workspaceSettings))
-  useResetOnChange([data.workspaceSettings.scimRoleGroups], () =>
-    setRoleGroups({
-      admin: data.workspaceSettings.scimRoleGroups?.admin ?? "",
-      member: data.workspaceSettings.scimRoleGroups?.member ?? "",
-      guest: data.workspaceSettings.scimRoleGroups?.guest ?? "",
-    }),
-  );
-  useResetOnChange([data.workspaceSettings.scimTeamGroupMapping], () =>
-    setTeamGroups(data.workspaceSettings.scimTeamGroupMapping ?? {}),
-  );
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id, provider?.id])
+  const [previous, setPrevious] = useState({ scope, saved: data.workspaceSettings })
+  useResetOnChange([scope, data.workspaceSettings, data.teams], () => {
+    const saved = data.workspaceSettings
+    type Groups = Record<string, string>
+    const merge = (keys: string[], draft: Groups, old: Groups = {}, fresh: Groups = {}) =>
+      Object.fromEntries(keys.map(key => {
+        const removed = key in old && !(key in fresh)
+        const edited = key in draft && draft[key] !== (old[key] ?? '')
+        return [key, previous.scope === scope && !removed && edited ? draft[key] : fresh[key] ?? '']
+      }))
+    setRoleGroups(merge(Object.keys(roleGroups), roleGroups, previous.saved.scimRoleGroups, saved.scimRoleGroups))
+    setTeamGroups(merge(data.teams.map(team => team.id), teamGroups, previous.saved.scimTeamGroupMapping, saved.scimTeamGroupMapping))
+    setPrevious({ scope, saved })
+  })
 
   useEffect(() => {
     void listSCIMTokens()
