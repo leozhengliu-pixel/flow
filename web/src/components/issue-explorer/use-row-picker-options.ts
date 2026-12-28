@@ -15,7 +15,7 @@ export function useRowPickerOptions(data: BootstrapData, issues: Issue[]) {
   // The root needs only availability. Most fields always include a choice such as “No project”.
   const filterOptions = Object.assign((field: MyIssuesFilterKey) => explorerFilterOptions(field, rowOptions), {
     available(field: MyIssuesFilterKey, requireId = false) {
-      if (field === 'cycle') return !requireId || pickerOptions.hasCycles
+      if (field === 'cycle') return !requireId || data.cycles.some(cycle => cycle.id)
       if (field === 'externalSource') return !requireId || issues.some(issue => issue.externalSource)
       if (field === 'customers') return data.workspaceSettings?.featureFlags?.['customer-requests'] !== false
       if (field === 'creator') return data.users.some(user => user.active)

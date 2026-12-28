@@ -22,7 +22,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerPickerOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -125,7 +125,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
   const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
-  const { pickerOptions, filterOptions } = useRowPickerOptions(data, issueRecords)
+  const { pickerOptions, rowOptions, filterOptions } = useRowPickerOptions(data, issueRecords)
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
   const defaultLabelGroupId = labelGroupOptions(data)[0]?.id
@@ -440,7 +440,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         }}
       />}
     </MyIssuesSurface>
-    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), pickerOptions.status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, pickerOptions)} onAction={(action, rows, value) => { void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
+    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
   </IssueRowActionsProvider>
 }
 
@@ -487,7 +487,7 @@ function toRow(issue: Issue, workspaceSlug: string, data: BootstrapData, viewMat
   return { ...issueToExplorerRow(issue,workspaceSlug,hierarchy,data), viewMatch, sla:sla?{...sla,ruleName:rule?.name}:undefined }
 }
 
-function bulkOptions(action: MyIssuesBulkAction, options: ReturnType<typeof explorerPickerOptions>): MyIssuesBulkActionOption[] | undefined {
+function bulkOptions(action: MyIssuesBulkAction, options: ReturnType<typeof explorerPropertyOptions>): MyIssuesBulkActionOption[] | undefined {
   if (action === 'status') return options.status
   if (action === 'priority') return options.priority
   if (action === 'assign') return options.assignee

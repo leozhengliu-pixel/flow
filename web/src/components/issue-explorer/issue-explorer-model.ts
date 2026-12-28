@@ -8,7 +8,7 @@ import { issuePath } from '@/lib/app-routes'
 import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesBulkAction, MyIssuesBulkActionOption } from '@/components/my-issues/my-issues-bulk-action-bar'
 import type { MyIssuesAppliedFilter } from '@/components/my-issues/my-issues-filter-bar'
-import type { MyIssuesContextAction, MyIssuesContextOption, MyIssuesEditableProperty, MyIssuesGroupData, MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
+import type { MyIssuesContextAction, MyIssuesContextOption, MyIssuesEditableProperty, MyIssuesGroupData, MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { MyIssuesFilterKey, MyIssuesFilterOption } from '@/components/my-issues/my-issues-surface'
 import type { MyIssuesDisplayOptions, MyIssuesGrouping } from '@/components/my-issues/my-issues-surface'
 import type { TeamIssuesRouteView } from '@/lib/app-routes'
@@ -374,7 +374,7 @@ export function explorerStatusOptions(scopedStates: BootstrapData['states']) {
 }
 
 export function explorerPickerOptions({ users, viewerRole, workspaceSettings, projects, cycles, labels, labelGroups }: BootstrapData, status: ReturnType<typeof explorerStatusOptions>) {
-  return menuChoices({
+  const options = menuChoices({
     status: () => status, priority: () => PRIORITIES,
     assignee: () => assigneeContextOptions(users.filter(user => user.active), { allowAgents: agentsAvailable({ viewerRole, workspaceSettings }) }),
     dueDate: () => explorerDueDateOptions().map(option => ({ ...option, kind: 'dueDate' as const })),
@@ -385,9 +385,10 @@ export function explorerPickerOptions({ users, viewerRole, workspaceSettings, pr
       return issueLabels.map(label => ({ id: label.id, label: label.name, color: label.color, description: label.description, issueCount: label.issueCount, scope: label.scope, resourceType: label.resourceType, groupId: label.groupId, groupLabel: label.groupId ? labelGroupNames.get(label.groupId) : undefined, groupColor: label.groupId ? labelGroupColors.get(label.groupId) : undefined, kind: 'labels' as const }))
     },
     project: () => [{ id: '', label: 'No project', kind: 'project' as const }, ...projects.map(project => ({ id: project.id, label: project.name, color: project.color, kind: 'project' as const }))],
-    hasCycles: () => cycles.some(cycle => cycle.id),
     cycle: () => [{ id: '', label: 'No cycle', kind: 'cycle' as const }, ...cycles.map(cycle => ({ id: cycle.id, teamId: cycle.teamId, label: cycle.name, kind: 'cycle' as const }))],
   })
+  // Keep availability separate from the enumerable lists of choices.
+  return Object.defineProperty(options, 'hasCycles', { get: () => cycles.some(cycle => cycle.id) })
 }
 
 function countExplorerIssues(data: BootstrapData, issues: Issue[]) {
@@ -508,7 +509,7 @@ export function explorerFilterOptions(field: MyIssuesFilterKey, source: Explorer
 }
 
 /** Bulk action choices; with the selection's teams, the status choices are the ones their workflows can use. */
-export function explorerBulkOptions(action: MyIssuesBulkAction, options: MyIssuesRowPropertyOptions, selection?: { data: BootstrapData; teamIds: (string | undefined)[] }): MyIssuesBulkActionOption[] | undefined {
+export function explorerBulkOptions(action: MyIssuesBulkAction, options: ExplorerPropertyOptions, selection?: { data: BootstrapData; teamIds: (string | undefined)[] }): MyIssuesBulkActionOption[] | undefined {
   if (action === 'status') return selection ? workflowStatusOptions(selection.data, selection.teamIds, options.status) : options.status
   if (action === 'priority') return options.priority
   if (action === 'estimate') return selection ? explorerEstimateBulkOptions(selection.data, selection.teamIds) : undefined
