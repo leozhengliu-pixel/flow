@@ -339,6 +339,50 @@ it("activates a suspended user and revokes an application's access", async () =>
   );
 });
 
+it("uses a teammate's latest role and teams on the first menu action after a directory update", async () => {
+  const user = userEvent.setup();
+  const input = props();
+  const page = (data: typeof input.data, onReload = input.onReload) =>
+    <MemoryRouter><I18nProvider><SettingsPage {...input} data={data} onReload={onReload} /></I18nProvider></MemoryRouter>;
+  const { rerender } = render(page(input.data));
+  const person = { ...teammate, displayName: "New name", avatarUrl: "/updated.png" };
+  const updated = { ...input.data, members: [member(person, "admin")] };
+  rerender(page(updated));
+  expect(within(row(person.displayName)).getByText("Admin")).toBeVisible();
+  expect(row(person.displayName).querySelector("img")).toHaveAttribute("src", person.avatarUrl);
+  const onReload = vi.fn().mockResolvedValue(undefined);
+  const link = { teamId: "team-1", userId: teammate.id, role: "member" as const, joinedAt: "" };
+  rerender(page({ ...updated, teamMembers: [link] }, onReload));
+  expect(within(row(person.displayName)).getByTitle("Test team")).toHaveTextContent("1 team");
+  await user.click(screen.getByRole("button", { name: "Open menu New name" }));
+  await user.click(screen.getByRole("menuitem", { name: "Manage teams…" }));
+  const dialog = await screen.findByRole("dialog");
+  const checkbox = within(dialog).getByRole("checkbox");
+  expect(checkbox).toBeChecked();
+  await user.click(checkbox);
+  await user.click(within(dialog).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(onReload).toHaveBeenCalledOnce());
+  expect(api.setTeamMembership).toHaveBeenCalledWith("workspace", "team-1", teammate.id, false, "member");
+  expect(input.onReload).not.toHaveBeenCalled();
+  rerender(page({ ...updated, viewerRole: "member" }));
+  expect(screen.queryByRole("button", { name: "Open menu New name" })).toBeNull();
+});
+
+it("resends a retained invitation with the latest reload handler", async () => {
+  const input = props();
+  const user = userEvent.setup();
+  const page = (onReload: typeof input.onReload) =>
+    <MemoryRouter><I18nProvider><SettingsPage {...input} onReload={onReload} /></I18nProvider></MemoryRouter>;
+  const { rerender } = render(page(input.onReload));
+  const reload = vi.fn().mockResolvedValue(undefined);
+  rerender(page(reload));
+  await user.click(screen.getByRole("button", { name: "Open menu pending@example.test" }));
+  await user.click(screen.getByRole("menuitem", { name: "Resend invite" }));
+  await waitFor(() => expect(reload).toHaveBeenCalledOnce());
+  expect(api.resendInvitation).toHaveBeenCalledWith("workspace", "invite-1");
+  expect(input.onReload).not.toHaveBeenCalled();
+});
+
 it("manages a member's teams from the row menu", async () => {
   const user = userEvent.setup();
   renderMembers();
@@ -463,6 +507,32 @@ it("updates member dates when the language or system time zone changes", () => {
   } finally {
     system.mockRestore();
   }
+});
+
+it("draws only new members while searching and scrolling through a large group", async ({ onTestFinished }) => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const status = vi.spyOn(await import("./workspace-members"), "memberStatusLabel");
+  onTestFinished(() => { status.mockRestore(); vi.unstubAllGlobals(); });
+  const input = props();
+  input.data.members = Array.from({ length: 5000 }, (_, i) =>
+    member({ ...teammate, id: String(i), displayName: `Person ${i}` }, "member"),
+  );
+  render(<MemoryRouter><I18nProvider>
+    <VirtuosoMockContext.Provider value={{ itemHeight: 50, viewportHeight: 500 }}>
+      <SettingsPage {...input} />
+    </VirtuosoMockContext.Provider>
+  </I18nProvider></MemoryRouter>);
+  expect(status).toHaveBeenCalled();
+  status.mockClear();
+  const search = screen.getByLabelText("Search by name or email");
+  for (const value of ["e", "ex", "exa", "exam"]) fireEvent.change(search, { target: { value } });
+  expect(groups()).toContain("Active5000");
+  expect.soft(status.mock.calls.length).toBe(0);
+  status.mockClear();
+  const main = document.querySelector(".settings-main")!;
+  for (let i = 1; i <= 20; i++) fireEvent.scroll(main, { target: { scrollTop: i * 500 } });
+  expect(document.querySelector('[data-index="200"]')).toBeInTheDocument();
+  expect(status.mock.calls.length).toBe(200);
 });
 
 it("windows large groups while counting and searching every member", async ({ onTestFinished }) => {

@@ -1,11 +1,11 @@
 import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { SettingsRows } from "./settings-rows";
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Command, MoreHorizontal, Search, UserRound, X } from "lucide-react";
 import { useI18n } from "@/i18n/i18n";
@@ -24,7 +24,8 @@ import {
   updateMemberIdentity,
   updateMemberRole,
 } from "@/lib/api";
-import { AppLink } from "@/components/ui/app-link";
+import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
+import { useStableCallback } from "@/hooks/use-latest-ref";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -70,6 +71,14 @@ type ConfirmKind = "suspend" | "activate" | "remove" | "revoke";
 const ASSIGNABLE_ROLES: AssignableRole[] = ["admin", "member", "guest"];
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 const FILTER_STORAGE_KEY = "flow:settings-members-filter";
+
+type RowProps<T> = { item: T; rowKey: string; render: (item: T, key: string) => ReactNode };
+const MemberRow = memo(function MemberRow({ item, rowKey, render }: RowProps<WorkspaceMember>) {
+  return render(item, rowKey);
+});
+const InvitationRow = memo(function InvitationRow({ item, rowKey, render }: RowProps<Invitation>) {
+  return render(item, rowKey);
+});
 
 function MembersSortGlyph({ descending }: { descending: boolean }) {
   return (
@@ -223,7 +232,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const toggleSelected = (userId: string, checked: boolean) =>
     setSelectedIds((current) => (checked ? [...new Set([...current, userId])] : current.filter((id) => id !== userId)));
 
-  const change = async (action: () => Promise<unknown>, success: string) => {
+  const change = useStableCallback(async (action: () => Promise<unknown>, success: string) => {
     setBusy(true);
     try {
       await action();
@@ -236,7 +245,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     } finally {
       setBusy(false);
     }
-  };
+  });
   const order = (key: MemberSort) => {
     if (sort === key) setDescending((value) => !value);
     else {
@@ -467,9 +476,9 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
           />
           <i>
             {linked ? (
-              <AppLink className="settings-member-link" href={memberProfilePath(workspace, personUsername(member.user) || member.user.id)}>
+              <Link className="settings-member-link" to={memberProfilePath(workspace, personUsername(member.user) || member.user.id)}>
                 <strong data-i18n-ignore>{member.user.displayName}</strong>
-              </AppLink>
+              </Link>
             ) : (
               <strong data-i18n-ignore>{member.user.displayName}</strong>
             )}
@@ -518,7 +527,16 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     );
   };
 
-  const renderRow = (entry: MemberEntry) => entry.kind === "invitation" ? invitationRow(entry.invitation, entry.key) : memberRow(entry.member, entry.key);
+  // Search and sort rebuild entries. Pass the underlying records and keep the
+  // row functions stable until a shared display or menu input changes.
+  const renderMember = useDepsSnapshot([
+    workspace, admin, viewerOwner, data.viewer.id, navigate, memberTeams, data.teams,
+    selectedIds, selecting ? allMembers : null, now, t, shortDate, fullDateTime, fullDate,
+  ], () => memberRow);
+  const renderInvitation = useDepsSnapshot([workspace, admin, change, t, shortDate, fullDateTime], () => invitationRow);
+  const renderRow = (entry: MemberEntry) => entry.kind === "invitation"
+    ? <InvitationRow key={entry.key} rowKey={entry.key} item={entry.invitation} render={renderInvitation} />
+    : <MemberRow key={entry.key} rowKey={entry.key} item={entry.member} render={renderMember} />;
 
   const confirmMembers = confirmTarget?.members ?? [];
   const confirmSubject = confirmMembers.length === 1 ? confirmMembers[0].user.displayName : `${confirmMembers.length} ${t("members")}`;
