@@ -332,3 +332,42 @@ it.each(['another group', 'another control'])('keeps focus on %s after a group E
   expect(next).toHaveFocus()
   if (group) expect(next).toHaveValue('hi')
 })
+
+it.each([true, false])('requires new typing after losing a match and blocks exit keys, grouped %s', grouped => {
+  const styles = simulateMenuExit()
+  onTestFinished(() => { styles.mockRestore() })
+  const create = vi.fn(), choose = vi.fn()
+  const menu = (rows: PropertyOption[]) => <I18nProvider><PropertyMenu multiple label="Labels"
+    options={grouped ? rows : rows.map(({ id, label }) => ({ id, label }))}
+    onCreate={create} onChange={choose}/></I18nProvider>
+  const view = render(menu(area))
+  fireEvent.click(screen.getByRole('combobox'))
+  if (grouped) fireEvent.click(screen.getByText('Area'))
+  const input = grouped ? screen.getByRole('textbox', { name: 'Area' }) : screen.getByRole('textbox')
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Red' } })
+  view.rerender(menu(area.slice(1)))
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(create).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'Rose' } })
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input.closest('[role=dialog]')).toHaveAttribute('data-state', 'closed')
+  for (const key of ['Enter', 'ArrowDown', '1', ' ']) expect(fireEvent.keyDown(input, { key })).toBe(false)
+  expect(create).not.toHaveBeenCalled()
+  expect(choose).not.toHaveBeenCalled()
+})
+
+it('highlights the surviving group match and waits for Enter before choosing it', () => {
+  const choose = vi.fn()
+  const menu = (rows: PropertyOption[]) => <I18nProvider><PropertyMenu label="Labels" multiple options={rows} onChange={choose}/></I18nProvider>
+  const view = render(menu(area))
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  const input = screen.getByRole('textbox', { name: 'Area' })
+  fireEvent.change(input, { target: { value: 'e' } })
+  view.rerender(menu(area.slice(1)))
+  expect(screen.getByRole('option', { name: 'Blue' })).toHaveAttribute('aria-selected', 'true')
+  expect(choose).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(choose).toHaveBeenCalledExactlyOnceWith('blue')
+})
