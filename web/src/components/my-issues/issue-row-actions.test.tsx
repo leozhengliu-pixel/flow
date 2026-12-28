@@ -1,6 +1,7 @@
 import { MemoryRouter } from 'react-router-dom'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { controlAnimationFrames } from '@/test/animation-frames'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
@@ -19,6 +20,8 @@ import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue
 import { MyIssuesList } from './my-issues-list'
 const layout=vi.hoisted(()=>({desktop:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
+
+afterEach(() => { layout.desktop = false })
 
 describe('row context menu', () => {
   it('offers estimates when the row inherits its scale', async () => {
@@ -170,18 +173,23 @@ describe('row context menu', () => {
     const read = vi.spyOn(api, 'fetchIssueHistory').mockImplementation(() => new Promise(resolve => {
       finish = () => resolve({ comments: [], activities: [] })
     }))
+    const nextFrame = controlAnimationFrames()
+    const user = userEvent.setup()
     const issue = issueToExplorerRow(makeIssue({ id: 'pending-status-' + search, version: 5 }), 'workspace')
     render(<I18nProvider><TooltipProvider delayDuration={0}><MyIssuesList
       groups={[{ id: 'all', label: 'All', issues: [issue] }]}
     /></TooltipProvider></I18nProvider>)
     const status = screen.getByLabelText(/Current status is/)
-    await userEvent.hover(status)
+    await user.hover(status)
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
-    await userEvent.click(status)
+    await user.click(status)
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
-    if (search) await waitFor(() => expect(screen.getByPlaceholderText('Change status...')).toHaveFocus())
-    await userEvent.keyboard('{Escape}')
+    if (search) {
+      nextFrame()
+      expect(screen.getByPlaceholderText('Change status...')).toHaveFocus()
+    } else expect(status).toHaveFocus()
+    await user.keyboard('{Escape}')
     await waitFor(() => expect(status).toHaveFocus())
     expect(await screen.findByRole('tooltip', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(read).toHaveBeenCalledTimes(1)
