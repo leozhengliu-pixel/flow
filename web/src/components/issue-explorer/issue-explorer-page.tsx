@@ -607,12 +607,13 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         // Only what the card edits: the owner and resource stay; scope moves only through "Save to".
         const opened = { filters: savableFilters(openedSettings.filters), display: displaySnapshot(openedSettings.display) }
         const draft = { ...savedViewSnapshot(), name, description, ...visual }
-        const patch = savedViewEdits(savedView, opened, draft, target === initialSaveTarget ? undefined : target)
+        const shared = { ...savedView, display: { ...savedView.display, properties: [...viewDefault.properties] } }
+        const patch = savedViewEdits(shared, opened, draft, target === initialSaveTarget ? undefined : target)
         const visit = editVisit.current
         await onUpdateSavedView(savedView.id, patch)
         if (visit !== editVisit.current) return
         if (patch.display && personalViewKey) {
-          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
+          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!, patch.display)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
         }

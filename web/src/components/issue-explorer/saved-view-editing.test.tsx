@@ -389,6 +389,36 @@ describe('editing a saved view', () => {
     await reopen('List')
   })
 
+  it.each([true, false])('keeps personal Assignee separate when saving shared Priority visibility (%s)', async visible => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const properties = visible ? [] : ['priority', 'assignee']
+    const { data, savedView } = setup({ scope: 'workspace', display: { properties } })
+    localStorage.setItem(key, JSON.stringify({ properties: visible ? ['assignee'] : ['priority'] }))
+    const update = vi.fn().mockResolvedValue(savedView)
+    const edit = (view: SavedView) => page(data, { savedView: view, editingView: true, onUpdateSavedView: update })
+    const { rerender, unmount } = render(edit(savedView))
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: !visible }))
+    await user.keyboard('{Escape}')
+    rerender(edit({ ...savedView, display: { properties: [...properties, 'status'] } }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, {
+      display: { properties: visible ? ['status', 'priority'] : ['assignee', 'status'] },
+    })
+    unmount()
+    for (const personal of [true, false]) {
+      if (!personal) localStorage.removeItem(key)
+      const viewer = render(page(data, { savedView: { ...savedView, ...update.mock.calls[0][1] } }))
+      await open()
+      for (const [name, pressed] of [['Assignee', personal === visible], ['Priority', visible], ['Status', true]] as const) {
+        expect(screen.getByRole('button', { name, pressed })).toBeVisible()
+      }
+      viewer.unmount()
+    }
+  })
+
   it('keeps newer display options while changing layout', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ display: { layout: 'list', showEmptyGroups: false } })
