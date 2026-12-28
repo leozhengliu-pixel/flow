@@ -184,7 +184,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   const phrase = target ? selectionPhrase(target, config, data, t, selectedSlice?.label, selectedSegment?.label) : ''
   const content = remote.error
     ? <div role="alert" className={styles.state}><span>{t('Could not load insights')}</span><button type="button" onClick={refresh}>{t('Retry')}</button></div>
-    : remote.loading ? <div role="status" className={styles.state}>{t('Loading…')}</div>
+    : remote.loading && !remote.insight ? <div role="status" className={styles.state}>{t('Loading…')}</div>
     : !insight.rows.length ? <div role="status" className={styles.state}><span className={styles.emptyMark} aria-hidden="true"><BarChart3/></span><span>{t('No matching issues')}</span></div>
     : <InsightExplorer onOpenIssue={onOpenIssue} sliceLabel={sliceLabel} config={config} data={data} insight={insight} expanded={expanded} target={target} onSelect={selectTarget} onClear={() => setTarget(undefined)}/>
   const actions = <InsightActionsMenu align={expanded ? 'start' : 'end'} copyLink={copyLink} disabled={remote.pending || remote.loading || Boolean(remote.error)} copyMarkdown={copyMarkdown} exportCsv={exportCsv} onRefresh={refresh}/>
@@ -213,7 +213,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     <div className={styles.fullscreenBody}>
       <section className={styles.fullscreenMain} aria-label={t('Insight chart')}>
         <header className={styles.summary}>
-          <strong aria-live="polite">{remote.loading ? <span className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span></>}</strong>
+          <strong aria-live="polite">{remote.loading ? <span role={remote.insight ? 'status' : undefined} className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span></>}</strong>
           {filterControl && <InsightFilterButton control={filterControl} onAdvanced={filterControl.onAdvanced ? () => { setExpanded(false); filterControl.onAdvanced?.() } : undefined}/>}
         </header>
         {content}
@@ -250,7 +250,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     </section>}
     <section className={styles.card}>
       <header className={styles.cardHeader}>
-        <strong aria-live="polite">{remote.loading ? <span className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span>{phrase && <span className={styles.summaryPhrase}>{` ${phrase}`}</span>}</>}</strong>
+        <strong aria-live="polite">{remote.loading ? <span role={remote.insight ? 'status' : undefined} className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span>{phrase && <span className={styles.summaryPhrase}>{` ${phrase}`}</span>}</>}</strong>
         <div className={styles.cardActions}>
           <ScopedTooltip label={t('Expand to fullscreen')} shortcut={INSIGHTS_FULLSCREEN_SHORTCUT}><button aria-label={t('Expand to fullscreen')} className={styles.iconButton} type="button" onClick={() => setExpanded(true)}><InsightExpandIcon/></button></ScopedTooltip>
           <InsightDisplayMenu config={config} onChange={patchConfig}/>

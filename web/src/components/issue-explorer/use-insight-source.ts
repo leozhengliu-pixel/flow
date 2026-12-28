@@ -79,7 +79,8 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
   const base = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, scope, moving, axes])
   // A fallback already has the complete pages. Only an aggregate needs a new walk on selection.
   const key = query && drilled && config && !(state?.key === base && !state.answer) ? base + ':pages' : base
-  useResetOnChange([key], () => setState(undefined))
+  // Keep the count table mounted only for a drill into this exact read scope.
+  useResetOnChange([key], () => { if (state?.key !== base || !state.answer) setState(undefined) })
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useLatestRef({ query, data, config, drilled })
   const previous = useRef(data.issues)
@@ -210,5 +211,5 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
     }
   }, [ready, state, data, countsOnly])
-  return { rows, detail, pending: Boolean(query) && pending, insight: ready ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  return { rows, detail, pending: Boolean(query) && pending, insight: state?.key === base ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
 }
