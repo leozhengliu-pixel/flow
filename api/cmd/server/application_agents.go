@@ -580,11 +580,36 @@ func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.R
 		}
 		activity.ToolCall = &call
 	}
+	prompt := task.CodingSessionID != "" && activity.Type == "prompt" && activity.Signal != "stop"
+	target, decision := codingApprovalAnswer(activity.Body)
+	if prompt && decision != "" && (target != task.CodingSessionID || !s.codingEnabled() || s.coding.service == nil) {
+		writeError(w, http.StatusConflict, "Coding approval unavailable. Reload before deciding.")
+		return
+	}
+	if prompt && s.coding != nil && s.coding.service != nil {
+		session, err := s.coding.service.GetByAnchor(r.Context(), task.WorkspaceKey, task.ID)
+		if err != nil {
+			markCreateReceiptRefused(w)
+			writeCodingReadFailure(w, err)
+			return
+		}
+		if session.ID != task.CodingSessionID {
+			writeError(w, http.StatusConflict, "Session changed; reload before replying")
+			return
+		}
+	}
 	updated, err := s.store.AppendAgentActivity(r.Context(), task.WorkspaceKey, task.ID, input.Version, activity)
-	if err == nil {
-		// coding sessions (track B): stop and replies on a coding anchor drive the session.
-		activity.ID = paddedVersion(updated.Version)
-		s.codingAnchorActivity(r.Context(), updated, activity)
+	// Retry an unconfirmed decision only for the same person's saved prompt.
+	if prompt && decision != "" && err == store.ErrIssueVersion && updated.Version == input.Version+1 && updated.Status == "pending" && updated.Prompt == activity.Body {
+		saved, readErr := s.store.AgentActivities(r.Context(), task.WorkspaceKey, task.ID, paddedVersion(input.Version))
+		if len(saved) == 1 && readErr == nil && saved[0].ID == paddedVersion(updated.Version) &&
+			saved[0].Type == "prompt" && saved[0].Body == activity.Body && saved[0].ActorID == activity.ActorID {
+			err = nil
+		}
+	}
+	if err == nil && (updated.CodingSessionID != task.CodingSessionID || s.codingAnchorActivity(r.Context(), updated, activity) != nil) {
+		writeError(w, http.StatusConflict, "Reply saved. The coding action could not be confirmed. Reload before continuing.")
+		return
 	}
 	if err == store.ErrIssueQuery {
 		writeError(w, 400, "Invalid activity or feedback target")

@@ -473,6 +473,7 @@ dialect	./cmd/server	TestCodingArtifactSigningRecovery
 dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingCleanupReadRetry
+dialect	./cmd/server	TestCodingDecisionReadRecovery
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingEnvironmentDuringPeerLag
