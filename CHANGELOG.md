@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Posting a document comment uses fewer database queries when several subscribers receive new notifications.
 - Posting a comment that starts new notification groups and changing an issue status with unread notifications use fewer database queries.
 - Posting a comment uses fewer database queries when many subscribers have unread notifications.
 - Plain text comment edits use fewer database queries on issues with many subscribers or long threads.
