@@ -521,10 +521,14 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
     ? value.replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, (_, year, month, day) => `${year} 年 ${Number(month)} 月 ${Number(day)} 日`)
     : formatScheduleDate(value);
   if (chinese && readOnly) {
-    const days = WEEKDAYS.filter(day => weekdays.includes(day.id)).map(day => t(day.short)).join("、");
+    const days = WEEKDAYS.filter(day => weekdays.includes(day.id));
     const every = interval === 1 ? `每${t(unit)}` : `每 ${interval} ${t(unitLabel)}`;
-    const cadence = weekdaySchedule ? (interval === 1 ? `每${days}` : `${every}的${days}`) : every;
-    return <span data-i18n-ignore>从 {displayDate(start)}起，{cadence} {timeLabel}</span>;
+    const cadence = weekdaySchedule ? (interval === 1 ? "每" : `${every}的`) : every;
+    return <span data-i18n-ignore>从 {displayDate(start)}起，{cadence}{weekdaySchedule && (
+      <span className="loops-weekdays" role="group" aria-label={t("Weekdays")}>
+        {days.map((day, index) => <Fragment key={day.id}>{index > 0 && "、"}<span className="loops-weekday is-active">{t(day.short)}</span></Fragment>)}
+      </span>
+    )} {timeLabel}</span>;
   }
   const setStart = (value: string) => {
     const next: Config = { ...config, startDate: value.slice(0, 10) };
@@ -535,7 +539,7 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
     <>
       <span className="loops-sentence-text">{chinese ? "从" : t("Starting")}</span>
       {readOnly ? (
-        <span className="loops-sentence-token">{displayDate(start)}</span>
+        <span className="loops-sentence-token">{formatScheduleDate(start)}</span>
       ) : (
         <DateTimeControl className="loops-date-control" locale={chinese ? locale : undefined} format={displayDate} label={t("Start date")} value={start} onChange={setStart} />
       )}
