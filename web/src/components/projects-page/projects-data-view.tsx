@@ -476,6 +476,7 @@ function ProjectTableHeader({ customerSettings, labelGroupProperties, manualOrde
   const header = (column: ProjectSortColumn, label: string) => <button
     aria-label={`${sorted(column) ? sort.direction === 'asc' ? 'A–Z' : 'Z–A' : 'Order by'} ${label}`}
     className={sorted(column) ? 'is-sorted' : ''}
+    data-direction={sorted(column) ? sort.direction : undefined}
     onClick={() => onSort(column)}
     type="button"
   ><span>{label}</span><span aria-hidden="true" className="lp-project-table__sort-icon"><ProjectSortIcon/></span></button>
