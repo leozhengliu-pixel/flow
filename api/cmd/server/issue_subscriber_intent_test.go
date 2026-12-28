@@ -132,3 +132,30 @@ func TestIssueSubscriberIntentEffects(t *testing.T) {
 }
 
 func TestIssueSubscriberIntentReplay(t *testing.T) { checkIssueChoiceReplay(t, true) }
+
+func TestIssueSubscriberIntentAccess(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	id := scaleIssueBatchBulk(t, f, 3)[2]
+	f.editBaseline = func(data *domain.Bootstrap) { data.Webhooks = nil }
+	guest, member := f.principals[3].user.ID, f.principals[2].user.ID
+	for _, test := range []struct{ actor, issue string }{
+		{guest, id}, {member, f.hidden.ID},
+	} {
+		for _, method := range []string{http.MethodPatch, http.MethodPost} {
+			status := func(update map[string]any) int {
+				f.reset(t, "installed")
+				path := "/api/issues/" + test.issue
+				if method == http.MethodPost {
+					path = "/api/issues/batch"
+					update = map[string]any{"issueIds": []string{test.issue}, "update": update}
+				}
+				return authRequestStatus(t, f.principalClients[test.actor], method, f.host.URL+path, update, f.data.Workspace.URLKey)
+			}
+			full := status(map[string]any{"subscriberIds": []string{member, guest}})
+			choice := status(map[string]any{"addedSubscriberIds": []string{guest}})
+			if full != choice || test.issue == id && full != 200 || test.issue != id && full != 403 && full != 404 {
+				t.Fatalf("%s %s replacement=%d choice=%d", method, test.issue, full, choice)
+			}
+		}
+	}
+}

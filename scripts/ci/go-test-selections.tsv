@@ -1062,6 +1062,7 @@ dialect	./cmd/server	TestIssueSimilarDuringPeerLag
 dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
+dialect	./cmd/server	TestIssueSubscriberIntentAccess
 dialect	./cmd/server	TestIssueSubscriberIntentAdmissionRace
 dialect	./cmd/server	TestIssueSubscriberIntentEffects
 dialect	./cmd/server	TestIssueSubscriberIntentReplay
