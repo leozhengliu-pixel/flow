@@ -1214,5 +1214,5 @@ body{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 /* Composer placeholders (comment and reply composers, the create-issue dialog, the project update composer): the reference's pair, light 66 / dark 39.452, while page editors keep the tertiary text token. */
 :root{--composer-text:lch(90.826 1.425 272);--composer-placeholder:lch(39.452 1.425 272);--issue-desktop-comment-placeholder:var(--composer-placeholder);--issue-comment-placeholder:var(--composer-placeholder)}
 :root[data-theme="light"]{--composer-text:lch(20 1 282);--composer-placeholder:lch(66 1 282);--issue-desktop-comment-placeholder:var(--composer-placeholder);--issue-comment-placeholder:var(--composer-placeholder)}
-[role="dialog"][aria-label="Create issue"] .ProseMirror p.is-editor-empty:first-child::before{color:var(--composer-placeholder)}
-:root [role="dialog"][aria-label="Create issue"] .description-editor p,:root .comment-prosemirror[contenteditable="true"],:root .comment-prosemirror[contenteditable="true"] p{color:var(--composer-text)}
+[role="dialog"][data-create-issue-dialog] .ProseMirror p.is-editor-empty:first-child::before{color:var(--composer-placeholder)}
+:root [role="dialog"][data-create-issue-dialog] .description-editor p,:root .comment-prosemirror[contenteditable="true"],:root .comment-prosemirror[contenteditable="true"] p{color:var(--composer-text)}

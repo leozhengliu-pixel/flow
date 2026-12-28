@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import type { Initiative, IssueLabel } from '@/types/flow'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -175,4 +176,16 @@ it('keeps suspended people out of new initiative owner selections', async () => 
   expect(screen.queryByText('Invited')).toBeNull()
   await userEvent.keyboard('{ArrowDown}{Enter}')
   expect(onUpdate).not.toHaveBeenCalledWith({ ownerId: viewer.id })
+})
+
+testLocalizedStyle('initiative owner and target glyphs', t => {
+  render(<I18nProvider><div className="li-detail">
+    <InitiativeProperties only="owner" users={[]} teams={[]} initiative={{ ...initiative, status: 'active' }} onUpdate={vi.fn()}/>
+    <InitiativeProperties only="target" users={[]} teams={[]} initiative={{ ...initiative, status: 'active' }} onUpdate={vi.fn()}/>
+  </div></I18nProvider>)
+  loadStyleRules('components/initiatives/initiative-detail-mobile', '.li-properties button')
+  const owner = screen.getByLabelText(t('Owner')).querySelector('svg')!
+  const target = screen.getByLabelText(t('Change initiative target date')).querySelector('svg')!
+  expect(getComputedStyle(owner).width).toBe('18px')
+  expect(getComputedStyle(target).color).toBe('var(--issue-muted)')
 })

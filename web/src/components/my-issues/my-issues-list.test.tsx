@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { useState, type ReactNode } from 'react'
 import { RowMenuContext, useReloadMenus } from '@/components/property/use-property-command'
 import * as menus from '@/components/property/property-menu'
@@ -26,7 +27,7 @@ import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
 import { IssueRowActionsProvider } from './issue-row-actions'
-import { MyIssuesList, MyIssuesRow, RowCommandPicker, type MyIssuesGroupData } from './my-issues-list'
+import { MyIssuesList, MyIssuesRow, RowCommandPicker, SubIssueProgress, type MyIssuesGroupData } from './my-issues-list'
 
 it('uses the dark theme label color for a generated row menu dot', async ({ onTestFinished }) => {
   const root = document.documentElement
@@ -816,4 +817,15 @@ it('closes the status picker before its own choice moves the row', async () => {
   expect.soft(trigger).toHaveAttribute('aria-expanded', 'false')
   await userEvent.keyboard('{Enter}')
   expect(change).toHaveBeenCalledExactlyOnceWith('status', backlog.id)
+})
+
+testLocalizedStyle('cycle sub-issue progress', t => {
+  render(<I18nProvider><div className="flow-cycle-issues"><span data-row-title>Issue</span>
+    <SubIssueProgress progress={{ completed: 1, total: 3 }} subIssues={[]}/>
+  </div></I18nProvider>)
+  loadStyleRules('components/cycles/cycles', '.flow-cycle-issues [')
+  const progress = screen.getByLabelText(t('1 of 3 sub-issues completed'))
+  expect(getComputedStyle(progress).height).toBe('24px')
+  expect(getComputedStyle(progress).marginLeft).toBe('4px')
+  expect(getComputedStyle(progress.querySelector('span')!).fontSize).toBe('12px')
 })

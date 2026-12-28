@@ -1,3 +1,5 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import menuStyles from './my-issues-display-menu.module.css'
 import { useState } from 'react'
 import * as hints from '@/components/ui/tooltip'
 import { render, screen } from '@testing-library/react'
@@ -130,4 +132,24 @@ describe('display options: nested sub-issues', () => {
     rerender(<I18nProvider><MyIssuesDisplayMenu open={false} modified onOpenChange={vi.fn()} options={createIssueDisplayOptions({ grouping: 'status' })} onChange={vi.fn()}/></I18nProvider>)
     expect(screen.getByRole('button', { name: 'Display options' }).querySelector('[class*=triggerDot]')).not.toBeNull()
   })
+})
+
+testLocalizedStyle('phone display menu sections', t => {
+  layout.phone = true
+  render(<I18nProvider><MyIssuesDisplayMenu open phoneIssueMenu myIssuesPhoneMenu hideCompletedIssues
+    onOpenChange={vi.fn()} options={createIssueDisplayOptions()} onChange={vi.fn()}/></I18nProvider>)
+  loadStyleRules('components/my-issues/my-issues-display-menu.module', '.popover[data-', menuStyles)
+  const list = screen.getByLabelText(t('List options'))
+  expect(getComputedStyle(list).paddingTop).toBe('3.5px')
+  expect(getComputedStyle(list.firstElementChild!).marginBottom).toBe('2px')
+  expect(getComputedStyle(screen.getByLabelText(t('Visible issues')).firstElementChild!).marginTop).toBe('4px')
+  expect(getComputedStyle(screen.getByLabelText(t('Ordering'))).color).toBe('var(--pk-text-strong)')
+})
+
+testLocalizedStyle('phone grouping outside My issues', t => {
+  layout.phone = true
+  render(<I18nProvider><MyIssuesDisplayMenu open phoneIssueMenu onOpenChange={vi.fn()} options={createIssueDisplayOptions()} onChange={vi.fn()}/></I18nProvider>)
+  loadStyleRules('components/my-issues/my-issues-display-menu.module', '.popover[data-issue-display-menu', menuStyles)
+  expect(getComputedStyle(screen.getByLabelText(t('Grouping options'))).paddingBottom).toBe('4px')
+  expect(getComputedStyle(screen.getByLabelText(t('List options'))).marginTop).toBe('1px')
 })

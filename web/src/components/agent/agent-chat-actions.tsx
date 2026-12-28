@@ -38,6 +38,7 @@ export function AgentChatMenu({ align = 'start', className, unsaved = false, onC
       <button
         aria-expanded={phoneOpen}
         aria-haspopup="dialog"
+        data-chat-options=""
         aria-label={t('Chat options')}
         className={className}
         data-state={phoneOpen ? 'open' : 'closed'}

@@ -171,7 +171,7 @@
     border-radius: 12px;
   }
   .popover[data-my-issues-display-menu="true"] .layoutTabs { margin-bottom: 6px; }
-  .popover[data-my-issues-display-menu="true"] section[aria-label="Visible issues"] > .switchRow:first-of-type { margin-top: 4px; }
+  .popover[data-my-issues-display-menu="true"] section[data-display-section="visible"] > .switchRow:first-of-type { margin-top: 4px; }
   .popover[data-issue-display-menu="true"] .layoutTabs {
     height: 32px;
     margin: 14px 8px 6px;
@@ -239,7 +239,7 @@
     min-width: 0;
     white-space: nowrap;
   }
-  .popover[data-issue-display-menu="true"] button[aria-label="Ordering"] { color: var(--pk-text-strong); }
+  .popover[data-issue-display-menu="true"] button[data-display-ordering] { color: var(--pk-text-strong); }
   .popover[data-issue-display-menu="true"] button[data-ordering="myActivity"] svg { transform: none; }
   .popover[data-issue-display-menu="true"] .desktopModeIcon,
   .popover[data-issue-display-menu="true"] .desktopSortIcon { display: none; }
@@ -283,13 +283,13 @@
     margin-top: 12px;
     gap: 0;
   }
-  .popover[data-issue-display-menu="true"] section[aria-label="List options"] {
+  .popover[data-issue-display-menu="true"] section[data-display-section="list"] {
     padding-top: 3.5px;
   }
-  .popover[data-issue-display-menu="true"] section[aria-label="List options"] > .sectionLabel:first-child {
+  .popover[data-issue-display-menu="true"] section[data-display-section="list"] > .sectionLabel:first-child {
     margin-bottom: 6px;
   }
-  .popover[data-issue-display-menu="true"] section[aria-label="List options"] > .sectionLabel:nth-of-type(2) {
+  .popover[data-issue-display-menu="true"] section[data-display-section="list"] > .sectionLabel:nth-of-type(2) {
     margin-top: 4px;
     margin-bottom: 9px;
   }
@@ -309,13 +309,13 @@
     color: var(--pk-muted);
     box-shadow: none;
   }
-  .popover[data-issue-display-menu="true"] section[aria-label="Visible issues"],
-  .popover[data-issue-display-menu="true"] section[aria-label="List options"] {
+  .popover[data-issue-display-menu="true"] section[data-display-section="visible"],
+  .popover[data-issue-display-menu="true"] section[data-display-section="list"] {
     position: relative;
     border-top: 0 !important;
   }
-  .popover[data-issue-display-menu="true"] section[aria-label="Visible issues"]::before,
-  .popover[data-issue-display-menu="true"] section[aria-label="List options"]::before {
+  .popover[data-issue-display-menu="true"] section[data-display-section="visible"]::before,
+  .popover[data-issue-display-menu="true"] section[data-display-section="list"]::before {
     content: "";
     position: absolute;
     top: -5px;
@@ -324,15 +324,15 @@
     height: .5px;
     background: var(--pk-divider);
   }
-  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[aria-label="List options"] { margin-top: 5px; }
+  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[data-display-section="list"] { margin-top: 5px; }
   .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) .recencyRow { margin-top: 4px; }
   .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) .subTeamRow { margin-top: 4px; }
-  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[aria-label="List options"] { margin-top: 1px; }
-  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[aria-label="Grouping options"] { padding-bottom: 4px; }
-  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[aria-label="List options"] > .sectionLabel:first-child { margin-bottom: 2px; }
+  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[data-display-section="list"] { margin-top: 1px; }
+  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[data-display-section="grouping"] { padding-bottom: 4px; }
+  .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) section[data-display-section="list"] > .sectionLabel:first-child { margin-bottom: 2px; }
   .popover[data-issue-display-menu="true"]:not([data-my-issues-display-menu="true"]) .nestedSelectRow + .switchRow { margin-top: 4px; }
-  .popover[data-my-issues-display-menu="true"] section[aria-label="List options"] { margin-top: 1px; }
+  .popover[data-my-issues-display-menu="true"] section[data-display-section="list"] { margin-top: 1px; }
   .popover[data-issue-display-menu="true"] .footer { position: static; }
-  .popover[data-my-issues-display-menu="true"] section[aria-label="List options"] > .sectionLabel:first-child { margin-bottom: 2px; }
-  .popover[data-my-issues-display-menu="true"] section[aria-label="List options"] > .sectionLabel:nth-of-type(2) { margin-top: 8px; }
+  .popover[data-my-issues-display-menu="true"] section[data-display-section="list"] > .sectionLabel:first-child { margin-bottom: 2px; }
+  .popover[data-my-issues-display-menu="true"] section[data-display-section="list"] > .sectionLabel:nth-of-type(2) { margin-top: 8px; }
 }

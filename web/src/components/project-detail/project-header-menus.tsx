@@ -71,7 +71,7 @@ export function ProjectNotificationMenu({ onOpenChange, open, project, subscript
   }
   return <>
     <Popover.Root onOpenChange={onOpenChange} open={open}>
-      <FlowTooltip disabled={open} label={t('Project notifications')}><Popover.Trigger asChild><button aria-label={t('Setup project notifications')} className="project-detail-page__header-action" data-active={Boolean(subscription)} type="button">{subscription ? <FlowBellCheckIcon/> : <SubscriptionIcon/>}</button></Popover.Trigger></FlowTooltip>
+      <FlowTooltip disabled={open} label={t('Project notifications')}><Popover.Trigger asChild><button data-project-action="notifications" aria-label={t('Setup project notifications')} className="project-detail-page__header-action" data-active={Boolean(subscription)} type="button">{subscription ? <FlowBellCheckIcon/> : <SubscriptionIcon/>}</button></Popover.Trigger></FlowTooltip>
       <Popover.Portal><Popover.Content data-flow-motion="floating" align="end" className="project-notifications" collisionPadding={16} sideOffset={4}>
         <NotificationOptionSection className="project-notifications__section" title={<><span>{t('Send inbox notifications for')}</span> <span data-i18n-ignore>{project.name}</span></>}>{EVENT_OPTIONS.map(([eventName,label]) => <NotificationCheckbox disabled={saving} checked={events.includes(eventName)} key={eventName} label={t(label)} onChange={checked => void changeEvent(eventName,checked)}/>)}</NotificationOptionSection>
         <NotificationOptionSection className="project-notifications__section" title={t('Pulse updates')}><NotificationCheckbox disabled={pulse.saving} checked={pulse.subscribed} label={t('Subscribe to project updates')} onChange={checked => void pulse.change(checked)}/></NotificationOptionSection>
@@ -130,7 +130,7 @@ export function ProjectActionsMenu({ project, favorited, onDelete, onFavorite, o
   const separator = (index: number) => groupVisible(groups[index]) && groups.slice(0,index).some(groupVisible) ? <DropdownMenu.Separator/> : null
   return <>
     <DropdownMenu.Root onOpenChange={open => { setMenuOpen(open); if (!open) setQuery('') }}>
-      <DropdownMenu.Trigger asChild><button aria-label={t('Project actions')} className="project-detail-page__header-action" type="button"><FlowOptionsIcon/></button></DropdownMenu.Trigger>
+      <DropdownMenu.Trigger asChild><button data-project-action="menu" aria-label={t('Project actions')} className="project-detail-page__header-action" type="button"><FlowOptionsIcon/></button></DropdownMenu.Trigger>
       <DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" data-phone-menu={phone ? '' : undefined} aria-label={t('Project actions')} align="start" className="project-action-menu project-action-menu--header" sideOffset={4} collisionPadding={16}>
         <div className={`phone-menu-search project-action-menu__search${query ? '' : ' is-hidden'}`}><input aria-label={t('Filter project actions')} autoFocus onChange={event => setQuery(event.target.value)} onKeyDown={event => {
           event.stopPropagation()

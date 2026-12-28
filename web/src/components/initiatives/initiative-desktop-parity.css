@@ -34,8 +34,8 @@
   .li-detail-toolbar nav > a { box-sizing: border-box; height: 28px; padding: 0 10px; border: .5px solid transparent; border-radius: 9999px; font: 500 12px var(--font); line-height: normal; }
   .li-detail .li-detail-toolbar button { height: 28px; padding-inline: 2px; }
   .li-detail-toolbar > div > button[aria-expanded="true"] { background: var(--project-toolbar-open-bg); color: var(--bright); }
-  .li-detail-toolbar nav > button[aria-label="Add new view"] { color: var(--theme-text-primary); background: transparent; }
-  .li-detail-toolbar nav > button[aria-label="Add new view"] .li-detail-desktop-icon { fill: var(--issue-dim); }
+  .li-detail-toolbar nav > button[data-add-view] { color: var(--theme-text-primary); background: transparent; }
+  .li-detail-toolbar nav > button[data-add-view] .li-detail-desktop-icon { fill: var(--issue-dim); }
   .li-detail-toolbar > div > button[data-initiative-updates] { display: none; }
   .li-detail-body.has-details .li-detail-main { max-width: calc(100% - 400px); }
   .li-detail .li-overview { width: min(805px, calc(100% - 96px)); margin: 0 auto; padding: 64px 0 90px; }

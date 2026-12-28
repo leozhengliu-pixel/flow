@@ -1,3 +1,4 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import * as shared from './initiative-shared'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -303,4 +304,13 @@ describe('a new project of an initiative', () => {
     await finish(user)
     expect([...stored.values()]).toEqual([expect.objectContaining({ templateId: 'template-1', initiatives: ['initiative-1', 'initiative-2'] })])
   })
+})
+
+testLocalizedStyle('initiative copy and new view actions', t => {
+  mount()
+  loadStyleRules('components/initiatives/initiative-detail-mobile', '.li-detail-header > button')
+  loadStyleRules('components/initiatives/initiative-desktop-parity', '.li-detail-toolbar nav > button')
+  expect(getComputedStyle(screen.getByLabelText(t('Copy page URL'))).marginLeft).toBe('-2px')
+  const add = screen.getByLabelText(t('Add new view'))
+  expect(getComputedStyle(add.querySelector('.li-detail-desktop-icon')!).fill).toBe('var(--issue-dim)')
 })

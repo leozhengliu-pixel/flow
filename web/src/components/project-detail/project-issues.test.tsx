@@ -1,3 +1,5 @@
+import { ProjectLeadPicker } from '@/components/projects-page/project-lead-picker'
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
@@ -229,4 +231,33 @@ it('keeps the same selection after a second project bulk edit is refused', async
   await act(async () => succeed())
   await act(async () => refuse())
   expect(current().selectedIssues.map(row => row.id)).toEqual([issue.id])
+})
+
+testLocalizedStyle('project header and issue toolbar', t => {
+  const data = makeBootstrap()
+  const props = {
+    ...data, project: { ...project, createdAt: '2026-09-27T00:00:00Z' }, issueData: data, tab: 'issues', savedViews: [], projectUpdates: [],
+    activities: [], integrationConnections: [], onTabChange: vi.fn(), onUpdate: vi.fn(),
+  } as unknown as ComponentProps<typeof ProjectDetailPage>
+  render(<I18nProvider><TooltipProvider><ProjectDetailPage {...props}/></TooltipProvider></I18nProvider>)
+  loadStyleRules('components/project-detail/project-detail-page', '.project-detail-page__top >')
+  const header = document.querySelector('.project-detail-page__header')!
+  for (const [name, margin] of [['Add to favorites', '6px'], ['Project actions', '2px'], ['Copy page URL', 'auto'], ['Setup project notifications', '4px']]) {
+    const action = header.querySelector('[aria-label="' + t(name) + '"]')!
+    expect(getComputedStyle(action).marginLeft).toBe(margin)
+  }
+  for (const name of ['Add filter', 'Display options']) {
+    const button = screen.getByRole('button', { name: t(name) })
+    expect(getComputedStyle(button).width).toBe('32px')
+    expect(getComputedStyle(button.querySelector('svg')!).width).toBe('14px')
+  }
+})
+
+testLocalizedStyle('project lead icon', t => {
+  render(<I18nProvider><div className="project-overview__properties">
+    <ProjectLeadPicker users={[]} onChange={vi.fn()}/>
+  </div></I18nProvider>)
+  loadStyleRules('components/project-detail/project-detail-page', '.project-overview__properties .mini-property-trigger')
+  const lead = screen.getByLabelText(t('Change Lead. Current value is none'))
+  expect(getComputedStyle(lead.querySelector('svg')!).color).toBe('var(--phone-icon-fg)')
 })

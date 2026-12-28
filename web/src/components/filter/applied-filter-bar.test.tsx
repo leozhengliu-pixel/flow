@@ -1,3 +1,6 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import { I18nProvider } from '@/i18n/i18n'
+import barStyles from './applied-filter-bar.module.css'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -32,4 +35,12 @@ describe('label filter values', () => {
     expect([...path.children].map(child => child.tagName.toLowerCase() + (child.textContent ? `:${child.textContent}` : ''))).toEqual(['span:Flow parity group', 'svg', 'span:Flow parity A'])
     expect(screen.getAllByRole('option')[1].querySelector('span[title="Bug"]')).toHaveTextContent('Bug')
   })
+})
+
+testLocalizedStyle('compact filter commands', t => {
+  render(<I18nProvider><AppliedFilterBar compact showEmpty ariaLabel="Applied filters" filters={[]} onAdd={vi.fn()}
+    onClear={vi.fn()} onSave={vi.fn()} onRemove={vi.fn()} onOperatorChange={vi.fn()} onValuesChange={vi.fn()} optionsFor={() => []}/></I18nProvider>)
+  loadStyleRules('components/filter/applied-filter-bar.module', '.compact .commands', barStyles)
+  expect(getComputedStyle(screen.getByLabelText(t('Clear all filters'))).opacity).toBe('0.6')
+  expect(getComputedStyle(screen.getByLabelText(t('Create new view'))).opacity).not.toBe('0.6')
 })
