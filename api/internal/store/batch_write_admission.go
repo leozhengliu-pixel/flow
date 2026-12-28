@@ -279,7 +279,7 @@ func reserveIssueBatchContentEncoding(ctx context.Context, s *SQLiteStore, data 
 			return nil, err
 		}
 	}
-	// syncContentRecords writes one row at a time; row construction also
+	// Retained batch rows are charged separately. Row construction also
 	// encodes the actor/identity envelope while its initial JSON is live.
 	if maximum > metadataWorkBytes()/4 {
 		return nil, ErrMetadataWorkBudget

@@ -327,7 +327,12 @@ func (r *ResourceRead) adoptDirectorySnapshotSource(ctx context.Context, workspa
 	var current *metadataLogicalSource
 	var err error
 	if issueRecordSQLSnapshot(ctx) {
-		current, err = r.store.retainInstalledSourceAt(ctx, workspace, stamp)
+		if state := r.store.pinnedSnapshotState(ctx, workspace, stamp.workspaceID); state != nil && state.browserSource != nil {
+			current = state.browserSource
+			err = current.Retain()
+		} else {
+			current, err = r.store.retainInstalledSourceAt(ctx, workspace, stamp)
+		}
 	} else {
 		current, err = r.store.retainMetadataLogicalSource(metadataLogicalUnpinnedContext(ctx), workspace)
 	}
@@ -365,13 +370,16 @@ const (
 	directoryStored directoryRecoveryMode = iota
 	directoryNormalized
 	directoryProjects
+	directoryInlineProjects
 )
 
 func (r *ResourceRead) recoverDirectoryFields(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, fields []string, mode directoryRecoveryMode) error {
 	if r.adoptDirectorySnapshotSource(ctx, workspace, stamp) {
 		return nil
 	}
-	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, mode == directoryNormalized)
+	key, shared := snapshotRecoveryKeyFor(ctx, workspace, stamp, fields, mode == directoryNormalized || mode == directoryInlineProjects)
+	key.inlineProjects = mode == directoryInlineProjects
+	key.deltaOnly = r.deltaOnly
 	// Only unscoped project pages with complete coverage can share a
 	// derivation. Keep them separate from raw reads and other generations.
 	if mode == directoryProjects && !key.scoped && r.store.metadataResidency != nil && r.store.metadataResidency.requireCoverage && r.store.RecordJournalReady() {
@@ -447,9 +455,11 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 		return err
 	}
 	defer release()
-	if !key.scoped && (key.normalize || key.projectGeneration != "") {
+	if !key.scoped && !key.inlineProjects && (key.normalize || key.projectGeneration != "") {
 		source, derived, err := r.store.snapshotSourceFromKnown(parser, tx, key, r)
-		if err != nil {
+		// Changes too large to derive are read in full. A delta reader waits
+		// for the installation or uses its own fallback instead.
+		if err != nil && !errors.Is(err, ErrMetadataPageBudget) {
 			return err
 		}
 		if derived {
@@ -461,7 +471,6 @@ func (r *ResourceRead) recoverDirectorySourceAlone(ctx context.Context, tx *sqlT
 				source.fenceState.Store(nil)
 			}
 			source.mu.Unlock()
-			snapshotRecoveryDerived.Add(1)
 			if r.source != nil {
 				r.source.Release()
 			}

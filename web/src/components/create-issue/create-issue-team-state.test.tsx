@@ -7,6 +7,7 @@ import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSet
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
+import { issueTemplateCreateUrl } from '@/lib/issue-templates'
 import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
 import { Shell } from '@/components/settings/mention-field-shell'
@@ -311,6 +312,26 @@ it('keeps the other team’s local draft when discarding after a switch', async 
   expect(localStorage.getItem(destination)).toBe(other)
 })
 
+it('keeps an earlier user draft when switching teams before the first autosave', async () => {
+  const user = userEvent.setup({ pointerEventsCheck: 0 })
+  const key = `flow:issue-draft:${viewer.id}:team-other`
+  const original = JSON.stringify({ title: 'Earlier draft', teamId: 'team-other', updatedAt: '2026-08-01' })
+  localStorage.setItem(key, original)
+  mount({ initialTeamId: 'team-custom' })
+  await settle()
+  await chooseTeam(user, 'Other team')
+  await user.click(screen.getByLabelText('Issue title'))
+  await user.keyboard('New text')
+  const prefix = `flow:issue-draft:${viewer.id}:workspace:workspace-1:`
+  await waitFor(() => expect(Object.keys(localStorage).some(id => id.startsWith(prefix) && localStorage.getItem(id)?.includes('New text'))).toBe(true))
+  expect(localStorage.getItem(prefix + 'team-other')).toBeNull()
+  expect(localStorage.getItem(key)).toBe(original)
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(localStorage.getItem(key)).toBe(original)
+  expect(Object.keys(localStorage).filter(id => id.startsWith(prefix))).toEqual([])
+})
+
 it('saves a new issue while you type although the team has an older local draft', async () => {
   const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-custom`
   localStorage.setItem(key, JSON.stringify({ title: 'Older draft', teamId: 'team-custom' }))
@@ -318,7 +339,9 @@ it('saves a new issue while you type although the team has an older local draft'
   await settle()
   const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
   act(() => { title.editor.commands.insertContent('Newer text') })
-  await waitFor(() => expect(localStorage.getItem(key)).toContain('Newer text'))
+  const extra = key.replace(/team-custom$/, 'extra:')
+  await waitFor(() => expect(Object.keys(localStorage).filter(id => id.startsWith(extra)).map(id => localStorage.getItem(id))).toEqual([expect.stringContaining('Newer text')]))
+  expect(localStorage.getItem(key)).toContain('Older draft')
 })
 
 it.each(['submit', 'discard', 'save'])('clears only the resumed draft after a failed team move on %s', async action => {
@@ -635,6 +658,17 @@ describe('new issue: templates, drafts and loading', () => {
     await submit(user)
     await waitFor(() => expect(onCreate).toHaveBeenCalled())
     expect(onCreate.mock.calls[0][0]).toMatchObject({ teamId: 'team-other', stateId: 'oth-doing' })
+  })
+
+  it('submits the team and workflow from a copied template link', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const linked = template({ title: 'Release', scope: 'team', teamId: 'team-other', stateId: 'oth-doing' })
+    const data = workspace({ issueTemplates: [linked] })
+    const link = new URL(issueTemplateCreateUrl(data, linked))
+    const { onCreate } = mount({ initialTemplateId: link.searchParams.get('template')! }, data)
+    await settle()
+    await submit(user, ' notes')
+    expect(onCreate.mock.calls[0][0]).toMatchObject({ templateId: linked.id, teamId: 'team-other', stateId: 'oth-doing' })
   })
 
   it('a template opened from a link with a foreign status falls back to the team default', async () => {

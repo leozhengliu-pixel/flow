@@ -13,6 +13,7 @@ import { LinkBehavior } from '@/components/editor/link-behavior'
 import { MarkdownPaste } from '@/components/editor/markdown-paste'
 import { OutlineMinimap } from '@/components/editor/outline/outline-minimap'
 import { Markdown, MarkdownManager } from '@tiptap/markdown'
+import { editorMarkdown } from '@/components/editor/editor-markdown'
 import { createDocument, getSchema, type Content, type Extensions } from '@tiptap/core'
 import type { EditorState } from '@tiptap/pm/state'
 import { handleEmoticonInput } from '@/components/editor/emoticon-input'
@@ -265,7 +266,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       // The editor's own placeholder only shows while the whole document is empty; later empty lines get the "Type / for commands…" hint.
       Placeholder.configure({ placeholder: ({ editor: current }) => current.isEmpty ? getPlaceholder() : '' }),
       EmptyLineHint.configure({ getText: getHint }),
-      Markdown,
+      editorMarkdown(),
       MarkdownPaste,
       DescriptionImage,
       DescriptionVideo,

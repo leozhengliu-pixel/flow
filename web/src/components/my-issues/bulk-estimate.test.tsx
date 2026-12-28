@@ -49,6 +49,7 @@ describe('bulk "Set estimate…"', () => {
   it('is not offered when no selected team uses estimates', async () => {
     const user = userEvent.setup()
     bar([row('a', 'off')])
+    expect(screen.getByRole('toolbar', { name: '1 selected issue' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Open command menu' }))
     await screen.findByRole('option', { name: /Change priority/ })
     expect(screen.queryByRole('option', { name: /Set estimate/ })).toBeNull()

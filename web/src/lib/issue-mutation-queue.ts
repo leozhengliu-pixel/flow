@@ -25,12 +25,14 @@ import type { Issue, IssueUpdateInput } from '@/types/flow'
  * edit of the parent made before the realtime update arrives is not a 409.
  */
 
-type Lineage = { from: number; to: number }
+type Lineage = { from: number; to: number; fields?: Map<string, { from: number; to: number }> }
+const editFields = (input: IssueUpdateInput) => Object.entries(input).flatMap(([key, value]) => value == null || key.startsWith('expected') ? [] : [key])
 type Conflict = { version: number; error: ApiError<Issue> }
 type WaitingUpdate = { path: string; input: IssueUpdateInput; promise: Promise<Issue> }
 
 export const issueQueueKey = (workspace: string, id: string) => JSON.stringify([workspace, id])
 const tails = new Map<string, Promise<unknown>>()
+const pendingBatches = new Map<string, Promise<unknown>>()
 const lineages = new Map<string, Lineage>()
 const conflicts = new Map<string, Conflict>()
 const waiting = new Map<string, WaitingUpdate>()
@@ -45,7 +47,7 @@ function sessionEnded() {
   return new ApiError('The session ended before the change was sent', 401)
 }
 
-function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
+function enqueue<T>(ids: string[], run: () => Promise<T>, batch = false): Promise<T> {
   if (signedOut) return Promise.reject(sessionEnded())
   const previous = ids.flatMap(id => tails.get(id) ?? [])
   const guarded = sessionWrite(run, undefined, true)
@@ -54,8 +56,10 @@ function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
     : guarded()
   const tail: Promise<unknown> = task.then(() => true, () => false)
   for (const id of ids) tails.set(id, tail)
+  if (batch) for (const id of ids) pendingBatches.set(id, tail)
   void tail.then(() => {
     for (const id of ids) {
+      if (pendingBatches.get(id) === tail) pendingBatches.delete(id)
       if (tails.get(id) !== tail) continue
       tails.delete(id)
       conflicts.delete(id)
@@ -65,10 +69,11 @@ function enqueue<T>(ids: string[], run: () => Promise<T>): Promise<T> {
 }
 
 /** The version to send for an edit based on `expected`, after this tab's own earlier writes. */
-function versionToSend(id: string, expected: number | undefined) {
+function versionToSend(id: string, expected: number | undefined, input: IssueUpdateInput) {
   if (expected === undefined) return undefined
   const lineage = lineages.get(id)
-  return lineage && expected >= lineage.from && expected < lineage.to ? lineage.to : expected
+  const versions = lineage && editFields(input).map(key => lineage.fields?.get(key) ?? lineage)
+  return versions?.length ? Math.max(expected, Math.min(...versions.map(range => expected >= range.from ? range.to : expected))) : expected
 }
 
 function versionOf(value: unknown) {
@@ -88,7 +93,7 @@ function recordAffected(workspace: string, result: unknown) {
 }
 
 /** Records the version a successful write of this tab produced. */
-function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown) {
+function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown, input: IssueUpdateInput = {}, batch = false) {
   recordAffected(workspace, result)
   const version = versionOf(result)
   if (version === undefined) return
@@ -96,13 +101,18 @@ function recordWrite(workspace: string, id: string, sent: number | undefined, re
   if (sent !== undefined) {
     // Unchanged (a repeat of stored values keeps the version).
     if (version <= sent) return
-    lineages.set(id, lineage && lineage.to === sent ? { from: lineage.from, to: version } : { from: sent, to: version })
+    const advance = (prior?: Lineage) => ({ from: prior?.to === sent ? prior.from : sent, to: version })
+    if (!batch && !lineage?.fields && version === sent + 1) return void lineages.set(id, advance(lineage))
+    const fields = new Map(lineage?.fields)
+    for (const key of editFields(input)) fields.set(key, advance(fields.get(key) ?? lineage))
+    lineages.set(id, { from: lineage?.from ?? sent, to: lineage?.to ?? sent, fields })
     return
   }
   // A write without a version merges into the stored issue; one that changed
   // it moved the version from `version - 1`.
   if (lineage && version <= lineage.to) return
-  lineages.set(id, lineage && lineage.to === version - 1 ? { from: lineage.from, to: version } : { from: version - 1, to: version })
+  if (lineage?.fields) for (const range of lineage.fields.values()) if (range.to === version - 1) range.to = version
+  lineages.set(id, { ...lineage, from: lineage?.to === version - 1 ? lineage.from : version - 1, to: version })
 }
 
 function recordFailure(id: string, error: unknown) {
@@ -132,14 +142,16 @@ function mergeable(input: IssueUpdateInput) {
 
 /**
  * Queues a PATCH of one issue. Consecutive field edits that are still waiting
- * for an earlier write of the same issue are sent as one request.
+ * for an earlier write can merge. After a batch, different fields can need different versions.
  */
 export function queueIssueUpdate(issueId: string, path: string, input: IssueUpdateInput, send: (input: IssueUpdateInput) => Promise<Issue>, workspace = currentWorkspaceKey()): Promise<Issue> {
   const id = issueQueueKey(workspace, issueId)
   const deferred = deferNewWrite(() => queueIssueUpdate(issueId, path, input, send, workspace), id)
   if (deferred) return deferred
   const pending = waiting.get(id)
-  if (pending && pending.path === path && mergeable(pending.input) && mergeable(input) && pending.input.expectedVersion === input.expectedVersion) {
+  const fieldVersions = pendingBatches.has(id) || lineages.get(id)?.fields
+  if (pending && pending.path === path && mergeable(pending.input) && mergeable(input) && pending.input.expectedVersion === input.expectedVersion &&
+    (!fieldVersions || editFields(pending.input).sort().join() === editFields(input).sort().join())) {
     Object.assign(pending.input, input)
     return pending.promise
   }
@@ -153,10 +165,10 @@ export function queueIssueUpdate(issueId: string, path: string, input: IssueUpda
     // Queued behind a write that met another session's change: this edit was
     // based on the same outdated issue, so it shares that conflict.
     if (conflict && body.expectedVersion !== undefined && body.expectedVersion < conflict.version) return Promise.reject(conflict.error)
-    const expectedVersion = versionToSend(id, body.expectedVersion)
+    const expectedVersion = versionToSend(id, body.expectedVersion, body)
     const epoch = sessionEpoch
     return send(expectedVersion === undefined ? body : { ...body, expectedVersion }).then(
-      result => { if (epoch === sessionEpoch) recordWrite(workspace, id, expectedVersion, result); return result },
+      result => { if (epoch === sessionEpoch) recordWrite(workspace, id, expectedVersion, result, body); return result },
       error => { if (epoch === sessionEpoch) recordFailure(id, error); throw error },
     )
   })
@@ -168,21 +180,26 @@ export function queueIssueUpdate(issueId: string, path: string, input: IssueUpda
 }
 
 /** Queues a write of several issues (a batch update) behind each issue's earlier writes. */
-export function queueIssuesWrite(ids: string[], write: () => Promise<Issue[]>, workspace = currentWorkspaceKey()): Promise<Issue[]> {
-  const deferred = deferNewWrite(() => queueIssuesWrite(ids, write, workspace))
+export function queueIssuesWrite(ids: string[], input: IssueUpdateInput, write: (expectedVersions?: Record<string, number>) => Promise<Issue[]>, workspace = currentWorkspaceKey(), versions?: Record<string, number>): Promise<Issue[]> {
+  const deferred = deferNewWrite(() => queueIssuesWrite(ids, input, write, workspace, versions))
   if (deferred) return deferred
   const unique = [...new Set(ids)].map(id => issueQueueKey(workspace, id))
   for (const id of unique) waiting.delete(id)
   const epoch = sessionEpoch
-  return enqueue(unique, () => write().then(
-    issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), undefined, issue); return issues },
-    error => { if (epoch === sessionEpoch) for (const id of unique) recordFailure(id, error); throw error },
-  ))
+  return enqueue(unique, () => {
+    const sent = versions && ids.every(id => Number.isSafeInteger(versions[id]) && versions[id] > 0)
+      ? Object.fromEntries(ids.map(id => [id, versionToSend(issueQueueKey(workspace, id), versions[id], input)!])) : undefined
+    return write(sent).then(
+      issues => { if (epoch === sessionEpoch) for (const issue of issues ?? []) if (issue?.id) recordWrite(workspace, issueQueueKey(workspace, issue.id), sent?.[issue.id], issue, input, true); return issues },
+      error => { if (epoch === sessionEpoch && error instanceof ApiError) for (const id of error.staleIds ?? []) recordFailure(issueQueueKey(workspace, id), error); throw error },
+    )
+  }, true)
 }
 
 /** Clears the queue state (tests). */
 export function resetIssueMutationQueue() {
   tails.clear()
+  pendingBatches.clear()
   lineages.clear()
   conflicts.clear()
   waiting.clear()

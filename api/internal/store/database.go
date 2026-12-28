@@ -177,6 +177,7 @@ type sqlTx struct {
 	signals             []notificationSignal
 	revocations         []domain.WebhookDelivery
 	issueInbox          *recordBase
+	deletedParents      map[string]bool
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
@@ -188,6 +189,7 @@ type sqlTx struct {
 	// A full workspace move locks members before records and adds ancestor
 	// memberships after the records, when it can advance the access epoch.
 	teamMoveMembers map[string]bool
+	createWorkspace bool // The first write must claim a fresh key after syncing seed activities.
 	// rebasedMetadata: the metadata records this transaction locked and
 	// compared with the writer's copy (metadata_record_merge.go).
 	rebasedMetadata    map[metadataRecordKey]bool
@@ -1429,6 +1431,7 @@ var conflictIgnoreClause = regexp.MustCompile(`(?i)\s+ON\s+CONFLICT(?:\s*\([^)]*
 func rewriteSQL(query, dialect string) string {
 	query = strings.TrimSpace(query)
 	if dialect == "mysql" {
+		query = strings.ReplaceAll(query, sharedIssueChildJoin, mysqlSharedIssueChildJoin)
 		if index := conflictIgnoreClause.FindStringIndex(query); index != nil {
 			query = query[:index[0]]
 			query = strings.Replace(query, "INSERT INTO ", "INSERT IGNORE INTO ", 1)

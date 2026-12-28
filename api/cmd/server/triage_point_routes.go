@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"slices"
-	"strconv"
 	"sync"
 	"time"
 
@@ -93,28 +92,15 @@ func (s *server) triageRunStatus(workspace, issueID string) (running bool, faile
 	return running, failedAt, hasFailure, keySeq
 }
 
-func (s *server) triageRefreshSeqKey(workspace string) string {
-	return s.coordinator.CacheKey(workspace, "triage-refresh-seq", "")
+func (s *server) triageRefreshSeqKey(workspace, issueID string) string {
+	return s.coordinator.CacheKey(workspace, "triage-refresh-seq", issueID)
 }
 
-func (s *server) sharedTriageRefreshSeq(ctx context.Context, workspace string) (uint64, bool) {
-	if s.coordinator == nil || workspace == "" {
-		return 0, false
-	}
+func (s *server) sharedTriageRefreshSeq(ctx context.Context, workspace, issueID string) (string, bool) {
 	status, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
-	raw, err := s.coordinator.CacheGet(status, s.triageRefreshSeqKey(workspace))
-	if err != nil {
-		return 0, false
-	}
-	if len(raw) == 0 {
-		return 0, true
-	}
-	seq, err := strconv.ParseUint(string(raw), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return seq, true
+	raw, err := s.coordinator.CacheGet(status, s.triageRefreshSeqKey(workspace, issueID))
+	return string(raw), err == nil
 }
 
 type triagePointReadKey struct{}
@@ -125,7 +111,7 @@ type triagePointRead struct {
 	ref             string
 	seq             uint64
 	sharedWorkspace string
-	sharedSeq       uint64
+	sharedSeq       string
 	hasSharedSeq    bool
 }
 
@@ -141,19 +127,22 @@ func pointTriageReference(r *http.Request) (string, bool) {
 }
 
 func (s *server) readPointTriage(r *http.Request, ref string) (*triagePointRead, error) {
-	return s.readPointTriageFor(r, ref, workspaceKey(r))
+	return s.readPointTriageFor(r, ref, workspaceKey(r), ref)
 }
 
-func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace string) (*triagePointRead, error) {
+func (s *server) readPointTriageFor(r *http.Request, ref, sharedWorkspace, sharedID string) (*triagePointRead, error) {
 	seq := s.triageRunSequence()
-	var sharedSeq uint64
+	var sharedSeq string
 	var hasSharedSeq bool
 	if s.coordinator != nil && r.Method != http.MethodPost && sharedWorkspace != "" {
-		sharedSeq, hasSharedSeq = s.sharedTriageRefreshSeq(r.Context(), sharedWorkspace)
+		sharedSeq, hasSharedSeq = s.sharedTriageRefreshSeq(r.Context(), sharedWorkspace, sharedID)
 	}
 	collections := []string{"issueSuggestions", "projects"}
 	if r.Method != http.MethodPost {
 		collections = append(collections, "labels")
+	}
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser && read.detached != nil {
+		r = r.WithContext(read.TriagePointContext(r.Context()))
 	}
 	point, err := s.beginPointAuthorization(r, collections...)
 	if err != nil {
@@ -217,6 +206,16 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 	var running, failed bool
 	for attempt := 0; ; attempt++ {
 		issue, point := current.issue, current.point
+		if read, ok := ctx.Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+			id, epoch := read.Authority()
+			if id != point.Workspace.ID || epoch != point.AccessEpoch() {
+				point.Close()
+				if id != point.Workspace.ID || !s.retryIssueRead(w, read.detached, read) {
+					issueRecordsErrorFor(w, r, store.ErrResourceAccessChanged)
+				}
+				return
+			}
+		}
 		workspace := point.Workspace.URLKey
 		var failedAt time.Time
 		var hasFailure bool
@@ -236,17 +235,16 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 					}
 				}
 				if current.hasSharedSeq && current.sharedWorkspace == workspace {
-					if afterSharedSeq, ok := s.sharedTriageRefreshSeq(status, workspace); ok && afterSharedSeq != current.sharedSeq {
+					if afterSharedSeq, ok := s.sharedTriageRefreshSeq(status, workspace, issue.ID); ok && afterSharedSeq != current.sharedSeq {
 						stale = true
 					}
 				}
 			}
 			cancel()
 		}
-		if !stale {
-			break
+		if !stale && !s.deliverTriageSuggestions(w, r, current, running, failed, attempt > 0) {
+			return
 		}
-		// A background triage run finished after current was snapshotted.
 		// Close the stale point read first so work reservations never overlap.
 		point.Close()
 		if ownedPoint == point {
@@ -257,7 +255,8 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		ref := firstNonEmpty(current.ref, issue.ID)
-		fresh, err := s.readPointTriageFor(r, ref, workspace)
+		// Keep resolving aliases under the point policy, using the resolved ID for the stamp.
+		fresh, err := s.readPointTriageFor(r, ref, workspace, issue.ID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				writeError(w, http.StatusForbidden, "This resource is outside your teams")
@@ -269,7 +268,10 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 		ownedPoint = fresh.point
 		current = fresh
 	}
+}
 
+func (s *server) deliverTriageSuggestions(w http.ResponseWriter, r *http.Request, current *triagePointRead, running, failed, last bool) (reread bool) {
+	ctx := r.Context()
 	issue, point := current.issue, current.point
 	items, err := point.ActiveTriageSuggestions(ctx, issue.ID)
 	if err != nil {
@@ -327,11 +329,36 @@ func (s *server) listPointTriageSuggestions(w http.ResponseWriter, r *http.Reque
 	if failed && !running {
 		response["failed"] = true
 	}
-	if err := s.validatePointAuthorization(r, point); err != nil {
+	if err := s.validateReadCredential(r); err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, response)
+	settings := current.metadata.WorkspaceSettings
+	credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	if _, run := agentRunFrom(ctx); !run && credential.sessionToken != "" && credential.apiKey == nil && documentRecordCredential(r) == nil {
+		days := int(workspaceSessionDuration(settings) / (24 * time.Hour))
+		if err := s.store.CheckSessionDuration(ctx, credential.sessionToken, days); err != nil {
+			if !writeAuthCheckFailure(w, err) {
+				issueRecordsErrorFor(w, r, store.ErrAuthForbidden)
+			}
+			return
+		}
+		if !s.authorizeAuthenticationPolicy(w, r, current.metadata, point.Role) {
+			return
+		}
+	}
+	if !triageIntelligenceEnabled(settings) {
+		writeError(w, http.StatusForbidden, "This workspace feature is disabled")
+	} else if same, err := point.TriageCurrent(ctx); err != nil {
+		issueRecordsErrorFor(w, r, err)
+	} else if !same && !last {
+		// Another edit moved the revision. One reread catches a finished run.
+		// Constant edits must neither refuse nor repeat a poll with valid authority.
+		return true
+	} else {
+		writeJSON(w, http.StatusOK, response)
+	}
+	return false
 }
 
 func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, read *triagePointRead) {
@@ -383,7 +410,7 @@ func (s *server) enqueueTriageRefresh(w http.ResponseWriter, r *http.Request, re
 			_ = s.coordinator.CacheDel(status, failureKey)
 		}
 		if bumpSeq {
-			_, _ = s.coordinator.CacheIncr(status, s.triageRefreshSeqKey(workspace))
+			_ = s.coordinator.CacheSet(status, s.triageRefreshSeqKey(workspace, id), []byte(claim), triageRefreshStatusTTL)
 		}
 		_ = s.coordinator.CacheDeleteClaim(status, sharedKey, claim)
 	}

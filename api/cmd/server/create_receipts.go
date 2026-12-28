@@ -389,7 +389,7 @@ func (s *server) withHTTPCreateReceipts(mux *http.ServeMux, next http.Handler) h
 		}
 		responseTiming := telemetry.Begin(r.Context(), telemetry.ResponseGenerate)
 		header := make(http.Header)
-		for _, name := range []string{"Content-Type", "Cache-Control", "Location"} {
+		for _, name := range []string{"Content-Type", "Cache-Control", "Location", "Warning"} {
 			if values := w.Header().Values(name); len(values) > 0 {
 				header[name] = values
 			}
@@ -654,6 +654,7 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 		}
 	}
 	policy := receiptCredentialPolicy(actor.APIKey)
+	enterMCPStage(ctx, "mcp.claim")
 	claim, cached, err := s.store.ClaimCreateReceipt(ctx, actor.WorkspaceKey, key, time.Now())
 	if err != nil || claim == 0 {
 		if err == nil && len(cached) > 0 {
@@ -680,6 +681,7 @@ func (s *server) callMCPPublicTool(w http.ResponseWriter, r *http.Request, id an
 		return
 	}
 	result, err := s.callFlowTool(ctx, actor, tool.Name, args)
+	enterMCPStage(ctx, "mcp.receipt")
 	publicErr := publicToolError(ctx, tool.Name, err)
 	body, ok := mcpToolCallResult(result, publicErr, nil)
 	noteMCPResult(w, body, publicErr)

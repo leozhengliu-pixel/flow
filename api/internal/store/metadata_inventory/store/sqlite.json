@@ -1,6 +1,6 @@
 {
   "source": "store/sqlite.go",
-  "unmigrated": 10,
+  "unmigrated": 9,
   "consumers": {
     "Account": {
       "owner": "P21",
@@ -48,7 +48,6 @@
         "server/server.getSharedIssue",
         "server/server.workspaceDataWithError",
         "store/SQLiteStore.Bootstrap",
-        "store/SQLiteStore.CancelWorkspaceDeletion",
         "store/SQLiteStore.DeleteWorkspace",
         "store/SQLiteStore.BeginWorkspacePurge",
         "store/SQLiteStore.RemoveWorkspaceFromCatalog"
@@ -73,8 +72,8 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "BootstrapFor",
-        "MutateWorkspace"
+        "MutateWorkspace",
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -178,7 +177,7 @@
         "server/server.purgeTrashEntry",
         "server/server.commitImport",
         "server/server.commitImportSync",
-        "server/server.maintainAdvancedSchedulesAt",
+        "server/server.runAdvancedSchedulePass",
         "server/server.beginAgentSession",
         "server/server.appendAgentSessionMessage",
         "server/server.replaceAgentSessionMessage",
@@ -507,18 +506,6 @@
       "reason": "Original bounded metadata bounded core adapter: explicit record scopes or policy-only residency, process admission, and rejection of unported complete-snapshot operations are covered by the bounded metadata integration tests.",
       "accessors": [
         "resident-state"
-      ]
-    },
-    "createWorkspaceLocked": {
-      "owner": "P21",
-      "status": "unmigrated",
-      "accessors": [
-        "Bootstrap"
-      ],
-      "temperature": "cold",
-      "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
-      "callers": [
-        "store/SQLiteStore.createResidentWorkspace"
       ]
     },
     "dispatchMutation": {

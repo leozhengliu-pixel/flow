@@ -297,6 +297,7 @@ export const oauthAppsZhCN: Record<string, string> = {
   "Delivery status": "投递状态",
   "Webhook options": "Webhook 选项",
   "Disable webhooks": "停用 Webhook",
+  "Settings saved. Select the same webhook option again to confirm.": "设置已保存。请再次选择相同的选项以确认投递状态。",
   "Enable webhooks": "启用 Webhook",
   "Copy webhook URL": "复制 Webhook 网址",
   "Signing secret": "签名密钥",

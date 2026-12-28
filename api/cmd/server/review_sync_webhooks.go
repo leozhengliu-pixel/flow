@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -126,14 +127,13 @@ func githubReviewActivity(name string, payload githubReviewActivityPayload) ([]r
 
 // applyGitHubReviewActivity merges one comment / review / thread delivery
 // into the matching review and returns its id ("" when no review matches).
-func (s *server) applyGitHubReviewActivity(ctx context.Context, workspace, name string, body []byte) (domain.CodeReview, error) {
+func (s *server) applyGitHubReviewActivity(ctx context.Context, workspace, name string, body []byte, data domain.Bootstrap) (domain.CodeReview, error) {
 	var payload githubReviewActivityPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return domain.CodeReview{}, err
 	}
 	number := payload.number()
-	data, ok := s.store.WorkspaceMetadata(workspace)
-	if !ok || number == 0 {
+	if number == 0 {
 		return domain.CodeReview{}, nil
 	}
 	review, found := findSyncedReview(data, domain.CodeHostGitHub, payload.Repository.FullName, number)
@@ -173,7 +173,15 @@ func (s *server) applyGitHubReviewActivity(ctx context.Context, workspace, name 
 // delivery and queues a full sync when the request's files may have
 // changed (or the review was never synced). handled reports a delivery
 // that matched a review.
-func (s *server) afterCodeReviewWebhook(ctx context.Context, workspace, provider, eventName string, body []byte) (string, error) {
+func (s *server) afterCodeReviewWebhook(ctx context.Context, workspace, provider, eventName string, body []byte, committed ...domain.CodeReview) (string, error) {
+	data := domain.Bootstrap{Reviews: committed}
+	if len(committed) == 0 && (provider == domain.CodeHostGitLab || provider == domain.CodeHostGitHub && (githubReviewActivityEvent(eventName) || eventName == "pull_request")) {
+		var err error
+		data, _, err = s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "reviews")
+		if err != nil {
+			return "", errors.Join(store.ErrDatabaseUnavailable, err)
+		}
+	}
 	if provider == domain.CodeHostGitLab {
 		var hook struct {
 			ObjectKind string `json:"object_kind"`
@@ -199,8 +207,7 @@ func (s *server) afterCodeReviewWebhook(ctx context.Context, workspace, provider
 				number = hook.MergeRequest.IID
 			}
 		}
-		data, ok := s.store.WorkspaceMetadata(workspace)
-		if !ok || number == 0 {
+		if number == 0 {
 			return "", nil
 		}
 		if review, found := findSyncedReview(data, domain.CodeHostGitLab, hook.Project.PathWithNamespace, number); found {
@@ -213,7 +220,7 @@ func (s *server) afterCodeReviewWebhook(ctx context.Context, workspace, provider
 		return "", nil
 	}
 	if githubReviewActivityEvent(eventName) {
-		review, err := s.applyGitHubReviewActivity(ctx, workspace, eventName, body)
+		review, err := s.applyGitHubReviewActivity(ctx, workspace, eventName, body, data)
 		if err != nil || review.ID == "" {
 			return "", err
 		}
@@ -233,10 +240,6 @@ func (s *server) afterCodeReviewWebhook(ctx context.Context, workspace, provider
 			} `json:"pull_request"`
 		}
 		if json.Unmarshal(body, &payload) != nil {
-			return "", nil
-		}
-		data, ok := s.store.WorkspaceMetadata(workspace)
-		if !ok {
 			return "", nil
 		}
 		if review, found := findSyncedReview(data, domain.CodeHostGitHub, payload.Repository.FullName, payload.PullRequest.Number); found {

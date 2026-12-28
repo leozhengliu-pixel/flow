@@ -134,9 +134,36 @@ func (s *server) agentSessionResourceReadable(ctx context.Context, delivery doma
 		for _, id := range granted {
 			scope.Read = append(scope.Read, store.RecordKey{Kind: "teams", ID: id}, store.RecordKey{Kind: "teamSettings", ID: id})
 		}
-		var err error
-		if data, _, err = s.store.WorkspaceMetadataFieldsScoped(ctx, delivery.WorkspaceKey, scope, "teams", "teamSettings"); err != nil {
-			return false, err
+		if s.store.BoundedMetadataEnabled() {
+			read, found, err := s.store.BeginInstalledMetadataRead(ctx, delivery.WorkspaceKey)
+			if err != nil || !found {
+				return false, err
+			}
+			defer read.Close()
+			release, err := s.store.RetainDocumentSnapshot(ctx, len(granted)*8192)
+			if err != nil {
+				return false, err
+			}
+			defer release()
+			data.TeamSettings = map[string]domain.TeamSettings{}
+			err = store.VisitMetadataBatches(scope.Read, 2, func(batch []store.RecordKey) error {
+				part, err := read.Select(ctx, store.MetadataRecordScope{Read: batch})
+				if err != nil {
+					return err
+				}
+				for _, team := range part.Data.Teams {
+					data.Teams = append(data.Teams, domain.Team{ID: strings.Clone(team.ID), Private: team.Private})
+					policy := part.Data.TeamSettings[team.ID]
+					data.TeamSettings[strings.Clone(team.ID)] = domain.TeamSettings{Access: strings.Clone(policy.Access), MembershipRestriction: strings.Clone(policy.MembershipRestriction), ParentTeamID: strings.Clone(policy.ParentTeamID)}
+				}
+				part.Close()
+				return nil
+			})
+			if err != nil {
+				return false, err
+			}
+		} else {
+			data, _ = s.store.WorkspaceMetadataFields(delivery.WorkspaceKey, "teams", "teamSettings")
 		}
 	}
 	return !apiKeyDocumentOutOfTeams(domain.APIKey{Actor: "app"}, allowed, apiKeyDocumentLinkScope(data, allowed), *document), nil

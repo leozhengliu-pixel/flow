@@ -1,4 +1,5 @@
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
+import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
 import { memo, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
@@ -42,7 +43,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { SubIssueProgressRing } from '@/components/issue/sub-issue-progress-ring'
 import { CheckboxMark } from '@/components/ui/checkbox-mark'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
-import type { ActivityEvent, FeatureSettings, IssueSLA } from '@/types/flow'
+import type { ActivityEvent, FeatureSettings, IssueSLA, TeamSettings } from '@/types/flow'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { fetchIssueHistory } from '@/lib/api'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
@@ -97,6 +98,7 @@ export interface MyIssuesCreateContext {
 
 export interface MyIssuesRowData {
   id: string
+  version?: number
   teamId?: string
   teamName?: string
   identifier: string
@@ -227,6 +229,7 @@ export interface MyIssuesListProps {
   onOpenIssue?: (issue: MyIssuesRowData) => void
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>
   onRetryMutation?: (issue: MyIssuesRowData) => void
+  onSelectIssues?: (ids: readonly string[]) => void
   onSelectIssue?: (issueId: string, selected: boolean, range: boolean) => void
   createIssueLabel?: string
   loadingMore?: boolean
@@ -250,7 +253,7 @@ function MyIssuesVirtualFooter({ context }: { context: MyIssuesListContext }) {
   return context.loadingMore ? <LoadingListFooter label="Loading issues"/> : null
 }
 
-export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
+export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, onSelectIssues, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
   useIssueRowShortcuts()
   const entries = useMemo<MyIssuesListEntry[]>(() => groups.flatMap((group, index) => {
     const collapsed = collapsedGroupIds.has(group.id)
@@ -264,7 +267,6 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     return [...parent, header, ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
-  const estimateSettingsFor = useTeamEstimateSettings()
   const desktopList = useDesktopLayout()
   const listId = useId()
   const virtual = entries.length > (windowed ? 24 : VIRTUALIZATION_THRESHOLD)
@@ -272,19 +274,19 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
   const identifiers = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.identifier)), [groups])
   const identifierColumn = useIdentifierColumnWidth(identifiers, identifierTarget)
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
-  const groupEstimate = (group: MyIssuesGroupData) => sumEstimatePoints(group.issues, estimateSettingsFor)
   const groupMenuActions = (group: MyIssuesGroupData): IssueGroupMenuActions => ({
     onCollapseAll: onGroupCollapsedChange ? () => groups.forEach(item => onGroupCollapsedChange(item.id, true)) : undefined,
-    onSelectAll: onSelectIssue ? () => group.issues.forEach(issue => onSelectIssue(issue.id, true, false)) : undefined,
+    onSelectAll: onSelectIssues ? () => onSelectIssues(group.issues.map(issue => issue.id))
+      : onSelectIssue ? () => group.issues.forEach(issue => onSelectIssue(issue.id, true, false)) : undefined,
     onHideGroup: onHideGroup ? () => onHideGroup(group.id) : undefined,
   })
   if (loading) return <LoadingContainer loading label="Loading issues"/>
   if (error) return <MyIssuesListError message={error} onRetry={onClearError}/>
   if (!groups.some(group => group.issues.length)) return emptyState ?? <MyIssuesListEmpty/>
   const renderEntry = (entry: MyIssuesListEntry) => entry.kind === 'parent'
-    ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} estimateSum={groupEstimate(entry.group)} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
+    ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
-    ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} estimateSum={groupEstimate(entry.group)} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
+    ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow issue={entry.issue} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso
     id={identifierTarget}
@@ -295,7 +297,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     computeItemKey={(_index, entry) => entry.key}
     components={MY_ISSUES_VIRTUAL_COMPONENTS}
     context={{ loadingMore }}
-    initialItemCount={windowed ? 6 : undefined}
+    initialItemCount={windowed ? 6 : 0}
     increaseViewportBy={{ top: 176, bottom: windowed ? 176 : 440 }}
     itemContent={(_index, entry) => renderEntry(entry)}
     endReached={() => onEndReached?.()}
@@ -311,8 +313,8 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       const parentGroup = parentHeader ? parentGroupOf(groups, group) : undefined
       if (parentCollapsed && !parentGroup) return null
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
-        {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} estimateSum={groupEstimate(parentGroup)} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
-        {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} estimateSum={groupEstimate(group)} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
+        {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
+        {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
         {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} issue={issue} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/>)}</div>}
       </section>
     })}
@@ -330,7 +332,9 @@ function parentGroupOf(groups: MyIssuesGroupData[], group: MyIssuesGroupData): M
 }
 
 /** `estimateSum`: the group's estimate total ("Todo 2 △ 8"), shown when the issues' team uses estimates. */
-export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estimateSum, onCreateIssue, onGroupCollapsedChange, ...menuActions }: IssueGroupMenuActions & { collapsed: boolean; createIssueLabel: string; group: MyIssuesGroupData; estimateSum?: number; onCreateIssue?: (group: MyIssuesGroupData) => void; onGroupCollapsedChange?: (groupId: string, collapsed: boolean) => void }) {
+export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estimateSum: suppliedEstimate, onCreateIssue, onGroupCollapsedChange, ...menuActions }: IssueGroupMenuActions & { collapsed: boolean; createIssueLabel: string; group: MyIssuesGroupData; estimateSum?: number; onCreateIssue?: (group: MyIssuesGroupData) => void; onGroupCollapsedChange?: (groupId: string, collapsed: boolean) => void }) {
+  const estimateSettingsFor = useTeamEstimateSettings()
+  const estimateSum = useMemo(() => suppliedEstimate ?? sumEstimatePoints(group.issues, estimateSettingsFor), [suppliedEstimate, group.issues, estimateSettingsFor])
   const translate = useOptionalTranslate()
   const desktop = useDesktopLayout()
   const [hovered, setHovered] = useState(false)
@@ -404,11 +408,37 @@ function PhoneNoPriorityIcon() {
     <rect x="11.5" y="7.25" width="3" height="1.5" rx="0.5" opacity="0.9"/>
   </svg>
 }
-function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, propertyOptions = EMPTY_OPTIONS, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect }: {
+type RowProps = {
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
   onContextAction?: (issue: MyIssuesRowData, action: MyIssuesContextAction) => void; onOpen?: (issue: MyIssuesRowData) => void
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onRetryMutation?: (issue: MyIssuesRowData) => void
   onSelect?: (issueId: string, selected: boolean, range: boolean) => void
+}
+
+// List callbacks capture the current page and selection. Keep their presence in the
+// render inputs and dispatch events to the latest committed handlers.
+export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
+  const latest = useLatestRef(props)
+  const handlers = useMemo(() => ({
+    onOpen: issue => latest.current.onOpen?.(issue),
+    onSelect: (id, checked, range) => latest.current.onSelect?.(id, checked, range),
+    onPropertyChange: (issue, property, value) => latest.current.onPropertyChange?.(issue, property, value),
+    onContextAction: (issue, action) => latest.current.onContextAction?.(issue, action),
+    onRetryMutation: issue => latest.current.onRetryMutation?.(issue),
+  } satisfies Partial<RowProps>), [latest])
+  const estimateSettingsFor = useTeamEstimateSettings()
+  const hasEstimateContext = Boolean(useIssueRowActions())
+  const statusOptions = useTeamStatusOptions((props.propertyOptions ?? EMPTY_OPTIONS).status, props.issue.teamId)
+  return <MyIssuesRowView {...props} hasEstimateContext={hasEstimateContext}
+    estimateSettings={estimateSettingsFor(props.issue.teamId)} statusOptions={statusOptions}
+    onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
+    onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
+    onContextAction={props.onContextAction && handlers.onContextAction}
+    onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/>
+})
+
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, propertyOptions = EMPTY_OPTIONS, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions }: RowProps & {
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]
 }) {
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
@@ -418,9 +448,6 @@ function MyIssuesRowView({ issue, active = false, selected = false, displayPrope
     : undefined
   const { users: directoryUsers } = usePeopleDirectory()
   const creator = displayProperties.has('creator') && issue.creatorId ? directoryPerson(directoryUsers, issue.creatorId) : undefined
-  const estimateSettingsFor = useTeamEstimateSettings()
-  const hasEstimateContext = Boolean(useIssueRowActions())
-  const estimateSettings = estimateSettingsFor(issue.teamId)
   // The chip shows only for teams that use estimates (any estimate outside an issue page provider).
   const showEstimate = displayProperties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (hasEstimateContext ? teamUsesEstimates(estimateSettings) : true)
   const open = () => onOpen?.(issue)
@@ -431,7 +458,6 @@ function MyIssuesRowView({ issue, active = false, selected = false, displayPrope
   }
   const columns = ['8px', 'var(--row-lead-column)', displayProperties.has('priority') && '16px', displayProperties.has('id') && 'var(--issue-identifier-width, 52px)', displayProperties.has('status') && 'var(--row-status-column,22px)', 'minmax(80px,1fr)', displayProperties.has('created') && '60px', displayProperties.has('updated') && '60px', displayProperties.has('myActivity') && '60px', displayProperties.has('timeInStatus') && '72px', displayProperties.has('links') && '52px', '18px'].filter(Boolean).join(' ')
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange?.(issue, property, value)
-  const statusOptions = useTeamStatusOptions(propertyOptions.status, issue.teamId)
   return <ContextMenu.Root>
     <ContextMenu.Trigger asChild>
       <div data-issue-row-container data-flow-menu-row>
@@ -509,10 +535,7 @@ function MyIssuesRowView({ issue, active = false, selected = false, displayPrope
     </ContextMenu.Trigger>
     <ContextMenu.Portal><IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/></ContextMenu.Portal>
   </ContextMenu.Root>
-}
-
-/** A row is a pure function of its props: skip re-rendering the mounted rows when the list around them re-renders. */
-export const MyIssuesRow = memo(MyIssuesRowView)
+})
 
 const EMPTY_LINES:readonly boolean[]=[]
 const EMPTY_LINE_MAP=new Map<string,readonly boolean[]>()
@@ -549,12 +572,16 @@ function RowStatusHover({ issue }: { issue: MyIssuesRowData }) {
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }
 
-export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[]; searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[]; searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const assignee = propertyLabel === 'Assignee'
-  // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
-  const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
-  const commandOptions = rows.map((option, index) => ({ ...option, icon: option.icon ?? <MyIssuesOptionIcon option={option}/>, ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
-  return <PropertyMenu label={propertyLabel} value={options.find(option => selectedIds.includes(option.id))?.label} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
+  const commandOptions = (present: boolean) => {
+    const selected = !present && assignee ? sourceOptions.find(option => option.id === selectedIds[0]) : undefined
+    const options = present ? sourceOptions : selected ? [selected] : []
+    // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
+    const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
+    return rows.map((option, index) => ({ ...option, icon: option.icon ?? <MyIssuesOptionIcon option={option}/>, ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
+  }
+  return <PropertyMenu label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
 }
 
 function IssueCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean, range: boolean) => void }) {

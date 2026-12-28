@@ -389,7 +389,7 @@ func humanBytes(value int64) string {
 }
 
 func (s *server) writeCodingArtifactResponse(w http.ResponseWriter, r *http.Request, status int, workspace string, artifact domain.CodingArtifact) {
-	signed := s.signCodingArtifacts(r.Context(), workspace, artifact.SessionID, []domain.CodingArtifact{artifact}, s.codingArtifactBaseURL(r), coding.ArtifactListURLLifetime, codingArtifactSigner(workspace, artifact.SessionID))
+	signed, _ := s.signCodingArtifacts(r.Context(), workspace, artifact.SessionID, []domain.CodingArtifact{artifact}, s.codingArtifactBaseURL(r), coding.ArtifactListURLLifetime, codingArtifactSigner(workspace, artifact.SessionID))
 	writeJSON(w, status, coding.ArtifactResponse{ID: artifact.ID, URL: signed[0].URL})
 }
 
@@ -416,7 +416,7 @@ func codingArtifactSigner(workspace, sessionID string) fileSigner {
 // signCodingArtifacts fills URL (signed, expiring after lifetime), ExpiresAt
 // and ContentURL. Artifacts whose object is unknown or whose signing key is
 // unavailable keep only ContentURL.
-func (s *server) signCodingArtifacts(ctx context.Context, workspace, sessionID string, artifacts []domain.CodingArtifact, baseURL string, lifetime time.Duration, signer fileSigner) []domain.CodingArtifact {
+func (s *server) signCodingArtifacts(ctx context.Context, workspace, sessionID string, artifacts []domain.CodingArtifact, baseURL string, lifetime time.Duration, signer fileSigner) ([]domain.CodingArtifact, error) {
 	result := make([]domain.CodingArtifact, len(artifacts))
 	copy(result, artifacts)
 	keys, err := s.store.CodingArtifactObjectKeys(ctx, workspace, sessionID)
@@ -438,7 +438,7 @@ func (s *server) signCodingArtifacts(ctx context.Context, workspace, sessionID s
 			result[index].ExpiresAt = &at
 		}
 	}
-	return result
+	return result, errors.Join(err, signErr)
 }
 
 // CodingArtifactMarkdown renders a session's "Screenshots" section with
@@ -456,7 +456,8 @@ func (s *server) CodingArtifactMarkdown(ctx context.Context, workspace, sessionI
 	if baseURL == "" {
 		baseURL = strings.TrimRight(firstNonEmpty(strings.TrimSpace(os.Getenv("FLOW_APP_URL")), s.allowedOrigin), "/")
 	}
-	return coding.ArtifactMarkdown(s.signCodingArtifacts(ctx, workspace, sessionID, artifacts, baseURL, coding.ArtifactPullRequestURLLifetime, codingArtifactSigner(workspace, sessionID))), nil
+	signed, err := s.signCodingArtifacts(ctx, workspace, sessionID, artifacts, baseURL, coding.ArtifactPullRequestURLLifetime, codingArtifactSigner(workspace, sessionID))
+	return coding.ArtifactMarkdown(signed), err
 }
 
 // syncCodingArtifactsToChangeRequests rewrites the screenshots section of
@@ -479,7 +480,10 @@ func (s *server) syncCodingArtifactsToChangeRequests(ctx context.Context, worksp
 		slog.WarnContext(ctx, "coding artifact: list artifacts", "session", sessionID, "error", err)
 		return
 	}
-	signed := s.signCodingArtifacts(ctx, workspace, sessionID, artifacts, baseURL, coding.ArtifactPullRequestURLLifetime, codingArtifactSigner(workspace, sessionID))
+	signed, err := s.signCodingArtifacts(ctx, workspace, sessionID, artifacts, baseURL, coding.ArtifactPullRequestURLLifetime, codingArtifactSigner(workspace, sessionID))
+	if err != nil && len(artifacts) > 0 {
+		return
+	}
 	for _, pullRequest := range pullRequests {
 		if pullRequest.State != "" && pullRequest.State != "open" {
 			continue
@@ -577,16 +581,19 @@ func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (
 		return "", "", false
 	}
 	workspace := workspaceKey(r)
-	metadata, ok, readErr := s.store.WorkspaceMetadataScoped(r.Context(), workspace, store.MetadataRecordScope{})
-	if readErr != nil {
-		writeCodingReadFailure(w, readErr)
-		return "", "", false
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if !pinned {
+		metadata, ok, readErr := s.store.WorkspaceMetadataScoped(r.Context(), workspace, store.MetadataRecordScope{})
+		if readErr != nil {
+			writeCodingReadFailure(w, readErr)
+			return "", "", false
+		}
+		if !ok {
+			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Workspace not found")
+			return "", "", false
+		}
+		workspace = metadata.Workspace.URLKey
 	}
-	if !ok {
-		writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Workspace not found")
-		return "", "", false
-	}
-	workspace = metadata.Workspace.URLKey
 	sessionID := r.PathValue("id")
 	sessions := codingArtifacts.sessions(s)
 	if sessions == nil {
@@ -598,7 +605,9 @@ func (s *server) codingArtifactSession(w http.ResponseWriter, r *http.Request) (
 		err = codingArtifacts.authorize(s, r, session)
 	}
 	if err != nil {
-		if codingArtifactNotFound(err) {
+		if pinned && read.anchorRetry != nil {
+			s.validateIssueRead(w, r, nil)
+		} else if codingArtifactNotFound(err) {
 			writeAPIError(w, http.StatusNotFound, apiErrorNotFound, "Coding session not found")
 		} else {
 			writeCodingReadFailure(w, err)
@@ -622,7 +631,12 @@ func (s *server) listCodingSessionArtifacts(w http.ResponseWriter, r *http.Reque
 		writeCodingReadFailure(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.signCodingArtifacts(r.Context(), workspace, sessionID, artifacts, s.codingArtifactBaseURL(r), coding.ArtifactListURLLifetime, requestFileSigner(r)))
+	// File signing may initialize its key outside the read-only transaction.
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && !s.endRealtimeSessionRead(w, r, domain.Bootstrap{}, store.IssueRecordAccess{}) {
+		return
+	}
+	signed, _ := s.signCodingArtifacts(r.Context(), workspace, sessionID, artifacts, s.codingArtifactBaseURL(r), coding.ArtifactListURLLifetime, requestFileSigner(r))
+	s.writeIssueRead(w, r, signed)
 }
 
 // getCodingSessionArtifactContent serves an artifact to a reader of the

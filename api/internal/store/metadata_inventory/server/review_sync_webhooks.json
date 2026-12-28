@@ -6,7 +6,8 @@
       "owner": "P21",
       "status": "unmigrated",
       "accessors": [
-        "WorkspaceMetadata"
+        "Bootstrap",
+        "WorkspaceMetadataFieldsContext"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",
@@ -20,8 +21,7 @@
       "status": "unmigrated",
       "accessors": [
         "Bootstrap",
-        "MutateWorkspace",
-        "WorkspaceMetadata"
+        "MutateWorkspace"
       ],
       "temperature": "cold",
       "temperatureReason": "No owner HOT route/ticker reach found in conservative AST graph; admin/startup/rare branch",

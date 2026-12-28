@@ -60,7 +60,7 @@ func TestAcceptanceSeed(t *testing.T) {
 	profile := os.Getenv("ACCEPTANCE_PROFILE")
 	sampleDocument := 0
 	switch profile {
-	case "ci", "budget":
+	case "ci", "budget", "groups":
 		teamCount, userCount, projectCount, issueCount = 3, 18, 24, 360
 		documentCount, viewCount, initiativeCount, points, labelCount = 36, 8, 6, 30, 12
 	case "authorization":
@@ -88,7 +88,12 @@ func TestAcceptanceSeed(t *testing.T) {
 		call("POST", "/api/labels", map[string]any{"name": fmt.Sprintf("Harbor Label %02d", i+1), "color": "#4cb782"}, &label)
 		fixture.LabelIDs = append(fixture.LabelIDs, label.ID)
 	}
-	people, err := repo.SeedScalePrincipals(ctx, workspace, teamIDs, userCount-1, false)
+	memberTeams := teamIDs
+	if profile == "groups" {
+		// The first member edits an issue in the third team.
+		memberTeams = []string{teamIDs[2], teamIDs[1], teamIDs[0]}
+	}
+	people, err := repo.SeedScalePrincipals(ctx, workspace, memberTeams, userCount-1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +124,19 @@ func TestAcceptanceSeed(t *testing.T) {
 			settings := data.TeamSettings[teamIDs[0]]
 			settings.TriageEnabled = true
 			data.TeamSettings[teamIDs[0]] = settings
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if profile == "groups" {
+		// Triage would keep the backlog rows these journeys select out of the lists.
+		if err := repo.MutateWorkspace(ctx, workspace, "acceptance.triage", "", nil, func(data *domain.Bootstrap) error {
+			for _, id := range teamIDs {
+				settings := data.TeamSettings[id]
+				settings.TriageEnabled = false
+				data.TeamSettings[id] = settings
+			}
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -200,6 +218,11 @@ func TestAcceptanceSeed(t *testing.T) {
 		views = append(views, domain.SavedView{ID: id, SlugID: id, Name: fmt.Sprintf("Harbor Queue %03d", i+1), Resource: "issues", Scope: "workspace", View: "list", OwnerID: admin.ID, CreatedAt: historyStart, UpdatedAt: now,
 			Filters: json.RawMessage(`{}`), Display: display, Insights: json.RawMessage(`{}`)})
 	}
+	if profile == "groups" {
+		// A team saved view uses the cursor list even on a fresh browser.
+		views[1].Scope, views[1].TeamID, views[1].View = "team", teamIDs[0], "all"
+		views[1].Display = json.RawMessage(`{"layout":"list","grouping":"status","ordering":"title","orderDirection":"asc","showEmptyGroups":false}`)
+	}
 	initiatives := make([]domain.Initiative, 0, initiativeCount)
 	for i := 0; i < initiativeCount; i++ {
 		id := fmt.Sprintf("seed-initiative-%03d", i)
@@ -222,9 +245,32 @@ func TestAcceptanceSeed(t *testing.T) {
 		}
 		t.Logf("legacy wrote %s", collection.name)
 	}
+	if profile == "groups" {
+		// Two complete feed pages and a third page for the open reply.
+		if err := repo.ReloadWorkspace(ctx, workspace); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.MutateWorkspace(ctx, workspace, "acceptance.feed", "", nil, func(data *domain.Bootstrap) error {
+			id := projects[0].ID
+			if data.ProjectUpdates == nil {
+				data.ProjectUpdates = make(map[string][]domain.ProjectUpdate)
+			}
+			for n := 1; n <= 65; n++ {
+				data.ProjectUpdates[id] = append(data.ProjectUpdates[id], domain.ProjectUpdate{
+					ID: fmt.Sprintf("seed-update-%03d", n), ProjectID: id, Body: fmt.Sprintf("Harbor bulletin %02d", n),
+					Health: "onTrack", CreatedAt: now.Add(-time.Duration(n) * time.Minute), User: admin,
+				})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	data.Cycles, data.Projects, data.Users = cycles, projects, actors
 	world := newLoadRigWorld(data, fixture, issueCount)
 	world.projects = nil // Assign each issue to a project owned by its own team.
+	refresh := os.Getenv("ACCEPTANCE_JOURNEY") == "refresh"
+	var releaseIssues []string
 	for start := 0; start < issueCount; start += 1000 {
 		issues := make([]domain.Issue, 0, 1000)
 		var items []store.LoadRigContent
@@ -235,6 +281,43 @@ func TestAcceptanceSeed(t *testing.T) {
 			withinTeam := i / len(teamIDs)
 			states := world.states[issue.Team.ID]
 			issue.State = states[(withinTeam+i%len(teamIDs))%len(states)]
+			if refresh && i%len(teamIDs) == 0 && withinTeam >= 10 && withinTeam < 90 {
+				releaseIssues = append(releaseIssues, issue.ID)
+				issue.Title = fmt.Sprintf("Inspect harbor signal relay %02d", withinTeam)
+				issue.Description = "Verify the harbor signal relay before departure."
+				issue.Assignee = &admin
+				for _, state := range states {
+					if state.Type == "started" {
+						issue.State = state
+						break
+					}
+				}
+			}
+			if profile == "groups" {
+				// Separate teams for the cursor list, the hidden middle group and live edits.
+				kind := "backlog"
+				issue.ArchivedAt = nil
+				switch issue.Team.ID {
+				case teamIDs[0]:
+					issue.Title = fmt.Sprintf("Bulk row %03d", withinTeam+1)
+				case teamIDs[1]:
+					kinds := []string{"backlog", "backlog", "unstarted", "unstarted", "started", "started"}
+					if withinTeam < len(kinds) {
+						kind = kinds[withinTeam]
+						issue.Title = fmt.Sprintf("Range %s %d", kind, withinTeam+1)
+					} else {
+						issue.ArchivedAt = &now
+					}
+				case teamIDs[2]:
+					issue.ArchivedAt = &now
+				}
+				for _, state := range states {
+					if state.Type == kind {
+						issue.State = state
+						break
+					}
+				}
+			}
 			if profile == "authorization" && i == len(teamIDs) {
 				for _, state := range states {
 					if state.Type == "backlog" {
@@ -290,6 +373,10 @@ func TestAcceptanceSeed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if refresh {
+		seedRefresh(t, repo, admin, projects[0], releaseIssues, now)
+		userCount++ // Installed inspection app.
+	}
 	seed := map[string]any{
 		"workspace": workspace, "workspaceId": data.Workspace.ID, "alternate": acceptanceAlternate, "ownerId": admin.ID,
 		"teams": fixture.Teams, "teamNames": []string{"Harbor Team 01", "Harbor Team 02"},
@@ -314,6 +401,45 @@ func TestAcceptanceSeed(t *testing.T) {
 		}
 	}
 	if err := loadRigWriteJSON(filepath.Join(out, "sessions.json"), sessions, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedRefresh(t *testing.T, repo *store.SQLiteStore, admin domain.User, project domain.Project, issues []string, now time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	pipeline := domain.ReleasePipeline{ID: "seed-pipeline", SlugID: "harbor", Name: "Harbor", Type: "scheduled",
+		TeamIDs: project.TeamIDs, Stages: []string{"Testing"}, StageStatuses: map[string]string{"Testing": "inProgress"}, PathFilters: []string{}, CreatedAt: now, UpdatedAt: now}
+	release := domain.Release{ID: "seed-release", SlugID: "signals", Name: "Signals", PipelineID: pipeline.ID,
+		Status: "inProgress", Stage: "Testing", IssueIDs: issues,
+		SubscriberIDs: []string{admin.ID}, Resources: []domain.ReleaseResource{}, ProjectIDs: []string{project.ID}, Creator: admin, CreatedAt: now, UpdatedAt: now}
+	favorites := []domain.Favorite{
+		{ID: "seed-release-link", UserID: admin.ID, ResourceType: "release", ResourceID: release.ID, CreatedAt: now},
+		{ID: "seed-project-link", UserID: admin.ID, ResourceType: "project", ResourceID: project.ID, Position: 1, CreatedAt: now},
+	}
+	for _, field := range []struct {
+		name string
+		rows any
+	}{{"releasePipelines", []domain.ReleasePipeline{pipeline}}, {"releases", []domain.Release{release}}, {"favorites", favorites}} {
+		if err := repo.AppendAcceptanceRows(ctx, acceptanceWorkspace, field.name, field.rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Project Activity opens its task directory only for workspaces with an app user.
+	app, err := repo.InstallApplication(ctx, acceptanceWorkspace, domain.ApplicationInstallation{
+		ClientID: "seed-inspections", Name: "Inspections", InstalledBy: admin.ID, Scopes: []string{"read"}, TeamIDs: project.TeamIDs, Active: true,
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := repo.CreateAgentInitiatedTask(ctx, domain.AgentTask{ID: "seed-inspection", WorkspaceKey: acceptanceWorkspace,
+		ResourceType: "project", ResourceID: project.ID, TeamID: project.TeamIDs[0], CreatorID: admin.ID, AppUserID: app.UserID, Prompt: "Check signals"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.AppendAgentActivity(ctx, acceptanceWorkspace, task.ID, task.Version, domain.AgentActivity{
+		ActorID: app.UserID, Type: "response", Body: "Signals checked",
+	}); err != nil {
 		t.Fatal(err)
 	}
 }

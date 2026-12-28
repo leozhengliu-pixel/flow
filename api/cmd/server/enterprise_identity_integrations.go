@@ -639,7 +639,9 @@ func redactIntegrationConnection(item domain.IntegrationConnection) domain.Integ
 
 func (s *server) listAccountIdentities(w http.ResponseWriter, r *http.Request) {
 	items, err := s.store.ListAuthIdentities(r.Context(), authUser(r).ID)
-	respondMutation(w, err, http.StatusOK, items)
+	if err != nil || s.validateIssueRead(w, r, nil) {
+		respondMutation(w, err, http.StatusOK, items)
+	}
 }
 func (s *server) unlinkAccountIdentity(w http.ResponseWriter, r *http.Request) {
 	err := s.store.UnlinkAuthIdentity(r.Context(), authUser(r).ID, r.PathValue("id"))

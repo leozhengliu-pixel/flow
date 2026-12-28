@@ -1,3 +1,5 @@
+import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
+import { issueIndex } from './issue-index'
 import { abortableDelay, currentReadSession } from '@/lib/api-client'
 import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
@@ -35,7 +37,6 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
   id: String(id), label, kind: 'priority', priority: id as 0 | 1 | 2 | 3 | 4,
 }))
 
-const ISSUE_INDEX_CACHE = new WeakMap<Issue[], Map<string, Issue>>()
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
 export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: Issue[] = [], data?: BootstrapData): MyIssuesRowData {
@@ -50,6 +51,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
   const statusIntervals = issueStatusIntervals(issue, data)
   return {
     id: issue.id,
+    version: issue.version,
     teamId: issue.team.id,
     teamName: issue.team.name,
     identifier: issue.identifier,
@@ -184,14 +186,6 @@ export function createExplorerRowCache() {
     previous = { dependencies, byId, rows }
     return result
   }
-}
-
-function issueIndex(issues: Issue[]) {
-  const cached = ISSUE_INDEX_CACHE.get(issues)
-  if (cached) return cached
-  const index = new Map(issues.map(issue => [issue.id, issue]))
-  ISSUE_INDEX_CACHE.set(issues, index)
-  return index
 }
 
 function explorerDataIndex(data: BootstrapData) {
@@ -493,7 +487,7 @@ export async function executeExplorerBulkAction({ action, ids, value, selectLabe
     if (onDeleteIssues && await confirmAction(ids.length === 1 ? `Delete ${issuesById.get(ids[0])?.identifier ?? 'issue'}?` : `Delete ${ids.length} issues?`, { description: 'This cannot be undone.', confirmLabel: 'Delete' })) await onDeleteIssues(ids)
     return
   }
-  if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data.workspace.urlKey)
+  if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
   if (action === 'labels' && value === REMOVE_ALL_LABELS) return onUpdateIssues(ids, { labelIds: [] })
   if (action === 'labels' && value != null) {
     const selected = selectLabel ?? !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))
@@ -791,7 +785,8 @@ export function stateIdForExplorerGroup(group: MyIssuesGroupData, data: Bootstra
 export function withoutMapKey(map: Map<string, string>, key: string) { const next = new Map(map); next.delete(key); return next }
 export function withMapKey(map: Map<string, string>, key: string, value: string) { const next = new Map(map); next.set(key, value); return next }
 
-async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById: Map<string, Issue>, workspaceSlug: string) {
+async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById: Map<string, Issue>, data: BootstrapData) {
+  const workspaceSlug = data.workspace.urlKey
   const rows = ids.map(id => issuesById.get(id))
   const complete = (issue?: Issue): issue is Issue => !!issue && !issue.isSummary && !issue.needsDetailRefresh
   const text = (issues: Issue[]) => issues.map(issue => {
@@ -801,8 +796,8 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
     if (action === 'copyTitle') return issue.title
     if (action === 'copyTitleLink') return `[${issue.title}](${url})`
     if (action === 'copyDescriptionMarkdown') return issue.description
-    if (action === 'copyBranch') return `${issue.identifier.toLowerCase()}-${slug(issue.title)}`
-    if (action === 'copyPrompt') return `${issue.identifier}: ${issue.title}\n\n${issue.description}`
+    if (action === 'copyBranch') return configuredIssueBranch(issue, data)
+    if (action === 'copyPrompt') return issueWorkPrompt(issue, data, url)
     return `# ${issue.identifier}: ${issue.title}\n\n${issue.description}\n\n${url}`
   }).join('\n\n')
   const needsBody = action === 'copyDescriptionMarkdown' || action === 'copyContentMarkdown' || action === 'copyPrompt'
@@ -832,7 +827,6 @@ async function copyIssues(action: MyIssuesBulkAction, ids: string[], issuesById:
 
 function clampPriority(value: number): 0 | 1 | 2 | 3 | 4 { return Math.max(0, Math.min(4, value)) as 0 | 1 | 2 | 3 | 4 }
 function isoDate(date: Date) { return date.toISOString().slice(0, 10) }
-function slug(value: string) { return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50) }
 
 /**
  * Agent Session filter: `state:<id>` is the reference app's Active, Error, Dismissed or Merged (legacy saved state values map

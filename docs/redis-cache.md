@@ -25,7 +25,7 @@ Existing Redis uses in `api/internal/coordination` share the
 | Presence | `presence:*` | Sorted set and hash with TTL. |
 | Rate limits | `rate:*`, `bucket:*` | Fixed window and token bucket scripts. |
 | Issue records | `c:{slot}:issue:<id>` | Served only while the row's version still matches (one SQL check). |
-| Issue list pages and group counts | `c:{slot}:iq:*`, `c:{slot}:ig:*` | Keyed by the issue cache revision and a generation counter. |
+| Issue list pages and group counts | `c:{slot}:iq2:*`, `c:{slot}:ig:*` | Keyed by workspace identity, issue revision and a generation counter. Older replicas use `iq` for pages. |
 | Project directory pages | `c:{slot}:pq:*` | Keyed by the metadata cache revision. |
 | Metadata records (flag off) | `c:{slot}:mr:*`, `mfill`, `mgen` | Hashes per collection, filled on reload. |
 

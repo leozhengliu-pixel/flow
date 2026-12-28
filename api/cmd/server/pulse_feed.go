@@ -76,7 +76,8 @@ type pulseFeedQuery struct {
 	Cursor      string
 	Limit       int
 	Now         time.Time
-	SearchMatch func(*store.PulseFeedEntry, string) (bool, error)
+	RequestRead *store.PulseRead
+	Request     *http.Request
 }
 
 type pulseCursor struct {
@@ -279,6 +280,10 @@ func (rules *pulseRules) pulseFeedPage(viewer pulseViewer, query pulseFeedQuery)
 	compare := pulseCompare(query.View)
 	start := 0
 	cursor, err := decodePulseCursor(query.Cursor, query.View)
+	if err == nil && query.RequestRead != nil {
+		since := pulseUnreadSince(pulseLastSeen(rules.snapshot, viewer.ID), query.Now)
+		entries, err = query.RequestRead.LoadFeedPage(query.Request.Context(), query.View, cursor, since, viewer.ID)
+	}
 	if err != nil {
 		return nil, nil, nil, "", err
 	}
@@ -297,20 +302,29 @@ func (rules *pulseRules) pulseFeedPage(viewer pulseViewer, query pulseFeedQuery)
 		if !rules.sourceShown(viewer, entry) {
 			continue
 		}
-		if query.View == "created" && entry.AuthorID != viewer.ID {
+		if query.View == "created" && entry.AuthorID != viewer.ID ||
+			slices.ContainsFunc(query.Filters, func(config pulseFilterConfig) bool { return !rules.pulseFiltersMatch(entry, config, query.Now) }) {
 			continue
 		}
 		searchMatch := rules.pulseSearchMatch(entry, search)
-		if !searchMatch && query.SearchMatch != nil {
-			searchMatch, err = query.SearchMatch(entry, search)
+		if !searchMatch && query.RequestRead != nil {
+			searchMatch, err = query.RequestRead.MatchSearch(query.Request.Context(), entry, search)
 			if err != nil {
 				return nil, nil, nil, "", err
 			}
 		}
-		if !searchMatch || slices.ContainsFunc(query.Filters, func(config pulseFilterConfig) bool { return !rules.pulseFiltersMatch(entry, config, query.Now) }) {
+		if !searchMatch {
 			continue
 		}
 		why, follows := rules.forMeReasons(viewer, entry)
+		if query.View == "following" && query.RequestRead != nil && (len(why) == 0 || len(page) < query.Limit) {
+			if err := query.RequestRead.LoadMentions(query.Request.Context(), entry); err != nil {
+				return nil, nil, nil, "", err
+			}
+			if len(entry.Mentions) != 0 {
+				why, _ = rules.forMeReasons(viewer, entry)
+			}
+		}
 		if query.View == "following" && len(why) == 0 {
 			continue
 		}
@@ -400,7 +414,7 @@ func pulseLastSeen(snapshot *store.PulseFeedSnapshot, userID string) *time.Time 
 
 // pulseUnread counts For-me updates newer than the viewer's last visit,
 // excluding the viewer's own. The scan stops at the last-seen time.
-func (rules *pulseRules) pulseUnread(viewer pulseViewer, lastSeen *time.Time, now time.Time) (int, *time.Time) {
+func (rules *pulseRules) pulseUnread(r *http.Request, read *store.PulseRead, viewer pulseViewer, lastSeen *time.Time, now time.Time) (int, *time.Time, error) {
 	since := pulseUnreadSince(lastSeen, now)
 	count := 0
 	var latest *time.Time
@@ -411,7 +425,13 @@ func (rules *pulseRules) pulseUnread(viewer pulseViewer, lastSeen *time.Time, no
 		if entry.AuthorID == viewer.ID || !rules.sourceShown(viewer, entry) {
 			continue
 		}
-		if reasons, _ := rules.forMeReasons(viewer, entry); len(reasons) == 0 {
+		follows := rules.pulseIsFollowing(viewer, entry.Kind, entry.SourceID)
+		if !follows && entry.Mentions == nil {
+			if err := read.LoadMentions(r.Context(), entry); err != nil {
+				return 0, nil, err
+			}
+		}
+		if !follows && !slices.Contains(entry.Mentions, viewer.ID) {
 			continue
 		}
 		if latest == nil {
@@ -420,7 +440,7 @@ func (rules *pulseRules) pulseUnread(viewer pulseViewer, lastSeen *time.Time, no
 		}
 		count++
 	}
-	return count, latest
+	return count, latest, nil
 }
 
 func pulseUnreadSince(lastSeen *time.Time, now time.Time) time.Time {
@@ -470,6 +490,9 @@ func (s *server) pulseRequestMemberships(r *http.Request, workspaceID string) (s
 func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*store.PulseFeedSnapshot, *pulseRules, pulseViewer, bool) {
 	if s.store.BoundedMetadataEnabled() {
 		read, found, err := s.store.BeginPulseRead(r.Context(), workspaceKey(r), false)
+		if s.retryBrowserRead(w, r, err, nil) {
+			return nil, nil, pulseViewer{}, false
+		}
 		if err != nil {
 			issueRequestAccessError(w, r, err)
 			return nil, nil, pulseViewer{}, false
@@ -494,6 +517,10 @@ func (s *server) pulseRequestContext(w http.ResponseWriter, r *http.Request) (*s
 			} else {
 				issueRequestAccessError(w, r, err)
 			}
+			return nil, nil, pulseViewer{}, false
+		}
+		// The subscription handlers only format this projection after the viewer read.
+		if r.Method == http.MethodGet && !s.validateIssueRead(w, r, read.Close) {
 			return nil, nil, pulseViewer{}, false
 		}
 		return read.Snapshot, newPulseRules(read.Snapshot), viewer, true
@@ -525,15 +552,11 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	var err error
 	if unreadAt != nil {
 		read, found, err = s.store.BeginPulseUnreadRead(r.Context(), workspaceKey(r))
-		if attempt, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && errors.Is(err, store.ErrPeerSnapshotRequired) {
-			attempt.Close()
-			if !s.requireCurrentWorkspace(w, &attempt.request, workspaceKey(r)) || s.retryIssueRead(w, attempt.request.Context(), attempt) {
-				return nil, nil, pulseViewer{}, false
-			}
-			err = store.ErrResourceAccessChanged
-		}
 	} else {
-		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), true)
+		read, found, err = s.store.BeginPulseRead(r.Context(), workspaceKey(r), !s.store.BoundedMetadataEnabled())
+	}
+	if s.retryBrowserRead(w, r, err, nil) {
+		return nil, nil, pulseViewer{}, false
 	}
 	if err != nil {
 		issueRecordsError(w, err)
@@ -553,9 +576,9 @@ func (s *server) pulseOwnedRequestContext(w http.ResponseWriter, r *http.Request
 	if err == nil {
 		err = read.LoadUserSettings(r.Context(), viewer)
 	}
-	if err == nil && unreadAt != nil {
+	if err == nil && unreadAt != nil && s.store.BoundedMetadataEnabled() {
 		since := pulseUnreadSince(pulseLastSeen(read.Snapshot, viewer), *unreadAt)
-		err = read.LoadUnreadFeed(r.Context(), since, viewer)
+		_, err = read.LoadFeedPage(r.Context(), "", nil, since, viewer)
 	}
 	if err != nil {
 		read.Close()
@@ -579,9 +602,7 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 	values := r.URL.Query()
 	query := pulseFeedQuery{View: values.Get("view"), Search: values.Get("q"), Cursor: values.Get("cursor"), Now: time.Now().UTC()}
 	if s.store.BoundedMetadataEnabled() {
-		query.SearchMatch = func(entry *store.PulseFeedEntry, search string) (bool, error) {
-			return read.MatchSearch(r.Context(), entry, search)
-		}
+		query.RequestRead, query.Request = read, r
 	}
 	if query.View == "" {
 		query.View = "all"
@@ -635,6 +656,12 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := pulseFeedResponse{Items: make([]pulseFeedItem, 0, len(page)), NextCursor: next}
+	response.LastSeenAt = pulseLastSeen(snapshot, viewer.ID)
+	response.UnreadCount, _, err = rules.pulseUnread(r, read, viewer, response.LastSeenAt, query.Now)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	if s.store.BoundedMetadataEnabled() {
 		ids := map[string][]string{}
 		for _, entry := range page {
@@ -659,9 +686,9 @@ func (s *server) getPulseFeed(w http.ResponseWriter, r *http.Request) {
 			response.Items = append(response.Items, item)
 		}
 	}
-	response.LastSeenAt = pulseLastSeen(snapshot, viewer.ID)
-	response.UnreadCount, _ = rules.pulseUnread(viewer, response.LastSeenAt, query.Now)
-	writeJSON(w, http.StatusOK, response)
+	if s.validateIssueRead(w, r, read.Close) {
+		writeJSON(w, http.StatusOK, response)
+	}
 }
 
 func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
@@ -671,7 +698,11 @@ func (s *server) getPulseUnread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer read.Close()
-	count, latest := rules.pulseUnread(viewer, pulseLastSeen(read.Snapshot, viewer.ID), now)
+	count, latest, err := rules.pulseUnread(r, read, viewer, pulseLastSeen(read.Snapshot, viewer.ID), now)
+	if err != nil {
+		issueRecordsError(w, err)
+		return
+	}
 	if s.validateIssueRead(w, r, read.Close) {
 		writeJSON(w, http.StatusOK, map[string]any{"count": count, "latestAt": latest})
 	}

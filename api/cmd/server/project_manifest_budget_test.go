@@ -175,3 +175,86 @@ func TestScaleProjectsManifestBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestInitiativesManifestBudgetFallback(t *testing.T) {
+	scaleOptions(t)
+	t.Setenv("FLOW_METADATA_WORK_BYTES", fmt.Sprint(2<<30))
+	for driver, repo := range scaleServerTestStores(t) {
+		t.Run(driver, func(t *testing.T) {
+			f := resourceAccessScaleFixture(t, repo)
+			key, public := f.data.Workspace.URLKey, f.data.Teams[0].ID
+			member, viewer := resourceAccessScaleJoin(t, f, "Initiative reader", idgen.New("reader-")+"@example.test", "member", public)
+			private := idgen.New("private-")
+			seed := func(count int) {
+				t.Helper()
+				if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "test.initiatives", "", nil, func(data *domain.Bootstrap) error {
+					if len(data.Projects) == 0 {
+						data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PRI", Name: "Private", Private: true})
+						data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
+					}
+					for i := len(data.Projects); i < count; i++ {
+						team, label := public, "visible"
+						if i >= 10 {
+							team, label = private, "private-row"
+						}
+						id := fmt.Sprintf("%s-%04d", label, count-i)
+						data.Projects = append(data.Projects, domain.Project{ID: "prj_" + id, Name: id, SlugID: id, TeamIDs: []string{team}, Status: data.ProjectStatuses[0]})
+						data.Documents = append(data.Documents, domain.Document{ID: "doc_" + id, Title: id, SlugID: id, TeamIDs: []string{team}})
+						data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "ini_" + id, Name: id, SlugID: id, LeadTeamID: team, ProjectIDs: []string{"prj_" + id}})
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+					t.Fatalf("metadata ready=%t err=%v", report.Ready, err)
+				}
+				if err := repo.RefreshInstalledMetadataSource(t.Context(), key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(path string, target any) {
+				t.Helper()
+				start := time.Now()
+				w := resourceAccessScaleRead(t, f, member, "", http.MethodGet, path, key)
+				t.Logf("%s status=%d bytes=%d elapsed=%s", path, w.Code, w.Body.Len(), time.Since(start))
+				if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "private-row") || json.Unmarshal(w.Body.Bytes(), target) != nil {
+					t.Fatalf("%s: %d %.240s", path, w.Code, w.Body.String())
+				}
+			}
+			const manifest = "/api/sync/manifest?surface=initiatives-page"
+			bootstrap := func() []string {
+				var data domain.Bootstrap
+				read("/api/issue-records/bootstrap", &data)
+				if len(data.Initiatives) != 10 || len(data.Projects) != 10 || len(data.Documents) != 10 {
+					t.Fatalf("initiatives=%d projects=%d documents=%d", len(data.Initiatives), len(data.Projects), len(data.Documents))
+				}
+				var ids []string
+				for i, item := range data.Initiatives {
+					ids = append(ids, item.ID, data.Projects[i].ID, data.Documents[i].ID)
+					ids = append(ids, item.ProjectIDs...)
+				}
+				return ids
+			}
+			seed(10)
+			var small, large struct {
+				Schema       int
+				ViewerID     string
+				Capabilities []string
+			}
+			read(manifest, &small)
+			if !slices.Contains(small.Capabilities, scaleCapability) {
+				t.Fatal("missing query windows on small page")
+			}
+			want := bootstrap()
+			seed(1000)
+			read(manifest, &large)
+			if large.Schema != 2 || large.ViewerID != viewer.ID || len(large.Capabilities) != 0 {
+				t.Fatalf("expected compatibility manifest, got %+v", large)
+			}
+			if got := bootstrap(); !slices.Equal(got, want) {
+				t.Fatalf("visible order and project links changed: got %v want %v", got, want)
+			}
+		})
+	}
+}

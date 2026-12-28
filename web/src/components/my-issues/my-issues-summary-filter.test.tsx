@@ -1,14 +1,66 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { makeBootstrap } from '@/test/fixtures'
+import * as panels from '@/components/issue-explorer/saved-view-panels'
+import * as paged from '@/components/issue-explorer/paged-issue-list'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import * as bulk from './my-issues-bulk-action-bar'
+import * as surface from './my-issues-surface'
+import { toast } from '@/lib/toast'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { MyIssuesPage } from './my-issues-page'
 import { myIssuesMembership } from './use-my-issues-controller'
 
 vi.mock('@/hooks/use-phone-layout', () => ({ usePhoneLayout: () => true }))
+
+it.each(['success', 'conflict', 'disabled', 'moved'])('estimates an Insights selection outside loaded pages (%s)', async outcome => {
+  localStorage.clear()
+  const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+  const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+  const toolbar = vi.spyOn(surface, 'MyIssuesSurface')
+  const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+  const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+  onTestFinished(() => { panel.mockRestore(); list.mockRestore(); toolbar.mockRestore(); bar.mockRestore(); error.mockRestore() })
+  const first = makeIssue({ version: 3 })
+  const second = makeIssue({ id: 'other', title: 'Insights only', version: 5, team: { ...first.team, id: 'team-2', key: 'TWO' } })
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true, teams: [first.team, second.team] })
+  data.teamSettings = {
+    'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as typeof data.teamSettings[string],
+    'team-2': { teamId: 'team-2', estimateType: outcome === 'disabled' ? 'notUsed' : 'exponential' } as typeof data.teamSettings[string],
+  }
+  const issues = [first, second]
+  const update = vi.fn(async (ids: string[]) => {
+    if (outcome === 'conflict' && ids.includes(second.id) || outcome === 'moved' && ids.includes(first.id)) throw new Error('Conflict')
+    return issues.filter(issue => ids.includes(issue.id))
+  })
+  const view = (issues: typeof data.issues) => <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={{ ...data, issues }} onDeleteIssues={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={update}/></TooltipProvider></I18nProvider></MemoryRouter>
+  const { rerender } = render(view([]))
+  act(() => toolbar.mock.calls.at(-1)![0].onInsightsOpenChange!(true))
+  act(() => panel.mock.calls.at(-1)![0].onDrillChange!(issues.map(issue => issueToExplorerRow(issue, data.workspace.urlKey))))
+  for (const checkbox of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(checkbox)
+  const props = () => bar.mock.calls.at(-1)![0]
+  expect(props().selectedIssues).toHaveLength(2)
+  await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+  expect(update.mock.calls.flatMap(([ids]) => ids).sort()).toEqual(outcome === 'disabled' ? [first.id] : [first.id, second.id].sort())
+  expect(update).toHaveBeenCalledWith([first.id], { estimate: 3 },
+    expect.arrayContaining(issues.map(({ id, version }) => expect.objectContaining({ id, version }))))
+  if (outcome === 'success') expect(error).not.toHaveBeenCalled()
+  else expect(error).toHaveBeenCalledWith('Could not update estimates (1 failed)')
+  expect(props().selectedIssues.map(row => row.id)).toEqual(outcome === 'success' ? [] : [outcome === 'moved' ? first.id : second.id])
+  if (outcome === 'moved') {
+    rerender(view([{ ...first, team: second.team, version: 4 }]))
+    await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+    expect(update).toHaveBeenLastCalledWith([first.id], { estimate: 3 }, [{ id: first.id, version: 3 }])
+  }
+  if (outcome === 'conflict') {
+    rerender(view([{ ...second, version: 6 }]))
+    await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+    expect(update).toHaveBeenLastCalledWith([second.id], expect.anything(), [expect.objectContaining({ id: second.id, version: 6 })])
+  }
+})
 
 it('counts private-team shares outside the viewer\'s teams alongside direct shares', () => {
   const data = makeBootstrap({ teamMembers: [] })

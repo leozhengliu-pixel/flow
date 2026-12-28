@@ -41,3 +41,20 @@ it('describes the issue with its team and parent in the prompt',()=>{
   expect(prompt.startsWith(`Work on Flow issue ${issue.identifier}:\n\nSuggested branch name: ${configuredIssueBranch(issue,data)}\n\n<issue identifier="${issue.identifier}">`)).toBe(true)
   expect(prompt).toContain(`<team name="${issue.team.name}"/>\n<parent-issue identifier="TST-9">\n<id>parent-1</id>\n<title>Parent work</title>\n<description>\nLine one\n\nLine two\n</description>\n</parent-issue>\n</issue>`)
 })
+
+it.each(['archived','deleted','triage','read-only'])('copies without starting when the issue is %s',async condition=>{
+  const writeText=vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator',{clipboard:{writeText}})
+  const issue=makeIssue({state:backlog})
+  const data=makeBootstrap({issues:[issue],userSettings:{'user-1':{gitBranchMoveStarted:true,codingToolMoveStarted:true} as UserSettings}})
+  if(condition==='archived')issue.archivedAt='2026-01-01'
+  if(condition==='deleted')data.trash=[{resourceType:'issue',resourceId:issue.id} as typeof data.trash[number]]
+  if(condition==='triage')data.teamSettings={[issue.team.id]:{triageEnabled:true} as typeof data.teamSettings[string]}
+  if(condition==='read-only')data.teamMembers=[{teamId:issue.team.id,userId:issue.creator.id} as typeof data.teamMembers[number]]
+  const update=vi.fn()
+  for(const kind of ['branch','prompt'] as const){
+    await expect(copyIssueForWork(kind,kind,issue,data,update)).resolves.toBeUndefined()
+    expect(writeText).toHaveBeenCalledWith(kind)
+  }
+  expect(update).not.toHaveBeenCalled()
+})

@@ -286,3 +286,112 @@ func TestIssueBootstrapBatchLateReadersShareOnlyAnUnchangedRevision(t *testing.T
 		})
 	}
 }
+
+// Three viewers require three projections. The duplicate browser request
+// shares the snapshot but still has its own session check on delivery.
+func TestIssueBootstrapMixedRevisions(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	base := resourceAccessScaleFixture(t, repo)
+	f := initiativeLinkFixture{scalePlatformFixture: base, key: base.data.Workspace.URLKey, public: base.data.Teams[0].ID}
+	project := f.project(t, "Before", f.public)
+	issue := f.issueOf(t, f.public)
+	var clients [3]*http.Client
+	var users [3]domain.User
+	for i, name := range []string{"First", "Second", "Third"} {
+		clients[i], users[i] = f.join(t, name, "member", f.public)
+	}
+
+	const route = "/api/issue-records/bootstrap"
+	s := f.service
+	batch := s.batchIssueBootstrap(http.HandlerFunc(s.issueRecordsBootstrap))
+	for _, name := range []string{"First revision", "Second revision"} {
+		f.patch(t, "/api/projects/"+project, map[string]any{"name": name})
+		floor := journalHead(t, repo, f.data.Workspace.ID)
+		type request struct {
+			waiting chan struct{}
+			result  *httptest.ResponseRecorder
+			log     *slowRequestLog
+			heads   atomic.Int32
+		}
+		var reads [4]request
+		var group sync.WaitGroup
+		before := s.metadataGate.served.Load()
+		func() {
+			// Producers cannot seal until all four requests have joined.
+			// The first Done call in the batch is its cancellable wait.
+			slots := s.metadataGate.slots
+			for range cap(slots) {
+				slots <- struct{}{}
+			}
+			defer func() {
+				for range cap(slots) {
+					<-slots
+				}
+				group.Wait()
+			}()
+			for i := range reads {
+				read := &reads[i]
+				read.waiting = make(chan struct{})
+				read.result = httptest.NewRecorder()
+				read.log = newSlowRequestLog(t, time.Nanosecond, route)
+				mux := http.NewServeMux()
+				mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
+					ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+						if q == "SELECT head FROM workspace_record_journal_heads WHERE workspace_id=?" {
+							read.heads.Add(1)
+						}
+					})
+					batch.ServeHTTP(w, r.WithContext(&reloadWaitContext{Context: ctx, waiting: read.waiting}))
+				})
+				handler := boundIssueBootstrapFirstByte(s.withColdMetadataRouteMux(mux, s.authenticate(mux)))
+				r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, f.host.URL+route, nil)
+				r.Header.Set("X-Workspace-Key", f.key)
+				r.Header.Set(localStoreHeader, localStoreShadowCapability)
+				for _, cookie := range clients[i%len(clients)].Jar.Cookies(r.URL) {
+					r.AddCookie(cookie)
+				}
+				done := make(chan struct{})
+				group.Go(func() {
+					defer close(done)
+					telemetryHandler(read.log.rec, mux, handler, false).ServeHTTP(read.result, r)
+				})
+				select {
+				case <-read.waiting:
+				case <-done:
+					t.Fatalf("reader %d ended before joining: %d", i, read.result.Code)
+				}
+			}
+			f.patch(t, "/api/issue-records/"+issue, map[string]any{"description": name})
+		}()
+		head := journalHead(t, repo, f.data.Workspace.ID)
+		if head == floor {
+			t.Fatal("the concurrent issue edit did not advance the journal")
+		}
+		var statements [3]int32
+		for i := range reads {
+			read := &reads[i]
+			viewer := i % len(users)
+			data := decodeRecorder[domain.Bootstrap](t, read.result, http.StatusOK)
+			var stamp localStoreStamp
+			if err := json.Unmarshal([]byte(read.result.Header().Get(localStoreHeader)), &stamp); err != nil ||
+				stamp.ViewerID != users[viewer].ID || data.Viewer.ID != stamp.ViewerID || stamp.Head != head ||
+				!slices.ContainsFunc(data.Projects, func(p domain.Project) bool { return p.ID == project && p.Name == name }) {
+				t.Errorf("reader %d: wanted %s at head %s (started at %s), got head %s, err=%v", i, name, head, floor, stamp.Head, err)
+			}
+			n := read.heads.Load()
+			statements[viewer] += n
+			if n == 0 {
+				continue // A follower only waits and delivers the shared response.
+			}
+			event := mcpSlowValues(t, read.log)
+			for _, stage := range []string{"metadata.read.service", "bootstrap.projection", "bootstrap.read", "db.statement", "metadata.read.queue", "metadata.work.admission"} {
+				if event["flow.stage."+stage+"_us"] == nil {
+					t.Errorf("reader %d missing %s", i, stage)
+				}
+			}
+		}
+		if served := s.metadataGate.served.Load() - before; served != 3 || statements != [3]int32{1, 1, 1} {
+			t.Fatalf("%s: projections=%d snapshot head queries by viewer=%v", name, served, statements)
+		}
+	}
+}

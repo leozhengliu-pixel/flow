@@ -162,6 +162,20 @@ describe('typing references', () => {
 })
 
 describe('the @ menu', () => {
+  it('updates people and projects in an open issue mention menu', async () => {
+    const user = userEvent.setup()
+    const data = mentionFixture()
+    const view = (workspace: BootstrapData) => <Shell data={workspace}><IssueDescriptionEditor value="" users={workspace.users}/></Shell>
+    const { rerender } = render(view(data))
+    await user.click(await screen.findByRole('textbox'))
+    await user.keyboard('@')
+    expect(await screen.findByRole('option', { name: /Teammate/ })).toBeVisible()
+    expect(screen.getByRole('option', { name: /Project one/ })).toBeVisible()
+    rerender(view({ ...data, users: [data.viewer, { ...teammate, displayName: 'Renamed' }], projects: [] }))
+    expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
+    expect(screen.queryByRole('option', { name: /Teammate|Project one/ })).toBeNull()
+  })
+
   it('checks who can be mentioned only when the menu opens', async () => {
     const people = [
       { ...teammate, id: 'allowed-helper', displayName: 'Allowed helper', app: true, appScopes: ['app:mentionable'] },
@@ -224,6 +238,33 @@ describe('the @ menu', () => {
 })
 
 describe('loading content with references', () => {
+  it.each([
+    ['/workspace/issue-label/Stage', ['one', 'two']],
+    ['/workspace/issue-label/id/one', ['one']],
+  ] as const)('keeps the bare address %s when saving another paragraph', async (address, scopes) => {
+    const data = mentionFixture({ labels: scopes.map(scope => ({ scope, name: 'Stage', id: scope, color: '#123456' })) })
+    const value = 'See ' + address + ' today.\n\nNext'
+    const onChange = vi.fn()
+    let editor: Editor | null = null
+    render(<Shell data={data}><IssueDescriptionEditor value={value} onChange={onChange} editorRef={value => { editor = value }}/></Shell>)
+    await waitFor(() => expect(editor?.getText()).toContain('Next'))
+    act(() => { editor!.chain().focus('end').insertContent(' paragraph').run() })
+    expect(onChange.mock.lastCall?.[0].markdown).toBe(value + ' paragraph')
+    paste(editor!, address)
+    await waitFor(() => expect(mentions(editor!).at(-1)).toMatchObject({ mentionType: 'label', id: 'one' }))
+  })
+
+  it('saves the original link text and addresses when another paragraph changes', async () => {
+    const data = mentionFixture({ labels: ['one', 'two'].map(scope => ({ scope, name: 'Stage', id: scope, color: '#123456' })) })
+    const links = '[Stage](/workspace/issue-label/Stage) [the plan](' + location.origin + '/workspace/document/plan-abc?mode=read#intro)'
+    const onChange = vi.fn()
+    let editor: Editor | null = null
+    render(<Shell data={data}><IssueDescriptionEditor value={links + '\n\nNext'} onChange={onChange} editorRef={value => { editor = value }}/></Shell>)
+    await waitFor(() => expect(mentions(editor!)).toHaveLength(2))
+    act(() => { editor!.chain().focus('end').insertContent(' paragraph').run() })
+    expect(onChange.mock.lastCall?.[0].markdown).toBe(links + '\n\nNext paragraph')
+  })
+
   it('shows links to Flow resources in markdown as chips without saving a change', async () => {
     const onChange = vi.fn()
     const data = mentionFixture()

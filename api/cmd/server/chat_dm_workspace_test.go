@@ -307,3 +307,101 @@ func TestChatDMApprovalRetriesDestinationLookup(t *testing.T) {
 		t.Fatalf("lookup failed=%v, approval posts=%d, delivered=%d", failed, len(f.sent), len(r.approvalCards))
 	}
 }
+
+func TestChatDMSecondaryIntegrationRead(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	linkChatDMWorkspace(t, f, db, db.key+"-other", "other")
+	targets, err := f.s.chatDMTargets(t.Context(), f.record, f.identity)
+	if err != nil || len(targets) != 2 {
+		t.Fatalf("linked targets=%d err=%v", len(targets), err)
+	}
+	if _, err := f.s.chatDMTargets(refusedHookRead(t, "ChatIntegrationByID"), f.record, f.identity); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("temporary read error=%v", err)
+	}
+	_, err = replayLimitDB(t, db).Exec("UPDATE chat_integrations SET payload=? WHERE connection_id=?", []byte("{"), f.record.ConnectionID+"other")
+	personalCheck(t, err)
+	targets, err = f.s.chatDMTargets(t.Context(), f.record, f.identity)
+	if err != nil || len(targets) != 1 || targets[0].Workspace != db.key {
+		t.Fatalf("primary targets=%d err=%v", len(targets), err)
+	}
+}
+
+func TestChatDMPendingWorkspaceCardRetry(t *testing.T) {
+	f, db, _ := chatFixture(t)
+	other := linkChatDMWorkspace(t, f, db, db.key+"-second", "second")
+	ctx, release := beginMetadataOutputReads(t.Context())
+	defer release()
+	pending := chatInboundCommand{Kind: "dm_message", MessageID: "om_question", ChatID: chatDMTestChat, OpenID: f.identity.OpenID,
+		Values: chatMutationsValues(map[string]string{"messageType": "text", "content": chatTextContent("What changed?")})}
+	click := chatInboundCommand{Kind: "card_action", OpenID: pending.OpenID, MessageID: "om_card", ChatID: pending.ChatID}
+	for _, key := range []string{db.key, other.URLKey} {
+		action := chatDMAction{Kind: "dm_workspace", OpenID: click.OpenID, WorkspaceKey: key, PersonalMessage: click.MessageID, PersonalChatID: click.ChatID, Pending: &pending}
+		personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatKey(f.record.ConnectionID, key), action))
+	}
+	choose := func(key string) domain.ChatJob {
+		t.Helper()
+		event := f.cardTriggerEvent(click.OpenID, click.ChatID, click.MessageID, chatKey(f.record.ConnectionID, key), "", "evt_"+key, nil)
+		if w := f.callback(t, event, time.Now(), true); w.Code != http.StatusOK {
+			t.Fatalf("card status=%d", w.Code)
+		}
+		jobs, err := db.repo.ClaimChatJobs(ctx, db.key, "inbound", 10, time.Now())
+		if err != nil || len(jobs) != 1 {
+			t.Fatalf("choice jobs=%d err=%v", len(jobs), err)
+		}
+		return jobs[0]
+	}
+	run := func(job domain.ChatJob) error {
+		var command chatInboundCommand
+		personalCheck(t, json.Unmarshal(job.Payload, &command))
+		return f.s.processChatInbound(ctx, f.record, job, command)
+	}
+	transport := http.DefaultTransport
+	fail := true
+	mockChatTransport(t, func(r *http.Request) (*http.Response, error) {
+		if fail && r.Method == http.MethodPatch {
+			fail = false
+			return chatTestResponse(http.StatusServiceUnavailable, `{"code":1}`), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	first := choose(db.key)
+	if err := run(first); err == nil || fail {
+		t.Fatal("expected first card update to fail")
+	}
+	retryAt := time.Now().Add(time.Minute)
+	personalCheck(t, db.repo.FinishChatJob(ctx, first, "pending", retryAt, "card edit"))
+	second := choose(other.URLKey)
+	personalCheck(t, run(second))
+	personalCheck(t, db.repo.FinishChatJob(ctx, second, "completed", time.Time{}, ""))
+	jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 10, time.Now())
+	if err != nil || len(jobs) != 1 || jobs[0].DedupKey != second.DedupKey {
+		t.Fatalf("second choice replies=%d err=%v", len(jobs), err)
+	}
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	lease := &chatDMReplyLease{s: f.s, ctx: work, cancel: cancel, job: jobs[0]}
+	personalCheck(t, json.Unmarshal(lease.job.Payload, &lease.payload))
+	if lease.payload.WorkspaceID != other.ID || lease.payload.Command.MessageID != pending.MessageID {
+		t.Fatal("wrong workspace or pending message")
+	}
+	f.s.agent.Enabled, f.s.agent.BaseURL, f.s.agent.Model, f.s.agent.MaxOutputTokens = true, "https://agent.test", "flow-test", 256
+	var calls atomic.Int32
+	f.s.agentClient = &http.Client{Transport: chatTestTransport(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return chatTestResponse(http.StatusOK, `{"choices":[{"message":{"content":"Answer delivered"},"finish_reason":"stop"}]}`), nil
+	})}
+	personalCheck(t, f.s.processChatDMReplyJob(lease))
+	personalCheck(t, db.repo.FinishChatJob(ctx, lease.job, "completed", time.Time{}, ""))
+	personalCheck(t, db.repo.ReleaseChatReplyLeases(ctx, lease.job))
+	retry, err := db.repo.ClaimChatJobs(ctx, db.key, "inbound", 10, retryAt)
+	if err != nil || len(retry) != 1 || retry[0].ID != first.ID || retry[0].Attempts != 2 {
+		t.Fatalf("retry jobs=%d err=%v", len(retry), err)
+	}
+	personalCheck(t, run(retry[0]))
+	if got, err := f.s.chatDMPreference(ctx, f.record, f.identity); err != nil || got != other.URLKey {
+		t.Fatalf("preference after retry=%q err=%v", got, err)
+	}
+	if jobs, err := db.repo.ClaimChatJobs(ctx, db.key, chatDMReplyJobKind, 10, time.Now()); err != nil || len(jobs) != 0 || calls.Load() != 1 {
+		t.Fatalf("calls=%d extra replies=%d err=%v", calls.Load(), len(jobs), err)
+	}
+}

@@ -32,6 +32,7 @@ export function translateToChinese(source: string): string {
   // A renderer returns null when it cannot translate the whole phrase: the next pattern is tried and, failing
   // all of them, the English phrase stays whole instead of turning into a mix of both languages.
   const patterns: Array<[RegExp, (...groups: string[]) => string | null]> = [
+    [/^Request failed: (\d{3})$/, status => `请求失败（${status}）`],
     [/^(\d+) issues?$/, count => `${count} 个事项`],
     // Typed date filter durations ("10 days", "2 weeks ago", "3 months from now").
     [/^(\d+) (day|week|month|year)s?( ago| from now)?$/, (count, unit, suffix) => { const amount = `${count} ${({ day: '天', week: '周', month: '个月', year: '年' } as Record<string, string>)[unit]}`; return suffix === ' ago' ? `${amount}前` : suffix ? `从现在起 ${amount}` : amount }],

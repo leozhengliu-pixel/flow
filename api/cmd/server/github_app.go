@@ -265,6 +265,9 @@ func (s *server) removeGitHubAppAuthorization(w http.ResponseWriter, r *http.Req
 			return
 		}
 		s.auditCodeHostAccount(r.Context(), r, workspaceKey(r), "code_host_account.unlinked", account)
+	} else if !errors.Is(err, store.ErrCodeHostAccountNotFound) {
+		writeStoreFailure(w, store.PreWriteDatabaseError(err), "could not read the account")
+		return
 	}
 	if err := s.store.DeleteConnectorSecret(r.Context(), githubhost.UserLinkSecretID(host.HostName(), user.ID)); err != nil {
 		writeStoreFailure(w, err, "could not unlink the account")
@@ -653,6 +656,7 @@ func (s *server) applyGitHubAppWorkspaceEvent(ctx context.Context, workspace, gi
 	}
 	if slices.Contains(codeReviewGitHubEvents, githubEvent) && !classic {
 		var review externalCodeReviewEvent
+		var committed []domain.CodeReview
 		if err := json.Unmarshal(body, &review); err != nil {
 			return err
 		}
@@ -664,9 +668,10 @@ func (s *server) applyGitHubAppWorkspaceEvent(ctx context.Context, workspace, gi
 				return fmt.Errorf("code review sync: %w", err)
 			}
 			reviewID = updated.ID
+			committed = []domain.CodeReview{updated}
 		}
 		// Files, comments, reviews and thread resolution of the review.
-		if _, err := s.afterCodeReviewWebhook(ctx, workspace, domain.CodeHostGitHub, githubEvent, body); err != nil {
+		if _, err := s.afterCodeReviewWebhook(ctx, workspace, domain.CodeHostGitHub, githubEvent, body, committed...); err != nil {
 			return fmt.Errorf("code review comment sync: %w", err)
 		}
 	}

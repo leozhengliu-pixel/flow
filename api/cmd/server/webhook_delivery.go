@@ -619,6 +619,15 @@ func boundedWebhookTeamAllowed(ctx context.Context, webhook domain.Webhook, payl
 	return read.TeamsAllowed(ctx, eventID, webhook.TeamIDs)
 }
 
+func retryWebhookDelivery(ctx context.Context, id string) {
+	if pass, _ := ctx.Value(webhookPassKey{}).(*webhookPass); pass != nil && (pass.only == nil || pass.only[id]) {
+		if pass.retry == nil {
+			pass.retry = make(map[string]bool)
+		}
+		pass.retry[id] = true
+	}
+}
+
 // queueWebhookDelivery fills the delivery from the webhook, stores it and
 // starts its first attempt. Return work contention to the event router.
 func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, webhook domain.Webhook, delivery domain.WebhookDelivery) error {
@@ -630,7 +639,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 		if webhook.PublicTeamsOnly() {
 			public, err := s.store.WebhookTeamsArePublic(ctx, workspace, delivery.PublicTeamIDs)
 			if err != nil {
-				log.Printf("Flow webhook team routing workspace=%s: %v", workspace, err)
+				retryWebhookDelivery(ctx, delivery.ID)
 				return nil
 			}
 			if !public {
@@ -646,7 +655,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 			if store.MetadataWorkContended(err) {
 				return err
 			}
-			log.Printf("Flow webhook cycle resources workspace=%s: %v", workspace, err)
+			retryWebhookDelivery(ctx, delivery.ID)
 			return nil
 		}
 	}
@@ -662,10 +671,7 @@ func (s *server) queueWebhookDelivery(ctx context.Context, workspace string, web
 		// Finish the other receivers before returning the refused IDs to the router.
 		if pass != nil && (storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) ||
 			errors.Is(err, store.ErrConcurrentWrite) || store.MayHaveCommitted(err)) {
-			if pass.retry == nil {
-				pass.retry = make(map[string]bool)
-			}
-			pass.retry[delivery.ID] = true
+			retryWebhookDelivery(ctx, delivery.ID)
 		}
 		return nil
 	}
@@ -738,9 +744,13 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	// versions, long agent replies); deliveries carry them whole.
 	if loaded, err := s.store.LoadOffloadedJSON(ctx, workspace, event.Snapshot); err == nil {
 		event.Snapshot = loaded
+	} else {
+		return webhookEvent{metadataErr: errors.Join(store.ErrEventReceiversUnavailable, err)}
 	}
 	if loaded, err := s.store.LoadOffloadedJSON(ctx, workspace, event.PreviousValues); err == nil {
 		event.PreviousValues = loaded
+	} else {
+		return webhookEvent{metadataErr: errors.Join(store.ErrEventReceiversUnavailable, err)}
 	}
 	result := webhookEvent{resource: resource, legacy: legacy, action: action, eventType: event.Type, eventID: event.ID, createdAt: event.CreatedAt, payload: withoutRealtimeOnlyFields(event.Type, event.Payload), previous: event.PreviousValues, updated: event.PreviousValues}
 	if result.createdAt.IsZero() {
@@ -800,6 +810,8 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 		}
 		if record, err := s.store.IssueRecord(ctx, workspace, id); err == nil {
 			issue = &record
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			result.metadataErr = errors.Join(store.ErrEventReceiversUnavailable, err)
 		}
 		return issue
 	}
@@ -812,6 +824,7 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	activityValue := func(issueID, key string) string {
 		activities, err := s.store.RecentResourceActivities(ctx, workspace, issueID, 10)
 		if err != nil {
+			result.metadataErr = errors.Join(store.ErrEventReceiversUnavailable, err)
 			return ""
 		}
 		for _, activity := range activities {
@@ -909,6 +922,8 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 					_ = json.Unmarshal(raw, &data)
 				}
 				data["issueId"], data["userId"] = event.AggregateID, comment.User.ID
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				result.metadataErr = errors.Join(store.ErrEventReceiversUnavailable, err)
 			}
 		}
 		setData(data)
@@ -995,7 +1010,7 @@ func (s *server) describeWebhookEvent(ctx context.Context, workspace string, eve
 	}
 	var err error
 	if result.publicTeamIDs, err = s.webhookEventTeamScope(ctx, workspace, event, result.teamIDs, input, entity); err != nil {
-		log.Printf("Flow webhook team scope workspace=%s event=%s: %v", workspace, event.ID, err)
+		result.metadataErr = errors.Join(store.ErrEventReceiversUnavailable, err)
 	}
 	return result
 }

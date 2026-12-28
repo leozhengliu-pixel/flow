@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useLatestRef } from "@/hooks/use-latest-ref";
-import { fetchAgentStatus, getAgentSession, listAgentSessions } from "@/lib/api";
+import { readAgentHistory } from "@/lib/agent-history";
+import { fetchAgentStatus, getAgentSession } from "@/lib/api";
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from "@/lib/agent-stream";
 import { AgentPanel } from "@/components/agent/agent-panel";
 import { EntityAgentThread } from "@/components/agent/entity-agent-thread";
 import { clearEntityThreadDraft } from "@/components/agent/entity-thread-draft";
-import { agentShownParts, useAgentApprovalAnswer, useAgentReplyFollow } from "@/components/agent/use-agent-reply-follow";
+import { AGENT_SESSION_PUSHED_EVENT, agentShownParts, useAgentApprovalAnswer, useAgentReplyFollow } from "@/components/agent/use-agent-reply-follow";
 import { useI18n } from "@/i18n/i18n";
 import type { AgentMessage, AgentMessagePart, AgentSession, AgentStatus, BootstrapData } from "@/types/flow";
 import { isPublishCall, isPublishedResult, loopToolResult, type LoopToolResult } from "./loop-data";
@@ -57,6 +58,7 @@ export function LoopAgentPanel({
   const [status, setStatus] = useState<AgentStatus>();
   const [loading, setLoading] = useState(false);
   const [scrollRequest, setScrollRequest] = useState(0);
+  const [historyFailed, setHistoryFailed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [streamParts, setStreamParts] = useState<AgentMessagePart[]>([]);
   const [error, setError] = useState<string>();
@@ -73,6 +75,7 @@ export function LoopAgentPanel({
   const [seen, setSeen] = useState({ loopId, open });
   if (seen.loopId !== loopId || seen.open !== open) {
     setSeen({ loopId, open });
+    setHistoryFailed(false);
     if (open) setHydrated(false);
   }
 
@@ -95,21 +98,32 @@ export function LoopAgentPanel({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    listAgentSessions()
+    const pushed = (event: Event) => {
+      const chat = (event as CustomEvent<AgentSession>).detail;
+      if (!active || !chat.loopIds?.includes(loopId)) return;
+      active = false;
+      setSession(chat); setMessages(chat.messages); setHydrated(true); setHistoryFailed(false);
+    };
+    window.addEventListener(AGENT_SESSION_PUSHED_EVENT, pushed);
+    readAgentHistory(items => active && !items.some(item => item.loopIds?.includes(loopId)))
       .then(async (sessions) => {
+        if (active && !sessions.length) sessions = await readAgentHistory(() => false);
         const match = (Array.isArray(sessions) ? sessions : [])
           .filter((item) => item.loopIds?.includes(loopId))
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-        if (!match || !active) return;
-        const full = match.messages?.length ? match : await getAgentSession(match.id);
         if (!active) return;
+        const full = !match || match.messages?.length ? match : await getAgentSession(match.id);
+        if (!active) return;
+        active = false;
         setSession(full);
-        setMessages(full.messages ?? []);
+        setMessages(full?.messages ?? []);
+        setHydrated(true);
+        setHistoryFailed(false);
       })
-      .catch(() => undefined)
-      .finally(() => active && setHydrated(true));
+      .catch(() => active && setHistoryFailed(true));
     return () => {
       active = false;
+      window.removeEventListener(AGENT_SESSION_PUSHED_EVENT, pushed);
     };
   }, [loopId, open]);
 
@@ -245,13 +259,13 @@ export function LoopAgentPanel({
     <AgentPanel
       aria-label={t("Loop agent")}
       dock="right"
-      loading={!hydrated}
+      loading={!hydrated && !historyFailed}
       open={open}
       onRequestClose={onClose}
       title={heading}
       variant="sidebar"
     >
-      <EntityAgentThread
+      {historyFailed ? <div role="alert">{t("Couldn't load chat history.")}</div> : <EntityAgentThread
         approvalBusy={approvalBusy}
         conversationDraftKey={draftKey}
         emptyLabel={t("Describe what this loop should do")}
@@ -286,7 +300,7 @@ export function LoopAgentPanel({
             onToolApproval={(call, decision) => void decide(call, decision)}
           />
         )}
-      />
+      />}
     </AgentPanel>
   );
 }

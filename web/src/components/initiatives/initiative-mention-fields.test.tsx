@@ -72,12 +72,39 @@ describe('initiative activity composer', () => {
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
   })
 
+  it.each(['comment', 'initiative_update'])('selects the newer %s within one millisecond', type => {
+    const newer = { ...next, type, updatedAt: '2026-10-01T12:00:00.123456789Z' }
+    const older = { ...first, type, updatedAt: '2026-10-01T12:00:00.123456788Z' }
+    render(activity([newer, older]))
+    const field = screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update')
+    expect(field).toHaveTextContent(newer.body)
+  })
+
   it('opens the linked draft before a newer initiative update', async ({ onTestFinished }) => {
     const original = location.href
     onTestFinished(() => history.replaceState(null, '', original))
     history.replaceState(null, '', '?draftId=first')
     render(activity([next, first]))
     expect(screen.getByLabelText('Initiative update')).toHaveTextContent('Shown')
+  })
+
+  it.for(['comment', 'initiative_update'])('returns to the linked %s when another draft is newer', async (type, { onTestFinished }) => {
+    const original = location.href
+    onTestFinished(() => history.replaceState(null, '', original))
+    history.replaceState(null, '', '?draftId=first')
+    const [current, other] = type === 'comment' ? ['Comment', 'Update'] : ['Update', 'Comment']
+    const sibling = { ...next, type }
+    const page = render(activity([sibling, { ...first, type }]))
+    fireEvent.click(screen.getByRole('tab', { name: other }))
+    expect(screen.getByLabelText('Initiative ' + other.toLowerCase())).toHaveTextContent(/^$/)
+    page.rerender(activity([sibling, { ...first, type, updatedAt: '2026-09-02', body: 'Revised' }]))
+    fireEvent.click(screen.getByRole('tab', { name: current }))
+    const field = screen.getByLabelText('Initiative ' + current.toLowerCase())
+    expect(field).toHaveTextContent('Revised')
+    await userEvent.click(field)
+    await userEvent.keyboard('!')
+    page.unmount()
+    expect(api.updateDraft).toHaveBeenCalledExactlyOnceWith(first.id, expect.objectContaining({ body: expect.stringContaining('!') }), expect.any(String))
   })
 
   it.each(['comment', 'initiative_update'] as const)('opens the server card after leaving a local %s mirror', type => {

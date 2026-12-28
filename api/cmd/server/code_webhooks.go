@@ -96,7 +96,7 @@ func (s *server) codeWebhook(w http.ResponseWriter, r *http.Request) {
 		writeReceiverFailure(w, err, "could not persist webhook")
 		return
 	}
-	if _, err := s.afterCodeReviewWebhook(r.Context(), workspaceKey(r), provider, githubEvent, body); err != nil {
+	if _, err := s.afterCodeReviewWebhook(r.Context(), workspaceKey(r), provider, githubEvent, body, updated); err != nil {
 		writeReceiverFailure(w, err, "could not persist webhook")
 		return
 	}
@@ -148,8 +148,11 @@ func (s *server) applyCodeReviewEvent(ctx context.Context, workspace, provider, 
 	}
 	// Members who linked their GitHub / GitLab account are attributed
 	// exactly (author, sender, reviewers), before any name heuristics.
-	linked := s.codeReviewLinkedMembers(ctx, workspace, provider, event, authorLogin, senderLogin)
-	err := s.store.MutateWorkspace(codeReviewScope(ctx, provider, eventID, event), workspace, "code_review.webhook", eventID, map[string]any{"provider": provider, "action": event.Action}, func(data *domain.Bootstrap) error {
+	linked, err := s.codeReviewLinkedMembers(ctx, workspace, provider, event, authorLogin, senderLogin)
+	if err != nil {
+		return updated, err
+	}
+	err = s.store.MutateWorkspace(codeReviewScope(ctx, provider, eventID, event), workspace, "code_review.webhook", eventID, map[string]any{"provider": provider, "action": event.Action}, func(data *domain.Bootstrap) error {
 		mergedNow, mergedWorkspace = false, data.Workspace.URLKey
 		author := linkedActor(linked, appUsers, authorLogin, data.Viewer)
 		sender := linkedActor(linked, appUsers, senderLogin, data.Viewer)
@@ -805,13 +808,10 @@ func uniqueStrings(values []string) []string {
 
 // codeReviewLinkedMembers maps the event's logins (author, sender,
 // reviewers) of members who linked an account on the event's host.
-func (s *server) codeReviewLinkedMembers(ctx context.Context, workspace, provider string, event externalCodeReviewEvent, logins ...string) map[string]domain.User {
-	if s.store == nil {
-		return nil
-	}
-	data, ok := s.store.WorkspaceMetadataFields(workspace, "users", "members")
-	if !ok {
-		return nil
+func (s *server) codeReviewLinkedMembers(ctx context.Context, workspace, provider string, event externalCodeReviewEvent, logins ...string) (map[string]domain.User, error) {
+	data, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "users", "members")
+	if err != nil || !ok {
+		return nil, err
 	}
 	hostName := ""
 	for _, candidate := range []string{event.PullRequest.HTMLURL, event.ObjectAttributes.URL, event.Project.WebURL, event.ExternalURL} {
@@ -820,7 +820,7 @@ func (s *server) codeReviewLinkedMembers(ctx context.Context, workspace, provide
 			break
 		}
 	}
-	return s.codeHostMemberLogins(ctx, &data, provider, hostName, append(logins, reviewerLogins(event)...)...)
+	return s.readCodeHostMemberLogins(ctx, &data, provider, hostName, append(logins, reviewerLogins(event)...)...)
 }
 
 // linkedActor attributes a host login: a member's linked account first, then

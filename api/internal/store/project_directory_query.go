@@ -121,6 +121,11 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	// A cold facade owns the access policy. Its parent shares this SQL
+	// snapshot and owns the installed sources and recovery work budget.
+	if s.coldParent != nil {
+		s = s.coldParent
+	}
 	ctx = context.WithValue(ctx, metadataWorkLeaseKey{}, nil)
 	read, err := newProjectDirectoryQueryRead(ctx, s, query)
 	if err != nil {
@@ -136,6 +141,12 @@ func (s *SQLiteStore) BeginProjectDirectoryQueryWithAccess(ctx context.Context, 
 	}
 	if err := read.overlayProjectDirectory(ctx, tx, query.Workspace); err != nil {
 		return nil, err
+	}
+	// The page and its display values now own their copies. On earlier
+	// failures the deferred Close releases the source with the page.
+	if read.owner.source != nil {
+		read.owner.source.Release()
+		read.owner.source = nil
 	}
 	issueQuery := IssueRecordQuery{Workspace: query.Workspace, Access: &issueAccess}
 	counts := telemetry.Begin(ctx, telemetry.ProjectListIssueCounts)
@@ -168,11 +179,27 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 			return err
 		}
 		read.owner.source = source
+		if source == nil {
+			derived := telemetry.Begin(ctx, telemetry.ProjectListDerived)
+			read.owner.deltaOnly = true
+			err = read.owner.recoverDirectoryFields(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects"}, directoryProjects)
+			read.owner.deltaOnly = false
+			if err == nil && read.owner.source.snapshotDerived {
+				defer derived.End()
+			} else if err != nil && (MetadataWorkContended(err) || !errors.Is(err, ErrPeerSnapshotRequired) &&
+				!errors.Is(err, ErrMetadataPageBudget) && !errors.Is(err, ErrMetadataWorkBudget)) {
+				return err
+			}
+		}
+		if read.owner.source != nil && !read.owner.source.snapshotDerived {
+			defer telemetry.Begin(ctx, telemetry.ProjectListInstalled).End()
+		}
 	} else {
 		s.mu.RLock()
 		installed := s.workspaces[query.Workspace]
 		known, exact := s.copyRevisionLocked(query.Workspace)
 		if exact && (copyStamp{known.workspaceID, known.revision}) == stamp {
+			defer telemetry.Begin(ctx, telemetry.ProjectListInstalled).End()
 			read.Page = filterProjectDirectory(installed.Projects, query)
 			s.mu.RUnlock()
 			return ctx.Err()
@@ -180,16 +207,30 @@ func (s *SQLiteStore) projectDirectoryPageAt(ctx context.Context, tx *sqlTx, sta
 		s.mu.RUnlock()
 	}
 	if read.owner.source == nil {
+		defer telemetry.Begin(ctx, telemetry.ProjectListFullReads).End()
 		var shape sql.NullString
 		if err := s.db.scanAuthorizationRow(ctx, tx, telemetry.AuthorizationMetadataRoot, telemetry.SQL,
 			`SELECT `+s.jsonText("data", "_flowCollections.projects")+` FROM workspace_states WHERE workspace_key=?`, []any{query.Workspace}, &shape); err != nil {
 			return err
 		}
 		if shape.String == "array" {
+			if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projectStatuses"}, false); err != nil {
+				return err
+			}
+			field, _, _ := metadataLogicalField("projectStatuses")
+			statuses, err := read.owner.node(ctx, read.owner.source.fields[field], false)
+			if err != nil {
+				return err
+			}
+			read.owner.Data.ProjectStatuses = statuses.Interface().([]domain.ProjectStatus)
+			normalize(&read.owner.Data)
+			// peerDisplayReferences takes the first match. Installation takes the last.
+			slices.Reverse(read.owner.Data.ProjectStatuses)
 			return read.queryRecords(ctx, tx, query, "workspace_metadata_records", "data")
 		}
-		// Older workspaces can keep the project collection in the root.
-		if err := read.owner.recoverDirectorySource(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects"}, false); err != nil {
+		// The page already tried a delta. Normalize inline projects directly
+		// from this snapshot without starting a second, whole-workspace comparison.
+		if err := read.owner.recoverDirectoryFields(ctx, tx, query.Workspace, stamp, []string{"workspace", "projects", "projectStatuses"}, directoryInlineProjects); err != nil {
 			return err
 		}
 	}
@@ -645,7 +686,7 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 	for offset := 0; ; {
 		rows, err := tx.QueryContext(ctx, "SELECT CASE WHEN "+length+"<=? THEN record_key ELSE NULL END,"+keyType+","+cursor.byteLength(payload)+
 			",CASE WHEN "+cursor.byteLength(payload)+"<=? THEN "+payload+" ELSE NULL END"+
-			" FROM "+from+" WHERE workspace_key=? AND field='projects' ORDER BY collection_order,record_key LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
+			" FROM "+from+" WHERE workspace_key=? AND field='projects'"+projectRecordOrder(tx.dialect, table == "metadata_catalog")+" LIMIT "+strconv.Itoa(width)+" OFFSET "+strconv.Itoa(offset), maxKey, inlineBytes, query.Workspace)
 		if err != nil {
 			return err
 		}
@@ -697,8 +738,9 @@ func (read *ProjectDirectoryQueryRead) queryRecords(ctx context.Context, tx *sql
 // most projectDirectoryBatchBytes and projectDirectoryBatchKeys, each record
 // at most a quarter of a batch; larger records stay paged (canonical).
 const (
-	projectDirectoryBatchBytes = MetadataRecordPageMaxBytes
-	projectDirectoryBatchKeys  = 64
+	projectDirectoryBatchBytes    = MetadataRecordPageMaxBytes
+	projectDirectoryBatchKeys     = 64
+	projectDirectoryBatchRowBytes = projectDirectoryBatchBytes / 4
 )
 
 // fillProjectDirectoryRecords fetches, in one query, the bodies of the next
@@ -707,7 +749,7 @@ const (
 // header was read keeps no body: canonical then reads it in pages and
 // reports the concurrent write as before.
 func fillProjectDirectoryRecords(ctx context.Context, tx *sqlTx, dialect, workspace, table, payload, length string, headers []projectDirectorySQLHeader) error {
-	limit := int64(projectDirectoryBatchBytes / 4)
+	const limit int64 = projectDirectoryBatchRowBytes
 	if headers[0].size > limit {
 		return nil
 	}
@@ -840,6 +882,7 @@ func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *Resourc
 	if err := parser.projectFields(part, fields, reflect.ValueOf(&predicate).Elem()); err != nil {
 		return err
 	}
+	peerDisplayReferences(reflect.ValueOf(&predicate).Elem(), p.read.owner.Data)
 	selected, stop := p.accepts(predicate)
 	if stop {
 		return ErrMetadataIterationDone
@@ -855,6 +898,7 @@ func (p *projectDirectoryPager) projectJSON(ctx context.Context, cursor *Resourc
 		output.Close()
 		return err
 	}
+	peerDisplayReferences(reflect.ValueOf(&project).Elem(), p.read.owner.Data)
 	p.read.Page.Items = append(p.read.Page.Items, project)
 	p.read.rows = append(p.read.rows, output)
 	return ctx.Err()

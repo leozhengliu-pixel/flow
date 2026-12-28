@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -728,4 +730,81 @@ func TestWithoutSignInEverybodyIsTold(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIssueCommentPushDeliveries(t *testing.T) {
+	issueWriterModes(t, func(t *testing.T, f *issueRecipientsFixture) func(*testing.T, *store.SQLiteStore) {
+		_, assignee := f.join(t, f.url, f.admin, "Assignee", "member", f.closed.ID)
+		_, subscriber := f.join(t, f.url, f.admin, "Subscriber", "member", f.closed.ID)
+		_, mentioned := f.join(t, f.url, f.admin, "Mentioned", "member", f.closed.ID)
+		_, shared := f.join(t, f.url, f.admin, "Team reader", "member", f.open.ID)
+		member, off := f.join(t, f.url, f.admin, "Desktop off", "member", f.closed.ID)
+		actor := f.users[0]
+		issue := authRequest[domain.Issue](t, f.admin, "POST", f.url+"/api/issues", map[string]any{
+			"title": "Discussion", "teamId": f.closed.ID, "assigneeId": assignee.ID,
+		}, "", http.StatusCreated)
+		authRequest[[]domain.IssuePermission](t, f.admin, "PUT", f.url+"/api/issues/"+issue.ID+"/permissions", map[string]any{
+			"permissions": []map[string]string{{"subjectType": "team", "subjectId": f.open.ID, "role": "viewer"}},
+		}, "", http.StatusOK)
+		path := "/api/issue-records/" + issue.ID
+		authRequest[domain.Issue](t, f.admin, "PATCH", f.url+path, map[string]any{
+			"subscriberIds": []string{actor.ID, assignee.ID, subscriber.ID, shared.ID, off.ID},
+		}, "", http.StatusOK)
+		if err := f.repo.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.devices", "", nil, func(data *domain.Bootstrap) error {
+			for _, person := range []domain.User{actor, assignee, subscriber, mentioned, shared, off} {
+				data.PushSubscriptions = append(data.PushSubscriptions, domain.PushSubscription{ID: "push_" + person.ID, UserID: person.ID, Enabled: true})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// A new member's defaults have no stored row until the first settings edit.
+		const settings = "/api/notification-preferences"
+		pref := authRequest[domain.NotificationPreferences](t, member, http.MethodGet, f.url+settings, nil, f.key, http.StatusOK)
+		pref.Desktop.Enabled = false
+		authRequest[domain.NotificationPreferences](t, member, http.MethodPatch, f.url+settings, pref, f.key, http.StatusOK)
+		return func(t *testing.T, view *store.SQLiteStore) {
+			saved := authRequest[domain.NotificationPreferences](t, member, http.MethodGet, f.url+settings, nil, f.key, http.StatusOK)
+			if saved.UserID != off.ID || saved.Desktop.Enabled {
+				t.Fatal("expected desktop notifications off for the subscriber")
+			}
+			comment := authRequest[domain.Comment](t, f.admin, "POST", f.url+path+"/comments", map[string]any{
+				"body": "Review", "bodyData": mentioningDocument("Review ", mentioned.ID, actor.ID),
+			}, "", http.StatusCreated)
+			notices, recipients := map[string]string{}, map[string]string{}
+			if err := view.WalkContentRecords(t.Context(), f.key, "notification", func(_ string, raw json.RawMessage) error {
+				var n domain.Notification
+				if err := json.Unmarshal(raw, &n); err != nil {
+					return err
+				}
+				if n.CommentID == comment.ID {
+					notices[n.RecipientID], recipients[n.ID] = n.Category, n.RecipientID
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{assignee.ID: "comments", subscriber.ID: "comments", shared.ID: "comments", off.ID: "comments", mentioned.ID: "mentions"}
+			if !maps.Equal(notices, want) {
+				t.Fatalf("comment notices %v, want %v", notices, want)
+			}
+			push := map[string]string{}
+			if err := view.WalkContentRecords(t.Context(), f.key, "delivery", func(_ string, raw json.RawMessage) error {
+				var d domain.NotificationDelivery
+				if err := json.Unmarshal(raw, &d); err != nil {
+					return err
+				}
+				if id := recipients[d.NotificationID]; id != "" && d.Channel == "push" {
+					push[d.RecipientID] = notices[id]
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			delete(want, off.ID)
+			if !maps.Equal(push, want) {
+				t.Fatalf("push deliveries %v, want %v", push, want)
+			}
+		}
+	})
 }

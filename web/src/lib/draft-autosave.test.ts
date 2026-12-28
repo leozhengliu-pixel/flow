@@ -49,6 +49,18 @@ describe.each([
   const openMirror = () => composerDraftAutosave(type, resourceType, resourceId, 'workspace', readComposerDraft(type, resourceId, 'workspace'), mode)
   const reopen = () => composerDraftAutosave(type, resourceType, resourceId, 'workspace', linkedDraft([server], resourceId, 'workspace', type), mode)
 
+  it.each(['unchanged', 'replaced', 'different draft'])('checks the local copy when discard finishes (%s)', async state => {
+    const draft = reopen()
+    const other = { ...server, id: 'other', body: 'Keep this' }
+    if (state === 'different draft') writeComposerDraft(other, 'workspace')
+    const done = draft.discard()
+    expect(api.calls).toMatchObject([{ kind: 'delete', id: server.id }])
+    if (state === 'replaced') writeComposerDraft({ ...server, body: 'Keep this', updatedAt: '2026-10-03' }, 'workspace')
+    api.calls[0].resolve(undefined)
+    expect(await done).toBe(true)
+    expect(readComposerDraft(type, resourceId, 'workspace')?.body).toBe(state === 'unchanged' ? undefined : 'Keep this')
+  })
+
   it('adopts the server card after leaving an unchanged mirror', () => {
     const draft = openMirror()
     expect(draft.latest?.body).toBe('Mirror')
@@ -135,6 +147,19 @@ describe('draft autosave', () => {
     await flush()
     expect(kinds()).toEqual(['create', 'update'])
     expect(api.calls[1]).toMatchObject({ id: 'draft_1', input: { body: 'abcd', clientKey: api.calls[0].input?.clientKey } })
+  })
+
+  it('re-creates the latest edit when the draft API returns a normalized missing resource', async () => {
+    const autosave = new DraftAutosave()
+    autosave.seed({ id: 'old', input: input('first') })
+    autosave.schedule(input('edited'))
+    autosave.flush()
+    api.calls[0].reject(new ApiError('resource not found', 404, 'NOT_FOUND'))
+    await flush()
+    expect(api.calls).toMatchObject([{ kind: 'update', id: 'old' }, { kind: 'create', input: { body: 'edited' } }])
+    api.calls[1].resolve(saved('replacement'))
+    await flush()
+    expect(autosave.dirty).toBe(false)
   })
 
   it('re-creates only on the API’s own not found, never on a proxy 404 or a refused update', async () => {

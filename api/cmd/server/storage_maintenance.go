@@ -215,9 +215,9 @@ func maintenanceSleep(ctx context.Context) bool {
 func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Time) (int, error) {
 	purged := 0
 	for {
-		data, ok := s.store.WorkspaceMetadataFields(key, "trash")
-		if !ok {
-			return purged, nil
+		data, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, key, "trash")
+		if err != nil || !ok {
+			return purged, err
 		}
 		batch := map[string]bool{}
 		for _, entry := range data.Trash {
@@ -239,11 +239,11 @@ func (s *server) purgeExpiredTrash(ctx context.Context, key string, now time.Tim
 		var closeOutputs func()
 		if s.store.BoundedMetadataEnabled() {
 			scope, closeOutputs = beginIndependentMetadataOutputReads(scope)
-			scope = store.ContextWithAdvancedScheduleMaintenance(scope, now, trashRetention)
+			scope = store.ContextWithAdvancedScheduleMaintenance(scope, now, trashRetention, map[string]bool{})
 		}
 		scope, postCommit := store.WithPostCommitPlan(scope, "schedules.maintained")
 		removed := 0
-		err := s.store.MutateWorkspace(scope, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
+		err = s.store.MutateWorkspace(scope, key, "schedules.maintained", "advanced_schedules", nil, func(next *domain.Bootstrap) error {
 			postCommit.Reset()
 			documentIDs, documentCollaborationIDs := trashedDocumentOwners(next.Trash, inBatch)
 			for _, documentID := range documentIDs {

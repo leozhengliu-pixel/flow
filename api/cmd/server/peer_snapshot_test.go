@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +57,16 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	if _, _, err := s.store.CreateCodingSession(t.Context(), session, task, ""); err != nil {
 		t.Fatal(err)
 	}
+	projectTask, err := s.store.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{
+		ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: "project", ResourceID: project,
+		CreatorID: f.data.Viewer.ID, AppUserID: "app_agent", Prompt: "Read project",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectSession := peerTaskSession(t, s.store, projectTask)
+	environment := peerTaskSession(t, s.store, peerCodingTask(f.key, codingEnvironmentAnchorResource, f.data.Viewer.ID))
+	standalone := peerTaskSession(t, s.store, peerCodingTask(f.key, codingAnchorAgentChat, f.data.Viewer.ID))
 	chat := seedPeerConversation(t, s.store, f.key, f.data.Viewer.ID)
 	if err := s.store.ReloadWorkspace(t.Context(), f.key); err != nil {
 		t.Fatal(err)
@@ -74,12 +85,17 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/pulse/capabilities", "", s.getPulseCapabilities},
 		{"GET /api/pulse/unread", "", s.getPulseUnread},
 		{"GET /api/sync/manifest", "", s.syncManifest},
+		{"GET /api/sync/changes", "/api/sync/changes?surface=resource-window&after=0&settings=1", s.syncChanges},
+		{"GET /api/sync/changes", "/api/sync/changes?surface=local-store&mode=issues&workspaceId=" + f.data.Workspace.ID + "&after=0&authzEpoch=" + url.QueryEscape(f.epoch(t)), s.syncChanges},
 		{"GET /api/viewer", "", s.getViewer},
 		{"GET /api/agent/status", "", s.agentStatus},
 		{"GET /api/api-keys", "", s.listAPIKeys},
 		{"GET /api/agent-tasks", "/api/agent-tasks?issueId=" + issue, s.listApplicationAgentTasks},
+		{"GET /api/agent-tasks", "/api/agent-tasks?resourceType=project&resourceId=" + project, s.listApplicationAgentTasks},
 		{"GET /api/coding/sessions", "", s.listCodingSessions},
 		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + session.ID, s.getCodingSession},
+		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + projectSession.ID, s.getCodingSession},
+		{"GET /api/coding/sessions/{id}", "/api/coding/sessions/" + environment.ID, s.getCodingSession},
 		{"GET /api/workspaces/{workspaceKey}/access-status", "/api/workspaces/" + f.key + "/access-status", s.workspaceAccessStatus},
 		{"GET /api/issue-records/{id}/context", "/api/issue-records/" + issue + "/context", s.getIssueRecordContext},
 		{"GET /api/issue-records/{id}/related", "/api/issue-records/" + issue + "/related", s.getIssueRecordRelated},
@@ -91,9 +107,13 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 		{"GET /api/workspace/preferences", "", s.getWorkspacePreferences},
 		{"GET /api/resource-windows/members", "/api/resource-windows/members?collection=users&limit=50", s.scaleMembers},
 		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + task.ID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + projectTask.ID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + environment.AgentSessionID + "?after=", s.getApplicationAgentTask},
+		{"GET /api/agent-tasks/{id}", "/api/agent-tasks/" + standalone.AgentSessionID + "?after=", s.getApplicationAgentTask},
 		{"GET /api/agent/sessions/{id}", "/api/agent/sessions/" + chat, s.getAgentSession},
 		{"GET /api/issue-records/{id}/comment-actions", "/api/issue-records/" + issue + "/comment-actions", s.issueRecordAlias(s.listCommentActions)},
 		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged", s.realtimeEvents},
+		{"GET /api/realtime/events", "/api/realtime/events?workspace=" + f.key + "&issues=paged&sync=2&workspaceId=" + f.data.Workspace.ID + "&surface=projects-page&authzEpoch=old%3A1", s.realtimeEvents},
 		{"GET /api/issue-records/bootstrap", "", s.batchIssueBootstrap(http.HandlerFunc(s.issueRecordsBootstrap)).ServeHTTP},
 		{"POST /api/recent", "", s.recordRecentResource},
 		{"POST /api/realtime/presence", "/api/realtime/presence?issues=paged", s.updatePresence},
@@ -104,7 +124,16 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 			if target == "" {
 				target = path
 			}
+			local := strings.HasPrefix(target, "/api/sync/changes?surface=local-store")
+			if local {
+				enableLocalStoreShadowTest(t)
+			}
 			checkPeerRouteModes(t, s, f.key, tc.pattern, method, target)
+			if tc.pattern == "GET /api/agent-tasks/{id}" {
+				release := holdRouteRefresh(t, s, f.key)
+				checkSnapshotTask(t, s, f.scalePlatformFixture, f.admin, target)
+				release()
+			}
 			run := func(control bool) []string {
 				t.Helper()
 				var mu sync.Mutex
@@ -130,6 +159,9 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 				}
 				if path != "/api/realtime/events" {
 					req.Header.Set("X-Workspace-Key", f.key)
+				}
+				if local {
+					req.Header.Set(localStoreHeader, f.data.Viewer.ID)
 				}
 				if path == "/api/issue-records/bootstrap" {
 					req.Header.Set("X-Flow-Projection", "issue-detail")
@@ -196,6 +228,26 @@ func TestPeerSnapshotAtRest(t *testing.T) {
 	}
 }
 
+func checkSnapshotTask(t *testing.T, s *server, f scalePlatformFixture, client *http.Client, target string) {
+	t.Helper()
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("GET /api/agent-tasks/{id}", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Context().Value(issueReadSnapshotKey{}) == nil {
+			t.Fatal("task detail waited for installation")
+		}
+		s.getApplicationAgentTask(w, r)
+	})
+	f.admin = client
+	req := scaleSmallReadRequest(f, target).WithContext(t.Context())
+	w := serveWorkspaceReadRetry(s, mux, req)
+	page := decodeRecorder[struct{ Session domain.AgentTask }](t, w, http.StatusOK)
+	if calls != 1 || req.URL.Path != "/api/agent-tasks/"+page.Session.ID {
+		t.Fatalf("expected one snapshot for %s, got %d calls and task %q", target, calls, page.Session.ID)
+	}
+}
+
 func checkPeerRouteModes(t *testing.T, s *server, key, pattern, method, target string) {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -244,6 +296,8 @@ func checkPeerRouteModes(t *testing.T, s *server, key, pattern, method, target s
 		retry = context.WithValue(ctx, writeRestartKey{}, &writeRestart{count: 1})
 	case "GET /api/realtime/events":
 		retry = context.WithValue(ctx, realtimeSessionKey{}, &realtimeSession{})
+	case "GET /api/sync/changes":
+		check("after checkpoint", req.WithContext(context.WithValue(ctx, checkpointReadAttemptKey{}, "original")), true)
 	case "GET /api/search/semantic":
 		check("after checkpoint", req.WithContext(context.WithValue(ctx, searchCheckpointAttemptKey{}, "original")), true)
 	}
@@ -555,6 +609,34 @@ func TestInstalledBootstrapDeliveryIdentity(t *testing.T) {
 	}
 }
 
+func TestInstalledReadRetryWorkspace(t *testing.T) {
+	t.Run("records", func(t *testing.T) {
+		checkResourceWindowInstalledRetry(t, "/api/sync/records?surface=resource-window&kind=projects", "replacement")
+	})
+	t.Run("trash", func(t *testing.T) {
+		checkResourceWindowInstalledRetry(t, "/api/resource-windows/trash", "replacement")
+	})
+	t.Run("standalone bootstrap", func(t *testing.T) {
+		f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+		const path = "/api/issue-records/bootstrap"
+		mux := http.NewServeMux()
+		calls := 0
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				replacePeerWorkspace(t, initiativeLinkFixture{scalePlatformFixture: f, key: f.data.Workspace.URLKey})
+				if !deferAuthorizationRetry(r, store.ErrAccessChanged) {
+					t.Fatal("missing bootstrap retry")
+				}
+			}
+		})
+		w := serveWorkspaceReadRetry(f.service, mux, scaleSmallReadRequest(f, path))
+		if calls != 1 || w.Code != http.StatusForbidden {
+			t.Fatalf("calls=%d status=%d", calls, w.Code)
+		}
+	})
+}
+
 func TestResourceWindowManifestInstalledRetry(t *testing.T) {
 	checkResourceWindowInstalledRetry(t, "/api/sync/manifest?surface=resource-window",
 		"installed", "snapshot", "key", "application", "replacement", "snapshot replacement")
@@ -710,6 +792,25 @@ func TestWorkspaceReadAPIKeyRetryWork(t *testing.T) {
 	}
 }
 
+func TestAgentHistoryRetryWork(t *testing.T) {
+	f := newInitiativeLinkFixture(t)
+	s := f.peers.servers[0]
+	const count = 256
+	if err := s.store.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.chat", "", nil, func(data *domain.Bootstrap) error {
+		now := time.Now().UTC()
+		for range count {
+			data.AgentSessions = append(data.AgentSessions, domain.AgentSession{ID: idgen.New("agent_session_"), UserID: f.data.Viewer.ID, Title: "Previous turn", Location: "page", CreatedAt: now, UpdatedAt: now})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := checkWorkspaceReadRetryWork(t, f, "/api/agent/sessions", s.listAgentSessions)
+	if got := decodeRecorder[[]domain.AgentSession](t, w, http.StatusOK); len(got) != count {
+		t.Fatalf("returned %d conversations, want %d", len(got), count)
+	}
+}
+
 func TestWorkspaceReadPageManifestRetryWork(t *testing.T) {
 	scaleOptions(t)
 	for _, surface := range []string{"projects-page", "initiatives-page"} {
@@ -744,8 +845,9 @@ func checkWorkspaceReadRetryWork(t *testing.T, f initiativeLinkFixture, path str
 			}
 		}
 		ctx := t.Context()
-		if path == "/api/api-keys" {
-			// The key list keeps its transaction until the live epoch check.
+		pinned := path == "/api/api-keys" || path == "/api/agent/sessions"
+		if pinned {
+			// These lists keep their transaction through the handler read.
 			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
 				if strings.Contains(q, "SELECT COALESCE((SELECT epoch FROM workspace_authz_epochs") {
 					atDelivery(q)
@@ -755,7 +857,7 @@ func checkWorkspaceReadRetryWork(t *testing.T, f initiativeLinkFixture, path str
 		mux.HandleFunc("GET "+req.URL.Path, func(w http.ResponseWriter, r *http.Request) {
 			calls++
 			read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
-			if !ok || (read.detached == nil) != (path == "/api/api-keys") {
+			if !ok || (read.detached == nil) != pinned {
 				t.Fatal("unexpected policy snapshot")
 			}
 			if read.detached != nil {

@@ -1,7 +1,7 @@
 import { useEffect, useInsertionEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { useLatestRef } from "@/hooks/use-latest-ref";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Markdown } from "@tiptap/markdown";
+import { editorMarkdown } from "@/components/editor/editor-markdown";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
 import { AgentEntityDataContext, useAgentEntityData } from "@/components/agent/agent-entity-data";
@@ -114,7 +114,7 @@ function LoopInstructionsEditorBody({
     extensions: [
       FlowStarterKit.configure({ heading: { levels: [1, 2, 3, 4] }, link: { openOnClick: false, autolink: true } }),
       LinkBehavior,
-      Markdown,
+      editorMarkdown(),
       LoopEntityNode,
       MentionLinksExtension.configure({ getData: getEntityData }),
       Placeholder.configure({ placeholder: getPlaceholder }),

@@ -778,3 +778,43 @@ func TestFallbackReviewRemoteUsesTheFirstAllowedCredential(t *testing.T) {
 		t.Fatalf("a non-permission failure must not fall back (a write may have happened): %v", err)
 	}
 }
+
+func TestReviewWebhookReadRetry(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo}
+	key := repo.DefaultWorkspaceKey()
+	previous := reviewSyncRunner
+	queued := 0
+	reviewSyncRunner = func(*server, func(context.Context)) bool { queued++; return false }
+	t.Cleanup(func() { reviewSyncRunner = previous })
+	for _, tc := range []struct{ provider, name, body string }{
+		{domain.CodeHostGitHub, "pull_request_review_comment", `{"action":"edited","repository":{"full_name":"org/project"},"pull_request":{"number":17},"comment":{"id":501,"path":"file.go","line":4,"body":"Check","user":{"login":"sam"},"created_at":"2026-10-19T10:00:00Z"}}`},
+		{domain.CodeHostGitHub, "pull_request", `{"action":"opened","repository":{"full_name":"org/project"},"pull_request":{"number":17}}`},
+		{domain.CodeHostGitLab, "note", `{"object_kind":"note","project":{"path_with_namespace":"org/project"},"merge_request":{"iid":17}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := workspaceFixtureContext(t.Context())
+			var reviewID string
+			if err := repo.MutateWorkspace(ctx, key, "review.fixture", "", nil, func(data *domain.Bootstrap) error {
+				review := &data.Reviews[0]
+				review.Provider, review.RepositoryOwner, review.RepositoryName, review.Number, review.SyncedAt = tc.provider, "org", "project", 17, nil
+				reviewID = review.ID
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			queued = 0
+			id, err := s.afterCodeReviewWebhook(workspaceFixtureContext(refusedHookRead(t, "waitLegacyViewLane")), key, tc.provider, tc.name, []byte(tc.body))
+			if err == nil || id != "" || queued != 0 {
+				t.Fatalf("refusal id=%q err=%v queued=%d", id, err, queued)
+			}
+			id, err = s.afterCodeReviewWebhook(ctx, key, tc.provider, tc.name, []byte(tc.body))
+			if err != nil || id != reviewID || queued != 1 {
+				t.Fatalf("retry id=%q err=%v queued=%d", id, err, queued)
+			}
+			if tc.name == "pull_request_review_comment" {
+				findReviewEvent(t, repo.Bootstrap().Reviews[0], "github-review_comment-501")
+			}
+		})
+	}
+}

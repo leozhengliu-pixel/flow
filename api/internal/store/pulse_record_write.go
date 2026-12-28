@@ -301,7 +301,11 @@ func (w *pulseSummaryWork) lockPulseInputs(a *smallRecordAttempt, batch *pulseSc
 	// primary key order, with no shared-to-exclusive conversion.
 	if len(recipients) > 0 {
 		prefs, values := bindBootstrapRecordKeys("record_key", recipients, a.tx.dialect == "sqlite")
-		if err := read("(field='notificationPreferences' AND "+prefs+") OR field='pushSubscriptions'", values, a.shareLock); err != nil {
+		push, pushArgs, err := w.store.pushRecipientPredicate(recipients)
+		if err != nil {
+			return in, err
+		}
+		if err := read("(field='notificationPreferences' AND "+prefs+") OR ("+push+")", append(values, pushArgs...), a.shareLock); err != nil {
 			return in, err
 		}
 	}

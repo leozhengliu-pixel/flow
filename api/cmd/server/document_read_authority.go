@@ -11,11 +11,11 @@ import (
 	"flow/api/internal/store"
 )
 
-// Document access, comment lists, history and the plain document list are
+// Document access, permissions, comments, history and the document list are
 // authorized by a bounded read the authorization middleware opens.
 // These routes hand that read to their handler within the request:
 //
-//   - access, comments and history authorize from the document's header
+//   - access, permissions, comments and history use the document's header
 //     (identity, linkage and grants). The handler validates the authority
 //     before responding and authorizes again if it changed.
 //   - the plain list's authorization opens the directory read itself; the
@@ -26,6 +26,7 @@ import (
 // and its read closes with the request. A handler without one (development
 // mode, a direct call) uses its own read as before.
 
+var documentListLoadHook func(string)
 var documentListEncodedHook func()  // after the directory encodes an item
 var documentReadPreparedHook func() // before a comment or history page is validated
 
@@ -54,7 +55,7 @@ func documentReadAuthorityRoute(r *http.Request) string {
 		return ""
 	}
 	switch parts[3] {
-	case "access", "comments":
+	case "access", "comments", "permissions":
 		return parts[3]
 	case "history":
 		// The summary projection authorizes its own sync read.
@@ -103,7 +104,7 @@ func (s *server) documentDirectoryAuthorization(r *http.Request, workspace, user
 	var read *store.DocumentDirectoryRead
 	var err error
 	for attempt := 0; attempt < 3; attempt++ {
-		read, err = s.store.BeginDocumentDirectoryRead(r.Context(), workspace, userID, documentRecordCredential(r))
+		read, err = s.store.BeginDocumentDirectoryRead(r.Context(), workspace, userID, documentRecordCredential(r), strings.TrimSpace(r.URL.Query().Get("icon")))
 		if !errors.Is(err, store.ErrResourceAccessChanged) || !errors.Is(err, store.ErrAuthForbidden) {
 			break
 		}
@@ -143,7 +144,13 @@ func (s *server) documentHistoryAuthorization(r *http.Request, workspace, userID
 		ProjectionFallback: true, SkipProjects: key == nil,
 	}
 	for attempt := range 3 {
-		read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, key, request)
+		var read *store.DocumentRead
+		var err error
+		if r.Context().Value(issueReadSnapshotKey{}) != nil {
+			read, err = s.beginDocumentDetailRead(r, request)
+		} else {
+			read, err = s.store.BeginDocumentRead(r.Context(), workspace, userID, key, request)
+		}
 		if err == nil && read.Origin() == store.DocumentReadStaleInstalled {
 			read.Close()
 			err = store.ErrResourceAccessChanged
@@ -190,7 +197,8 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 		// A header read from canonical rows (a source catching up with the
 		// latest write) can carry version bodies the installed source holds
 		// inline as offloaded references: the auxiliary read answers it.
-		if authority == nil || !authority.InstalledSource() {
+		pinned := r.Context().Value(issueReadSnapshotKey{}) != nil
+		if authority == nil || !pinned && !authority.InstalledSource() {
 			return false
 		}
 		data, ok := takePagedMetadata(r, workspaceKey(r), authUser(r).ID)
@@ -208,12 +216,21 @@ func (s *server) serveAuthorizedDocumentHistory(w http.ResponseWriter, r *http.R
 		}
 		start, limit := pageRequest(r)
 		revisions, total, err := authority.LoadRevisionPage(r.Context(), r.PathValue("id"), start, limit)
+		if s.retryBrowserRead(w, r, err, authority.Close) {
+			return true
+		}
 		if err != nil {
 			writeDocumentHistoryFailure(w, r, "history_page", err)
 			return true
 		}
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
+		}
+		if pinned {
+			if s.validateIssueRead(w, r, authority.Close) {
+				writeSelectedPage(w, revisions, min(start, total)+len(revisions), total)
+			}
+			return true
 		}
 		if err := s.validateReadCredential(r); err != nil {
 			writeSyncError(w, err)

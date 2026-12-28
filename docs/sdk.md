@@ -418,6 +418,9 @@ text, nothing, or the `Response`. Absolute URLs must be on the API origin.
 
 ## Webhooks
 
+Use `client.request<Response>` with `expect: 'response'` to check
+[save warnings](api.md#oauth-applications) in `response.headers.get('Warning')`.
+
 [Webhooks](webhooks.md) are signed with a hex HMAC-SHA256 of the raw body in
 `Flow-Signature`, and carry a signed `webhookTimestamp`. The webhook helpers
 verify both and give you typed events. They are in `@flow/sdk/webhooks`
@@ -455,6 +458,9 @@ rotate. Use `toleranceMs` to change the replay window or `null` to skip it.
 
 ### A receiver with typed handlers
 
+Handlers can run more than once. For `AgentSessionEvent`, store the verified
+`event.eventId` with your queued work. A repeat can have a new `deliveryId`.
+
 ```ts
 import express from 'express'
 import { FlowWebhookClient } from '@flow/sdk/webhooks'
@@ -484,8 +490,8 @@ Both handlers answer 401 for a bad signature or a stale timestamp, 400 for a
 body that is not an event, 413 for bodies over 5 MiB and 500 when a handler
 throws (so Flow retries). Flow expects an answer within 5 seconds: pass
 `background: true` to answer 200 right after verification and run the handlers
-afterwards (errors go to `onError`). Deduplicate on `event.eventId` or the
-`deliveryId` in the handler context.
+afterwards (errors go to `onError`). Use `deliveryId` in the handler context
+to trace individual deliveries.
 
 Event types (`WebhookEvent`) cover every payload in [webhooks.md](webhooks.md):
 `Issue`, `Attachment`, `Comment`, `IssueLabel`, `Reaction`, `IssueRelation`,

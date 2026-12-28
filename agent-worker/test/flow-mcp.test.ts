@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { newRunContext } from '../src/context.js'
-import { allowlisted, approvedMeta, connectorToolTimeoutMs, flowMcpServer, flowToolTimeoutMs, idempotencyKey } from '../src/flow-mcp.js'
+import { allowlisted, approvedMeta, chatCallId, connectorToolTimeoutMs, flowMcpServer, flowToolTimeoutMs, idempotencyKey } from '../src/flow-mcp.js'
 import { approvalKind } from '../src/policy.js'
 
 // Connector tools come from Flow's /mcp (api/cmd/server/agent_runtime_connectors.go): one whose connector is set to
@@ -134,4 +134,78 @@ test('an Idempotency-Key stays within the 160 characters Flow accepts', () => {
   assert.ok(key.length <= 160)
   assert.equal(key, idempotencyKey('agent_run_'.padEnd(120, 'x'), 'call_'.padEnd(80, 'y'), 'save_issue', { title: 'Bug' }))
   assert.notEqual(idempotencyKey('r', 'c', 'save_issue', { title: 'A' }), idempotencyKey('r', 'c', 'save_issue', { title: 'B' }))
+})
+
+test('replaying a turn reuses a comment key only for the same call and arguments', async () => {
+  const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
+  const context = newRunContext('s', 'comment on the document', [])
+  const args = { documentId: 'doc', body: 'Ready' }
+  const call = (callId: string, input = args) => ({ callId, name: 'save_comment', arguments: JSON.stringify(input) })
+  const key = async (input = args) => (await server.toolMetaResolver({
+    runContext: { context }, toolName: 'save_comment', arguments: input,
+  }))?.['flow/idempotency-key']
+
+  context.turns.push([call('a')])
+  const first = await key()
+  assert.equal(first, idempotencyKey('run', 'a', 'save_comment', args))
+  context.turns = structuredClone(context.turns)
+  assert.equal(await key(), first)
+  context.turns = [[call('a'), call('b')]]
+  assert.equal(await key(), first)
+  assert.equal(await key(), idempotencyKey('run', 'b', 'save_comment', args))
+  assert.equal(await key(), undefined)
+  const changed = { ...args, body: 'Updated' }
+  context.turns.push([call('a', changed)])
+  assert.equal(await key(changed), idempotencyKey('run', 'a', 'save_comment', changed))
+})
+
+test('numbered calls keep their occurrence across approvals and retries', async () => {
+  const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
+  const args = { documentId: 'doc', body: 'Ready' }
+  const call = { name: 'save_comment', callId: 'call_0', arguments: JSON.stringify(args) }
+  const key = async (context: ReturnType<typeof newRunContext>) => (await server.toolMetaResolver({
+    runContext: { context }, toolName: call.name, arguments: args,
+  }))['flow/idempotency-key']
+  for (const id of ['call_0', 'x'.repeat(160)]) {
+    call.callId = id
+    const context = newRunContext('s', 'comment', [])
+    context.turns.push([{ ...call }])
+    const first = await key(context)
+    assert.equal(first, idempotencyKey('run', id, call.name, args))
+    context.turns.push([{ ...call, name: 'get_issue' }, { ...call, callId: 'other' }, { ...call, arguments: '{}' }])
+    context.turns.push([{ ...call, arguments: '{"body":"Ready","documentId":"doc"}' }])
+    const held = await key(structuredClone(context))
+    assert.notEqual(held, first)
+    assert.ok(held.length <= 160)
+    if (id === 'call_0') assert.equal(held, first + ':1')
+    const resumed = structuredClone(context)
+    assert.equal(await key(resumed), held)
+    resumed.turns.push([{ ...call }, { ...call }])
+    const third = await key(resumed)
+    const fourth = await key(resumed)
+    assert.equal(new Set([first, held, third, fourth]).size, 4)
+    const retry = structuredClone(resumed)
+    assert.equal(await key(retry), third)
+    assert.equal(await key(retry), fourth)
+  }
+})
+
+test('numbering and matching repeated calls do not flatten the turn history', async () => {
+  const server = flowMcpServer('http://flow.invalid', 'test', { runId: 'run' }) as any
+  const context = newRunContext('s', 'read', [])
+  let flattened = 0
+  const turns = context.turns
+  Object.defineProperty(turns, 'flat', { value() {
+    const calls = Array.prototype.flat.call(turns)
+    flattened += calls.length
+    return calls
+  } })
+  for (let i = 0; i < 50; i++) {
+    const call = { name: 'get_issue', callId: 'repeat', arguments: '{}' }
+    turns.push([call])
+    assert.equal(chatCallId(context, call) === call.callId, i === 0)
+    const meta = await server.toolMetaResolver({ runContext: { context }, toolName: call.name, arguments: {} })
+    assert.equal(meta['flow/idempotency-key'], idempotencyKey('run', call.callId, call.name, {}, i))
+  }
+  assert.equal(flattened, 0)
 })

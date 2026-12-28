@@ -42,6 +42,10 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return domain.Bootstrap{}, "", access, false
 	}
+	if kind == "trash" && s.store.BoundedMetadataEnabled() {
+		// TrashWindowPage reads its own revision and needs only the viewer policy.
+		return access.IssueRolePolicy(), "", access, true
+	}
 	userID := authUser(r).ID
 	if s.authDisabled {
 		userID = ""
@@ -68,6 +72,10 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 		}
 		return domain.Bootstrap{}, "", access, false
 	}
+	if r.Context().Value(installedReadKey{}) != nil && data.Workspace.ID != access.WorkspaceID {
+		writeSyncError(w, store.ErrAuthForbidden)
+		return domain.Bootstrap{}, "", access, false
+	}
 	if !s.authDisabled {
 		store.OmitAdminPrivateTeamsFromDirectory(&data)
 	}
@@ -82,6 +90,7 @@ func (s *server) resourceReadsScaleMetadata(w http.ResponseWriter, r *http.Reque
 			var payload map[string]json.RawMessage
 			if json.Unmarshal(data.Trash[index].Payload, &payload) == nil && payload != nil {
 				delete(payload, "issue")
+				delete(payload, "inheritedTeamIds")
 				payload["deletedAt"], _ = json.Marshal(data.Trash[index].DeletedAt)
 				data.Trash[index].Payload, _ = json.Marshal(payload)
 			}
@@ -199,6 +208,22 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 		writeSyncError(w, store.ErrMetadataRecordQuery)
 		return
 	}
+	if kind == "trash" && s.store.BoundedMetadataEnabled() {
+		ctx, release := beginIndependentMetadataOutputReads(r.Context())
+		defer release()
+		page, err := s.store.TrashWindowPage(ctx, access, q, s.authDisabled)
+		if deferAuthorizationRetry(r, err) {
+			return
+		}
+		if errors.Is(err, store.ErrMetadataPageBudget) {
+			writeSyncWindowUnavailable(w, "page_budget")
+		} else if err != nil {
+			writeSyncError(w, err)
+		} else if s.validateResourceWindowAccess(w, r, access, release) {
+			s.writeSyncJSON(w, r, page, q.MaxBytes)
+		}
+		return
+	}
 	start, err := store.ResourceWindowCursor(access, q, revision)
 	if err != nil {
 		writeSyncError(w, err)
@@ -297,7 +322,11 @@ func (s *server) scalePage(w http.ResponseWriter, r *http.Request, kind string) 
 	}
 }
 
-func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext) bool {
+func (s *server) validateResourceWindowAccess(w http.ResponseWriter, r *http.Request, access store.AccessContext, beforeRetry ...func()) bool {
+	if r.Context().Value(issueReadSnapshotKey{}) != nil && (r.URL.Path == "/api/resource-windows/trash" ||
+		r.Pattern == "GET /api/documents/{id}/history" || r.Pattern == "GET /api/documents/{id}/history/{revisionId}") {
+		return s.validateIssueRead(w, r, append(beforeRetry, nil)[0])
+	}
 	if err := s.validateReadCredential(r); err != nil {
 		writeSyncError(w, err)
 		return false
@@ -339,13 +368,27 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	closeRead := func() {}
 	var data domain.Bootstrap
 	var err error
+	var read *store.DocumentRead
+	defer func() { read.Close() }()
 	if s.store.BoundedMetadataEnabled() {
-		var read *store.DocumentRead
-		read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), store.DocumentReadRequest{
-			Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true,
-		})
+		request := store.DocumentReadRequest{Ref: ref, Trash: true, TrashOnly: trashOnly, Suffix: true, ReadOnly: true}
+		if r.Context().Value(issueReadSnapshotKey{}) != nil && r.Pattern == "GET /api/documents/{id}/history/{revisionId}" {
+			request.AuthorizationOnly = true
+			read, err = s.beginDocumentDetailRead(r, request)
+			if err == nil && len(read.Data.Documents) == 1 {
+				read.Data.Documents[0].Revisions, err = read.SelectBrowserRevision(r.Context(), ref, r.PathValue("revisionId"))
+				if err != nil {
+					read.Close()
+				}
+			}
+			if s.retryBrowserRead(w, r, err, nil) {
+				return data, domain.Document{}, nil, closeRead, false
+			}
+		} else {
+			read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, documentRecordCredential(r), request)
+		}
 		if err == nil {
-			data, closeRead = read.Data, read.Close
+			data = read.Data
 		}
 	} else {
 		collections := []string{"trash"}
@@ -394,6 +437,13 @@ func (s *server) scaleDocumentMetadata(w http.ResponseWriter, r *http.Request, r
 	}
 	filterBootstrapForAPIKey(&data, r)
 	doc, entry, ok := s.selectScaleDocument(w, r, data, ref, trashOnly)
+	if ok && read != nil {
+		if err := read.ProjectWindowLinks(r.Context(), &doc); err != nil {
+			writeSyncError(w, err)
+			return data, domain.Document{}, nil, closeRead, false
+		}
+		closeRead, read = read.Close, nil
+	}
 	return data, doc, entry, closeRead, ok
 }
 
@@ -694,14 +744,22 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	}
 	ref := r.PathValue("id")
 	var doc domain.Document
+	var read *store.DocumentRead
 	if s.store.BoundedMetadataEnabled() {
 		userID := authUser(r).ID
 		if s.authDisabled {
 			userID = ""
 		}
-		read, err := s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, store.DocumentReadRequest{
-			Ref: ref, Trash: true, Suffix: true, ReadOnly: true, AuthorizationOnly: true,
-		})
+		request := store.DocumentReadRequest{Ref: ref, Trash: true, Suffix: true, ReadOnly: true, AuthorizationOnly: true}
+		pinned := r.Context().Value(issueReadSnapshotKey{}) != nil
+		if pinned {
+			read, err = s.beginDocumentDetailRead(r, request)
+			if s.retryBrowserRead(w, r, err, nil) {
+				return true
+			}
+		} else {
+			read, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), userID, key, request)
+		}
 		if err != nil {
 			if !writeAuthorizationReadFailure(w, r, err) {
 				writeSyncError(w, err)
@@ -715,9 +773,12 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 		if !ok {
 			return true
 		}
-		if entry == nil && read.InstalledSource() {
+		if entry == nil && (pinned || read.InstalledSource()) {
 			start, limit := pageRequest(r)
 			page, total, current, err := read.LoadRevisionSummaryPage(r.Context(), ref, start, limit)
+			if s.retryBrowserRead(w, r, err, read.Close) {
+				return true
+			}
 			if err != nil {
 				writeDocumentHistoryFailure(w, r, "history_page", err)
 				return true
@@ -726,10 +787,20 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 			for index, item := range page {
 				headers[index] = scaleRevisionHeader{DocumentRevision: item, BodyOmitted: true, Current: index == 0 && current}
 			}
-			if s.validateResourceWindowAccess(w, r, access) {
+			if s.validateResourceWindowAccess(w, r, access, read.Close) {
 				writeSelectedPage(w, headers, min(start, total)+len(page), total)
 			}
 			return true
+		}
+		if entry == nil {
+			// A source that is behind supplied only the header, without versions.
+			read.Close()
+			_, current, _, closeRead, ok := s.scaleDocumentMetadata(w, r, ref, false)
+			defer closeRead()
+			if !ok {
+				return true
+			}
+			selected = current
 		}
 		doc = selected
 	} else {
@@ -747,7 +818,7 @@ func (s *server) scaleHistory(w http.ResponseWriter, r *http.Request) bool {
 	if start > 0 && len(headers) > 0 {
 		headers[0].Current = false
 	}
-	if s.validateResourceWindowAccess(w, r, access) {
+	if s.validateResourceWindowAccess(w, r, access, read.Close) {
 		writeSelectedPage(w, headers, end, total)
 	}
 	return true
@@ -773,7 +844,7 @@ func (s *server) scaleRevision(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "document history is temporarily unavailable")
 		return
 	}
-	if s.validateResourceWindowAccess(w, r, access) {
+	if s.validateResourceWindowAccess(w, r, access, closeRead) {
 		writeJSON(w, http.StatusOK, revisions[0])
 	}
 }
@@ -886,7 +957,8 @@ func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Reques
 		onlySettings, own := s.store.WorkspaceSettingsChanges(r.Context(), access.WorkspaceID, access.PrincipalID, after, head)
 		page.ResyncRequired, page.ViewerSettingsChanged = !onlySettings, own
 	}
-	if s.validateResourceWindowAccess(w, r, access) {
+	// The pinned page rechecks live access after encoding and releasing its SQL reader.
+	if pinnedSyncChanges(r.Context()) || s.validateResourceWindowAccess(w, r, access) {
 		s.writeSyncJSON(w, r, page, store.MetadataRecordPageMaxBytes)
 	}
 	return true

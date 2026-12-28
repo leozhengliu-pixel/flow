@@ -774,9 +774,9 @@ error until the next successful delivery.
 
 ### Diagnostics
 
-Every callback leaves one structured log record without tokens, keys,
-signatures, member IDs or message text. Set `FLOW_LOG_FORMAT=json` to filter
-them:
+A temporary lookup failure can return HTTP 503 before Flow logs the callback.
+Callback logs omit tokens, keys, signatures, member IDs and message text.
+Set `FLOW_LOG_FORMAT=json` to filter the records.
 
 - `chat callback rejected` (WARN): the check that refused the request, in
   `reason`: `unknown_connection`, `credentials_unavailable`, `too_large`,
@@ -792,9 +792,9 @@ them:
   `timestamp_length`, `timestamp_digits_only`, `timestamp_unit` (`s`, `ms`,
   `us` or `ns`, read from the value's magnitude), `timestamp_skew_seconds`
   (positive when the timestamp is in the past) and `signature_valid`, never
-  the timestamp, nonce or signature themselves. A refused card click is
-  answered with HTTP 200 and an error toast (`answer` `error_toast`), so the
-  member sees a message instead of a platform error code; nothing is queued.
+  the timestamp, nonce or signature themselves. If a card click fails
+  verification, Flow returns HTTP 200 with an error toast (`answer`
+  `error_toast`) and queues nothing.
   Replays of signed requests are stopped by the event, message and card-click
   dedup, not by the timestamp window.
 - `chat callback handled` (INFO): `outcome` `queued` (with the command kind
@@ -802,7 +802,8 @@ them:
   Flow, such as `bot_not_mentioned`, `other_bot_mentioned`,
   `thread_not_issue`, `sender_other_tenant` or `message_type_unsupported`),
   `refused` (a card click answered with an error toast, such as
-  `card_action_mismatch`), `challenge` or `link_preview`.
+  `card_action_mismatch`), `challenge` or `link_preview`. For invalid or expired
+  card actions, Flow returns HTTP 200 with an error toast and queues nothing.
 
 Both carry `request_id`, `provider`, `connection_id`, `app_id`,
 `event_type` (`card.action.trigger_v1` for a legacy card request),

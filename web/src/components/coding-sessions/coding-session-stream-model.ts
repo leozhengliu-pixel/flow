@@ -226,7 +226,7 @@ export function pendingElicitation(activities: readonly ApplicationActivity[]): 
 /** A stop request is pending: the latest prompt is a stop signal and the session has not stopped yet. */
 export const stopRequested = (session: Pick<CodingSession, 'state' | 'stopRequested'>) => session.state === 'stopping' || Boolean(session.stopRequested && (session.state === 'active' || session.state === 'pending'))
 
-export type QueuedMessage = { id: string; text: string; files?: AgentMessageAttachment[]; createdAt: string }
+export type QueuedMessage = { id: string; refused?: boolean; text: string; files?: AgentMessageAttachment[]; createdAt: string }
 
 /** The runner's report of earlier uncommitted changes it left out of a turn's commit. */
 const LEFTOVER_REPORT = /^Flow did not commit (\d+) path\(s\) that already had uncommitted changes before this turn/
@@ -263,7 +263,7 @@ export function writeQueuedMessages(workspace: string, sessionId: string, messag
   try {
     if (messages.length) localStorage.setItem(queueKey(workspace, sessionId), JSON.stringify(messages))
     else localStorage.removeItem(queueKey(workspace, sessionId))
-  } catch { /* the queue still works for this page view */ }
+  } catch { return messages }
 }
 
 /** "Today 11:00 PM", "Yesterday 3:04 PM", "Oct 18 at 11:00 PM". */

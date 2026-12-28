@@ -14,7 +14,7 @@ const PRIORITY_NAMES = ['No priority', 'Urgent', 'High', 'Medium', 'Low']
 export interface TemplateFormFillProps {
   fields: TemplateFormField[]
   values: TemplateFormValues
-  onChange: (values: TemplateFormValues) => void
+  onChange: (id: string, value: string | string[]) => void
   title: string
   onTitle: (title: string) => void
   priority: number
@@ -25,9 +25,8 @@ export interface TemplateFormFillProps {
   invalid?: Set<string>
 }
 
-export function TemplateFormFill({ fields, values, onChange, title, onTitle, priority, onPriority, dueDate, onDueDate, invalid }: TemplateFormFillProps) {
+export function TemplateFormFill({ fields, values, onChange: set, title, onTitle, priority, onPriority, dueDate, onDueDate, invalid }: TemplateFormFillProps) {
   const { t } = useI18n()
-  const set = (id: string, value: string | string[]) => onChange({ ...values, [id]: value })
   return <div className="template-form-fill" data-i18n-ignore>
     {fields.map(field => {
       if (field.type === 'upload' || field.type === 'labelGroup') return null

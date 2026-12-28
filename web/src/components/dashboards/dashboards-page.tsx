@@ -286,7 +286,9 @@ export function DashboardsPage({
     try {
       const shared = selected.shareToken ? selected : await shareDashboard(selected.id, true);
       replace(shared);
-      await navigator.clipboard.writeText(`${location.origin}/api/shared/dashboards/${shared.shareToken}`);
+      const link = new URL(`/api/shared/dashboards/${encodeURIComponent(shared.shareToken!)}`, location.origin);
+      link.searchParams.set("workspace", data.workspace.urlKey);
+      await navigator.clipboard.writeText(link.href);
       toast.success(t("Public dashboard link copied"));
     } catch {
       toast.error(t("Could not share dashboard"));

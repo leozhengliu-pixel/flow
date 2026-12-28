@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"net/http"
 	"path/filepath"
@@ -148,8 +149,9 @@ func (s *server) listDocuments(w http.ResponseWriter, r *http.Request) {
 	archived := strings.TrimSpace(strings.ToLower(r.URL.Query().Get("archived")))
 	result := make([]domain.Document, 0, len(data.Documents))
 	visible := s.projectedDocumentVisibility(data)
+	matches := documentHeaderFilter(r)
 	for _, document := range data.Documents {
-		if !visible(document) {
+		if !matches(document) || !visible(document) {
 			continue
 		}
 		if teamID != "" && !slices.Contains(document.TeamIDs, teamID) {
@@ -2670,7 +2672,18 @@ func applySLARules(data *domain.Bootstrap, issue *domain.Issue, now time.Time) {
 	}
 	winner := slaWinner(data.SLARules, *issue)
 	for _, rule := range data.SLARules {
-		index := slices.IndexFunc(data.IssueSLAs, func(item domain.IssueSLA) bool { return item.IssueID == issue.ID && item.RuleID == rule.ID })
+		index := -1
+		for i, item := range data.IssueSLAs {
+			if item.IssueID != issue.ID || item.RuleID != rule.ID {
+				continue
+			}
+			if index < 0 {
+				index = i
+			} else if item.Status == "active" && now.After(item.DueAt) {
+				// Only the first clock for this rule owns lifecycle events.
+				data.IssueSLAs[i].Status = "removed"
+			}
+		}
 		// Only the winning rule keeps an SLA on the issue, and only when it adds one.
 		matches := winner != nil && winner.ID == rule.ID && !rule.Removes()
 		if !matches {
@@ -2873,7 +2886,15 @@ func applyDraftInput(item *domain.Draft, input draftInput) {
 		item.ContentData = input.ContentData
 	}
 	if input.Metadata != nil {
+		// Older issue editors omit answers even when saving the same form.
+		template, _ := item.Metadata["templateId"].(string)
+		answers := item.Metadata["formValues"]
 		item.Metadata = input.Metadata
+		if _, sent := input.Metadata["formValues"]; !sent && item.Type == "issue" && answers != nil &&
+			template != "" && input.Metadata["templateId"] == template {
+			item.Metadata = maps.Clone(input.Metadata)
+			item.Metadata["formValues"] = answers
+		}
 	}
 	if input.ClientKey != nil && strings.TrimSpace(*input.ClientKey) != "" {
 		item.ClientKey = strings.TrimSpace(*input.ClientKey)
@@ -3545,6 +3566,7 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		ctx, accessErr = editors.bind(r)
 	}
 	var restored any
+	projectExists := errors.New("This project has already been restored")
 	ctx, read := store.WithReleaseLinkRead(ctx)
 	err := s.store.MutateWorkspace(trashRestoreScope(ctx, id), workspaceKey(r), "trash.restored", id, nil, func(data *domain.Bootstrap) error {
 		restored = nil
@@ -3694,6 +3716,9 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 			if json.Unmarshal(entry.Payload, &value) != nil {
 				return errInvalid
 			}
+			if _, err := fullProjectByID(data, value.Project.ID); err == nil {
+				return projectExists
+			}
 			value.Project.LabelIDs = slices.DeleteFunc(value.Project.LabelIDs, incompatibleLabel)
 			store.OmitProjectProgress(&value.Project)
 			// A project deleted before slugs carried a stable suffix gets one.
@@ -3746,6 +3771,10 @@ func (s *server) restoreTrashEntry(w http.ResponseWriter, r *http.Request) {
 		appendAudit(data, "restored", entry.ResourceType, entry.ResourceID, nil)
 		return nil
 	})
+	if errors.Is(err, projectExists) {
+		writeError(w, http.StatusConflict, projectExists.Error())
+		return
+	}
 	if errors.Is(err, errConflict) {
 		writeError(w, http.StatusConflict, "resource cannot be restored until its dependencies are available")
 		return
@@ -4575,6 +4604,15 @@ func advancedScheduleSLAIssueIDs(data domain.Bootstrap, now time.Time) []string 
 }
 
 func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, now time.Time) error {
+	err := s.runAdvancedSchedulePass(ctx, key, now, true)
+	if !errors.Is(err, store.ErrMetadataWorkBudget) || store.MayHaveCommitted(err) || !s.store.BoundedMetadataEnabled() {
+		return err
+	}
+	// Check due SLAs once without project inputs. The refused reminders stay an error.
+	return errors.Join(err, s.runAdvancedSchedulePass(ctx, key, now, false))
+}
+
+func (s *server) runAdvancedSchedulePass(ctx context.Context, key string, now time.Time, reminders bool) error {
 	var data domain.Bootstrap
 	var releasePreflight func()
 	var headers *store.AdvancedScheduleRead
@@ -4582,6 +4620,11 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 		var closeOutputs func()
 		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
 		defer closeOutputs()
+		var projects map[string]bool
+		if !reminders {
+			projects = map[string]bool{}
+		}
+		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0, projects)
 		read, found, err := s.store.BeginAdvancedScheduleRead(ctx, key)
 		if err != nil || !found {
 			return err
@@ -4666,9 +4709,6 @@ func (s *server) maintainAdvancedSchedulesAt(ctx context.Context, key string, no
 	}
 	if !needsMutation {
 		return nil
-	}
-	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithAdvancedScheduleMaintenance(ctx, now, 0)
 	}
 	// Resolve the scope from the write snapshot so an intervening edit to a
 	// project schedule or an SLA takes effect immediately.

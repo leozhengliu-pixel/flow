@@ -4,7 +4,7 @@ import type { Draft } from '@/types/flow'
 import { createDraft, deleteDraft, updateDraft } from '@/lib/api'
 import { ApiError, currentWorkspaceKey, currentWriteSession, sessionWrite } from '@/lib/api-client'
 import { allSaved, registerSessionEditor } from '@/lib/session-cache-registry'
-import { composerDraft, composerDraftKey, readLocalComposerDrafts, writeComposerDraft, type ComposerDraftType, type StoredComposerDraft } from '@/lib/composer-drafts'
+import { composerDraft, composerDraftKey, draftCleanup, readLocalComposerDrafts, writeComposerDraft, type ComposerDraftType, type StoredComposerDraft } from '@/lib/composer-drafts'
 
 /**
  * Autosave for a composer's server draft: one owner per editing context (workspace, draft type, parent resource,
@@ -47,6 +47,7 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
+  prepareClear?: (id?: string) => () => void
   prepareSent?: (id?: string, confirmed?: string) => (body: string) => void
 }
 
@@ -86,7 +87,10 @@ function failureOf(error: unknown): Failure {
   if (error instanceof ApiError) {
     // The API answers a draft the user does not have with its own JSON "resource not found"; any other 404 (a proxy, a route
     // being deployed) says nothing about the draft.
-    if (error.status === 404) return error.code === 'resource not found' ? 'missing' : 'retry'
+    if (error.status === 404) {
+      const missing = error.code === 'resource not found' || (error.code === 'NOT_FOUND' && error.message === 'resource not found')
+      return missing ? 'missing' : 'retry'
+    }
     if (error.status === 0 || error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500) return 'retry'
     return 'final'
   }
@@ -365,6 +369,7 @@ export class DraftAutosave {
   }
 
   private async discardGeneration(generation: Generation, sentBody?: string) {
+    const clear = sentBody === undefined ? this.hooks.prepareClear?.(generation.id) ?? this.hooks.cleared : undefined
     if (sentBody !== undefined && !this.session.aborted) generation.sent?.(sentBody)
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
@@ -388,7 +393,7 @@ export class DraftAutosave {
       }
     }
     if (this.session.aborted) return false
-    if (sentBody === undefined && this.pristine) this.hooks.cleared?.()
+    if (this.pristine) clear?.()
     return true
   }
 }
@@ -432,6 +437,12 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       local.retire()
     },
     cleared: () => local && local.clear(),
+    prepareClear: local ? discardedId => {
+      const key = composerDraftKey(type, resourceId, userId, workspaceId)
+      const raw = ClientStorage.getString(key)
+      const saved = ClientStorage.get<StoredComposerDraft>(key) ?? local.value
+      return saved?.id === discardedId ? draftCleanup(key, local.retire, raw) : () => {}
+    } : undefined,
     prepareSent: local ? (sentId, confirmed) => {
       // The final edit may still be waiting for autosave. Only retire the copy present at submission.
       const key = composerDraftKey(type, resourceId, userId, workspaceId)

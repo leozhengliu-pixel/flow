@@ -40,15 +40,14 @@ type applicationWebhookInput = publicapi.ApplicationWebhookInput
 
 type applicationWebhookSettings = publicapi.ApplicationWebhookSettings
 
-func (s *server) applicationWebhookSettings(ctx context.Context, app domain.OAuthApplication) (applicationWebhookSettings, error) {
-	_, signing, _ := s.store.WebhookSigningSecret(ctx, store.ApplicationWebhookSecretRef(app.ClientID))
-	settings := applicationWebhookSettings{ApplicationID: app.ID, ClientID: app.ClientID, Enabled: app.WebhookEnabled, URL: app.WebhookURL, ResourceTypes: app.WebhookResourceTypes, SecretPrefix: app.WebhookSecretPrefix, SigningEnabled: signing}
+func (s *server) applicationWebhookSettings(ctx context.Context, app domain.OAuthApplication) (settings applicationWebhookSettings, signingErr, countErr error) {
+	_, signing, signingErr := s.store.WebhookSigningSecret(ctx, store.ApplicationWebhookSecretRef(app.ClientID))
+	settings = applicationWebhookSettings{ApplicationID: app.ID, ClientID: app.ClientID, Enabled: app.WebhookEnabled, URL: app.WebhookURL, ResourceTypes: app.WebhookResourceTypes, SecretPrefix: app.WebhookSecretPrefix, SigningEnabled: signing || signingErr != nil && app.WebhookSecretPrefix != ""}
 	if settings.ResourceTypes == nil {
 		settings.ResourceTypes = []string{}
 	}
-	count, err := s.store.ApplicationWebhookWorkspaceCount(ctx, app.ClientID)
-	settings.Installations = count
-	return settings, err
+	settings.Installations, countErr = s.store.ApplicationWebhookWorkspaceCount(ctx, app.ClientID)
+	return settings, signingErr, countErr
 }
 
 func (s *server) readApplicationWebhookSettings(w http.ResponseWriter, r *http.Request) *store.ResourceRead {
@@ -87,8 +86,8 @@ func (s *server) getApplicationWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer read.Close()
-	settings, err := s.applicationWebhookSettings(r.Context(), read.Data.OAuthApplications[0])
-	if err != nil {
+	settings, signingErr, countErr := s.applicationWebhookSettings(r.Context(), read.Data.OAuthApplications[0])
+	if err := errors.Join(signingErr, countErr); err != nil {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
@@ -161,25 +160,21 @@ func (s *server) updateApplicationWebhook(w http.ResponseWriter, r *http.Request
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	settings, err := s.applicationWebhookSettings(r.Context(), updated)
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	if updated.WebhookEnabled && !settings.SigningEnabled {
+	settings, signingErr, countErr := s.applicationWebhookSettings(r.Context(), updated)
+	if signingErr == nil && updated.WebhookEnabled && !settings.SigningEnabled {
 		secret, err := s.storeApplicationWebhookSecret(r, updated, "")
 		if err != nil {
 			respondMutation(w, err, http.StatusOK, nil)
 			return
 		}
-		settings, err = s.applicationWebhookSettings(r.Context(), updated)
-		if err != nil {
-			respondMutation(w, err, http.StatusOK, nil)
-			return
-		}
-		settings.SecretPrefix, settings.Secret = secret[:min(len(secret), 17)], secret
+		settings.SigningEnabled, settings.SecretPrefix, settings.Secret = true, secret[:min(len(secret), 17)], secret
 		s.auditAPIKeyCredential(r, "webhook_secret_issued", updated)
 		w.Header().Set("Cache-Control", "no-store")
+	}
+	if signingErr != nil {
+		w.Header().Set("Warning", `199 Flow "Settings saved. Retry to confirm webhook signing."`)
+	} else if countErr != nil {
+		w.Header().Set("Warning", `199 Flow "Settings saved. Retry to confirm installation count."`)
 	}
 	s.goBackground(s.reconcileAllApplicationWebhooks)
 	writeJSON(w, http.StatusOK, settings)
@@ -202,12 +197,8 @@ func (s *server) rotateApplicationWebhookSecret(w http.ResponseWriter, r *http.R
 	}
 	app := data.OAuthApplications[index]
 	app.WebhookSecretPrefix = secret[:min(len(secret), 17)]
-	settings, err := s.applicationWebhookSettings(r.Context(), app)
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
-	}
-	settings.Secret = secret
+	settings, _, _ := s.applicationWebhookSettings(r.Context(), app)
+	settings.SigningEnabled, settings.Secret = true, secret
 	s.auditAPIKeyCredential(r, "webhook_secret_rotated", app)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, settings)
@@ -453,6 +444,11 @@ func (s *server) reconcileApplicationWebhooks(ctx context.Context, workspace str
 }
 
 func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []string, retry, periodic bool) {
+	partial := false
+	if periodic && keys == nil {
+		partial = s.store.LoadMissingWorkspaces(ctx) != nil
+		keys = s.store.WorkspaceKeys()
+	}
 	if ctx.Err() != nil || len(keys) == 0 {
 		return
 	}
@@ -471,6 +467,7 @@ func (s *server) reconcileApplicationWebhookBatch(ctx context.Context, keys []st
 		return
 	}
 	defer registry.close()
+	registry.partial = registry.partial || partial
 	var failed []string
 	for _, key := range keys {
 		if ctx.Err() != nil {
@@ -539,6 +536,11 @@ func (s *server) reconcileApplicationWebhooksWith(ctx context.Context, workspace
 	existing := map[string]domain.Webhook{}
 	for _, hook := range data.Webhooks {
 		if hook.ManagedBy == "application" {
+			if _, known := registry.apps[hook.ApplicationClientID]; !known && !registry.partial {
+				if err := s.store.ConfirmWebhookClientRemoval(ctx, hook.ApplicationClientID); err != nil {
+					return err
+				}
+			}
 			existing[hook.ApplicationClientID] = hook
 		}
 	}
@@ -856,17 +858,25 @@ func (s *server) sweepAppUserNotifications(ctx context.Context, workspace string
 			s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], action, notification.ID+":"+notification.UpdatedAt.UTC().Format(time.RFC3339Nano), map[string]any{
 				"id": notification.ID, "type": action, "issueId": notification.IssueID, "commentId": notification.CommentID,
 				"actorId": notification.Actor.ID, "createdAt": notification.CreatedAt, "updatedAt": notification.UpdatedAt,
-			}, notification.IssueID, notification.CommentID)
+			}, notification.IssueID, notification.CommentID, now.Sub(notification.UpdatedAt) >= 5*time.Minute)
 		}
 	}
 }
 
-func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string) {
+func (s *server) queueAppUserNotification(ctx context.Context, workspace, organizationID string, hook domain.Webhook, installation domain.ApplicationInstallation, action, eventKey string, notification map[string]any, issueID, commentID string, allowReduced bool) {
 	teams := []string{}
 	if issueID != "" {
 		// The installation's list also names the public teams it may read. The
 		// managed webhook has the teams of the last reconcile.
 		if issue, err := s.store.IssueRecord(ctx, workspace, issueID); err != nil {
+			if replayLookupUnavailable(err) {
+				if !allowReduced {
+					retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+					return
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return
+			}
 			// Without the issue's content; each attempt looks for its team.
 			teams = nil
 		} else {
@@ -880,6 +890,13 @@ func (s *server) queueAppUserNotification(ctx context.Context, workspace, organi
 	if commentID != "" && len(teams) > 0 {
 		if comment, err := s.store.ResourceComment(ctx, workspace, issueID, commentID); err == nil {
 			notification["comment"] = map[string]any{"id": comment.ID, "body": comment.Body, "userId": comment.User.ID, "parentId": comment.ParentID}
+		} else if replayLookupUnavailable(err) {
+			if !allowReduced {
+				retryWebhookDelivery(ctx, webhookDeliveryID(hook.ID, "notification:"+eventKey))
+				return
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return
 		}
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -960,7 +977,7 @@ func (s *server) dispatchAppAssignmentNotifications(ctx context.Context, workspa
 				}
 				s.queueAppUserNotification(ctx, workspace, hooks.Workspace.ID, hook, installations[index], change.action, event.ID+":"+field+":"+change.action, map[string]any{
 					"id": event.ID + ":" + field, "type": change.action, "issueId": event.AggregateID, "actorId": event.ActorID, "createdAt": event.CreatedAt, "field": field,
-				}, event.AggregateID, "")
+				}, event.AggregateID, "", false)
 			}
 		}
 	}

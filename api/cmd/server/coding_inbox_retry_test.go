@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -70,6 +73,50 @@ func (r *retryInboxStore) PendingCodingTurns(ctx context.Context, id string) (in
 		run()
 	}
 	return n, err
+}
+
+func TestCodingPromptReceipt(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		ws, user := f.data.Workspace.URLKey, f.data.Viewer
+		ctx := context.WithValue(workspaceFixtureContext(t.Context()), authUserContextKey{}, user)
+		id := idgen.New("session_")
+		anchor := domain.AgentTask{ID: idgen.New("task_"), WorkspaceKey: ws, Status: "pending", CodingSessionID: id}
+		session := domain.CodingSession{ID: id, WorkspaceKey: ws, AgentSessionID: anchor.ID, CreatorID: user.ID, SandboxID: "sandbox", Phase: domain.CodingPhaseRunning, CreatedAt: time.Now().UTC()}
+		r := &retryInboxStore{CoreStore: f.service.codingStore()}
+		if _, created, err := r.CreateCodingSession(ctx, session, anchor, ""); err != nil || !created {
+			t.Fatalf("create session: %v %v", created, err)
+		}
+		s := &server{store: repo, authDisabled: true, coding: &codingServices{service: coding.NewService(coding.Options{Store: r})}}
+		mux := http.NewServeMux()
+		mux.HandleFunc("POST /api/coding/sessions/{id}/prompt", s.promptCodingSession)
+		handler := s.withHTTPCreateReceipts(mux, mux)
+		send := func(ctx context.Context, key string, status, count int) {
+			t.Helper()
+			req := httptest.NewRequestWithContext(ctx, "POST", "/api/coding/sessions/"+id+"/prompt", strings.NewReader(`{"prompt":"Continue"}`))
+			req.Header.Set("X-Workspace-Key", ws)
+			req.Header.Set("Idempotency-Key", key)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			items, err := repo.CodingInbox(t.Context(), id, 0)
+			if err != nil || w.Code != status || len(items) != count {
+				t.Fatalf("got %d with %d turns, want %d with %d: %v", w.Code, len(items), status, count, err)
+			}
+		}
+		fault := failSettingsRead(ctx, ".CodingSession", syscall.ECONNRESET)
+		fault.caller = "Prompt"
+		send(fault, "read", 500, 0)
+		if !fault.fired.Load() {
+			t.Fatal("expected prompt session read")
+		}
+		send(ctx, "read", 200, 1)
+		send(ctx, "read", 200, 1)
+		r.saveErr = syscall.ECONNRESET
+		send(ctx, "update", 500, 2)
+		r.saveErr = nil
+		send(ctx, "update", 503, 2)
+	}
 }
 
 func TestCodingInboxRetry(t *testing.T) {

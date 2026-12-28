@@ -1,11 +1,12 @@
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readParts, retryRead } from '@/lib/read-retry'
-import { useEffect, useMemo, useReducer, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
 const PAGE_SIZE = 250
+const MAX_PENDING_ISSUES = 2000
 const allIssues = () => true
 const EMPTY_ISSUES: Issue[] = []
 
@@ -20,6 +21,20 @@ export async function readScopedIssueRecords(query: IssueQueryInput, workspaceKe
     cursor = page.hasMore ? page.nextCursor : undefined
   } while (cursor && !signal?.aborted)
   return [...items.values()]
+}
+
+// Both responses are in ascending sort order, with the issue ID breaking ties.
+function mergeCycleRows(current: Issue[], requested: string[], incoming: Issue[]) {
+  const replaced = new Set([...requested, ...incoming.map(issue => issue.id)])
+  const merged: Issue[] = []
+  let i = 0
+  for (const issue of current) {
+    if (replaced.has(issue.id)) continue
+    while (i < incoming.length && (incoming[i].sortOrder < issue.sortOrder ||
+      incoming[i].sortOrder === issue.sortOrder && incoming[i].id < issue.id)) merged.push(incoming[i++])
+    merged.push(issue)
+  }
+  return merged.concat(incoming.slice(i))
 }
 
 /** Load relatives by ID so a filtered page still has parent trails and child progress. */
@@ -61,7 +76,8 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   const workspaceKey = data?.workspace.urlKey ?? ''
   const localIssues = data?.issues ?? EMPTY_ISSUES
   const queryKey = paged ? JSON.stringify(query) : ''
-  const refresh = useIssueQueryRefresh(workspaceKey, paged)
+  const cycleArrival = useRef<((ids: string[]) => void) | undefined>(undefined)
+  const refresh = useIssueQueryRefresh(workspaceKey, paged, cycleArrival)
   const [attempt, restart] = useReducer((value: number) => value + 1, 0)
   const [remote, setRemote] = useState<{ scope: string; issues: Issue[]; related?: Issue[]; error?: string }>()
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
@@ -69,30 +85,68 @@ export function useScopedIssueRecords(data: BootstrapData | undefined, query: Is
   useEffect(() => {
     if (!paged) return
     const controller = readController()
-    void retryRead(controller.signal, async part => {
-      const issues = await readScopedIssueRecords(JSON.parse(queryKey), workspaceKey, controller.signal, part)
-      const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree', part) : undefined
-      return { scope, issues, related }
-    }, error => {
-      setRemote(current => current?.scope === scope ? current : { scope, issues: [], error })
-    }).then(result => {
-      if (!controller.signal.aborted) setRemote(result)
-    }).catch(error => {
-      if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
-    })
-    return () => controller.abort()
+    const request: IssueQueryInput = JSON.parse(queryKey)
+    const pending = new Set<string>()
+    let timer: number | undefined
+    let members: Issue[] | undefined
+    let reading = false
+    const schedule = (ids: string[]) => {
+      // Beyond the detail cache capacity, one cycle refresh covers the backlog.
+      if (ids.length && pending.size > MAX_PENDING_ISSUES) return
+      for (const id of ids) if (pending.add(id).size > MAX_PENDING_ISSUES) break
+      if (reading || !pending.size || controller.signal.aborted) return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(load, 300)
+    }
+    if (request.filter?.field === 'cycle' && !request.sort && !request.direction && !includeHierarchy) cycleArrival.current = schedule
+    function load() {
+      reading = true
+      if (pending.size > MAX_PENDING_ISSUES) members = undefined
+      if (!members) pending.clear()
+      const values = [...pending].slice(0, 100)
+      for (const id of values) pending.delete(id)
+      const filter = { and: [request.filter, { field: 'id', operator: 'in', values }] }
+      void retryRead(controller.signal, async part => {
+        const rows = await readScopedIssueRecords(members ? { ...request, filter } : request, workspaceKey, controller.signal, part)
+        const issues = members ? mergeCycleRows(members, values, rows) : rows
+        const related = includeHierarchy ? await readIssueHierarchy(issues, workspaceKey, controller.signal, includeHierarchy === 'tree', part) : undefined
+        return { scope, issues, related }
+      }, error => {
+        setRemote(current => current?.scope === scope ? current : { scope, issues: [], error })
+      }).then(result => {
+        members = result.issues
+        if (!controller.signal.aborted) setRemote(result)
+      }).catch(error => {
+        members = undefined
+        if (!controller.signal.aborted) setRemote({ scope, issues: [], error: String(error.message ?? error) })
+      }).finally(() => { reading = false; schedule([]) })
+    }
+    load()
+    return () => { cycleArrival.current = undefined; controller.abort(); window.clearTimeout(timer) }
   }, [readController, workspaceKey, scope, queryKey, paged, refresh, attempt, includeHierarchy, data?.issueCollectionRevision])
   const result = remote?.scope === scope ? remote : undefined
-  const issues = useMemo(() => {
-    if (!enabled || (paged && !result)) return EMPTY_ISSUES
-    if (!paged) return localIssues.filter(predicate)
+  const priorIssues = useRef(localIssues)
+  useEffect(() => {
+    const previous = priorIssues.current
+    priorIssues.current = localIssues
+    if (previous === localIssues || !paged || query.filter?.field !== 'cycle' || predicate === allIssues) return
+    const known = new Map(result?.issues.map(issue => [issue.id, true]))
+    for (const issue of previous) known.set(issue.id, predicate(issue))
+    const arrivals = localIssues.filter(issue => predicate(issue) && !known.get(issue.id))
+    if (!arrivals.length) return
+    if (cycleArrival.current) cycleArrival.current(arrivals.map(issue => issue.id))
+    else restart()
+  }, [localIssues, paged, predicate, query.filter?.field, result])
+  const { issues, hierarchy } = useMemo(() => {
+    if (!paged || !result) return { issues: !paged && enabled ? localIssues.filter(predicate) : EMPTY_ISSUES, hierarchy: paged ? EMPTY_ISSUES : localIssues }
     const cached = new Map(localIssues.map(issue => [issue.id, issue]))
-    return (result?.issues ?? []).map(issue => {
+    const latest = (issue: Issue) => {
       const local = cached.get(issue.id)
       return local && local.version > issue.version ? local : issue
-    }).filter(predicate)
+    }
+    const issues = result.issues.map(latest).filter(predicate)
+    return { issues, hierarchy: [...issues, ...(result.related ?? []).map(latest)] }
   }, [localIssues, enabled, paged, predicate, result])
-  const hierarchy = useMemo(() => !paged ? localIssues : [...issues, ...(result?.related ?? [])], [paged, localIssues, issues, result?.related])
   const retry = () => {
     setRemote(undefined)
     restart()

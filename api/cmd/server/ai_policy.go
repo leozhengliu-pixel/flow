@@ -86,6 +86,29 @@ func (s *server) aiPolicyClaimedRuns(ctx context.Context, worker string, runs []
 		}
 		err := s.workspaceAIPolicy(ctx, run.WorkspaceKey, userID)
 		if err == nil {
+			// Finish saved answers before handing a recovered claim to any worker version.
+			if chat, ok := workerChatInfo(run); ok && run.Attempts > 1 {
+				result := store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunDone,
+					IfReplyCompleted: &store.AgentRunReply{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, UserID: userID, MessageID: chat.MessageID}}
+				if from, resume := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); resume && chat.Resume != nil {
+					result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
+				}
+				finished, err := s.store.FinishAgentRun(ctx, run.ID, worker, result, time.Now())
+				if retryAgentRead(err, run.Attempts) {
+					err = errors.Join(err, s.store.ReturnUncheckedChatClaim(ctx, run))
+				} else if err != nil && !store.MayHaveCommitted(err) && !errors.Is(err, store.ErrAgentRunLeaseLost) && !errors.Is(err, store.ErrAgentRunNotFound) {
+					result.IfReplyCompleted = nil
+					result.Status, result.Error = store.AgentRunFailed, "The agent run failed."
+					finished, err = s.store.FinishAgentRun(ctx, run.ID, worker, result, time.Now())
+				}
+				if err != nil {
+					log.Printf("agent run %s reply check: %s", run.ID, requestErrorCode(err))
+					continue
+				} else if finished.ID != "" {
+					agentRunElicitationLogs.Delete(run.ID)
+					continue
+				}
+			}
 			allowed = append(allowed, run)
 			continue
 		}

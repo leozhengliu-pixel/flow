@@ -354,10 +354,14 @@ func writeAuthorizationReadFailure(w http.ResponseWriter, r *http.Request, err e
 	return true
 }
 
-func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) bool {
+func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request, sourceErr ...*error) bool {
 	if hold, _ := r.Context().Value(projectionHoldKey{}).(*projectionHold); hold != nil {
 		hold.mu.Lock()
 		err, retryAfter := hold.authorizationErr, hold.retryAfter
+		retry := len(sourceErr) != 0 && errors.Is(err, store.ErrPeerSnapshotRequired)
+		if retry {
+			*sourceErr[0], hold.authorizationErr = err, nil
+		}
 		hold.mu.Unlock()
 		if retryAfter > 0 && (err == nil || errors.Is(err, errIssueAuthorizationProjectionRefused)) {
 			if isPublicDirectoryRequest(r) {
@@ -369,7 +373,7 @@ func writeResourceAuthorizationFailure(w http.ResponseWriter, r *http.Request) b
 			return true
 		}
 		if err != nil {
-			return writeAuthorizationReadFailure(w, r, err)
+			return retry || writeAuthorizationReadFailure(w, r, err)
 		}
 	}
 	return writeAuthorizationReadFailure(w, r, r.Context().Err())

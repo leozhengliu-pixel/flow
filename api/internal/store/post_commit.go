@@ -15,6 +15,7 @@ import (
 )
 
 const (
+	MaxBulkTriggerBytes          = 2 << 20
 	PostCommitProjectProgress    = "project_progress"
 	PostCommitTriage             = "triage"
 	PostCommitCompact            = "compact_collaboration"
@@ -55,6 +56,13 @@ type postCommitCompletionKey struct{}
 // PostCommitPlan is owned by one mutation. Its callback stages the work of
 // its current attempt; only the transaction inserting that event can save it.
 type PostCommitPlan struct {
+	BatchTargets            map[string]bool
+	BatchChanges            []domain.DomainEvent
+	BatchRemaining          int
+	BatchChannel            bool
+	BatchLoops              bool
+	BatchID, BatchWorkspace string
+
 	Revocations    []domain.WebhookDelivery
 	projectDisplay projectDisplayReceipt
 	event          string

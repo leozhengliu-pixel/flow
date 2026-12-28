@@ -77,7 +77,7 @@ func (s *SQLiteStore) loadAgentSessionLifecycleInputs(ctx context.Context, sourc
 	if !isNil {
 		r.data.AgentSessions = []domain.AgentSession{}
 	}
-	err = source.fields[index].Children(ctx, func(ordinal reflect.Value, node metadataLogicalNode) error {
+	err = source.fields[index].visitSessionInputs(ctx, scope, func(ordinal reflect.Value, node metadataLogicalNode) error {
 		selected := false
 		err := r.owner.withHeader(ctx, node, []string{"ID", "SlugID", "UserID", "DeletedAt"}, func(value reflect.Value) error {
 			item := value.Interface().(domain.AgentSession)
@@ -339,6 +339,7 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			publicationWork.Close()
 		}
 	}()
+	point := newLegacyMetadataPointRequest([]string{"agentSessions"})
 	written, callbackStarted := false, false
 	apply := func(ctx context.Context) error {
 		if err := s.writeMu.LockContext(ctx); err != nil {
@@ -476,6 +477,12 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			}
 			defer target.Release()
 		}
+		index, _, _ := metadataLogicalField("agentSessions")
+		base := stored.fields[index]
+		single := len(inputs.ordinals) == 1 && inputs.source.fields[index] == base && target.fields[index] == callback.fields[index]
+		if layout := base.sessionLayout(); single && layout != nil {
+			target.fields[index].keepSessionLayout(ctx, layout)
+		}
 		sinkWork, err = s.prepareMetadataAggregatePublication(ctx,
 			metadataAggregateImage{Source: before}, metadataAggregateImage{Source: target},
 			eventAggregateRef(event, aggregate), webhook, json.RawMessage("null"), event)
@@ -507,6 +514,10 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 		}
 		persistCtx := context.WithValue(ctx, legacyMetadataExtraFieldsKey{}, []string{"agentSessions", "agentActivities"})
 		persistCtx = context.WithValue(persistCtx, agentSessionLifecycleWriteKey{}, true)
+		if single {
+			point.sessionOrdinal, point.sessionID = inputs.ordinals[0], inputs.data.AgentSessions[0].ID
+			persistCtx = withLegacyMetadataPointFields(persistCtx, point)
+		}
 		merged, err := s.persistLegacyMetadataImage(persistCtx, tx, workspace, stored, target)
 		if err != nil {
 			return err

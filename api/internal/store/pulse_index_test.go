@@ -97,6 +97,23 @@ func TestPulseIndexCacheRebuildsOnlyOnUpdateChanges(t *testing.T) {
 	}
 }
 
+func TestPulseIndexWorkspaceIdentity(t *testing.T) {
+	repo := &SQLiteStore{workspaces: map[string]domain.Bootstrap{}}
+	for _, id := range []string{"first", "second"} {
+		update := domain.ProjectUpdate{ID: "update", ProjectID: "project", BodyData: map[string]any{
+			"type": "userMention", "id": "reader-" + id,
+		}}
+		repo.workspaces["team"] = domain.Bootstrap{
+			Workspace:      domain.Workspace{ID: id, URLKey: "team"},
+			ProjectUpdates: map[string][]domain.ProjectUpdate{"project": {update}},
+		}
+		feed, ok := repo.PulseFeed("team")
+		if !ok || len(feed.Recent) != 1 || len(feed.Recent[0].Mentions) != 1 || feed.Recent[0].Mentions[0] != "reader-"+id {
+			t.Fatalf("expected the mention from workspace %s", id)
+		}
+	}
+}
+
 func BenchmarkPulseIndexFingerprint(b *testing.B) {
 	updates := map[string][]domain.ProjectUpdate{}
 	for p := range 300 {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,6 +31,7 @@ type ResourceWindowRead struct {
 	work              uint64
 	projectPolicyOnly bool
 	peopleOnly        bool
+	trashViewer       *resourceAccessPolicy
 }
 
 func (r *ResourceWindowRead) Close() {
@@ -69,8 +71,9 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 	if projectPolicyOnly && userID != "" && kind == "people" {
 		r.peopleOnly, kind = true, "members"
 	}
+	handedOff := false
 	defer func() {
-		if err != nil {
+		if !handedOff {
 			r.Close()
 		}
 	}()
@@ -97,13 +100,7 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 		stamp, epoch, err = r.canonical(trackMetadataWorkDemand(ctx), workspace, kind, userID)
 	}
 	if err != nil {
-		if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
-			// The window does not fit, however idle the server is: a page
-			// budget refusal sends the client to the compatibility reads, a
-			// work budget one would ask it to try again.
-			err = errors.Join(ErrMetadataPageBudget, err)
-		}
-		return nil, err
+		return nil, resourceWindowBudgetError(err)
 	}
 	output := r.owner.metadataOutputContext(ctx)
 	r.Data, r.Revision, err = s.resourceWindowProjectAt(output, workspace, userID, key, r.Data, stamp, epoch)
@@ -116,7 +113,17 @@ func (s *SQLiteStore) beginResourceWindowRead(ctx context.Context, workspace, us
 	if err != nil {
 		return nil, err
 	}
+	handedOff = true
 	return r, nil
+}
+
+// A window that cannot fit even on an idle server needs compatibility reads.
+// Temporary contention still asks the client to retry.
+func resourceWindowBudgetError(err error) error {
+	if errors.Is(err, ErrMetadataWorkBudget) && !MetadataWorkContended(err) {
+		return errors.Join(ErrMetadataPageBudget, err)
+	}
+	return err
 }
 
 func resourceWindowCollections(kind string) ([]string, error) {
@@ -177,6 +184,10 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 	if err := r.reserve(ctx, nextNode.cost*8+128<<10); err != nil {
 		return err
 	}
+	return r.readWindowFields(ctx, userID, fields, collections, &nextNode)
+}
+
+func (r *ResourceWindowRead) readWindowFields(ctx context.Context, userID string, fields, collections []string, nextNode *metadataLogicalNode) error {
 	target := reflect.ValueOf(&r.Data).Elem()
 	for _, name := range fields {
 		index, field, _ := metadataLogicalField(name)
@@ -253,7 +264,7 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 				item = reflect.ValueOf(entry)
 			}
 			if err != nil {
-				if name == "trash" && userID != "" && (errors.Is(err, ErrResourceAccessChanged) || errors.Is(err, ErrMetadataWorkBudget)) {
+				if name == "trash" && userID != "" && errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrMetadataWorkBudget) {
 					return nil
 				}
 				return err
@@ -265,6 +276,9 @@ func (r *ResourceWindowRead) installed(ctx context.Context, kind, userID string)
 		}
 	}
 	r.Data.Trash = slices.DeleteFunc(r.Data.Trash, func(entry domain.TrashEntry) bool { return entry.ID == "" })
+	if nextNode == nil {
+		return ctx.Err()
+	}
 	next, err := nextNode.Value(ctx, int(nextNode.cost))
 	if err != nil {
 		return err
@@ -299,10 +313,14 @@ func (r *ResourceWindowRead) windowHeader(ctx context.Context, node metadataLogi
 		node metadataLogicalNode
 	}, 0, len(fields))
 	cost := uint64(256)
+	value := reflect.New(node.typ).Elem()
 	if err := node.Children(ctx, func(key reflect.Value, child metadataLogicalNode) error {
 		name := key.String()
 		if !slices.Contains(fields, name) {
 			return nil
+		}
+		if r.trashViewer != nil && name == "Title" {
+			return child.StringPrefix(ctx, 2000*utf8.UTFMax, trashTitle(value.FieldByName(name).Addr().Interface().(*string)))
 		}
 		if child.cost > (resourceWindowMaxWork-cost)/4 {
 			return ErrMetadataWorkBudget
@@ -319,7 +337,6 @@ func (r *ResourceWindowRead) windowHeader(ctx context.Context, node metadataLogi
 	if err := r.reserve(ctx, cost); err != nil {
 		return reflect.Value{}, err
 	}
-	value := reflect.New(node.typ).Elem()
 	for _, child := range children {
 		var field reflect.Value
 		var err error
@@ -361,7 +378,15 @@ type resourceWindowTrashHeader struct {
 	Icon            string   `json:"icon,omitempty"`
 	Color           string   `json:"color,omitempty"`
 	TeamIDs         []string `json:"teamIds"`
+	InheritedTeams  []string `json:"inheritedTeamIds,omitempty"`
 	ProjectIDs      []string `json:"projectIds"`
+}
+
+func trashTitle(title *string) func([]byte) error {
+	return func(chunk []byte) error {
+		*title += TruncateRunes(string(chunk), 2000-utf8.RuneCountInString(*title))
+		return nil
+	}
 }
 
 func (r *ResourceWindowRead) trashPayload(ctx context.Context, trash metadataLogicalNode) (json.RawMessage, error) {
@@ -387,11 +412,32 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 		return nil, ErrResourceAccessChanged
 	}
 	length, err := cursor.uint()
-	if err != nil || length > uint64(node.size) || cursor.offset+int64(length) > node.offset+node.size {
+	if err != nil {
+		return nil, err
+	}
+	if length > uint64(node.size) || cursor.offset+int64(length) > node.offset+node.size {
 		return nil, ErrMetadataRecordQuery
 	}
-	offset := cursor.offset
-	scanner := metadataCollectionScanner{ctx: ctx, input: bufio.NewReaderSize(io.NewSectionReader(node.source, offset, int64(length)), metadataRecordChunkBytes)}
+	return r.readTrashPayload(ctx, node.source, cursor.offset, int64(length), true)
+}
+
+type trashHeaderReader struct {
+	io.ReaderAt
+	err error
+}
+
+func (r *trashHeaderReader) ReadAt(p []byte, offset int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, offset)
+	// A complete read may still report io.EOF.
+	if err != nil && n < len(p) && r.err == nil {
+		r.err = err
+	}
+	return n, err
+}
+
+func (r *ResourceWindowRead) readTrashPayload(ctx context.Context, input io.ReaderAt, offset, length int64, installed bool) (json.RawMessage, error) {
+	source := &trashHeaderReader{ReaderAt: input}
+	scanner := metadataCollectionScanner{ctx: ctx, input: bufio.NewReaderSize(io.NewSectionReader(source, offset, length), metadataRecordChunkBytes)}
 	if err := scanner.spaces(); err != nil {
 		return nil, err
 	}
@@ -407,7 +453,7 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 				return nil
 			}
 			raw := make([]byte, int(key.size))
-			if _, err := node.source.ReadAt(raw, offset+key.offset); err != nil {
+			if _, err := source.ReadAt(raw, offset+key.offset); err != nil {
 				return err
 			}
 			var name string
@@ -419,9 +465,13 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 				return nil
 			}
 			target := reflect.ValueOf(&result).Elem().Field(field.Index[0])
+			if field.Name == "Title" && r.trashViewer != nil {
+				_, err := VisitMetadataJSONStringChunks(ctx, io.NewSectionReader(source, offset+value.offset, value.size), trashTitle(&result.Title))
+				return err
+			}
 			if field.Name == "Issue" {
 				// Bound the permissions separately from the issue body.
-				body := io.NewSectionReader(node.source, offset+value.offset, value.size)
+				body := io.NewSectionReader(source, offset+value.offset, value.size)
 				var grants metadataCollectionRange
 				err := visitCredentialFields(ctx, body, value.size, field.Type.Elem(), func(_ int, part metadataCollectionRange) error {
 					grants = part
@@ -430,18 +480,37 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 				if err != nil || grants.size == 0 {
 					return err
 				}
+				if p := r.trashViewer; p != nil && grants.size != int64(len("null")) || grants.size > metadataSummaryMaxBytes {
+					result.Issue = nil
+					subject := reflect.TypeFor[struct {
+						Type string `json:"subjectType"`
+					}]()
+					return credentialScanner(ctx, body, grants.offset, grants.size).array(func(grant metadataCollectionRange) error {
+						row := io.NewSectionReader(body, grant.offset, grant.size)
+						if p == nil || grant.size > metadataSummaryMaxBytes {
+							return visitCredentialFields(ctx, row, grant.size, subject, func(int, metadataCollectionRange) error { return ErrMetadataWorkBudget })
+						}
+						var g domain.IssuePermission
+						err := json.NewDecoder(row).Decode(&g)
+						if err == nil && g.Role != "" && !strings.EqualFold(g.Role, "none") && issueFacetGrant(p.metadata, p.teams, g.SubjectType, g.SubjectID) {
+							target.Set(reflect.New(field.Type.Elem()))
+							result.Issue.Permissions = []domain.IssuePermission{g} // One match suffices for trashHidden.
+						}
+						return err
+					}, 0)
+				}
 				target.Set(reflect.New(field.Type.Elem()))
 				target = target.Elem().FieldByName("Permissions")
 				value = metadataCollectionRange{value.offset + grants.offset, grants.size}
 			}
-			if value.size < 0 || uint64(value.size) > resourceWindowMaxWork/4 || field.Name == "Issue" && value.size > metadataSummaryMaxBytes {
+			if value.size < 0 || !installed && value.size > metadataSummaryMaxBytes || uint64(value.size) > resourceWindowMaxWork/4 {
 				return ErrMetadataWorkBudget
 			}
 			if err := r.reserve(ctx, uint64(value.size)*4+2048); err != nil {
 				return err
 			}
 			raw = make([]byte, int(value.size))
-			if _, err := node.source.ReadAt(raw, offset+value.offset); err != nil {
+			if _, err := source.ReadAt(raw, offset+value.offset); err != nil {
 				return err
 			}
 			if err := r.admitJSON(ctx, raw, target.Type()); err != nil {
@@ -453,11 +522,14 @@ func (r *ResourceWindowRead) trashHeader(ctx context.Context, node metadataLogic
 	if err == nil {
 		err = scanner.end()
 	}
+	if source.err != nil {
+		return nil, source.err
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, ErrMetadataWorkBudget) {
+		if !installed || errors.Is(err, ErrMetadataWorkBudget) {
 			return nil, err
 		}
 		return nil, ErrResourceAccessChanged
@@ -659,18 +731,18 @@ func (r *ResourceWindowRead) canonical(ctx context.Context, workspace, kind, use
 	if err != nil {
 		return stamp, epoch, err
 	}
-	if err := r.loadCanonical(ctx, tx, workspace, userID, collections); err != nil {
+	r.Data, err = r.canonicalCore(ctx, tx, workspace, userID)
+	if err == nil {
+		err = r.canonicalCollections(ctx, tx, workspace, collections, 0, nil)
+	}
+	if err != nil {
 		return stamp, epoch, err
 	}
+	normalizeStoredMetadata(&r.Data)
 	return stamp, epoch, tx.Rollback()
 }
 
-func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, workspace, userID string, collections []string) error {
-	var err error
-	r.Data, err = r.canonicalCore(ctx, tx, workspace, userID)
-	if err != nil {
-		return err
-	}
+func (r *ResourceWindowRead) canonicalCollections(ctx context.Context, tx *sqlTx, workspace string, collections []string, start int, visit func(int, RecordKey, int64) error) error {
 	for _, collection := range collections {
 		if collection == "projects" && r.projectPolicyOnly {
 			if err := r.canonicalProjectPolicy(ctx, tx, workspace); err != nil {
@@ -678,7 +750,7 @@ func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, works
 			}
 			continue
 		}
-		for offset := 0; ; offset += 128 {
+		for offset := start; ; offset += 128 {
 			rows, err := tx.QueryContext(ctx, `SELECT LENGTH(record_key),CASE WHEN LENGTH(record_key)<=? THEN record_key ELSE NULL END,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? ORDER BY collection_order,record_key LIMIT 128 OFFSET ?`, resourceWindowKeyBytes/4, workspace, collection, offset)
 			if err != nil {
 				return err
@@ -706,11 +778,14 @@ func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, works
 			if err != nil {
 				return err
 			}
-			for _, item := range candidates {
-				raw, err := r.canonicalSummary(ctx, tx, workspace, RecordKey{Kind: collection, ID: item.id}, item.size)
-				if collection == "trash" && errors.Is(err, ErrMetadataPageBudget) {
+			for i, item := range candidates {
+				if visit != nil {
+					if err := visit(offset+i, RecordKey{Kind: collection, ID: item.id}, item.size); err != nil {
+						return err
+					}
 					continue
 				}
+				raw, err := r.canonicalSummary(ctx, tx, workspace, RecordKey{Kind: collection, ID: item.id}, item.size)
 				if err != nil {
 					return err
 				}
@@ -730,7 +805,6 @@ func (r *ResourceWindowRead) loadCanonical(ctx context.Context, tx *sqlTx, works
 			}
 		}
 	}
-	normalizeStoredMetadata(&r.Data)
 	return nil
 }
 
@@ -942,4 +1016,183 @@ func (r *ResourceWindowRead) canonicalSummary(ctx context.Context, tx *sqlTx, wo
 	reader := &canonicalMetadataReader{ctx: ctx, tx: tx, workspace: workspace, key: key, size: size}
 	iter := jsoniter.Parse(jsoniter.ConfigCompatibleWithStandardLibrary, reader, 4096)
 	return projectLegacyRecordHeader(iter, reader, func(field string) bool { return resourceWindowHeaderField(key.Kind, field) })
+}
+
+// TrashWindowPage uses the access snapshot's team policy. The caller checks
+// the live credential and epoch again before delivering the encoded page.
+func (s *SQLiteStore) TrashWindowPage(ctx context.Context, access AccessContext, q PageRequest, development bool) (RecordPage, error) {
+	p := access.policy
+	if access.checkBinding(s) != nil || p.pointContent != nil || p.projectRef != "" {
+		return RecordPage{}, ErrAuthForbidden
+	}
+	limit, budget, err := metadataPageLimits(q)
+	if err != nil || q.Kind != "trash" || !s.BoundedMetadataEnabled() {
+		return RecordPage{}, ErrMetadataRecordQuery
+	}
+	ctx = trackMetadataWorkDemand(context.WithValue(ctx, metadataWorkLeaseKey{}, nil))
+	stamp := p.stamp
+	source, err := s.retainTrashSource(ctx, p)
+	if err != nil {
+		return RecordPage{}, err
+	}
+	var tx *sqlTx
+	if source != nil {
+		defer source.Release()
+	} else {
+		var held bool
+		if tx, held = heldWorkspaceReader(ctx, s, p.workspace); !held {
+			if err := requireUnpinnedWorkspace(ctx); err != nil {
+				return RecordPage{}, err
+			}
+			tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+			if err != nil {
+				return RecordPage{}, err
+			}
+			defer tx.Rollback()
+		}
+		stamp, err = s.projectReadStamp(ctx, tx, access)
+		if errors.Is(err, ErrAuthForbidden) {
+			return RecordPage{}, errors.Join(err, ErrResourceAccessChanged)
+		}
+		if err != nil {
+			return RecordPage{}, err
+		}
+	}
+	// Raw collection positions are distinct from the previous visible offsets.
+	q.Order = "trash-position-v1"
+	page := RecordPage{Items: []MetadataRecord{}, Revision: strconv.FormatInt(stamp.revision, 10), AuthzEpoch: access.AuthzEpoch}
+	start, err := ResourceWindowCursor(access, q, page.Revision)
+	if err != nil {
+		return RecordPage{}, err
+	}
+	remaining, next := int64(budget-4096), start
+	hidden := p.teams.trashHidden(p.metadata, true, nil)
+	roles := NewDocumentRoleEvaluator(p.metadata, p.key)
+	visit := func(index int, entry domain.TrashEntry) error {
+		if entry.ID == "" || !development && hidden(entry) ||
+			len(entry.TeamIDs) > 0 && !slices.ContainsFunc(entry.TeamIDs, access.TeamInCredential) {
+			return nil
+		}
+		var doc domain.Document
+		if p.selected() && entry.ResourceType == "document" && json.Unmarshal(entry.Payload, &doc) == nil && !roles.WithinKeyTeams(doc) {
+			return nil
+		}
+		var payload map[string]json.RawMessage
+		if json.Unmarshal(entry.Payload, &payload) == nil && payload != nil {
+			delete(payload, "issue")
+			delete(payload, "inheritedTeamIds")
+			payload["deletedAt"], _ = json.Marshal(entry.DeletedAt)
+			entry.Payload, _ = json.Marshal(payload)
+		}
+		entry.Links = nil
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			return err
+		}
+		item := MetadataRecord{Key: RecordKey{Kind: q.Kind, ID: entry.ID}, Version: page.Revision, Data: raw}
+		size, err := item.recordJSONBytes()
+		if err != nil {
+			return err
+		}
+		if len(page.Items) == limit || size+1 > remaining {
+			if len(page.Items) == 0 {
+				return ErrMetadataPageBudget
+			}
+			page.HasMore, next = true, index
+			return ErrMetadataIterationDone
+		}
+		remaining -= size + 1
+		page.Items = append(page.Items, item)
+		return nil
+	}
+	r := &ResourceWindowRead{owner: &ResourceRead{store: s}, trashViewer: p}
+	if err = r.reserve(ctx, 2<<20); err == nil {
+		err = r.visitTrashHeaders(ctx, source, tx, p.workspace, start, development, visit)
+	}
+	if errors.Is(err, ErrMetadataIterationDone) {
+		page.Next, err = SealResourceWindowCursor(access, q, page.Revision, next)
+	}
+	if err != nil {
+		r.Close()
+		return RecordPage{}, resourceWindowBudgetError(err)
+	}
+	if !registerMetadataOutputClose(ctx, r.Close) {
+		r.Close()
+		return RecordPage{}, recordMetadataOutputError(ctx, ErrBoundedMetadataCoverage)
+	}
+	return page, ctx.Err()
+}
+
+// visitTrashHeaders borrows one exact installed source or its SQL snapshot.
+// Only the page's encoded records survive a visit.
+func (r *ResourceWindowRead) visitTrashHeaders(ctx context.Context, source *metadataLogicalSource, tx *sqlTx, workspace string, start int, development bool, visit func(int, domain.TrashEntry) error) error {
+	typ := reflect.TypeFor[domain.TrashEntry]()
+	// Bound the work of scanning hidden rows as well as the encoded page.
+	// Apply the window's row allowance only to positions visited on this page.
+	rowWork := uint64(typ.Size())*3 + 256
+	maxRows := int(resourceWindowMaxWork / rowWork)
+	if source == nil {
+		if err := r.reserve(ctx, 2<<20); err != nil {
+			return err
+		}
+		return r.canonicalCollections(ctx, tx, workspace, []string{"trash"}, start, func(index int, key RecordKey, size int64) error {
+			if index-start >= maxRows {
+				return ErrMetadataWorkBudget
+			}
+			scratch := ResourceWindowRead{owner: &ResourceRead{store: r.owner.store}, work: r.work, trashViewer: r.trashViewer}
+			defer scratch.Close()
+			snapshot := &metadataCollectionSnapshot{store: r.owner.store, tx: tx, workspace: workspace}
+			input := &metadataGenericJSONWindow{input: &metadataSnapshotReaderAt{ctx: ctx, snapshot: snapshot, key: key, size: size}}
+			var entry domain.TrashEntry
+			var used int64
+			if err := visitCredentialFields(ctx, input, size, typ, func(i int, part metadataCollectionRange) (err error) {
+				row := io.NewSectionReader(input, part.offset, part.size)
+				switch typ.Field(i).Name {
+				case "Links":
+					return nil
+				case "Title":
+					_, err = VisitMetadataJSONStringChunks(ctx, row, trashTitle(&entry.Title))
+					return err
+				case "Payload":
+					entry.Payload, err = scratch.readTrashPayload(ctx, input, part.offset, part.size, false)
+					return err
+				}
+				if used += part.size; used+int64(len(entry.Payload)) > metadataSummaryMaxBytes {
+					return ErrMetadataPageBudget
+				}
+				return json.NewDecoder(row).Decode(reflect.ValueOf(&entry).Elem().Field(i).Addr().Interface())
+			}); err != nil {
+				return err
+			}
+			return visit(index, entry)
+		})
+	}
+	selected := directoryOutputFields(typ, "Payload", "Links")
+	field, _, _ := metadataLogicalField("trash")
+	return r.owner.nativeArray(ctx, source.fields[field], func(index int, child metadataLogicalNode) error {
+		if index < start {
+			return nil
+		}
+		if index-start >= maxRows {
+			return ErrMetadataWorkBudget
+		}
+		scratch := ResourceWindowRead{owner: &ResourceRead{store: r.owner.store}, work: r.work, trashViewer: r.trashViewer}
+		defer scratch.Close()
+		item, err := scratch.windowHeader(ctx, child, selected)
+		if err != nil {
+			return err
+		}
+		entry := item.Interface().(domain.TrashEntry)
+		entry.Payload, err = scratch.trashPayload(ctx, child)
+		if err != nil {
+			if errors.Is(err, ErrResourceAccessChanged) && !errors.Is(err, ErrMetadataWorkBudget) && !development {
+				return nil
+			}
+			return err
+		}
+		if err := scratch.admitEncoding(ctx, entry); err != nil {
+			return err
+		}
+		return visit(index, entry)
+	})
 }

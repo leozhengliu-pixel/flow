@@ -59,6 +59,14 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 	if _, _, err := writer.CreateCodingSession(t.Context(), session, task, ""); err != nil {
 		t.Fatal(err)
 	}
+	export, _, err := writer.CreatePersonalDataExport(t.Context(), f.data.Viewer.ID, now, personalDataExportWindow, personalDataExportLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := panelSnapshot(t, f, f.data.Viewer.ID)
+	if err := writer.AppendCodingSnapshotLog(t.Context(), ws, snapshot.ID, []byte("Building environment")); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(ws)); err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +100,10 @@ func TestWorkspaceReadsDuringPeerLag(t *testing.T) {
 		{"/api/issue-records/project-summary?projectId=current-project", "", `"total":1`},
 		{"/api/coding/sessions", "", session.ID},
 		{"/api/coding/sessions/" + session.ID, "", session.ID},
+		{"/api/account/data-exports", "", export.ID},
+		{"/api/coding/environments/" + snapshot.EnvironmentID + "/snapshots", "", snapshot.ID},
+		{"/api/coding/snapshots/" + snapshot.ID + "/logs", "", "Building environment"},
+		{"/api/coding/environments/" + snapshot.EnvironmentID, "", snapshot.EnvironmentID},
 		{"/api/agent/status", "", `"protocol"`},
 		{"/api/viewer", "", name},
 		{"/api/api-keys", "", keyID},

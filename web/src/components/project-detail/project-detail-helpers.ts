@@ -1,3 +1,4 @@
+import { parseAppRoute, projectPath } from '@/lib/app-routes'
 import { format } from 'date-fns'
 
 import type { Initiative, Project } from '@/types/flow'
@@ -38,5 +39,9 @@ export function initiativeStatusLabel(status: Initiative['status']) {
 
 /** Link to the project's issues filtered to one milestone (what the reference app copies for a milestone). */
 export function projectMilestoneLink(milestoneId: string) {
-  return `${location.origin}${location.pathname.replace(/\/(overview|activity|issues)$/, '/issues')}?projectMilestoneId=${encodeURIComponent(milestoneId)}`
+  const route = parseAppRoute(location.pathname)
+  const path = route.kind === 'project' || route.kind === 'project-saved-view'
+    ? projectPath(route.workspaceSlug, { slugId: route.projectSlugId }, 'issues')
+    : location.pathname
+  return `${location.origin}${path}?projectMilestoneId=${encodeURIComponent(milestoneId)}`
 }

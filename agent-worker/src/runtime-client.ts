@@ -73,6 +73,7 @@ export type RunPayload = {
   run: AgentRun
   principal: { mode: string; userId: string; tools?: string[] }
   context?: { system: string; latestPrompt: string; messages?: PromptMessage[] }
+  settled?: boolean
   chat?: ChatRunInfo
   thread?: ThreadRunInfo
   loop?: LoopRunInfo
@@ -127,8 +128,8 @@ export class FlowRuntimeClient {
   }
 
   /** Posts one activity of the run (a chat run's reply part: chat-run.ts). */
-  activity(runId: string, activity: unknown) {
-    return this.call<{ messageId?: string; settled?: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/activities`, activity)
+  activity(runId: string, activity: unknown, signal?: AbortSignal) {
+    return this.call<{ messageId?: string; settled?: boolean }>('POST', `/runs/${encodeURIComponent(runId)}/activities`, activity, signal)
   }
 
   /** The session's suspended harness state (agent_session_states), or undefined when none is stored. */

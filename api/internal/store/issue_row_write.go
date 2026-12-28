@@ -536,6 +536,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		stored = domain.Bootstrap{}
 	}
 	defer releaseSource()
+	points := source.prepareMoveDocuments(ctx, w.input.TeamID)
 	tx, err := s.db.BeginTx(ctx, s.recordTxOptions())
 	if err != nil {
 		return err
@@ -706,7 +707,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 	defer states.close()
 	metadata.States, storedMetadata.States = states.states, slices.Clone(states.states)
-	inputs, err := s.loadIssueProjectInputsFrom(ctx, w.workspace, &metadata, *target, w.input, source)
+	inputs, err := s.loadIssueProjectInputsFrom(ctx, w.workspace, &metadata, *target, w.input, source, points)
 	if err != nil {
 		return err
 	}

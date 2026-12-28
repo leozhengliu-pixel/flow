@@ -144,10 +144,17 @@ type teamMemberNames struct {
 	err   error
 }
 
-func (s *server) teamMemberNames(ctx context.Context, workspace string) teamMemberNames {
+func (s *server) teamMemberNames(ctx context.Context, workspace string, changes ...domain.TeamMemberChange) teamMemberNames {
+	var selection store.MemberDirectorySelection
+	if changes != nil {
+		selection.Users, selection.Teams = map[string]bool{}, map[string]bool{}
+		for _, change := range changes {
+			selection.Users[change.UserID], selection.Teams[change.TeamID] = true, true
+		}
+	}
 	names := teamMemberNames{users: map[string]domain.User{}, teams: map[string]domain.Team{}}
 	if s.store.BoundedMetadataEnabled() {
-		read, found, err := s.store.BeginMemberDirectoryRead(ctx, workspace, !s.authDisabled)
+		read, found, err := s.store.BeginMemberDirectoryRead(ctx, workspace, !s.authDisabled, selection)
 		if err != nil || !found {
 			names.err = err
 			return names
@@ -163,13 +170,17 @@ func (s *server) teamMemberNames(ctx context.Context, workspace string) teamMemb
 		return names
 	}
 	for _, team := range data.Teams {
-		names.teams[team.ID] = team
+		if changes == nil || selection.Teams[team.ID] {
+			names.teams[team.ID] = team
+		}
 	}
 	for _, user := range data.Users {
-		names.users[user.ID] = user
+		if changes == nil || selection.Users[user.ID] {
+			names.users[user.ID] = user
+		}
 	}
 	if !s.authDisabled {
-		if members, err := s.store.ListMembers(ctx, data.Workspace.ID); err == nil {
+		if members, err := s.store.SelectedMembers(ctx, data.Workspace.ID, selection); err == nil {
 			for _, member := range members {
 				names.users[member.User.ID] = member.User
 			}
@@ -271,14 +282,16 @@ func (s *server) recordTeamMemberAudit(ctx context.Context, workspace string, ac
 	}
 	// The change is committed, so it is recorded even when the request has ended.
 	ctx = context.WithoutCancel(ctx)
-	names := s.teamMemberNames(ctx, workspace)
+	namesCtx, cancelNames := context.WithTimeout(ctx, 5*time.Second)
+	names := s.teamMemberNames(namesCtx, workspace, changes...)
+	cancelNames()
 	defer names.closeUnscoped()
 	if names.err != nil {
 		s.memberWebhookAuditFailed(workspace, "team member audit names", names.err)
-		return
 	}
 	names.decorate(changes)
-	ctx = store.WithMetadataFields(ctx, "auditLog")
+	ctx, cancel := context.WithTimeout(store.WithMetadataFields(ctx, "auditLog"), 5*time.Second)
+	defer cancel()
 	if actor.committedWorkspaceID != "" && s.store.BoundedMetadataEnabled() {
 		var staged domain.Bootstrap
 		appendTeamMemberAudit(&staged, actor, names, reason, changes, extra)
@@ -394,7 +407,7 @@ func (s *server) changeTeamMember(r *http.Request, workspace, workspaceID string
 		checkTeamMembershipGains(r, &request)
 	}
 	result, err := s.store.ChangeTeamMembership(r.Context(), request)
-	if err == nil && !request.DryRun {
+	if !request.DryRun && (err == nil || !request.Member && len(result.Changes) > 0) {
 		declared := request.Origin
 		if len(request.RequireOrigins) == 1 {
 			declared = request.RequireOrigins[0]
@@ -661,13 +674,9 @@ func (s *server) deleteTeamMembership(w http.ResponseWriter, r *http.Request) {
 		writeTeamMemberError(w, err, result.Kept)
 		return
 	}
-	names := s.teamMemberNames(r.Context(), workspaceKey(r))
+	names := s.teamMemberNames(r.Context(), workspaceKey(r), domain.TeamMemberChange{TeamID: team.ID, UserID: request.UserID})
 	defer names.closeUnscoped()
-	if names.err != nil {
-		if !dryRun && len(result.Changes) > 0 {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load member names")
-			return
-		}
+	if names.err != nil && (dryRun || len(result.Changes) == 0) {
 		writeAPIStoreFailure(w, names.err, "Could not load member names")
 		return
 	}
@@ -814,21 +823,22 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 			result.Kept = append(result.Kept, *changed.Kept)
 			continue
 		}
+		result.Removed = append(result.Removed, changed.Changes...)
 		if err != nil {
 			audit(append(slices.Clone(result.Added), result.Removed...))
 			writeTeamMemberError(w, err, nil)
 			return
 		}
-		result.Removed = append(result.Removed, changed.Changes...)
 	}
-	names := s.teamMemberNames(r.Context(), workspace)
-	defer names.closeUnscoped()
-	if names.err != nil {
-		audit(append(slices.Clone(result.Added), result.Removed...))
-		if !input.DryRun && len(result.Added)+len(result.Removed) > 0 {
-			writeAPIError(w, http.StatusInternalServerError, apiErrorInternal, "Could not load member names")
-			return
+	wanted := append(slices.Clone(result.Added), result.Removed...)
+	for _, list := range [][]domain.TeamMemberKept{result.Kept, result.Skipped} {
+		for _, item := range list {
+			wanted = append(wanted, domain.TeamMemberChange{UserID: item.UserID})
 		}
+	}
+	names := s.teamMemberNames(r.Context(), workspace, wanted...)
+	defer names.closeUnscoped()
+	if names.err != nil && (input.DryRun || len(result.Added)+len(result.Removed) == 0) {
 		writeAPIStoreFailure(w, names.err, "Could not load member names")
 		return
 	}

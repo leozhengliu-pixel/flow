@@ -63,7 +63,10 @@ func (s *server) inProcessLoopConnectors(ctx context.Context, workspace string, 
 func (s *server) prepareLoopRun(ctx context.Context, workspace string, loop domain.Loop, trigger loopTrigger, rec *loopRunRecorder, connectors loopConnectorSetup) (*loopRunContext, error) {
 	limits := s.loopLimits()
 	started := time.Now()
-	directory, ok := s.store.WorkspaceMetadataFields(workspace, "users")
+	directory, ok, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "users")
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, errNotFound
 	}
@@ -81,7 +84,6 @@ func (s *server) prepareLoopRun(ctx context.Context, workspace string, loop doma
 		}
 		data.Viewer, data.ViewerRole = *owner, "admin"
 	} else {
-		var err error
 		if data, err = s.store.PagedWorkspaceMetadata(ctx, workspace, owner.ID); err != nil {
 			return nil, &loopRunError{reason: "unavailable", message: "the loop owner cannot access this workspace"}
 		}
@@ -125,11 +127,11 @@ func (s *server) prepareLoopRun(ctx context.Context, workspace string, loop doma
 	contract := rec.run.OutputContract
 	if contract == nil {
 		contractStarted := time.Now()
-		documents := []domain.Document{}
-		if stored, ok := s.store.WorkspaceMetadataFields(workspace, "documents"); ok {
-			documents = stored.Documents
+		stored, _, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "documents")
+		if err != nil {
+			return nil, err
 		}
-		contract = resolveLoopContract(data, documents, loop, s.loopRunContract(ctx, workspace, loop), trigger, time.Now())
+		contract = resolveLoopContract(data, stored.Documents, loop, s.loopRunContract(ctx, workspace, loop), trigger, time.Now())
 		rec.timing.LoadMs += time.Since(contractStarted).Milliseconds()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -149,9 +151,17 @@ func (s *server) prepareLoopRun(ctx context.Context, workspace string, loop doma
 }
 
 // systemPrompt is the run's system prompt.
-func (lc *loopRunContext) systemPrompt(ctx context.Context) string {
-	entity := lc.s.loopEntityContext(ctx, lc.workspace, lc.data, lc.trigger)
-	return loopSystemPrompt(lc.data, lc.loop, lc.trigger, entity, lc.scope, lc.s.webSearchAvailable(), lc.s.loopInstructionReferences(ctx, lc.workspace, lc.data, lc.loop), lc.plan) + loopReplySkillsPrompt(lc.rec.skills) + lc.rec.contextPrompt
+func (lc *loopRunContext) systemPrompt(ctx context.Context) (string, error) {
+	var entity string
+	_, err := loopRetry(ctx, lc.limits, func() error {
+		var err error
+		entity, err = lc.s.loopEntityContext(ctx, lc.workspace, lc.data, lc.trigger)
+		return err
+	})
+	if loopTransientError(err) {
+		return "", &loopRunError{reason: "unavailable", message: "Could not load the triggering issue.", err: err}
+	}
+	return loopSystemPrompt(lc.data, lc.loop, lc.trigger, entity, lc.scope, lc.s.webSearchAvailable(), lc.s.loopInstructionReferences(ctx, lc.workspace, lc.data, lc.loop), lc.plan) + loopReplySkillsPrompt(lc.rec.skills) + lc.rec.contextPrompt, nil
 }
 
 // runToolCall runs one tool call of the run's model (not report_progress or finish_run, which the run handles itself)
@@ -196,7 +206,7 @@ func (lc *loopRunContext) runToolCall(ctx context.Context, call domain.AgentTool
 	}
 	var document *loopDocumentWrite
 	if callErr == nil && name == "save_document" {
-		document, callErr = s.prepareLoopDocumentWrite(rec, data, contract, call)
+		document, callErr = s.prepareLoopDocumentWrite(ctx, rec, data, contract, call)
 		if callErr == nil && document.arguments != nil {
 			// The contract's title for this run and its team; the
 			// team must still be one the loop can use.

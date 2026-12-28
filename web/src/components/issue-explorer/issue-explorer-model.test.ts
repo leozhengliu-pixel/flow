@@ -401,3 +401,15 @@ describe('issue explorer workflow model', () => {
     expect(renamedRows[2].parent?.title).toBe('Renamed parent')
   })
 })
+
+it('uses the chosen branch and prompt formats for bulk copies', async () => {
+  const data = makeBootstrap()
+  data.userSettings = { [viewer.id]: { branchFormat: 'identifier', codingPromptTemplate: 'Fix {{issue.branchName}}' } as typeof data.userSettings[string] }
+  const issues = [makeIssue(), makeIssue({ id: 'second', identifier: 'TST-42' })]
+  const writeText = vi.fn()
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  for (const action of ['copyBranch', 'copyPrompt'] as const) {
+    await executeExplorerBulkAction({ action, ids: issues.map(issue => issue.id), data, issuesById: new Map(issues.map(issue => [issue.id, issue])), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn() })
+    expect(writeText).toHaveBeenLastCalledWith(issues.map(issue => (action === 'copyPrompt' ? 'Fix ' : '') + issue.identifier.toLowerCase()).join('\n\n'))
+  }
+})

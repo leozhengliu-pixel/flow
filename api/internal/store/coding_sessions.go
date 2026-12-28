@@ -372,7 +372,7 @@ func (s *SQLiteStore) CodingSession(ctx context.Context, workspaceKey, id string
 
 // CodingSessionByAgentSession reads the session anchored to an AgentTask.
 func (s *SQLiteStore) CodingSessionByAgentSession(ctx context.Context, workspaceKey, agentSessionID string) (domain.CodingSession, error) {
-	session, err := scanCodingSession(s.db.QueryRowContext(ctx, `SELECT `+codingSessionColumns+` FROM coding_sessions WHERE workspace_key=? AND agent_session_id=?`, workspaceKey, agentSessionID).Scan)
+	session, err := scanCodingSession(s.codingAnchorRow(ctx, `SELECT `+codingSessionColumns+` FROM coding_sessions WHERE workspace_key=? AND agent_session_id=?`, workspaceKey, agentSessionID))
 	return codingSessionWorkspace(session, workspaceKey), err
 }
 
@@ -1066,21 +1066,34 @@ func (s *SQLiteStore) BuiltinAgentUserID(ctx context.Context, workspaceKey strin
 // IsCodingAnchor reports whether an AgentTask anchors a coding session (the
 // application worker never delivers those: the coding session drives them).
 func (s *SQLiteStore) IsCodingAnchor(ctx context.Context, workspaceKey, agentSessionID string) bool {
-	var count int
-	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coding_sessions WHERE workspace_key=? AND agent_session_id=?`, workspaceKey, agentSessionID).Scan(&count) == nil && count > 0
+	found, _ := s.CodingAnchorExists(ctx, workspaceKey, agentSessionID)
+	return found
 }
 
-// codingAnchorPhase is the phase of the coding session task anchors ("" when
-// it anchors none).
-func (s *SQLiteStore) codingAnchorPhase(ctx context.Context, workspaceKey string, task domain.AgentTask) domain.CodingSessionPhase {
-	if task.CodingSessionID == "" {
-		return ""
+func (s *SQLiteStore) CodingAnchorExists(ctx context.Context, workspaceKey, agentSessionID string) (bool, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM coding_sessions WHERE workspace_key=? AND agent_session_id=?`, workspaceKey, agentSessionID).Scan(&count)
+	return count > 0, err
+}
+
+// Retry only the lookup, before applying an activity to either side of the anchor.
+func (s *SQLiteStore) codingAnchorRow(ctx context.Context, query string, args ...any) func(...any) error {
+	return func(dest ...any) error {
+		for attempt := 1; ; attempt++ {
+			err := s.db.QueryRowContext(ctx, query, args...).Scan(dest...)
+			if err == nil || errors.Is(err, sql.ErrNoRows) || attempt == 5 {
+				return err
+			}
+			if err := concurrentWriteBackoff(ctx, attempt); err != nil {
+				return err
+			}
+		}
 	}
-	var phase string
-	if err := s.db.QueryRowContext(ctx, `SELECT phase FROM coding_sessions WHERE workspace_key=? AND id=? AND agent_session_id=?`, workspaceKey, task.CodingSessionID, task.ID).Scan(&phase); err != nil {
-		return ""
-	}
-	return domain.CodingSessionPhase(phase)
+}
+
+func (s *SQLiteStore) codingAnchorPhase(ctx context.Context, workspaceKey string, task domain.AgentTask) (phase domain.CodingSessionPhase, err error) {
+	err = s.codingAnchorRow(ctx, `SELECT phase FROM coding_sessions WHERE workspace_key=? AND id=? AND agent_session_id=?`, workspaceKey, task.CodingSessionID, task.ID)(&phase)
+	return phase, err
 }
 
 // codingAnchorAccepts reports whether a coding session in phase writes an

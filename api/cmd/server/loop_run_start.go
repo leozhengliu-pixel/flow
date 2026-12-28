@@ -22,6 +22,14 @@ func (s *server) startLoopRun(ctx context.Context, workspace, loopID string, tri
 	return domain.LoopRun{}, store.ErrLoopStartChanged
 }
 
+// loopStartReadError lets the queue repeat a start whose read was interrupted.
+func loopStartReadError(err error) error {
+	if errors.Is(err, context.Canceled) || isRetryableBusy(err) || databaseUnavailable(err) || store.IsDatabaseLockConflict(err) {
+		return errors.Join(store.ErrEventReceiversUnavailable, err)
+	}
+	return err
+}
+
 func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, trigger loopTrigger, actorID string) (domain.LoopRun, error) {
 	read, ok, err := s.store.BeginLoopRunStartRead(ctx, workspace, loopID)
 	if err != nil {
@@ -37,21 +45,35 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	if loop == nil {
 		return domain.LoopRun{}, errNotFound
 	}
+	if !trigger.scheduleNext.IsZero() && (loop.TriggerType != "schedule" || !loopLive(*loop) ||
+		loop.NextRunAt == nil || !loop.NextRunAt.Equal(trigger.scheduleNext) || loopScheduleKey(*loop) != trigger.scheduleConfig) {
+		return domain.LoopRun{}, errConflict
+	}
 	if err := s.loopRunnable(data, *loop); err != nil {
 		return domain.LoopRun{}, err
 	}
 	guardKey := loopID + "|" + trigger.EntityID
 	if !loopGuards.claim(guardKey, trigger.Kind == "event", time.Now(), func(id string) bool {
-		previous, err := s.store.LoopRun(context.Background(), workspace, id)
+		var previous domain.LoopRun
+		previous, err = s.store.LoopRun(ctx, workspace, id)
 		return err == nil && previous.Status != "running"
 	}) {
+		if trigger.Kind == "schedule" && err != nil && !errors.Is(err, store.ErrLoopRunNotFound) {
+			return domain.LoopRun{}, errors.Join(store.ErrEventReceiversUnavailable, err)
+		}
 		return domain.LoopRun{}, errConflict
 	}
 	now := time.Now().UTC()
-	run := domain.LoopRun{ID: idgen.New("loop_run_"), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
+	run := domain.LoopRun{ID: firstNonEmpty(trigger.bulkRunID, idgen.New("loop_run_")), LoopID: loopID, Status: "running", Trigger: trigger.Kind, EventType: trigger.EventType, EntityType: trigger.EntityType, EntityID: trigger.EntityID, ActorID: actorID, StartedAt: now}
 	if trigger.EntityType == "issue" {
-		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil {
+		if issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID); err == nil && (trigger.bulkRunID == "" || issue.ID == trigger.EntityID) {
 			run.EntityIdentifier = issue.Identifier
+		} else if trigger.bulkRunID != "" {
+			if err = loopStartReadError(err); !errors.Is(err, store.ErrEventReceiversUnavailable) {
+				err = errors.Join(errConflict, err)
+			}
+			loopGuards.abandon(guardKey, err)
+			return domain.LoopRun{}, err
 		}
 	} else if trigger.EntityID != "" {
 		if err := read.LoadEntity(ctx, trigger.EntityType, trigger.EntityID); err != nil {
@@ -83,11 +105,11 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 	}
 	var budgetErr error
 	if onWorker {
-		if s.workerLoopRunInFlight(writeCtx, workspace, loopID, trigger.EntityID) {
-			loopGuards.release(guardKey)
-			return domain.LoopRun{}, errConflict
+		budgetErr = s.reserveWorkerLoopRun(writeCtx, workspace, limits, &run)
+		if errors.Is(budgetErr, errConflict) || errors.Is(budgetErr, store.ErrEventReceiversUnavailable) {
+			loopGuards.abandon(guardKey, budgetErr)
+			return domain.LoopRun{}, budgetErr
 		}
-		budgetErr = s.reserveWorkerLoopRun(writeCtx, workspace, limits)
 	} else {
 		budgetErr = registry.reserve(workspace, limits)
 	}
@@ -97,6 +119,9 @@ func (s *server) tryStartLoopRun(ctx context.Context, workspace, loopID string, 
 			item := loopByID(data, loopID)
 			if item == nil {
 				return errNotFound
+			}
+			if !trigger.scheduleNext.IsZero() && (item.NextRunAt == nil || !item.NextRunAt.Equal(trigger.scheduleNext)) {
+				return errConflict
 			}
 			version := ensureLoopVersion(data, item)
 			run.VersionID, run.Version = version.ID, version.Version

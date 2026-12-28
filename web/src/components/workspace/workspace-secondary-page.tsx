@@ -1,3 +1,4 @@
+import { linkedLabel } from '@/lib/app-routes'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { publishTeamResourcesChange } from '@/lib/team-resource-sync'
@@ -74,6 +75,7 @@ type Props = {
   workflowId?: string;
   workflowRunId?: string;
   editing?: boolean;
+  groupId?: string;
   resourceId?: string;
   resourceName?: string;
   resourceType?: "issue" | "project" | "initiative";
@@ -126,7 +128,7 @@ export function WorkspaceSecondaryPage(props: Props) {
       {(kind === "team-updates" || kind === "team-update") && team && <TeamUpdates data={data} team={team} single={kind === "team-update"} onNavigate={props.onNavigate} />}
       {(kind === "team-resources" || kind === "team-links") && team && <ResourcesPage key={`${data.workspace.urlKey}:${team.id}`} workspaceKey={data.workspace.urlKey} team={team} linksOnly={kind === "team-links"} />}
       {kind === "release-note" && <ReleaseNotePage data={data} note={props.releaseNote} />}
-      {kind === "label" && <LabelPage data={data} labelName={props.resourceName} resourceType={props.resourceType} onReload={props.onReload} />}
+      {kind === "label" && <LabelPage data={data} labelName={props.resourceName} groupId={props.groupId} resourceId={props.resourceId} resourceType={props.resourceType} onReload={props.onReload} />}
     </main>
   );
 }
@@ -525,20 +527,22 @@ function ResourcesPage({ workspaceKey, team, linksOnly }: { workspaceKey: string
 
 function ReleaseNotePage({ data, note }: { data: BootstrapData; note?: ReleaseNote }) { const { t, formatDate } = useI18n(); const item = note || data.releaseNotes[0]; if (!item) return <section className="secondary-content"><EmptyState title={t("Release note not found")} body={t("This release note is no longer available.")} /></section>; return <article className="secondary-content release-note-content"><div className="release-note-meta">{item.publishedAt ? t("Published") : t("Draft")} · {formatDate(item.updatedAt, { dateStyle: "medium" })}</div><h2>{item.title}</h2><div className="release-note-body">{item.body}</div><div className="release-note-author"><UserAvatar name={item.creator.displayName || item.creator.name} avatarUrl={item.creator.avatarUrl} userId={item.creator.id} /><span>{item.creator.displayName || item.creator.name}</span></div></article>; }
 
-function LabelPage({ data, labelName, resourceType = "issue", onReload }: { data: BootstrapData; labelName?: string; resourceType?: "issue" | "project" | "initiative"; onReload?: () => Promise<void> }) {
+function LabelPage({ data, labelName, groupId, resourceId, resourceType = "issue", onReload }: { data: BootstrapData; labelName?: string; groupId?: string; resourceId?: string; resourceType?: "issue" | "project" | "initiative"; onReload?: () => Promise<void> }) {
   const { t } = useI18n();
   const [search, setSearch] = useState("");
   const [triageOnly, setTriageOnly] = useState(false);
-  const label = data.labels.find(item => item.name === labelName && (item.resourceType ?? "issue") === resourceType) || data.labels.find(item => (item.resourceType ?? "issue") === resourceType);
-  const labelId = label?.id;
+  const single = groupId ? undefined : linkedLabel(data.labels, resourceType, labelName ?? "", resourceId);
+  const group = single || resourceId ? undefined : data.labelGroups.find(item => item.resourceType === resourceType && (groupId ? item.id === groupId : item.name.toLowerCase() === labelName?.toLowerCase()));
+  const label = single ?? group;
+  const ids = useMemo(() => new Set(group ? data.labels.filter(item => item.groupId === group.id).map(item => item.id) : single ? [single.id] : []), [data.labels, group, single]);
   const projects = useMemo(() => {
-    if (!labelId) return [];
-    return filterLabelItems(data.projects.filter(project => project.labelIds.includes(labelId)).map(project => ({ ...project, title: project.name })), { search, triageOnly: false, resourceType });
-  }, [data.projects, labelId, resourceType, search]);
+    if (!ids.size) return [];
+    return filterLabelItems(data.projects.filter(project => project.labelIds.some(id => ids.has(id))).map(project => ({ ...project, title: project.name })), { search, triageOnly: false, resourceType });
+  }, [data.projects, ids, resourceType, search]);
   const initiatives = useMemo(() => {
-    if (!labelId) return [];
-    return filterLabelItems(data.initiatives.filter(initiative => initiative.labelIds.includes(labelId)).map(initiative => ({ ...initiative, title: initiative.name })), { search, triageOnly: false, resourceType });
-  }, [data.initiatives, labelId, resourceType, search]);
+    if (!ids.size) return [];
+    return filterLabelItems(data.initiatives.filter(initiative => initiative.labelIds.some(id => ids.has(id))).map(initiative => ({ ...initiative, title: initiative.name })), { search, triageOnly: false, resourceType });
+  }, [data.initiatives, ids, resourceType, search]);
   if (!label) return <section className="secondary-content"><EmptyState title={t("Label not found")} body={t("This label is no longer available.")} /></section>;
   const rows = resourceType === "project"
     ? projects.map(project => <article className="secondary-list-row" key={project.id}><div className="secondary-row-icon"><FileText size={16} /></div><div className="secondary-row-main"><strong data-i18n-ignore>{project.name}</strong><small>{t("Project")}</small></div></article>)
@@ -546,7 +550,7 @@ function LabelPage({ data, labelName, resourceType = "issue", onReload }: { data
       ? initiatives.map(initiative => <article className="secondary-list-row" key={initiative.id}><div className="secondary-row-icon"><FileText size={16} /></div><div className="secondary-row-main"><strong data-i18n-ignore>{initiative.name}</strong><small>{t("Initiative")}</small></div></article>)
       : [];
   return <section className="secondary-content">
-    <LabelPageToolbar data={data} label={label} resourceType={resourceType} search={search} triageOnly={triageOnly} onReload={onReload} onSearchChange={setSearch} onTriageOnlyChange={setTriageOnly} />
+    <LabelPageToolbar group={Boolean(group)} data={data} label={label} resourceType={resourceType} search={search} triageOnly={triageOnly} onReload={onReload} onSearchChange={setSearch} onTriageOnlyChange={setTriageOnly} />
     <div className="secondary-list">{rows}</div>
     {!rows.length && <EmptyState title={t("No items with this label")} body={t("Items using this label will appear here.")} />}
   </section>;

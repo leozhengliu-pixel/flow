@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
-import { composerDraftKey, writeComposerDraft } from '@/lib/composer-drafts'
+import { composerDraftKey, migrateLocalDrafts, writeComposerDraft } from '@/lib/composer-drafts'
 import { ApiError } from '@/lib/api-client'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -36,6 +36,30 @@ it('lists persisted drafts and discards one after confirmation', async () => {
   expect(screen.getByRole('dialog')).toBeVisible()
   await user.click(screen.getByRole('button', { name: /^Discard$/ }))
   await waitFor(() => expect(api.deleteDraft).toHaveBeenCalledWith(draft.id, undefined, draft.updatedAt))
+})
+
+it.each(['unrelated', 'remoteId', 'clientKey'])('discards only the server issue draft and its linked copy (%s)', async link => {
+  const user = userEvent.setup()
+  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const draft = { id: 'server-' + link, userId: 'user-1', type: 'issue', title: 'Server issue', body: '',
+    clientKey: 'client', metadata: { teamId: 'team-1' }, createdAt: '', updatedAt: '2026-09-03' }
+  const original = JSON.stringify({ title: 'Local issue', teamId: 'team-1', updatedAt: '2026-09-01',
+    ...(link === 'remoteId' ? { remoteId: draft.id } : link === 'clientKey' ? { clientKey: draft.clientKey } : {}) })
+  const older = 'flow:issue-draft:user-1:team-1'
+  const other = JSON.stringify({ title: 'Another local issue', teamId: 'team-1', updatedAt: '2026-08-01' })
+  localStorage.setItem(older, other)
+  localStorage.setItem(key, original)
+  try {
+    renderDrafts([draft])
+    const card = screen.getByText('Server issue').closest('article')!
+    expect.soft(screen.queryByText('Local issue') !== null).toBe(link === 'unrelated')
+    await user.click(within(card).getByRole('button', { name: 'Discard draft' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(api.deleteDraft).toHaveBeenLastCalledWith(draft.id, undefined, draft.updatedAt)
+    expect(localStorage.getItem(key)).toBe(link === 'unrelated' ? original : null)
+    expect(localStorage.getItem(older)).toBe(other)
+  } finally { localStorage.removeItem(key); localStorage.removeItem(older) }
 })
 
 it.each(['one', 'all'])('discards a newer local issue copy using the server revision at confirmation (%s)', async mode => {
@@ -181,6 +205,16 @@ it('lists an extra issue draft alongside the team draft', () => {
   expect(screen.getByText('Later')).toBeVisible()
   localStorage.removeItem(prefix + 'team-1')
   localStorage.removeItem(prefix + 'extra:one')
+})
+
+it('lists an answer-only draft without showing answers', () => {
+  const key = 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  localStorage.setItem(key, JSON.stringify({ teamId: 'team-1', templateId: 'form', formValues: { steps: 'Private reply' } }))
+  try {
+    renderDrafts([])
+    expect(screen.queryByRole('button', { name: 'Edit draft' })).toBeInTheDocument()
+    expect(screen.queryByText('Private reply')).toBeNull()
+  } finally { localStorage.removeItem(key) }
 })
 
 it('discovers an unsynced issue draft from local storage', () => {
@@ -551,6 +585,31 @@ it('lists earlier local drafts when storage has no room for another copy', () =>
     expect(Object.values(localStorage).join()).toContain('Offline issue')
     expect(Object.values(localStorage).join()).toContain('Offline comment')
   } finally { storage.mockRestore(); localStorage.clear() }
+})
+
+it.each(['issue', 'linked issue', 'comment', 'edited issue'])('discards only the displayed copy when another tab migrates the draft during confirmation (%s)', async kind => {
+  const user = userEvent.setup()
+  const comment = kind === 'comment'
+  const source = comment ? composerDraftKey('comment', 'issue-1', 'user-1', '') : 'flow:issue-draft:user-1:team-1'
+  const target = comment ? composerDraftKey('comment', 'issue-1', 'user-1', 'workspace-1') : 'flow:issue-draft:user-1:workspace:workspace-1:team-1'
+  const draft = { userId: 'user-1', teamId: 'team-1', title: 'Original', body: 'Text', resourceId: 'issue-1',
+    type: comment ? 'comment' : 'issue', remoteId: kind === 'linked issue' ? 'saved' : undefined }
+  localStorage.clear()
+  localStorage.setItem(source, JSON.stringify(draft))
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Full', 'QuotaExceededError') })
+  try {
+    renderDrafts([])
+    await user.click(screen.getByRole('button', { name: 'Discard draft' }))
+    expect(localStorage.getItem(target)).toBeNull()
+    full.mockRestore()
+    if (kind === 'edited issue') localStorage.setItem(source, JSON.stringify({ ...draft, title: 'Revised' }))
+    migrateLocalDrafts('user-1', new Map([[source, target]]))
+    expect(localStorage.getItem(source)).toBeNull()
+    expect(localStorage.getItem(target)).toContain('migrated')
+    await user.click(screen.getByRole('button', { name: /^Discard$/ }))
+    if (kind === 'edited issue') expect(localStorage.getItem(target)).toContain('Revised')
+    else expect(localStorage.getItem(target)).toBeNull()
+  } finally { full.mockRestore(); localStorage.clear() }
 })
 
 it('keeps a newer local issue when discarding from a stale card', async () => {

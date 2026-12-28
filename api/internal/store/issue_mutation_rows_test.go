@@ -17,6 +17,56 @@ import (
 	"flow/api/internal/idgen"
 )
 
+func TestCycleScheduleIssueLockOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	workspace := f.data.Workspace.URLKey
+	cycle := idgen.New("cycle-")
+	issues := make([]domain.Issue, 1001)
+	for i := range issues {
+		issues[i] = domain.Issue{
+			ID: fmt.Sprintf("%s-%04d", cycle, i), Identifier: fmt.Sprintf("ROLL-%d", i+1), Number: i + 1,
+			Team: f.data.Teams[0], State: f.data.States[0], Creator: f.data.Viewer, CycleID: &cycle,
+		}
+	}
+	importNestedCountIssues(t, f.SQLiteStore, workspace, issues)
+	tx, err := f.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	attempt := scopedImageAttempt{owner: &ResourceRead{store: f.SQLiteStore}, rows: f.newIssueMutationRows(tx, workspace)}
+	defer attempt.Close()
+
+	// SQLite uses the same header reads without a row-lock clause.
+	var got []string
+	_, order := issueLockOrder(f.dialect)
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+		if !strings.Contains(query, "END,collection_order,") || !strings.Contains(query, " FROM issue_records ") {
+			return
+		}
+		if f.dialect != "sqlite" && !strings.HasSuffix(query, " ORDER BY "+order+" FOR UPDATE") {
+			t.Fatal("expected ordered issue locks")
+		}
+		for _, arg := range args[2:] { // size bound and workspace precede the IDs
+			got = append(got, arg.(string))
+		}
+	})
+	want := issueIDs(issues)
+	ids := append(want[1:], want[0], "", want[0])
+	records, err := attempt.issueRecords(ctx, ids, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != len(want) || len(got) != len(want) {
+		t.Fatalf("loaded %d issues, observed %d IDs, want %d", len(records), len(got), len(want))
+	}
+	for i, id := range want {
+		if got[i] != id {
+			t.Fatalf("lock %d = %s, want %s", i, got[i], id)
+		}
+	}
+}
+
 func TestIssueMutationRows(t *testing.T) {
 	f := journalScaleDatabase(t)
 	workspace, prefix := f.data.Workspace.URLKey, idgen.New("sw57-rows-")

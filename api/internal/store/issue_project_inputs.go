@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 
 	"flow/api/internal/domain"
 )
@@ -17,10 +18,10 @@ func issueProjectInputsSupported(_ domain.Issue, _ domain.IssueUpdateInput) bool
 }
 
 func (s *SQLiteStore) loadIssueProjectInputs(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput) (_ *issueHotInputs, err error) {
-	return s.loadIssueProjectInputsFrom(ctx, workspace, data, target, input, nil)
+	return s.loadIssueProjectInputsFrom(ctx, workspace, data, target, input, nil, nil)
 }
 
-func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput, source *metadataLogicalSource) (_ *issueHotInputs, err error) {
+func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace string, data *domain.Bootstrap, target domain.Issue, input domain.IssueUpdateInput, source *metadataLogicalSource, points *documentPointIndex) (_ *issueHotInputs, err error) {
 	if !issueProjectInputsSupported(target, input) {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -55,11 +56,64 @@ func (s *SQLiteStore) loadIssueProjectInputsFrom(ctx context.Context, workspace 
 	if read.move != nil {
 		// moveIssueDocuments re-derives the scope of the documents attached
 		// to the moved issue (with the projects they name).
-		if err := read.loadIssueDocuments(ctx, map[string]bool{target.ID: true}); err != nil {
+		if err := read.loadMoveDocuments(ctx, map[string]bool{target.ID: true}, points); err != nil {
 			return nil, err
 		}
 	}
 	return read, ctx.Err()
+}
+
+func (s *metadataLogicalSource) prepareMoveDocuments(ctx context.Context, team *string) *documentPointIndex {
+	if s == nil || team == nil {
+		return nil
+	}
+	index, _, _ := metadataLogicalField("documents")
+	points := s.fields[index].documentPointIndex()
+	if points != nil {
+		s.prepareIssueRows(ctx, "documents")
+	}
+	return points
+}
+
+func (r *issueHotInputs) loadMoveDocuments(ctx context.Context, issues map[string]bool, points *documentPointIndex) error {
+	index, _, _ := metadataLogicalField("documents")
+	frame := r.source.fields[index]
+	if points == nil || points.frame != frame {
+		return r.loadIssueDocuments(ctx, issues)
+	}
+	attached, ok := frame.issueRows(ctx, r, issues)
+	if !ok {
+		return r.loadIssueDocuments(ctx, issues)
+	}
+	seen := map[string]bool{}
+	count := 0
+	for _, row := range attached {
+		id := points.rows[row.position].id
+		if seen[id] {
+			continue
+		}
+		if err := r.reserve(ctx, uint64(len(id))*8+1024); err != nil {
+			return err
+		}
+		seen[id] = true
+		count += len(points.byID[id])
+	}
+	if count > 0 {
+		if err := r.reserve(ctx, uint64(count)*uint64(reflect.TypeFor[metadataLogicalIndexed]().Size())); err != nil {
+			return err
+		}
+	}
+	selected := make([]metadataLogicalIndexed, 0, count)
+	for id := range seen {
+		for _, position := range points.byID[id] {
+			selected = append(selected, metadataLogicalIndexed{position, points.rows[position].node})
+		}
+	}
+	slices.SortFunc(selected, func(a, b metadataLogicalIndexed) int { return a.position - b.position })
+	if err := r.appendSelected(ctx, index, selected); err != nil {
+		return err
+	}
+	return r.loadDocumentProjects(ctx)
 }
 
 // Attached document scope is selected separately from project editing. The
@@ -101,6 +155,10 @@ func (r *issueHotInputs) loadIssueDocuments(ctx context.Context, issueIDs map[st
 	}); err != nil {
 		return err
 	}
+	return r.loadDocumentProjects(ctx)
+}
+
+func (r *issueHotInputs) loadDocumentProjects(ctx context.Context) error {
 	projects, err := r.keys(ctx)
 	if err != nil {
 		return err

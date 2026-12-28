@@ -32,8 +32,8 @@ changes: Flow runs exactly as before.
 
 **Built-in default < config file < environment variable.** A `server:` key
 sets its variable only when the environment does not set it (an empty value
-counts as unset), so every existing deployment keeps working, and an
-environment variable can always override the file. At startup Flow logs how
+counts as unset). [File-only settings](#file-only-settings) have no
+environment override. At startup Flow logs how
 many settings came from the file and which variables the environment
 overrode.
 
@@ -53,7 +53,7 @@ chart's values; see [Helm](#helm).
 | Section | Applied when |
 | --- | --- |
 | `defaults.workspace` | A workspace is created (from the app or `POST /api/workspaces`), including its workflow statuses and labels, which its teams share (see [Workflow statuses and labels](#workflow-statuses-and-labels)). |
-| `defaults.team` | A team is created, including a new workspace's first team. A team created with "copy settings from" or as a sub-team takes the other team's settings instead. With `cycles.enabled` and `autoCreate`, the team starts with its current cycle and the upcoming ones. |
+| `defaults.team` | A team is created, including a new workspace's first team. A team created with "copy settings from" or as a sub-team takes the other team's settings instead. With `cycles.enabled` and `autoCreate`, Flow schedules upcoming cycles. The first starts on the next configured start day in the team's timezone. |
 | `defaults.user` | A member's personal settings (and notification preferences) in a workspace are first created: when they create or join the workspace. Members who already have settings keep them. |
 
 Changing a default later affects only what is created afterwards. Existing
@@ -302,8 +302,10 @@ server:
     # Check MySQL triggers first. See docs/bounded-metadata-activation.md.
     # Drop FLOW_SYNC_V2, FLOW_SYNC_MANIFEST and FLOW_INDEXED_READS from server.env
     # and the deployment environment. Clients negotiate ready sync capabilities.
-    # Replace FLOW_RECORD_PEER_SYNC=shadow with off before upgrading.
+    # Keep FLOW_RECORD_PEER_SYNC=off during upgrades. The journal stays active.
+    # Switch all replicas to "on" together only with shared coordination.
     # driver: postgres                      # FLOW_DATABASE_DRIVER: sqlite | postgres | mysql (not with Helm: database.driver)
+    # For a workflow transaction limit error (413), see maxTransactionBytes in docs/configuration.md.
     # Omit maxOpenConns for 1 on SQLite and 20 on MySQL and PostgreSQL.
     maxIdleConns: 10                        # FLOW_DATABASE_MAX_IDLE_CONNS
     connMaxLifetime: 30m                    # FLOW_DATABASE_CONN_MAX_LIFETIME
@@ -354,6 +356,8 @@ server:
     from: flow@example.com                  # FLOW_SMTP_FROM
   workspaces:
     regionSelector: false                   # FLOW_WORKSPACE_REGION_SELECTOR_ENABLED
+  # For project, initiative and resource windows, give all servers the same
+  # FLOW_CONNECTOR_SECRET_KEY through the environment or a mounted secret.
   # Any other non-secret FLOW_* or OTEL_* variable by name.
   env:
     FLOW_CODING_MAX_SESSIONS: "20"
@@ -422,7 +426,7 @@ defaults:
       startDay: monday                      # sunday … saturday
       upcomingCycles: 2                     # 1 to 15
       autoCreate: true
-      moveUnfinished: true                  # move unfinished issues to the next cycle
+      moveUnfinished: true                  # move unfinished issues to the next cycle, except Backlog issues
   user:
     language: zh-CN                         # en-US | zh-CN; also the sign-in pages' language (FLOW_DEFAULT_LANGUAGE)
     theme: system                           # system | light | dark
@@ -469,7 +473,7 @@ defaults:
 | `defaults.team.cycles.upcomingCycles` | `2` | 1 to 15 |
 | `defaults.team.cycles.autoCreate` | `true` | boolean |
 | `defaults.team.cycles.autoAddStarted` / `autoAddCompleted` | `false` | boolean |
-| `defaults.team.cycles.moveUnfinished` | `true` | move unfinished issues to the next cycle |
+| `defaults.team.cycles.moveUnfinished` | `true` | move unfinished issues to the next cycle, except Backlog issues |
 | `defaults.user.language` | `en-US` (sign-in pages: the browser's); `FLOW_DEFAULT_LANGUAGE` wins | `en-US`, `zh-CN` |
 | `defaults.user.theme` | `system` | `system`, `light`, `dark` |
 | `defaults.user.firstDayOfWeek` | `locale` (Sunday for English, Monday for Chinese) | `locale`, `monday` … `sunday` |
@@ -720,8 +724,9 @@ Creating and updating a document (`POST /api/documents`, `PATCH
 content in the request body; a save from the collaborative editor carries the
 text three ways (Markdown, the rich-text tree and the collaborative state), so
 its body is about three times the text. These two routes accept bodies up to
-`server.documents.requestBodyMaxBytes`; every other JSON request keeps its
-16 MiB limit.
+`server.documents.requestBodyMaxBytes`. The general JSON limit is 16 MiB.
+Some routes have lower limits, including 256 KiB for application manifests
+and 2 MiB for worker chat activities.
 
 ```yaml
 server:
@@ -839,7 +844,7 @@ automatically at startup for all three drivers.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact journal hints and requires a ready journal and a coordinated switch of all replicas. |
+| `FLOW_RECORD_PEER_SYNC` | `off` | `off` uses classic Redis event envelopes. `on` uses compact hints. It needs shared Redis coordination, a ready journal and a coordinated switch of all replicas. Both modes keep the journal active. |
 | `FLOW_LOCAL_STORE` | `on` | The browser uses its local issue store when the server advertises support. Set `off` on every API replica to opt out. |
 | `FLOW_METADATA_MEMORY_BYTES` | 70% of available RAM, with a 1 GiB floor where it fits | Uses the smaller of the cgroup limit and physical RAM, caps the target at 80% of available RAM, and honors a lower `GOMEMLIMIT`. A 1 GiB container uses about 819 MiB and a 2 GiB container uses about 1.4 GiB. See [all tier overrides](bounded-metadata.md#tuning). |
 
@@ -858,7 +863,7 @@ for the optional full scan and required MySQL trigger checks.
 Remove `FLOW_SYNC_V2`, `FLOW_SYNC_MANIFEST` and `FLOW_INDEXED_READS` from
 process environments, `server.env` in YAML, and Helm environment entries. Flow
 ignores these overrides. Sync V2 needs a ready journal and a current
-authorization epoch. Project and initiative query windows also need the same
+authorization epoch. Project, initiative and resource windows also need the same
 `FLOW_CONNECTOR_SECRET_KEY` on all servers to protect saved list positions.
 Resource windows need record hydration. Clients use the
 compatibility reads when the server lacks the required capability. Replace
@@ -884,8 +889,13 @@ client host).
 | `FLOW_DATABASE_MAX_IDLE_CONNS` | `5` (`1` for SQLite) | Maximum idle connections in the main pool, capped at the open limit. A negative value disables idle connections. |
 | `FLOW_DATABASE_CONN_MAX_LIFETIME` | `30m` | Maximum lifetime of a pooled connection. Set it below any shorter MySQL `wait_timeout` or database proxy idle timeout. |
 | `FLOW_DATABASE_MIGRATION_LOCK_TIMEOUT` | `10m` | How long a starting server waits for another one that holds the startup lock before it exits with an error naming the holder. Each waiting server spends this budget on its own, and servers after the first wait for each other in turn, so raise it when many replicas start at once on a large database. |
-| `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Maximum serialized workspace state size. Mutations fail before exceeding this limit. |
+| `FLOW_WORKSPACE_STATE_MAX_BYTES` | `67108864` | Size limit for the serialized workspace root. Separate issue and metadata records do not count toward its size. |
 | `FLOW_DATABASE_MAX_TRANSACTION_BYTES` | `33554432` | Cumulative SQL write text and parameter bytes per transaction. Exceeding the budget rolls back the transaction, even if a caller ignores the first error. Minimum 1 MiB. This is not a measurement of physical binlog bytes. |
+
+The first change to a team's shared statuses also updates issues in that team
+and in sub-teams that inherit its statuses. If the transaction exceeds the
+limit, Flow returns HTTP 413 and rolls back the whole change.
+To retry that change, temporarily raise `server.database.maxTransactionBytes` (Helm `config.file.server.database.maxTransactionBytes`, or `FLOW_DATABASE_MAX_TRANSACTION_BYTES` if set), restart the API replicas, retry once, then restore the previous limit and restart the replicas again.
 
 On MySQL and PostgreSQL, allow for each server's main pool, eight extra
 connections for session and account reads and one startup lock connection.
@@ -929,7 +939,9 @@ Flow keeps history it no longer serves out of the database, or bounded:
   cursor (`events`, `next`, `head`, `hasMore`), filtered and projected for the
   caller exactly like the SSE stream. `resyncRequired: true` means the cursor is
   older than retention, ahead of the head, or unparseable: reload a snapshot and
-  resume from `head`. `/api/bootstrap` and `/api/issue-records/bootstrap` send
+  resume from `head`. If `since` cannot be parsed and Flow cannot read `head`,
+  the request returns HTTP 503. Wait for the delay in `Retry-After` before retrying.
+  `/api/bootstrap` and `/api/issue-records/bootstrap` send
   the cursor they were read at in the `X-Flow-Change-Cursor` header, SSE and
   socket events carry `seq`, and the SSE `connected` event carries the head as
   `cursor`; `Last-Event-ID`/`since` on the stream also accepts a cursor (a numeric `since` replays from the durable log, so it survives restarts and ring eviction). Replayed
@@ -982,10 +994,10 @@ Flow keeps history it no longer serves out of the database, or bounded:
   webhook payloads and the event log's previous values), opening an agent
   conversation, and the history an agent reply is generated from. Bodies that
   retained domain events refer to are kept until those events are pruned.
-  The workspace data and conversation lists
-  carry older versions without their bodies (`_offloaded` names them) and
-  partly offloaded conversations without their messages; the app loads them
-  when a history or a conversation is opened.
+  Workspace data omits the bodies of older versions (`_offloaded` names
+  them). [Chat history pages](api.md#agent-chat-history) return an empty
+  message list and omit feedback for chats with offloaded content or stored records over 8 KiB.
+  The app loads the full conversation when you open it.
 - **Search.** Changing `FLOW_SEARCH_INDEX_MAX_CHARS` takes effect at the next
   start: lowering it truncates stored search text, raising it re-indexes.
 
@@ -1205,7 +1217,10 @@ The HTTP endpoint must allow WebSocket upgrades on `/api/realtime/socket`.
 Document collaboration works on one API instance without Redis. Enable Redis
 standalone or cluster mode when multiple API instances must share Yjs updates,
 Awareness messages, and workspace entity events.
-| `FLOW_REDIS_PREFIX` | `flow` | Namespace for keys and channels. Use a unique value per environment. |
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `FLOW_REDIS_PREFIX` | `flow` | Namespace for keys and channels. Share one prefix across all replicas in an environment. Use a different prefix for each environment. |
 | `FLOW_REDIS_POOL_SIZE` | `40` | Maximum connections per process and cluster node. |
 | `FLOW_REDIS_MIN_IDLE_CONNS` | `5` | Warm idle connections per process and cluster node. |
 | `FLOW_REDIS_DIAL_TIMEOUT` | `5s` | Connection dial timeout. |
@@ -2018,21 +2033,35 @@ values keep the row's action.
 
 ### Loop runs
 
+For each committed bulk issue edit, a loop can start for up to 25 matching
+issues, subject to the usual run limits. With more matches, that loop starts
+no runs for the batch. Its history shows one skipped entry with the count.
+See [bulk issue edits](verification/loops-api-contract.md#bulk-issue-edits)
+for matching rules and delivery limits.
+
 Loop runs are stored in their own tables (`loop_run_records` for each run's
 state, `loop_run_events` for its append-only log); recording progress never
 writes the workspace metadata. On first start after the upgrade, runs kept in
 the workspace metadata by earlier versions are copied into `loop_run_records`
 once (`migrateLoopRunRecords`, idempotent; about 0.7 s per 1,000 runs on MySQL)
-and removed from the metadata. A running run holds a lease that its server
-renews every quarter of `FLOW_LOOP_LEASE_TTL`; runs whose lease expired, or that
-a previous process on the same host still held at startup, are marked
-`interrupted`. Every run works within these budgets; exceeding one fails the run
-with `failureReason` `budget_exhausted` or `timeout`.
+and removed from the metadata. In-process runs renew their leases every
+quarter of `FLOW_LOOP_LEASE_TTL`. Flow marks an in-process run `interrupted`
+if its lease expires or a previous process on the same host still held it at startup.
+
+Agent workers send heartbeats every 15 seconds. When a worker lease expires,
+Flow cancels a stopped run. It can requeue a run if it made no writes and has
+attempts left. Otherwise, the loop run is interrupted.
+
+Exceeding a run budget fails the run with `failureReason` set to
+`budget_exhausted` or `timeout`.
+
+Both concurrency limits apply per server for in-process runs. In worker mode,
+Flow counts running loops across the database, both overall and per workspace.
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_LOOP_MAX_CONCURRENT_RUNS_PER_WORKSPACE` | `2` | Runs (and replies on runs) executing at once per workspace on one server. Runs over the limit are recorded as failed. |
-| `FLOW_LOOP_MAX_CONCURRENT_RUNS` | `4` | Runs executing at once on one server. |
+| `FLOW_LOOP_MAX_CONCURRENT_RUNS_PER_WORKSPACE` | `2` | Runs (and replies on runs) executing at once per workspace. Runs over the limit are recorded as failed. |
+| `FLOW_LOOP_MAX_CONCURRENT_RUNS` | `4` | Runs executing at once across all workspaces. |
 | `FLOW_LOOP_MAX_TOOL_OUTPUT_BYTES` | `49152` | Tool results sent to the model are cut to this size. |
 | `FLOW_LOOP_MAX_CONTEXT_BYTES` | `786432` | Largest conversation a run may send to the model in one turn. |
 | `FLOW_LOOP_MAX_TOOL_CALLS` | `80` | Tool calls per run. |
@@ -3053,7 +3082,7 @@ The workflow scheduler checks for due workflow runs every 15 seconds. With Redis
 
 Team stale-issue and closed-item archive sweeps run once per minute with up to 100 stale and 100 archive candidates per team. Production release completion rules run on the status transition, from either the API or a CI event, and do not repeat for a replayed completion. A pipeline-specific rule takes precedence over an all-production-pipelines rule. Invalid cross-team statuses or pipeline scopes are rejected when saving rules.
 
-Pulse summaries run at 09:00 in the member's first team's configured timezone (UTC when unavailable); weekly summaries run on Mondays. Personal `daily`, `weekly` or `never` overrides the workspace schedule; `default` inherits it. Summaries count updates visible to the recipient and use the normal Inbox/email/desktop delivery preferences. A persisted per-recipient cursor prevents duplicates across scheduler restarts. New summary notifications are appended without rewriting existing notifications or issue records.
+[Pulse summaries](pulse.md#summary-notifications) run at 06:00 in the member’s browser time zone, falling back to a team time zone and then UTC. Weekly summaries run on Mondays. Personal `daily`, `weekly` or `never` overrides the workspace schedule; `default` inherits it. Summaries count updates visible to the recipient and use the normal Inbox/email/desktop delivery preferences. A persisted per-recipient cursor prevents duplicates across scheduler restarts. New summary notifications are appended without rewriting existing notifications or issue records.
 
 Asks email addresses must reference enabled, DNS-verified team intake addresses. Production verification reads the `_flow-intake` TXT record; sending the displayed verification string alone is insufficient. Forward received messages through the existing token-authenticated email intake endpoint. Matching addresses create a linked Ask and issue in the address's team. Message IDs deduplicate delivery retries. Flow does not run an SMTP receiving server; configure your mail service to forward inbound messages.
 
@@ -3090,9 +3119,10 @@ snapshot versions remain checked.
 
 The legacy `/api/bootstrap` response still includes complete collections. Issue
 bodies and discussion records stream from SQL; a lightweight issue outline is
-retained for visibility and reference projection. Bootstrap and export downloads
-share one concurrency slot per API handler, with a five-minute request/write
-deadline. Cancelled queued requests do not load the workspace. Each download
+retained for visibility and reference projection. Each server admits one `GET /api/bootstrap` and one
+`GET /api/exports/{id}/download` at a time, independently. A busy route
+returns HTTP 503 with `Retry-After` immediately. The work deadline is
+24 seconds for bootstrap and five minutes for exports. Each download
 uses one consistent SQL read snapshot and releases it on completion or
 cancellation. This reduces transient memory but does not turn the legacy client
 into a paged client. Other compatibility workflows still require complete
@@ -3137,10 +3167,12 @@ migration to finish before sending traffic to the upgraded instance.
 Web builds always use paged issue loading. Remove `VITE_PAGED_ISSUES` from
 Vite and Compose environments and Docker build arguments. Helm deploys the
 compiled web image.
-The browser retains at most 40 pages and an estimated 16 MiB of issue records,
-and reloads evicted pages using their cursors. Request `projection=list` to omit
-description and document state; these results have `isSummary: true` and must
-not replace full detail content. Pages also have a 4 MiB payload budget, except
+The browser keeps up to 40 pages per issue list and targets 12 MiB per list.
+A list can keep one oversized page. The shared cache holds up to eight lists
+and 24 MiB in total. The browser reloads evicted pages using their cursors.
+Request `projection=list` to omit description and document state; these results
+have `isSummary: true` and must not replace full detail content.
+Pages also have a 4 MiB payload budget, except
 that one oversized record can be returned to ensure forward progress. Follow
 `nextCursor` rather than assuming every page contains the requested row count.
 Cursor checkpoints do not serialize workspace snapshots into localStorage.
@@ -3187,12 +3219,14 @@ MySQL must provide the `ngram` parser. Search results use a bounded candidate
 set; candidate-derived facets and semantic ranking are not exhaustive global
 counts. Short terms can still require scans.
 
-JSON requests have a 16 MiB body limit, except document create and update
-(see [Document request size limit](#document-request-size-limit)). Realtime replay has a 256 KiB per-event
-limit, an 8 MiB per-workspace budget, and a 64 MiB process-wide budget; oversized
-events trigger resynchronization. Each collaboration socket has an 8 MiB
-outgoing queue budget and disconnects slow consumers. The browser event backlog
-is bounded to 256 events and approximately 4 MiB before requesting a resync.
+The general JSON request limit is 16 MiB. Some routes have lower limits.
+Document creation and updates have a [separate limit](#document-request-size-limit).
+Realtime replay limits each event to 256 KiB. Replay history uses up to
+8 MiB per workspace and 16 MiB per process. Oversized events trigger
+resynchronization. The transport budget defaults to 64 MiB per process.
+Each collaboration socket has an 8 MiB outgoing queue budget and disconnects
+slow consumers. The browser event backlog is bounded to 256 events and
+approximately 4 MiB before requesting a resync.
 Offline editor changes remain in the Yjs document; after 128 queued updates or
 1 MiB, the provider derives a new delta after acknowledgements instead of
 retaining another growing edit log. This does not impose a document-size cap

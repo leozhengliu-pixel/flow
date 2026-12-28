@@ -1,3 +1,4 @@
+import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import { createPortal } from 'react-dom'
@@ -48,7 +49,7 @@ import { requestIssueCustomerRequest } from '@/components/customer/customer-requ
 import { isMacPlatform } from '@/components/project-detail/project-detail-shortcuts'
 import { RecurrenceDialog } from './recurrence-picker'
 import { MentionBody } from '@/components/editor/mentions/mention-body'
-import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
+import { configuredIssueBranch, copyIssueForWork, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { teamHierarchy } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
 import { deleteRelation, refreshIssueSuggestions } from '@/lib/api'
@@ -307,7 +308,6 @@ export function IssueOptionsMenu({
 
   const url = issueUrl ?? `${window.location.origin}/${data?.workspace.urlKey ?? ''}/issue/${issue.identifier}`
   const titleLink = `[${issue.title}](${url})`
-  const issuePrompt = `# ${issue.identifier}: ${issue.title}\n\n${issue.description || 'No description provided.'}\n\nIssue URL: ${url}`
   const rootFilter = <Command.Input ref={parentFilterRef} className={rootQuery ? 'issue-options-submenu-search' : 'issue-options-filter'} aria-label={t('Filter…')} placeholder={t('Filter…')} value={rootQuery} onValueChange={value => { setRootQuery(value); setHighlight(true); setSubmenu(null); setDatePickerOpen(false) }}/>
 
   return <>
@@ -437,7 +437,7 @@ export function IssueOptionsMenu({
             <Option icon={<Copy/>} label="Copy issue as Markdown" onSelect={() => void copy(issueMarkdown(issue), 'Copied to clipboard')}/>
             <Option icon={<Copy/>} label="Copy everything as Markdown" shortcut="Command Option C" onSelect={() => void copy(issueEverythingMarkdown(issue, url, data), 'Copied to clipboard')}/>
             <Option icon={<Copy/>} label="Copy git branch name" shortcut="Command Shift ." onSelect={() => void copy(configuredIssueBranch(issue,data), 'Branch name copied to clipboard','branch')}/>
-            <Option icon={<Copy/>} label="Copy as prompt" shortcut="Command Option P" onSelect={() => void copy(issuePrompt, 'Prompt copied to clipboard','prompt')}/>
+            <Option icon={<Copy/>} label="Copy as prompt" shortcut="Command Option P" onSelect={() => void copy(issueWorkPrompt(issue,data,url), 'Prompt copied to clipboard','prompt')}/>
           </SubmenuSurface>}
           {submenu === 'convert' && <SubmenuSurface label="Convert to" anchor={anchors.convert} autoFocus={focusNested} onReturn={returnToParent} onCloseAll={closeMenu}>
             <Option icon={<RefreshCw/>} label="Project..." onSelect={() => {
@@ -553,7 +553,11 @@ function SubmenuSurface({ label, anchor, children, searchable = false, bare = fa
   const [highlight, setHighlight] = useState(autoFocus)
   const [query, setQuery] = useState('')
   const [value, setValue] = useState('__no_selection__')
-  useEffect(() => { if (autoFocus) { setValue(ref.current?.querySelector('[cmdk-item]')?.getAttribute('data-value') ?? '__no_selection__'); requestAnimationFrame(() => ref.current?.querySelector('input')?.focus()) } }, [autoFocus, ref])
+  useEffect(() => {
+    if (!autoFocus) return
+    setValue(ref.current?.querySelector('[cmdk-item]')?.getAttribute('data-value') ?? '__no_selection__')
+    return focusNextFrame(() => ref.current?.querySelector('input'))
+  }, [autoFocus])
   return <Popover.Root open onOpenChange={next => !next && onReturn()}><Popover.Anchor virtualRef={anchor}/><Popover.Portal><Popover.Content data-flow-motion="floating" className={bare && label === 'Due date' ? 'issue-options-due-date' : 'issue-options-submenu'} ref={ref} data-menu={label} data-highlight={highlight} data-popper-device-pixels={label === 'Due date' || label === 'Remind me' ? '' : undefined} side="right" align="start" alignOffset={searchable ? -43 : -6.5} sideOffset={-1.5} collisionPadding={16} aria-label={t(label)} onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => event.preventDefault()} onFocusOutside={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onCloseAll() }} onPointerMoveCapture={() => setHighlight(true)} onKeyDown={event => {
     if (event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); onReturn() }
     if (event.key === 'ArrowRight') { const selected = ref.current?.querySelector<HTMLElement>('[cmdk-item][data-selected=true][data-submenu]'); if (selected) { event.preventDefault(); selected.click() } }

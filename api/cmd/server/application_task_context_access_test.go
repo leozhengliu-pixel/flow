@@ -5,10 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 	"flow/api/internal/store"
@@ -18,24 +20,32 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
 		ws := f.data.Workspace.URLKey
-		guest := f.principals[3].user
+		guest, author, outsider := f.principals[3].user, f.principals[2].user, f.principals[4].user
+		authRequest[any](t, f.admin, http.MethodPut, f.host.URL+"/api/workspaces/"+ws+"/teams/"+f.public+"/members/"+author.ID, map[string]any{"member": true, "role": "owner"}, "", http.StatusNoContent)
+		app := domain.User{ID: idgen.New("app_"), App: true, Active: true, AppTeamIDs: []string{f.public}}
 		id := idgen.New("mention_")
 		if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "scale_p21.task_access", "", nil, func(data *domain.Bootstrap) error {
-			data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Visible", TeamIDs: []string{f.public}})
+			data.Projects = append(data.Projects, domain.Project{ID: id, Name: "Visible", TeamIDs: []string{f.public},
+				MemberIDs: []string{outsider.ID}, Milestones: []domain.ProjectMilestone{{ID: "release", Name: "Review @teammate"}},
+				Comments: []domain.Comment{
+					{ID: "public", Body: "Review @teammate", User: domain.User{ID: author.ID, Name: "Stored"}},
+					{ID: "other", Body: "Follow up", User: domain.User{ID: outsider.ID, Name: "Original"}},
+				},
+			})
 			data.Issues = append(data.Issues, domain.Issue{ID: id, Identifier: "CTX-91", Team: domain.Team{ID: f.public}, Project: &domain.ProjectSummary{ID: id}, State: data.States[0], Creator: data.Viewer})
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := repo.CreateMentionTask(t.Context(), domain.AgentTask{ID: id, WorkspaceKey: ws, ResourceType: "project", ResourceID: id, TeamID: f.public, CreatorID: guest.ID}); err != nil {
+		if err := repo.CreateMentionTask(t.Context(), domain.AgentTask{ID: id, WorkspaceKey: ws, ResourceType: "project", ResourceID: id, TeamID: f.public, CreatorID: guest.ID, AppUserID: app.ID}); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.probe.RefreshInstalledMetadataViewForTesting(t.Context(), repo, ws); err != nil {
 			t.Fatal(err)
 		}
 		service := &server{store: f.probe}
-		request := func() (*http.Request, func()) {
-			r := f.literalRequest(guest, nil, nil)
+		request := func(user domain.User) (*http.Request, func()) {
+			r := f.literalRequest(user, nil, nil)
 			r.URL.Path = "/api/agent-tasks/" + id
 			r.SetPathValue("id", id)
 			ctx, closeOutputs := applicationOutputContext(r.Context())
@@ -47,12 +57,25 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 		}
 		check := func(editing, allowed bool) {
 			t.Helper()
-			r, closeOutputs := request()
+			r, closeOutputs := request(guest)
 			defer closeOutputs()
 			_, data, err := service.authorizedAgentTask(r, id, editing)
 			if allowed {
 				if err != nil || len(data.Projects) != 1 || data.Projects[0].IssueCount != 0 || data.ViewerRole != "guest" {
 					t.Fatalf("guest access count or role: %v", err)
+				}
+				if !slices.ContainsFunc(data.TeamMembers, func(member domain.TeamMember) bool {
+					return member.TeamID == f.public && member.UserID == author.ID && member.Role == "owner"
+				}) {
+					t.Fatal("missing comment author's team role")
+				}
+				project := &data.Projects[0]
+				comments := agentProjectComments(&data, store.ChildrenOf(project).Comments())
+				if len(comments) != 2 || comments[0].User.Name != author.Name || comments[1].User.Name != "Original" || userByID(&data, outsider.ID) != nil || userByID(&data, app.ID) != nil {
+					t.Fatal("guest comment authors or membership changed")
+				}
+				if !slices.Equal(project.MemberIDs, []string{outsider.ID}) || len(project.Milestones) != 1 || project.Milestones[0].Name != "Review @teammate" {
+					t.Fatal("project members or milestones changed")
 				}
 			} else if err != errNotFound {
 				t.Fatalf("expected refusal, got %v", err)
@@ -60,6 +83,12 @@ func TestScaleApplicationTaskContextAccess(t *testing.T) {
 		}
 		check(false, true)
 		check(true, false)
+		r, closeOutputs := request(app)
+		_, _, err := service.authorizedAgentTask(r, id, false)
+		closeOutputs()
+		if err != errNotFound {
+			t.Fatalf("application without workspace membership: %v", err)
+		}
 		if err := repo.SuspendMember(t.Context(), f.data.Workspace.ID, guest.ID); err != nil {
 			t.Fatal(err)
 		}
@@ -180,5 +209,88 @@ func TestScaleApplicationTaskContextDelivery(t *testing.T) {
 	}
 	if err := json.Unmarshal(delivery.Payload, &event); !ok || err != nil || event.Project.ID != project.ID || event.Project.IssueCount != 1 || !reflect.DeepEqual(event.AgentSession.Project, event.Project) {
 		t.Fatalf("delivered=%t project counts=%d/%d err=%v", ok, event.Project.IssueCount, event.AgentSession.Project.IssueCount, err)
+	}
+}
+
+func TestApplicationTaskLargeDirectory(t *testing.T) {
+	for _, kind := range []string{"project", "document"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newApplicationDeliveryFixture(t)
+			ctx, repo := t.Context(), f.s.store
+			hook := f.grant(t, false, f.team.ID)
+			seed := repo.Bootstrap()
+			app, err := repo.InstallApplication(ctx, f.workspace, domain.ApplicationInstallation{
+				ClientID: store.BuiltinApplicationClientID, Name: "Flow", Builtin: true, Active: true, InstalledBy: seed.Viewer.ID,
+				TeamIDs: []string{f.team.ID}, Scopes: []string{"read", "write", "app:mentionable", "app:assignable"},
+			}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := domain.AgentTask{WorkspaceKey: f.workspace, CreatorID: seed.Viewer.ID, TeamID: f.team.ID, ResourceType: kind, Prompt: "Summarize", Version: 1, Status: "pending"}
+			input := map[string]any{"teamIds": []string{f.team.ID}}
+			if kind == "project" {
+				input["name"], input["description"] = "Timeline", "Check dates with @teammate"
+				task.ResourceID = requestJSON[domain.Project](t, f.handler, http.MethodPost, "/api/projects?workspace="+f.workspace, input, http.StatusCreated).ID
+			} else {
+				input["title"], input["content"] = "Timeline", "Check dates with @teammate"
+				task.ResourceID = requestJSON[domain.Document](t, f.handler, http.MethodPost, "/api/documents?workspace="+f.workspace, input, http.StatusCreated).ID
+			}
+			comment := requestJSON[domain.Comment](t, f.handler, http.MethodPost, "/api/"+kind+"s/"+task.ResourceID+"/comments?workspace="+f.workspace, map[string]any{"body": "Ask @teammate about dates"}, http.StatusCreated)
+			task.CommentID = comment.ID
+			f.s.authDisabled = false
+			f.s.agent.Enabled, f.s.agent.ToolsEnabled, f.s.agent.WriteTools = true, true, true
+			f.s.agent.WorkerSecret, f.s.agent.Runtime = testWorkerSecret, appconfig.AgentRuntimeWorker
+			// Render from the full workspace independently of task read admission.
+			full, ok, err := repo.BootstrapForUser(workspaceFixtureContext(ctx), f.workspace, seed.Viewer.ID)
+			if err != nil || !ok {
+				t.Fatal("full workspace", err)
+			}
+			full.Issues, full.Viewer, full.ViewerRole = nil, app.User(), "app"
+			full.Projects = slices.DeleteFunc(full.Projects, func(p domain.Project) bool { return p.ID != task.ResourceID })
+			full.Documents = slices.DeleteFunc(full.Documents, func(d domain.Document) bool { return d.ID != task.ResourceID })
+			if err := repo.EditInstalledMetadataFixtureForTesting(ctx, f.workspace, []string{"users"}, func(data *domain.Bootstrap) {
+				for len(data.Users) < 5000 {
+					data.Users = append(data.Users, domain.User{ID: idgen.New("unrelated_")})
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			restore := repo.SetMetadataWorkLimitForTesting(128 << 20)
+			defer restore()
+			deliver := func(user string) {
+				t.Helper()
+				task.ID, task.AppUserID, task.DeliveryLease = idgen.New("mention_"), user, ""
+				if err := repo.CreateMentionTask(ctx, task); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := repo.ClaimApplicationTask(ctx, &task); err != nil || !ok {
+					t.Fatal("claim", err)
+				}
+				f.s.deliverApplicationTask(ctx, task)
+			}
+			deliver(f.installed.UserID)
+			delivery, sent := f.delivery(t, hook, task.ID)
+			var event, want struct{ PromptContext string }
+			body, _, _ := f.s.agentSessionEventBody(ctx, f.installed, task, full, agentSessionTarget{}, time.Now())
+			if !sent || json.Unmarshal(body, &want) != nil || json.Unmarshal(delivery.Payload, &event) != nil || event != want || !strings.Contains(event.PromptContext, "Timeline") || !strings.Contains(event.PromptContext, "Check dates with @teammate") || !strings.Contains(event.PromptContext, "Ask @teammate about dates") {
+				t.Fatalf("delivery=%t prompt=%q want %q", sent, event.PromptContext, want.PromptContext)
+			}
+			deliver(app.UserID)
+			claimed := runtimeJSON[struct{ Runs []store.AgentRun }](t, f.handler, runtimeCall{method: http.MethodPost, path: "/internal/agent-runtime/claim", worker: "w1", body: map[string]any{"free": map[string]int{"thread": 1}}}, 200)
+			if len(claimed.Runs) != 1 || claimed.Runs[0].SessionID != task.ID {
+				t.Fatal("missing worker run")
+			}
+			call := runtimeCall{method: http.MethodGet, path: "/internal/agent-runtime/runs/" + claimed.Runs[0].ID + "/payload", worker: "w1"}
+			payload := runtimeJSON[workerThreadPayload](t, f.handler, call, 200)
+			messages := f.s.builtinThreadMessages(httptest.NewRequest(http.MethodGet, "/", nil), task, full, nil)
+			if payload.Thread == nil || len(payload.Context.Messages) == 0 || payload.Context.Messages[0].Content != messages[1].Content || payload.Context.System != messages[0].Content {
+				t.Fatal("worker prompt changed")
+			}
+			app.TeamIDs = []string{f.other.ID}
+			if _, err := repo.InstallApplication(ctx, f.workspace, app, ""); err != nil {
+				t.Fatal(err)
+			}
+			runtimeJSON[map[string]any](t, f.handler, call, http.StatusForbidden)
+		})
 	}
 }

@@ -19,10 +19,10 @@ func (s *SQLiteStore) logicalWebhookNeeded(ctx context.Context, source *metadata
 
 // Keep the metadata predicates independent of chat's separate authority.
 // Writers with a SQL snapshot must read chat through that same transaction.
-func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource) (bool, error) {
+func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource, loopTrigger ...string) (bool, error) {
 	needed := false
 	err := source.VisitFields(ctx, func(name string, collection metadataLogicalNode) error {
-		if name != "webhooks" && name != "loops" && name != "integrationConnections" {
+		if len(loopTrigger) > 0 && name != "loops" || name != "webhooks" && name != "loops" && name != "integrationConnections" {
 			return nil
 		}
 		return collection.Children(ctx, func(_ reflect.Value, record metadataLogicalNode) error {
@@ -72,6 +72,12 @@ func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource
 				if err != nil || draft {
 					return err
 				}
+				if len(loopTrigger) > 0 {
+					matches, err := equal("TriggerType", loopTrigger[0])
+					if err != nil || !matches {
+						return err
+					}
+				}
 				empty, err := equal("TriggerType", "")
 				if err != nil || empty {
 					return err
@@ -82,21 +88,18 @@ func logicalWebhookRecipients(ctx context.Context, source *metadataLogicalSource
 				}
 				needed = !schedule
 			case "integrationConnections":
-				feishu, err := equal("Provider", "feishu")
-				if err != nil {
+				connected, err := equal("Status", "connected")
+				if err != nil || !connected {
 					return err
 				}
-				if !feishu {
-					lark, err := equal("Provider", "lark")
-					if err != nil || !lark {
-						return err
+				for _, provider := range []string{"slack", "feishu", "lark"} {
+					if needed, err = equal("Provider", provider); err != nil || needed {
+						break
 					}
 				}
-				connected, err := equal("Status", "connected")
 				if err != nil {
 					return err
 				}
-				needed = connected
 			}
 			if needed {
 				return errMetadataAggregateStop

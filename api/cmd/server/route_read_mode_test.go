@@ -19,10 +19,14 @@ import (
 func TestRouteReadModeGuard(t *testing.T) {
 	expected := map[string]int{
 		waitBootstrap.reason: 2,
-		waitEvents.reason:    7, waitResources.reason: 30, waitSettings.reason: 59,
-		waitAccount.reason: 10, waitPublic.reason: 36,
+		waitEvents.reason:    7, waitResources.reason: 21, waitSettings.reason: 37,
+		waitAccount.reason: 4, waitPublic.reason: 36,
 	}
 	extra := map[string]string{
+		// Legacy calls still use the cold projection. The browser paths read
+		// only connection records or the current viewer's subscriptions.
+		"GET /api/integrations":                            "cold: server/server.settingsFields",
+		"GET /api/push-subscriptions":                      "cold: server/server.listPushSubscriptions",
 		"POST /api/issue-records/visibility":               "hot",
 		"GET /api/workspaces/{workspaceKey}/access-status": "cold: store/SQLiteStore.WorkspaceAccessStatus",
 	}
@@ -59,8 +63,33 @@ func TestRouteReadModeGuard(t *testing.T) {
 			t.Errorf("unknown mode on %s", pattern)
 		}
 	}
-	for _, path := range []string{"coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "search/semantic",
-		"account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
+	for _, path := range []string{
+		// These paths admit only the exact session forms exercised below.
+		// Each handler releases the SQL snapshot before its live access check.
+		"documents/{id}/comments",
+		"documents/{id}/history",
+		"documents/{id}/history/{revisionId}",
+		"initiatives/{id}/history",
+		"pulse/subscriptions/{type}/{id}",
+		"pulse/subscriptions/initiative/{id}/project-updates",
+		"documents/{id}/permissions",
+		"initiatives/{id}",
+		"pulse/feed",
+		"initiatives/{id}/updates",
+		"teams/{id}/settings",
+		"teams/{id}/recurring-issues",
+		"webhooks",
+		"webhooks/{id}/deliveries",
+		"workspace/audit-log",
+		"integrations",
+		"push-subscriptions",
+		"resource-windows/trash",
+		"application-installations",
+		"coding/sessions/{id}/artifacts",
+		"account/connections", "account/identities", "account/sessions", "account/passkeys", "account/signing-key",
+		"agent/sessions", "reviews", "loop-templates", "coding/settings", "coding/models", "coding/environments", "coding/usage", "workspace/ai-credits",
+		"issue-records/{id}/suggestions", "coding/status", "projects/{id}/updates", "projects/{id}/history", "issue-records/{id}/context", "issue-records/{id}/related", "issue-records/{id}/similar", "search/semantic",
+		"account/data-exports", "coding/environments/{id}/snapshots", "coding/snapshots/{id}/logs", "coding/environments/{id}", "account/settings", "workspace/preferences", "resource-windows/members", "agent-tasks/{id}", "agent/sessions/{id}", "issue-records/{id}/comment-actions"} {
 		if rule := routeReadModes["GET /api/"+path]; rule.mode != snapshotOnly || !rule.cookie || !rule.early || rule.waitIf == nil {
 			t.Errorf("%s needs conditional browser admission before opening its snapshot", path)
 		}
@@ -86,11 +115,49 @@ func TestRouteReadModeVariants(t *testing.T) {
 	release := holdRouteRefresh(t, svc, "workspace")
 	mux := http.NewServeMux()
 	for _, pattern := range []string{
+		"GET /api/documents/{id}/comments",
+		"GET /api/documents/{id}/history",
+		"GET /api/documents/{id}/history/{revisionId}",
+		"GET /api/initiatives/{id}/history",
+		"GET /api/pulse/subscriptions/{type}/{id}",
+		"GET /api/pulse/subscriptions/initiative/{id}/project-updates",
+		"GET /api/documents/{id}/permissions",
+		"GET /api/initiatives/{id}",
+		"GET /api/pulse/feed",
+		"GET /api/initiatives/{id}/updates",
+		"GET /api/teams/{id}/settings",
+		"GET /api/teams/{id}/recurring-issues",
+		"GET /api/webhooks",
+		"GET /api/webhooks/{id}/deliveries",
+		"GET /api/workspace/audit-log",
+		"GET /api/integrations",
+		"GET /api/push-subscriptions",
+		"GET /api/resource-windows/trash",
+		"GET /api/application-installations",
+		"GET /api/coding/sessions/{id}/artifacts",
 		"GET /api/projects/{id}/updates", "GET /api/projects/{id}/history", "GET /api/coding/status",
-		"GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/search/semantic",
+		"GET /api/issue-records/{id}/suggestions", "GET /api/issue-records/{id}/comment-actions", "GET /api/issue-records/{id}/context", "GET /api/issue-records/{id}/related", "GET /api/issue-records/{id}/similar", "GET /api/search/semantic",
 		"GET /api/drafts", "GET /api/pulse/capabilities", "GET /api/pulse/unread",
 		"GET /api/realtime/events", "POST /api/realtime/presence", "POST /api/recent",
 		"GET /api/notifications", "GET /api/notifications/state", "GET /api/account/settings",
+		"GET /api/coding/settings",
+		"GET /api/coding/models",
+		"GET /api/coding/environments",
+		"GET /api/agent/sessions",
+		"GET /api/reviews",
+		"GET /api/loop-templates",
+		"GET /api/coding/usage",
+		"GET /api/workspace/ai-credits",
+		"GET /api/account/connections",
+		"GET /api/account/identities",
+		"GET /api/account/sessions",
+		"GET /api/account/passkeys",
+		"GET /api/account/signing-key",
+		"GET /api/account/data-exports",
+		"GET /api/coding/environments/{id}/snapshots",
+		"GET /api/coding/snapshots/{id}/logs",
+		"GET /api/coding/environments/{id}",
+		"GET /api/resource-preferences",
 		"GET /api/workspace/preferences", "GET /api/resource-windows/members",
 		"POST /api/issue-records/visibility", "GET /api/issue-records/project-summary", "POST /api/issue-records",
 		"GET /api/agent-tasks/{id}", "GET /api/agent/sessions/{id}", "GET /api/agent-tasks", "GET /api/agent/status", "GET /api/viewer", "GET /api/api-keys",
@@ -221,6 +288,13 @@ func TestRouteReadModeVariants(t *testing.T) {
 	}
 	session := context.WithValue(ctx, authUserContextKey{}, domain.User{ID: "viewer", Active: true})
 	session = context.WithValue(session, authenticatedCredentialKey{}, authenticatedCredential{userID: "viewer", sessionToken: "cookie"})
+	poll := httptest.NewRequestWithContext(session, http.MethodGet, "/api/issue-records/issue/suggestions", nil)
+	poll.Header.Set("X-Workspace-Key", "workspace")
+	poll.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "cookie"})
+	check(poll.WithContext(withChatIdentityAuthentication(session, domain.ChatIdentity{UserID: "viewer", AuthProvider: "chat"})), "workspace", installedWait)
+	check(poll.WithContext(context.WithValue(session, legacyPointRouteKey{}, true)), "workspace", installedWait)
+	check(poll.WithContext(withAgentRun(session, store.AgentRun{WorkspaceKey: "workspace"})), "workspace", installedWait)
+	check(poll.WithContext(context.WithValue(session, apiKeyContextKey{}, domain.APIKey{})), "workspace", installedWait)
 	settings := httptest.NewRequestWithContext(session, http.MethodGet, "/api/account/settings", nil)
 	settings.Header.Set("X-Workspace-Key", "workspace")
 	check(settings, "workspace", installedWait)
@@ -253,18 +327,144 @@ func TestRouteReadModeVariants(t *testing.T) {
 		}
 	}
 	const search = "/api/search/semantic?q=some+words&sort=relevance&includeArchived=true"
+	fullDraft := strings.Replace(pulseDraftPage(), "limit=30", "limit=100", 1)
 	const filtered = search + "&filter=%7B%22and%22%3A%5B%7B%22field%22%3A%22team%22%2C%22operator%22%3A%22is%22%2C%22values%22%3A%5B%22t%22%5D%7D%5D%7D&limit=40"
 	date := url.QueryEscape(`{"or":[{"and":[{"field":"createdAt","operator":"gte","values":["2026-01-01T00:00:00.000Z"]},{"field":"createdAt","operator":"before","values":["2026-01-02T00:00:00.000Z"]}]}]}`)
 	for _, tc := range []struct {
 		path string
 		mode routeReadMode
 	}{
+		{"/api/documents/d/comments", snapshotOnly},
+		{"/api/documents/d/comments?limit=1", installedWait},
+		{"/api/documents/d/permissions", snapshotOnly},
+		{"/api/documents/d/permissions?extra=1", installedWait},
+		{"/api/initiatives/i", snapshotOnly},
+		{"/api/initiatives/i?extra=1", installedWait},
+		{"/api/pulse/feed?view=all&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=created&cursor=abc&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=popular&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=following&limit=30", snapshotOnly},
+		{"/api/pulse/feed?view=popular&limit=60", snapshotOnly},
+		{"/api/pulse/feed?view=popular&limit=90", snapshotOnly},
+		{"/api/pulse/feed?view=popular&limit=100", snapshotOnly},
+		{"/api/pulse/feed?view=following&limit=60", snapshotOnly},
+		{"/api/pulse/feed?view=following&limit=90", snapshotOnly},
+		{"/api/pulse/feed?view=following&limit=100", snapshotOnly},
+		{"/api/pulse/feed?view=all&limit=100", snapshotOnly},
+		{strings.Replace(pulseSaved, "limit=30", "limit=100", 1), snapshotOnly},
+		{fullDraft, snapshotOnly},
+		{"/api/pulse/feed?view=created&limit=100", installedWait},
+		{"/api/pulse/feed?view=all&cursor=abc&limit=100", installedWait},
+		{strings.Replace(pulseSaved, "limit=30", "cursor=abc&limit=100", 1), installedWait},
+		{strings.Replace(pulseDraftPage(), "limit=30", "cursor=abc&limit=100", 1), installedWait},
+		{strings.Replace(fullDraft, "&filter=", "&viewId=v&filter=", 1), installedWait},
+		{"/api/pulse/feed?view=all&viewId=a%2Fb&limit=100", installedWait},
+		{"/api/pulse/feed?view=all&filter=%7B%22filters%22%3A%5B%5D%7D&limit=100", installedWait},
+		{"/api/pulse/feed?view=all&limit=60", installedWait},
+		{"/api/pulse/feed?view=created&limit=90", installedWait},
+		{"/api/pulse/feed?view=following&cursor=abc&limit=100", installedWait},
+		{"/api/pulse/feed?view=popular&cursor=abc&limit=60", installedWait},
+		{"/api/pulse/feed?view=popular&limit=61", installedWait},
+		{"/api/pulse/feed?view=following&limit=101", installedWait},
+		{pulseSaved, snapshotOnly}, {pulseDraftPage(), snapshotOnly},
+		{pulseChoice, snapshotOnly}, {pulseProjects, snapshotOnly},
+		{pulseChoice + "?extra=1", installedWait}, {pulseProjects + "?extra=1", installedWait},
+		{"/api/pulse/subscriptions/other/i", installedWait},
+		{"/api/pulse/feed?view=all&filter=x&limit=30", installedWait},
+		{"/api/pulse/feed?view=following&viewId=&limit=30", installedWait},
+		{initiativeActivity, snapshotOnly}, {"/api/initiatives/i/history", installedWait},
+		{historyList + "?projection=summary&limit=200", snapshotOnly}, {historyList + "?limit=200", snapshotOnly},
+		{historyList + "?limit=1", installedWait}, {historyList + "/panel-revision", snapshotOnly},
+		{historyList + "/r?extra=1", installedWait}, {historyList + "/r%2Fs", installedWait},
+		{"/api/pulse/feed?view=all&q=x&limit=30", installedWait},
+		{"/api/pulse/feed?view=created&limit=31", installedWait},
+		{"/api/initiatives/i/updates", snapshotOnly},
+		{"/api/initiatives/i/updates?window=1&limit=20&cursor=c", snapshotOnly},
+		{"/api/initiatives/i/updates?window=1&update=u", snapshotOnly},
+		{"/api/initiatives/i/updates?window=1&limit=10", installedWait},
+		{"/api/initiatives/i/updates?cursor=c", installedWait},
+		{"/api/teams/t/settings", snapshotOnly},
+		{"/api/teams/t/settings?extra=1", installedWait},
+		{"/api/teams/t/recurring-issues", snapshotOnly},
+		{"/api/teams/t/recurring-issues?extra=1", installedWait},
+		{"/api/webhooks", snapshotOnly},
+		{"/api/webhooks?extra=1", installedWait},
+		{"/api/webhooks/h/deliveries", snapshotOnly},
+		{"/api/webhooks/h/deliveries?status=failed", snapshotOnly},
+		{"/api/webhooks/h/deliveries?status=pending", installedWait},
+		{"/api/webhooks/h/deliveries?limit=25", installedWait},
+		{"/api/webhooks/h/deliveries?cursor=YQ", installedWait},
+		{"/api/workspace/audit-log", snapshotOnly},
+		{"/api/workspace/audit-log?format=csv", installedWait},
+		{"/api/workspace/audit-log?first=10", installedWait},
+		{"/api/integrations", snapshotOnly},
+		{"/api/integrations?extra=1", installedWait},
+		{"/api/push-subscriptions", snapshotOnly},
+		{"/api/push-subscriptions?extra=1", installedWait},
+		{"/api/resource-windows/trash?collection=trash&limit=50", snapshotOnly},
+		{"/api/resource-windows/trash?collection=trash&limit=50&cursor=abc", snapshotOnly},
+		{"/api/resource-windows/trash?resourceId=d", installedWait},
+		{"/api/resource-windows/trash?collection=trash&limit=51", installedWait},
+		{"/api/application-installations", snapshotOnly},
+		{"/api/coding/sessions/session/artifacts", snapshotOnly},
+		{"/api/coding/sessions/session/artifacts?extra=1", installedWait},
+		{"/api/application-installations?extra=1", installedWait},
 		{"/api/account/settings", snapshotOnly},
 		{"/api/account/settings?", installedWait},
 		{"/api/account/settings?workspace=workspace", installedWait},
 		{"/api/account/%73ettings", installedWait},
+		{"/api/coding/settings", snapshotOnly},
+		{"/api/coding/models", snapshotOnly},
+		{"/api/coding/environments", snapshotOnly},
+		{"/api/coding/environments?archived=true", snapshotOnly},
+		{"/api/coding/settings?extra=1", installedWait},
+		{"/api/coding/models?extra=1", installedWait},
+		{"/api/coding/environments?extra=1", installedWait},
+		{"/api/agent/sessions", snapshotOnly},
+		{"/api/agent/sessions?cursor=", snapshotOnly},
+		{"/api/agent/sessions?cursor=abc_123-4", snapshotOnly},
+		{"/api/agent/sessions?cursor=&extra=1", installedWait},
+		{"/api/reviews", snapshotOnly},
+		{"/api/reviews?cursor=50", snapshotOnly},
+		{"/api/reviews?cursor=50.1", snapshotOnly},
+		{"/api/loop-templates", snapshotOnly},
+		{"/api/agent/sessions?extra=1", installedWait},
+		{"/api/reviews?extra=1", installedWait},
+		{"/api/loop-templates?extra=1", installedWait},
+		{"/api/coding/usage", snapshotOnly},
+		{"/api/coding/usage?since=2025-01-01T00%3A00%3A00Z", snapshotOnly},
+		{"/api/workspace/ai-credits", snapshotOnly},
+		{"/api/coding/usage?extra=1", installedWait},
+		{"/api/workspace/ai-credits?extra=1", installedWait},
+		{"/api/account/connections", snapshotOnly},
+		{"/api/account/identities", snapshotOnly},
+		{"/api/account/sessions", snapshotOnly},
+		{"/api/account/passkeys", snapshotOnly},
+		{"/api/account/signing-key", snapshotOnly},
+		{"/api/account/connections?extra=1", installedWait},
+		{"/api/account/identities?extra=1", installedWait},
+		{"/api/account/sessions?extra=1", installedWait},
+		{"/api/account/passkeys?extra=1", installedWait},
+		{"/api/account/signing-key?extra=1", installedWait},
+		{"/api/account/data-exports", snapshotOnly},
+		{"/api/account/data-exports?limit=1", installedWait},
+		{"/api/coding/environments/env/snapshots", snapshotOnly},
+		{"/api/coding/environments/env/snapshots?limit=10", installedWait},
+		{"/api/coding/snapshots/build/logs", snapshotOnly},
+		{"/api/coding/snapshots/build/logs?follow=true", installedWait},
+		{"/api/coding/environments/env", snapshotOnly},
+		{"/api/coding/environments/env?archived=true", installedWait},
+		{"/api/resource-preferences", installedWait},
+		{"/api/resource-preferences?extra=1", installedWait},
 		{"/api/workspace/preferences", snapshotOnly},
 		{"/api/workspace/preferences?x=1", installedWait},
+		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0&authzEpoch=rjg%3A1", snapshotOnly},
+		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0&authzEpoch=old", snapshotOnly},
+		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0", installedWait},
+		{"/api/sync/changes?surface=local-store&mode=issues&workspaceId=ws&after=0&authzEpoch=old&limit=1", installedWait},
+		{"/api/sync/changes?surface=resource-window&after=42&settings=1", snapshotOnly},
+		{"/api/sync/changes?surface=resource-window&after=42", installedWait},
+		{"/api/sync/changes?surface=resource-window&after=42&settings=1&after=0", installedWait},
 		{"/api/resource-windows/members?collection=users&limit=50", snapshotOnly},
 		{"/api/resource-windows/members?collection=members&limit=50&cursor=ABC-123_", snapshotOnly},
 		{"/api/resource-windows/members?collection=teamMembers&limit=50", snapshotOnly},
@@ -277,6 +477,10 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/resource-windows/members?collection=users&limit=50&cursor=%41", installedWait},
 		{"/api/resource-windows/members?collection=users&limit=50&q=alice", installedWait},
 		{"/api/resource-windows/members?collection=members&limit=50&limit=50", installedWait},
+		{"/api/agent-tasks?resourceType=project&resourceId=p", snapshotOnly},
+		{"/api/agent-tasks?resourceType=project&resourceId=p&resourceId=q", installedWait},
+		{"/api/agent-tasks?resourceType=project&resourceId=p&includeArchived=true", installedWait},
+		{"/api/agent-tasks?resourceType=document&resourceId=d", installedWait},
 		{"/api/agent-tasks/task?after=", snapshotOnly},
 		{"/api/agent-tasks/task?after=00000000000000000012", snapshotOnly},
 		{"/api/agent-tasks/task", installedWait},
@@ -286,6 +490,9 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/agent/sessions/chat", snapshotOnly},
 		{"/api/agent/sessions/%63hat", installedWait},
 		{"/api/agent/sessions/chat?after=", installedWait},
+		{"/api/issue-records/i/suggestions", snapshotOnly},
+		{"/api/issue-records/i/suggestions?workspace=workspace", installedWait},
+		{"/api/issue-records/batch/suggestions", installedWait},
 		{"/api/issue-records/i/comment-actions", snapshotOnly},
 		{"/api/issue-records/i/comment-actions?", installedWait},
 		{"/api/issue-records/i/comment-actions?limit=50", installedWait},
@@ -317,7 +524,20 @@ func TestRouteReadModeVariants(t *testing.T) {
 		{"/api/projects/a%2Fb/updates", installedWait},
 		{"/api/issue-records/i/context", snapshotOnly},
 		{"/api/issue-records/i/context?commentsCursor=-&activitiesCursor=abc", snapshotOnly},
+		{"/api/issue-records?projection=list&releaseId=r", snapshotOnly},
+		{"/api/issue-records/groups?releaseId=r&groupBy=team", snapshotOnly},
+		{"/api/issue-records?releaseId=r&includeStatusHistory=true", snapshotOnly},
+		{"/api/issue-records/i?releaseId=r", installedWait},
+		{"/api/issue-records?releaseId=r&first=1", installedWait},
+		{"/api/issue-records?projection=list&includeStatusHistory=true", snapshotOnly},
+		{"/api/issue-records/groups?includeStatusHistory=true&groupBy=team", snapshotOnly},
+		{"/api/issue-records/i?includeStatusHistory=true", installedWait},
+		{"/api/issue-records?includeStatusHistory=true&first=1", installedWait},
 		{"/api/issue-records/i/related", snapshotOnly},
+		{"/api/issue-records/i/similar?limit=5", snapshotOnly},
+		{"/api/issue-records/i/similar?limit=6", installedWait},
+		{"/api/issue-records/batch/similar?limit=5", installedWait},
+		{"/api/issue-records/x%2Fy/similar?limit=5", installedWait},
 		{"/api/issue-records/i/related?limit=1", installedWait},
 		{"/api/issue-records/i/context?commentsCursor=-", installedWait},
 		{"/api/issue-records/i/context?activitiesCursor=-&commentsCursor=-", installedWait},
@@ -371,23 +591,29 @@ func TestRouteReadModeVariants(t *testing.T) {
 		check(req, "workspace", installedWait)
 		check(req.WithContext(context.WithValue(session, peerReadProbe{}, true)), "workspace", tc.mode)
 		check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one"})), "workspace", tc.mode)
+		if strings.HasPrefix(req.URL.Path, "/api/pulse/") || strings.HasPrefix(req.URL.Path, "/api/documents/") || req.URL.Path == "/api/initiatives/panel-initiative/history" || strings.HasPrefix(req.URL.Path, "/api/coding/sessions/") {
+			check(req.WithContext(context.WithValue(session, issueReadRetryKey{}, issueReadRetry{workspaceID: "one", anchorRetry: true})), "workspace", installedWait)
+		}
 		release = holdRouteRefresh(t, svc, "workspace")
 		check(req.WithContext(context.WithValue(session, apiKeyContextKey{}, selected)), "workspace", installedWait)
+		check(req.WithContext(context.WithValue(session, authUserContextKey{}, domain.User{ID: "viewer", Active: true, App: true})), "workspace", installedWait)
 	}
 	stream := inbox.Clone(session)
 	stream.URL.Path = "/api/realtime/events"
 	const paged = "workspace=workspace&issues=paged"
 	const confirmed = paged + "&workspaceId=first"
+	const summary = paged + "&sync=2&workspaceId=first"
 	for _, query := range []string{
 		paged, confirmed, confirmed + "&since=0", confirmed + "&since=8",
 		"workspace=workspace", "workspace=other&issues=paged", paged + "&since=1", paged + "&sync=2", paged + "&issues=paged",
-		paged + "&workspaceId=", paged + "&since=7&workspaceId=first", paged + "&sync=2&workspaceId=first",
+		paged + "&workspaceId=", paged + "&since=7&workspaceId=first", summary,
+		summary + "&surface=other", summary + "&authzEpoch=old%3A1", summary + "&since=01", summary + "&sync=2",
 		confirmed + "&workspaceId=first", confirmed + "&since=7&since=7", confirmed + "&since=", confirmed + "&since=-1",
 		confirmed + "&since=evt_7%7Enode", confirmed + "&since=9223372036854775808", confirmed + "&since=7&other=1",
 		confirmed + "&surface=projects-page", confirmed + "&authzEpoch=1", confirmed + "&",
 	} {
 		stream.URL.RawQuery = query
-		want := query == paged || query == confirmed || query == confirmed+"&since=0" || query == confirmed+"&since=8"
+		want := query == paged || query == confirmed || query == summary || query == confirmed+"&since=0" || query == confirmed+"&since=8"
 		if svc.realtimeSessionRead(stream, "workspace") != want {
 			t.Errorf("unexpected stream admission for %q", query)
 		}

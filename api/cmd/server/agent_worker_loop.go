@@ -111,7 +111,9 @@ func (s *server) readWorkerLoopState(ctx context.Context, runID string) (workerL
 	var state workerLoopState
 	raw, _, found, err := s.agentRunStateOf(ctx, runID, workerLoopStateKey)
 	if err == nil && found {
-		err = json.Unmarshal(raw, &state)
+		if err = json.Unmarshal(raw, &state); err != nil {
+			return workerLoopState{}, errors.Join(store.ErrStoredValueInvalid, err)
+		}
 	}
 	return state, err
 }
@@ -133,15 +135,24 @@ func (s *server) updateWorkerLoopState(ctx context.Context, run store.AgentRun, 
 
 // reserveWorkerLoopRun is the loop concurrency budget for runs on the worker: the running loop runs in the database,
 // in the workspace and in all.
-func (s *server) reserveWorkerLoopRun(ctx context.Context, workspace string, limits loopRunLimits) error {
+func (s *server) reserveWorkerLoopRun(ctx context.Context, workspace string, limits loopRunLimits, start *domain.LoopRun) error {
 	running, err := s.store.RunningLoopRuns(ctx)
 	if err != nil {
-		return nil
+		return errors.Join(store.ErrEventReceiversUnavailable, err)
 	}
 	inWorkspace := 0
 	for _, item := range running {
 		if item.Workspace == workspace {
 			inWorkspace++
+		}
+		if start != nil && item.Workspace == workspace && item.LoopID == start.LoopID {
+			run, err := s.store.LoopRun(ctx, workspace, item.ID)
+			if storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) {
+				return errors.Join(store.ErrEventReceiversUnavailable, err)
+			}
+			if err == nil && run.Status == "running" && run.EntityID == start.EntityID {
+				return errConflict
+			}
 		}
 	}
 	if limits.MaxConcurrent > 0 && len(running) >= limits.MaxConcurrent {
@@ -151,23 +162,6 @@ func (s *server) reserveWorkerLoopRun(ctx context.Context, workspace string, lim
 		return loopBudgetError("Too many loop runs are in progress in this workspace (limit %d); try again when one finishes", limits.MaxConcurrentPerWorkspace)
 	}
 	return nil
-}
-
-// workerLoopRunInFlight reports whether a run of the loop on this entity is still running (on any server).
-func (s *server) workerLoopRunInFlight(ctx context.Context, workspace, loopID, entityID string) bool {
-	running, err := s.store.RunningLoopRuns(ctx)
-	if err != nil {
-		return false
-	}
-	for _, item := range running {
-		if item.Workspace != workspace || item.LoopID != loopID {
-			continue
-		}
-		if run, err := s.store.LoopRun(ctx, workspace, item.ID); err == nil && run.Status == "running" && run.EntityID == entityID {
-			return true
-		}
-	}
-	return false
 }
 
 // queueLoopRunOnWorker stores the running loop run and queues its agent run.
@@ -185,10 +179,12 @@ func (s *server) queueLoopRunOnWorker(ctx context.Context, workspace string, loo
 			// Leave the lease for reconciliation when the drain ends.
 			return run, err
 		}
+		if _, checkErr := s.store.AgentRun(ctx, agentRunID); store.MayHaveCommitted(err) || !errors.Is(checkErr, store.ErrAgentRunNotFound) {
+			return run, nil
+		}
 		rec := &loopRunRecorder{s: s, workspace: workspace, run: run, leaseOwner: workerLoopLeaseOwner(agentRunID)}
 		s.finishLoopRunWithContext(ctx, ctx, workspace, loop, rec, &loopRunError{reason: "unavailable", message: "The run could not be queued for the agent worker", err: err})
-		stored, _ := s.store.LoopRun(ctx, workspace, run.ID)
-		return stored, nil
+		return rec.run, nil
 	}
 	return run, nil
 }
@@ -219,7 +215,8 @@ func (s *server) workerLoopRecorder(ctx context.Context, run store.AgentRun, inf
 	for _, call := range *calls {
 		rec.order = max(rec.order, call.Order)
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	state, err := s.readWorkerLoopState(ctx, run.ID)
+	rec.workerState, rec.stateErr = &state, err
 	rec.replySummary = state.Summary
 	if state.EndReason != "" {
 		rec.ending = &loopRunEnding{reason: state.EndReason, message: state.EndMessage}
@@ -268,6 +265,13 @@ func (s *server) workerLoopContext(ctx context.Context, run store.AgentRun, info
 // run whose setup fails is told so (failure) and ends with it.
 func (s *server) workerLoopPayload(ctx context.Context, run store.AgentRun, info workerLoopRunInfo) (*agentRunPromptContext, string) {
 	lc, err := s.workerLoopContext(ctx, run, info)
+	var prompt string
+	if err == nil {
+		prompt, err = lc.systemPrompt(ctx)
+	}
+	if ctx.Err() != nil || run.CancelRequested {
+		return nil, ""
+	}
 	if err != nil {
 		reason, message := "error", err.Error()
 		var runErr *loopRunError
@@ -278,7 +282,7 @@ func (s *server) workerLoopPayload(ctx context.Context, run store.AgentRun, info
 		return nil, message
 	}
 	messages := append([]agentRunPromptMessage{{Role: "user", Content: "Run this loop now and follow its instructions."}}, info.History...)
-	return &agentRunPromptContext{System: lc.systemPrompt(ctx), Messages: messages, WebAccess: lc.loop.WebSearch}, ""
+	return &agentRunPromptContext{System: prompt, Messages: messages, WebAccess: lc.loop.WebSearch}, ""
 }
 
 // serveMCPLoopRun answers a loop run token's tools/list and tools/call: the loop's tools, through its gates.
@@ -531,7 +535,7 @@ func (s *server) workerLoopGuardOp(ctx context.Context, run store.AgentRun, info
 func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, info workerLoopRunInfo, status, failure string) {
 	ctx = context.WithoutCancel(ctx)
 	rec, err := s.workerLoopRecorder(ctx, run, info)
-	if err != nil || !workerLoopRecorderRunning(rec) {
+	if err != nil || retryAgentRead(rec.stateErr, run.Attempts) || !workerLoopRecorderRunning(rec) {
 		return
 	}
 	// Finalization uses the persisted run; finishLoopRun does not read loop
@@ -548,7 +552,7 @@ func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, in
 	if loop == nil {
 		loop = &domain.Loop{ID: info.LoopID}
 	}
-	state := s.workerLoopStateOf(ctx, run.ID)
+	state := rec.workerState
 	runCtx := ctx
 	var runErr error
 	cancelWith := func(cause error) {
@@ -557,6 +561,10 @@ func (s *server) finishWorkerLoopRun(ctx context.Context, run store.AgentRun, in
 		runCtx, runErr = canceled, context.Canceled
 	}
 	switch {
+	case status == store.AgentRunCanceled && run.CancelRequested:
+		cancelWith(errLoopRunCancelled)
+	case rec.stateErr != nil:
+		runErr = errors.New("The saved loop run state could not be read.")
 	case state.FailReason != "":
 		runErr = &loopRunError{reason: state.FailReason, message: state.FailMessage}
 	case status == store.AgentRunCanceled:
@@ -638,7 +646,7 @@ func (s *server) workerLoopRunPending(ctx context.Context, item store.RunningLoo
 	}
 	run, err := s.store.AgentRun(ctx, agentRunID)
 	if err != nil {
-		return false
+		return !errors.Is(err, store.ErrAgentRunNotFound)
 	}
 	info, ok := workerLoopInfo(run)
 	if !ok {

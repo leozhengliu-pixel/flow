@@ -332,7 +332,11 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 		loaded[issue.ID] = true
 	}
 	slaIndex, _, _ := metadataLogicalField("issueSlas")
-	if err := source.fields[slaIndex].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
+	if rows, ok := source.fields[slaIndex].issueRows(ctx, read.issueHotInputs, loaded); ok {
+		for _, row := range rows {
+			read.ordinals["issueSlas"] = append(read.ordinals["issueSlas"], row.position)
+		}
+	} else if err := source.fields[slaIndex].Children(ctx, func(ordinal reflect.Value, record metadataLogicalNode) error {
 		wanted, err := issueHotMatches(ctx, record, "IssueID", loaded)
 		if err == nil && wanted {
 			read.ordinals["issueSlas"] = append(read.ordinals["issueSlas"], int(ordinal.Int()))
@@ -341,16 +345,29 @@ func (read *issueCreateInputs) finishCreateInputs(ctx context.Context, data *dom
 	}); err != nil {
 		return nil, err
 	}
-	if err := read.selectOrdinals(ctx, "issueSuggestions", func(record metadataLogicalNode) (bool, error) {
+	suggestions, _, _ := metadataLogicalField("issueSuggestions")
+	if rows, ok := source.fields[suggestions].issueRows(ctx, read.issueHotInputs, loaded); ok {
+		for _, row := range rows {
+			if err := read.appendOrdinal(ctx, "issueSuggestions", suggestions, row.position, row.node); err != nil {
+				return nil, err
+			}
+		}
+	} else if err := read.selectOrdinals(ctx, "issueSuggestions", func(record metadataLogicalNode) (bool, error) {
 		return issueHotMatches(ctx, record, "IssueID", loaded)
 	}); err != nil {
 		return nil, err
 	}
 	index, _, _ := metadataLogicalField("slaEvents")
-	if err := source.fields[index].Children(ctx, func(reflect.Value, metadataLogicalNode) error {
-		read.events++
-		return nil
-	}); err != nil {
+	events := source.fields[index]
+	if events.blocked || events.generic || events.unavailable {
+		err = events.Children(ctx, func(reflect.Value, metadataLogicalNode) error {
+			read.events++
+			return nil
+		})
+	} else {
+		read.events, _, err = metadataLogicalCollectionSize(ctx, events)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return read, ctx.Err()
@@ -363,21 +380,25 @@ func (read *issueCreateInputs) selectOrdinals(ctx context.Context, field string,
 		if err != nil || !wanted {
 			return err
 		}
-		cost, err := issueHotProjectionCost(ctx, record, nil)
-		if err != nil {
-			return err
-		}
-		if err := read.reserve(ctx, cost+512); err != nil {
-			return err
-		}
-		value, err := record.Value(ctx, int(record.cost))
-		if err == nil {
-			target := reflect.ValueOf(&read.data).Elem().Field(index)
-			target.Set(reflect.Append(target, value))
-			read.ordinals[field] = append(read.ordinals[field], int(ordinal.Int()))
-		}
-		return err
+		return read.appendOrdinal(ctx, field, index, int(ordinal.Int()), record)
 	})
+}
+
+func (read *issueCreateInputs) appendOrdinal(ctx context.Context, field string, index, ordinal int, record metadataLogicalNode) error {
+	cost, err := issueHotProjectionCost(ctx, record, nil)
+	if err != nil {
+		return err
+	}
+	if err := read.reserve(ctx, cost+512); err != nil {
+		return err
+	}
+	value, err := record.Value(ctx, int(record.cost))
+	if err == nil {
+		target := reflect.ValueOf(&read.data).Elem().Field(index)
+		target.Set(reflect.Append(target, value))
+		read.ordinals[field] = append(read.ordinals[field], ordinal)
+	}
+	return err
 }
 
 func (r *issueCreateInputs) install(data *domain.Bootstrap) {

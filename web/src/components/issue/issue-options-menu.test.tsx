@@ -64,6 +64,24 @@ describe('issue action menu', () => {
     } finally { media.mockRestore(); vi.useRealTimers() }
   })
 
+  it('keeps focus on Back when chosen while the Team submenu opens on a phone', async () => {
+    const nextFrame = controlAnimationFrames()
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: query === '(max-width: 767px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList)
+    try {
+      const user = userEvent.setup()
+      setup()
+      await user.click(screen.getByRole('button', { name: 'Issue options' }))
+      nextFrame()
+      await user.click(screen.getByRole('option', { name: /^Team/ }))
+      const menu = await screen.findByRole('dialog', { name: 'Team' })
+      const back = within(menu).getByRole('button', { name: 'Back' })
+      back.focus()
+      expect(back).toHaveFocus()
+      nextFrame()
+      expect(back).toHaveFocus()
+    } finally { media.mockRestore() }
+  })
+
   it('offers desktop team moves, marks the current team, and omits retired targets', async () => {
     const user = userEvent.setup()
     const issue = makeIssue()
@@ -185,6 +203,20 @@ describe('issue action menu', () => {
     expect(await screen.findByRole('dialog',{name:'Mark as'})).toBeVisible()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('copies the configured coding prompt from issue options', async () => {
+    const user = userEvent.setup()
+    const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+    const issue = makeIssue()
+    const data = makeBootstrap({ reviews: [] })
+    data.userSettings = { [data.viewer.id]: { codingPromptTemplate: 'Resolve {{issue.identifier}}' } as BootstrapData['userSettings'][string] }
+    render(<I18nProvider><IssueOptionsMenu issue={issue} data={data} actions={setupActions()} onRelation={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()}/></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Issue options' }))
+    await user.hover(screen.getByRole('option', { name: 'Copy' }))
+    await user.click(await screen.findByRole('option', { name: /Copy as prompt/ }))
+    expect(copy).toHaveBeenCalledWith('Resolve ' + issue.identifier)
+    copy.mockRestore()
   })
 
   it('copies complete Markdown through the copy submenu', async () => {

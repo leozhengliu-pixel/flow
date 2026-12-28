@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,6 +17,25 @@ import (
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
 )
+
+func TestTrashWindowRowBudget(t *testing.T) {
+	data := domain.Bootstrap{Trash: []domain.TrashEntry{{ID: "one", Payload: json.RawMessage(`{}`)}}}
+	source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	window := ResourceWindowRead{owner: &ResourceRead{store: store, source: source}}
+	defer window.Close()
+	// Admit the backing slice exactly, then check the first header reservation.
+	backing := uint64(reflect.TypeFor[domain.TrashEntry]().Size())*3 + 256 + 4096
+	window.work = resourceWindowMaxWork - backing
+	fields := []string{"trash"}
+	err = window.readWindowFields(t.Context(), "viewer", fields, fields, nil)
+	if window.work != resourceWindowMaxWork || !errors.Is(err, ErrMetadataWorkBudget) || !errors.Is(resourceWindowBudgetError(err), ErrMetadataPageBudget) {
+		t.Fatalf("window work %d, row admission %v", window.work, err)
+	}
+}
 
 func TestTypedWindowDecodeAdmission(t *testing.T) {
 	for _, raw := range []string{
@@ -885,5 +905,21 @@ func TestWindowCanonicalKeyTransferGuard(t *testing.T) {
 	read, err := view.BeginResourceWindowRead(ctx, workspace, "", nil, "documents")
 	if read != nil || !errors.Is(err, ErrMetadataWorkBudget) || !guarded || view.MetadataWorkUsedForTesting() != 0 {
 		t.Fatal("oversized canonical key crossed SQL transfer guard or leaked", guarded, err)
+	}
+}
+
+func TestResourceWindowTrashInstalledReadError(t *testing.T) {
+	const raw = `{"id":"doc","title":"Title"}`
+	failure := errors.New("installed header read failed")
+	for _, cause := range []error{failure, io.ErrUnexpectedEOF} {
+		input := &jsonStringSourceInput{input: strings.NewReader(raw)}
+		// Allow the initial scan and fail the subsequent field read.
+		input.before = func() { input.err = cause }
+		r := &ResourceWindowRead{owner: &ResourceRead{store: &SQLiteStore{metadataResidency: newMetadataResidency()}}}
+		_, err := r.readTrashPayload(t.Context(), input, 0, int64(len(raw)), true)
+		r.Close()
+		if input.reads < 2 || !errors.Is(err, cause) || errors.Is(err, ErrResourceAccessChanged) {
+			t.Errorf("after %d reads got %v, want %v", input.reads, err, cause)
+		}
 	}
 }

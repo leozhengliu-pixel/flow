@@ -730,6 +730,10 @@ func (r *Recorder) logData(events []event) proto.Message {
 			for i, stage := range t.stages {
 				if stage.count > 0 {
 					record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_us", stage.total.Microseconds()))
+					switch Stage(i) {
+					case ProjectListInstalled, ProjectListDerived, ProjectListFullReads:
+						record.Attributes = append(record.Attributes, intAttr("flow.stage."+stageNames[i]+"_count", stage.count))
+					}
 					if table := Stage(i).authorizationTable(); table != "" {
 						prefix := "flow.stage." + stageNames[i]
 						record.Attributes = append(record.Attributes, strAttr(prefix+".table", table), intAttr(prefix+".rows_scanned", stage.rows))

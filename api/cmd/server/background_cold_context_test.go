@@ -53,6 +53,7 @@ import (
 // migrated writer it selects explicitly, or a bounded projection; running it
 // COLD would turn its bounded reads into whole-workspace legacy views.
 var reviewed = map[string]string{
+	"server/server.listPointTriageSuggestions -> server/server.retryIssueRead: unknown selector read.detached": "The suggestion retry uses the live request returned by End before opening the point read.",
 	"server/server.validateIssueRead -> server/server.retryIssueRead: unknown selector read.detached": "endRealtimeSessionRead saves the live request context returned by IssueReadSnapshot.End. " +
 		"BeginIssueReadSnapshot captured r.Context() before the transaction. The synchronous retry retains request cancellation and the route's COLD scope, if any.",
 	"server/main -> server/server.runRecurringIssueScheduler: background context.Background()": "HOT ticker on shutdownSignal. " +

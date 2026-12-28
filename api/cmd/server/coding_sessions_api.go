@@ -109,6 +109,14 @@ func (s *server) codingViewerFor(w http.ResponseWriter, r *http.Request) (coding
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Coding sessions are not available", "code": string(domain.CodingErrSandboxDisabled)})
 		return codingViewer{}, false
 	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.browser && r.Method == http.MethodGet {
+		data, _, err := s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return codingViewer{}, false
+		}
+		return codingViewer{workspace: data.Workspace.URLKey, user: authUser(r), data: data, role: data.ViewerRole}, true
+	}
 	data, ok := s.workspaceReadMetadata(r)
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
@@ -229,7 +237,11 @@ func (s *server) getCodingStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		var connected bool
 		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && kind == domain.CodeHostGitLab {
-			connected = read.CodingConnectionActive(r.Context(), viewer.workspace)
+			connected, ok = read.CodingConnectionActive(r.Context(), viewer.workspace)
+			if !ok {
+				writeProjectionBusy(w, busyDeadlineRetryAfter)
+				return
+			}
 		} else {
 			connected, _ = host.Connected(r.Context(), viewer.workspace)
 		}
@@ -270,7 +282,7 @@ func (s *server) getCodingSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, codingSettingsFor(viewer.data.WorkspaceSettings))
+	s.writeIssueRead(w, r, codingSettingsFor(viewer.data.WorkspaceSettings))
 }
 
 // updateCodingSettings answers PATCH /api/coding/settings (admins only).
@@ -353,7 +365,7 @@ func (s *server) listCodingModels(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.codingViewerFor(w, r); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, coding.ModelOptions(s.coding.config.LLM))
+	s.writeIssueRead(w, r, coding.ModelOptions(s.coding.config.LLM))
 }
 
 // getCodingUsage answers GET /api/coding/usage?since= (default: the last 30 days).
@@ -382,7 +394,7 @@ func (s *server) getCodingUsage(w http.ResponseWriter, r *http.Request) {
 		summary.ByUser = map[string]int64{viewer.user.ID: summary.ByUser[viewer.user.ID]}
 		summary.ByLoop = map[string]int64{}
 	}
-	writeJSON(w, http.StatusOK, summary)
+	s.writeIssueRead(w, r, summary)
 }
 
 type codingUsageView struct {
@@ -572,6 +584,7 @@ func (s *server) promptCodingSession(w http.ResponseWriter, r *http.Request) {
 	}
 	files, signed, err := s.codingPromptFiles(r, viewer, input.Files)
 	if err != nil {
+		markCreateReceiptRefused(w)
 		writeCodingError(w, err)
 		return
 	}
@@ -583,7 +596,10 @@ func (s *server) promptCodingSession(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(input.Prompt) == "" && len(files) > 0 {
 		input.Prompt = "See the attached files."
 	}
-	updated, err := s.coding.service.Prompt(r.Context(), viewer.workspace, session.ID, coding.PromptInput{Prompt: input.Prompt, AuthorID: viewer.user.ID, Attachments: input.Attachments, Files: files, Scope: input.Scope, IncludeLeftovers: input.IncludeLeftovers})
+	updated, err := s.coding.service.Prompt(r.Context(), viewer.workspace, session.ID, coding.PromptInput{
+		Prompt: input.Prompt, AuthorID: viewer.user.ID, Attachments: input.Attachments, Files: files, Scope: input.Scope, IncludeLeftovers: input.IncludeLeftovers,
+		OnReadFailure: func() { markCreateReceiptRefused(w) },
+	})
 	s.respondCodingSession(w, r.Context(), viewer, updated, err)
 }
 

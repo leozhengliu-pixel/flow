@@ -326,6 +326,16 @@ func TestAgentChangeSetOnlyTheChatOwnerCanUndo(t *testing.T) {
 }
 
 func TestAgentChangeTargetIsDataDriven(t *testing.T) {
+	loop := domain.Loop{ID: "draft-1", Status: "draft"}
+	card := mcpLoopCard("work", domain.Bootstrap{}, nil, loop, true, false)
+	path := agentChangePath(card, "work", "loop")
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	response := httptest.NewRecorder()
+	(&server{staticPath: securityStaticDir(t)}).withStaticFiles(http.NotFoundHandler()).ServeHTTP(response, req)
+	if response.Code != http.StatusOK || req.URL.Path != "/work/loops/new" || req.URL.Query().Get("draftId") != loop.ID {
+		t.Fatalf("draft change path %q returned %d", path, response.Code)
+	}
+
 	cases := []struct {
 		tool, entity, action string
 		args                 map[string]any

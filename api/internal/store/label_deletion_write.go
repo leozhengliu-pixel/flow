@@ -192,18 +192,16 @@ func insertLabelDeletionEvent(ctx context.Context, tx *sqlTx, event domain.Domai
 func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, base copyStamp, changes map[string]map[string]json.RawMessage) (*metadataLogicalSource, error) {
 	exact := source.Stamp() == base && !source.behind.Load()
 	var patches []metadataLogicalRecordPatch
-	var overlays int
-	total := 0
+	var overlays bool
 	for _, field := range sortedKeys(changes) {
 		for _, key := range sortedKeys(changes[field]) {
 			raw := changes[field][key]
-			total += len(key) + len(raw)
-			// Keep the original aggregate page limits across both passes.
-			if len(patches)+overlays >= MetadataRecordBatchMaxKeys || total > MetadataRecordPageMaxBytes {
-				return nil, ErrMetadataPageBudget
-			}
 			if exact && (field == "projects" || field == "initiatives") {
-				overlays++
+				// Overlays decode one row at a time outside the patch pages.
+				if len(key)+len(raw) > MetadataRecordPageMaxBytes {
+					return nil, ErrMetadataPageBudget
+				}
+				overlays = true
 				continue
 			}
 			if len(raw) == 0 {
@@ -212,9 +210,25 @@ func labelDeletionCandidate(ctx context.Context, source *metadataLogicalSource, 
 			patches = append(patches, metadataLogicalRecordPatch{key: metadataRecordKey{field, key}, raw: raw})
 		}
 	}
-	patched, err := metadataLogicalPatchRecords(ctx, source, patches)
-	if err != nil || overlays == 0 {
-		return patched, err
+	// Only the final candidate is published. Each successful page owns its source.
+	patched := source
+	if err := patched.Retain(); err != nil {
+		return nil, err
+	}
+	err := VisitMetadataBatches(patches, 1, func(batch []metadataLogicalRecordPatch) error {
+		next, err := metadataLogicalPatchRecords(ctx, patched, batch)
+		if err == nil {
+			patched.Release()
+			patched = next
+		}
+		return err
+	})
+	if err != nil {
+		patched.Release()
+		return nil, err
+	}
+	if !overlays {
+		return patched, nil
 	}
 	defer patched.Release()
 	result, err := patched.Transform(ctx, func(name string, node metadataLogicalNode) (metadataAggregateNode, bool, error) {

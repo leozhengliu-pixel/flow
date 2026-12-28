@@ -14,6 +14,9 @@ import * as store from '@/lib/local-store-db'
 import type { LocalStoreAuthority } from '@/lib/local-store-model'
 import type { LocalSlice } from '@/lib/local-store-slice-model'
 import * as resume from '@/lib/local-store-resume'
+import { queueDurableIssueEdit } from '@/lib/local-store-outbox'
+import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
+import { toast } from '@/lib/toast'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
@@ -41,6 +44,7 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup()
   clearNavigationCache()
+  resetIssueMutationQueue()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -67,6 +71,7 @@ function stubLocalStore(data: BootstrapData, authority: LocalStoreAuthority, loc
     readSlice: async () => ({ meta, slice }),
     writeSlice: async (value: LocalSlice<unknown>) => { slice = value },
     valid: true, close() {}, shareSliceReads() {}, rememberHead() {},
+    pendingEdits: async () => [], appendEdit: async () => true,
     readMeta: async () => meta, readRows: async () => undefined, readIssueChunk: async () => undefined,
     writeWithinBudget: async (_growth: number, write: (budget: number) => Promise<store.LocalMeta>) => write(store.LOCAL_STORE_BUDGET),
     seed: async (scope: LocalStoreAuthority, details: store.LocalMeta) => {
@@ -98,7 +103,8 @@ const pages = ['issue', 'issue-v2', 'unaffected', 'assigned', 'list', 'board', '
 const cases = pages.flatMap(page => [false, true].flatMap(local =>
   (['none', 'created', 'state'] as const).map(inbox => ({ page, local, inbox }))))
 
-type Probe = { deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
+type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
+type Probe = { batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -192,7 +198,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }, { workspace: other }] })
     if (path === records + '/bootstrap') return Response.json(data, { headers: { 'X-Flow-Local-Store': JSON.stringify(authority) } })
     if (path === manifest) return Response.json({ schema: 2, ...authority, ...stamp(), head: String(seq),
-      core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1'] : v2 ? capabilities : [] })
+      core: data, collections: {}, capabilities: params.has('mode') ? ['local-store-issues-v1', ...(probe.batches ? ['local-store-outbox-v1'] : [])] : v2 ? capabilities : [] })
     if (path === changes) {
       const head = String(seq)
       const cursor = params.get('after')!
@@ -216,6 +222,16 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === '/api/notifications/state') return Response.json({ revision: '0', unreadCount: 0, invalidated: false })
     if (path === graph) return Response.json({ cycleId: cycle.id, summary: { scope: 3, completed: 0, started: issue.state.id === started.id ? 2 : 1 },
       days: [], breakdown: { assignees: [], labels: [], projects: [] } })
+    if (path === records + '/batch' && probe.batches) {
+      const body: Batch = JSON.parse(String(init.body))
+      if (!probe.batches.length) issue = { ...issue, priority: 4, priorityLabel: 'Low', version: 2 }
+      probe.batches.push(body)
+      const selected = [issue, ...rest].filter(row => body.issueIds.includes(row.id))
+      const current = selected.filter(row => body.expectedVersions && body.expectedVersions[row.id] !== row.version)
+      if (current.length) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current, staleIds: current.map(row => row.id) }, { status: 409 })
+      for (const row of selected) Object.assign(row, body.update, { priorityLabel: 'Medium', version: row.version + 1 })
+      return Response.json(selected)
+    }
     if (path === records || path === groups) {
       // No sub-issues. A positive hierarchy probe switches My issues to a tree.
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
@@ -354,6 +370,52 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
+
+it.each(['staging', 'unconfirmed', 'unrelated'])('checks bulk versions according to the local edit in progress (%s)', async state => {
+  const batches: Batch[] = []
+  const scope = { viewerId: viewer.id, workspaceId: 'workspace-1', workspaceKey: 'workspace' }
+  vi.spyOn(store, 'retainedLocalAuthority').mockReturnValue({ workspaceKey: scope.workspaceKey, authzEpoch: '2', token: 'local' })
+  await openPage({ page: 'list', local: true, inbox: 'none' }, { batches })
+  for (const n of [1, 2]) fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"] [role="checkbox"]`)!)
+  fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+  fireEvent.click(screen.getByText('Change priority...'))
+  const pending = queueDurableIssueEdit(scope, state === 'unrelated' ? 'issue-3' : 'issue-1', { expectedVersion: 1, priority: 4 })
+  if (state !== 'staging') await pending
+  fireEvent.click(screen.getByRole('option', { name: 'Medium' }))
+  const durable = await pending
+  expect(durable).toBeDefined()
+  void durable!.acknowledged.catch(() => {})
+  await advance(500)
+  expect(batches).toHaveLength(1)
+  if (state === 'unrelated') expect(batches[0].expectedVersions).toEqual({ 'issue-1': 1, 'issue-2': 1 })
+  else expect(batches[0]).not.toHaveProperty('expectedVersions')
+})
+
+it.each([{ page: 'list', local: false }, { page: 'assigned', local: false }, { page: 'list', local: true }] as const)(
+  'keeps the $page selection and uses the conflict row on the next click (retained=$local)', async ({ page, local }) => {
+    const batches: Batch[] = []
+    const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
+    await openPage({ page, local, inbox: 'none' }, { batches })
+    const row = (n: number) => document.querySelector(`[data-issue-row-id="issue-${n}"]`)!
+    for (const n of [1, 2]) fireEvent.click(row(n).querySelector('[role="checkbox"]')!)
+    const change = async () => {
+      fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+      fireEvent.click(screen.getByText('Change priority...'))
+      fireEvent.click(screen.getByRole('option', { name: 'Medium' }))
+      await advance(500)
+    }
+    await change()
+    expect(batches.map(body => body.expectedVersions)).toEqual([{ 'issue-1': 1, 'issue-2': 1 }])
+    expect(notice).toHaveBeenCalledExactlyOnceWith('Issue changed in another session', { description: 'Review the selected issues and try again.' })
+    expect(row(1)).toHaveAttribute('aria-label', expect.stringContaining('Low Priority'))
+    expect(row(2)).toHaveAttribute('aria-label', expect.stringContaining('Urgent Priority'))
+    expect(screen.getByLabelText('2 selected issues')).toBeVisible()
+    await change()
+    expect(batches[1].expectedVersions).toEqual({ 'issue-1': 2, 'issue-2': 1 })
+    expect(batches).toHaveLength(2)
+    expect(screen.queryByLabelText('2 selected issues')).toBeNull()
+    expect(row(1)).toHaveAttribute('aria-label', expect.stringContaining('Medium Priority'))
+  })
 
 it.each(cases)('counts foreign edits on $page (retained=$local inbox=$inbox)', async ({ page, local, inbox }) => {
   const { measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk, unread, cursor, head } =

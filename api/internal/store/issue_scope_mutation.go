@@ -149,6 +149,9 @@ func (s *SQLiteStore) mutateIssueScope(ctx context.Context, workspace, eventType
 		if err := inherited.check(ids, loaded); err != nil {
 			return err
 		}
+		if err := s.checkIssueBatchVersions(ctx, tx, workspace, loaded); err != nil {
+			return err
+		}
 		if relationOnly {
 			var input struct {
 				RelatedIssueID string `json:"relatedIssueId"`

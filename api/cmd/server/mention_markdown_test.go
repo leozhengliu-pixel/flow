@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
@@ -36,6 +37,26 @@ func mentionFixture() (*domain.Bootstrap, []domain.Issue) {
 	}
 	issues := []domain.Issue{{ID: "issue_4", Identifier: "DEV-4", Title: "Import your data!"}}
 	return data, issues
+}
+
+func TestMentionMarkdownOwnsCommentTargetStrings(t *testing.T) {
+	data, issues := mentionFixture()
+	doc, initiative := data.Documents[0], data.Initiatives[0]
+	for _, target := range []struct{ path, id, label string }{
+		{"/dev/document/" + doc.SlugID, doc.ID, doc.Title},
+		{"/dev/initiative/" + initiative.SlugID, initiative.ID, initiative.Name},
+	} {
+		mentions := loopMentionsIn(mentionMarkdownDocument(data, issues, "[link]("+target.path+")"))
+		if len(mentions) != 1 {
+			t.Fatalf("%s: got %d mentions", target.path, len(mentions))
+		}
+		for key, source := range map[string]string{"id": target.id, "label": target.label} {
+			got, _ := mentions[0][key].(string)
+			if got != source || unsafe.StringData(got) == unsafe.StringData(source) {
+				t.Errorf("%s: expected an owned copy of %s %q, got %q", target.path, key, source, got)
+			}
+		}
+	}
 }
 
 func TestMentionMarkdownConvertsEveryKind(t *testing.T) {
@@ -231,5 +252,33 @@ func TestNotificationMentionCollectorsIgnoreResourceMentions(t *testing.T) {
 	comment := domain.Comment{Body: "[DEV-4](/dev/issue/DEV-4/x)", BodyData: document}
 	if got := mentionedUserIDs(data, domain.Issue{}, domain.ActivityEvent{}, &comment); strings.Join(got, ",") != "user_ada,user_legacy,user_old" {
 		t.Fatalf("mentionedUserIDs = %v", got)
+	}
+}
+
+func TestMentionTeamLabelLink(t *testing.T) {
+	data := domain.Bootstrap{Labels: []domain.IssueLabel{
+		{ID: "first", Scope: "a", Name: "Stage"},
+		{ID: "second", Scope: "b", Name: "Stage"},
+		{ID: "workspace", Scope: "Workspace", Name: "Stage"},
+		{ID: "project", Scope: "b", Name: "Stage", ResourceType: "project"},
+		{ID: "only", Scope: "Workspace", Name: "Owner"},
+		{ID: "dot", Scope: "Workspace", Name: ".."},
+	}}
+	data.Workspace.URLKey = "work"
+	resolver := newMentionResolver(&data, nil)
+	for index, path := range map[int]string{3: "/work/project-label/Stage", 4: "/work/issue-label/Owner", 5: "/work/issue-label/name/~.."} {
+		address := resolver.labelAttrs(data.Labels[index]).Href
+		got, ok := resolver.urlTarget(address, "", true)
+		if address != path || !ok || got.ID != data.Labels[index].ID {
+			t.Fatalf("label link %s selected %s, want %s", address, got.ID, path)
+		}
+	}
+	if got, ok := resolver.urlTarget("/work/issue-label/Stage", "", true); !ok || got.ID != "workspace" {
+		t.Fatalf("workspace label selected %s", got.ID)
+	}
+	address := resolver.labelAttrs(data.Labels[1]).Href
+	got, ok := resolver.urlTarget(address, "", true)
+	if !ok || got.ID != "second" {
+		t.Fatalf("label link %s selected %s", address, got.ID)
 	}
 }

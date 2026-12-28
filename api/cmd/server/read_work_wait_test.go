@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
 
@@ -85,6 +89,94 @@ func TestContendedPageReadsWaitForWork(t *testing.T) {
 			defer release()
 			if status, _ := get("/api/documents"); status != http.StatusServiceUnavailable {
 				t.Fatalf("GET /api/documents = %d with the read share held past the wait bound, want 503", status)
+			}
+		})
+	}
+}
+
+func TestContendedReadRateDecision(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	for _, tc := range []struct {
+		name, user, key string
+		early           bool
+		want            int
+	}{
+		{"same key", "one", "first", false, http.StatusOK},
+		{"early charge", "one", "first", true, http.StatusOK},
+		{"changed caller", "two", "first", false, http.StatusOK},
+		{"changed key", "one", "second", false, http.StatusTooManyRequests},
+		{"changed key early", "one", "second", true, http.StatusTooManyRequests},
+		{"changed category", "one", "", false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := defaultAPIRateLimitConfig()
+			config.Budgets[apiRateAPIKey] = apiRateBudget{Requests: 1, Complexity: 100}
+			config.Budgets[apiRateSession] = config.Budgets[apiRateAPIKey]
+			s := &server{store: repo, apiRateLimiter: newAPIRateLimiter(config, nil)}
+			attempts := 0
+			var first http.Header
+			var separate *http.Request
+			page := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if attempts > 1 {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				first = w.Header().Clone()
+				separate = r.Clone(r.Context())
+				release, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				free, err := repo.RetainDocumentSnapshot(r.Context(), 4096)
+				if free != nil {
+					free()
+				}
+				if !store.MetadataWorkContended(err) {
+					t.Fatalf("expected contention, got %v", err)
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			})
+			limited := s.limitAuthenticatedAPI(page)
+			handler := s.waitForContendedReads(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				user, key := tc.user, tc.key
+				if attempts == 1 {
+					user, key = "one", "first"
+				}
+				ctx := context.WithValue(r.Context(), authUserContextKey{}, domain.User{ID: user})
+				if key != "" {
+					ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{ID: key})
+				}
+				r = r.WithContext(ctx)
+				if tc.early {
+					subject, _ := subjectForAuthenticatedRequest(r)
+					if new(issueReadRetry).charge(w, r, s.apiRateLimits(), subject) {
+						page.ServeHTTP(w, r)
+					}
+					return
+				}
+				limited.ServeHTTP(w, r)
+			}))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/projects?limit=1", nil)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if attempts != 2 || w.Code != tc.want || first.Get("X-RateLimit-Requests-Remaining") != "0" {
+				t.Fatalf("attempts=%d status=%d want=%d first=%v", attempts, w.Code, tc.want, first)
+			}
+			if tc.user == "one" && tc.key == "first" && !reflect.DeepEqual(w.Header(), first) {
+				t.Errorf("rate headers changed: %v -> %v", first, w.Header())
+			}
+			// Even a new request carrying the first attempt's context pays separately.
+			copied := httptest.NewRecorder()
+			limited.ServeHTTP(copied, separate)
+			if copied.Code != http.StatusTooManyRequests {
+				t.Fatalf("copied request: status=%d", copied.Code)
+			}
+			next := httptest.NewRecorder()
+			handler.ServeHTTP(next, req)
+			if next.Code != http.StatusTooManyRequests || next.Header().Get("Retry-After") == "" {
+				t.Fatalf("next request: status=%d headers=%v", next.Code, next.Header())
 			}
 		})
 	}

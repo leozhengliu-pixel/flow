@@ -400,7 +400,6 @@ var backgroundWork = map[string]string{
 	"server/server.runApplicationAgentWorker go server/server.deliverApplicationTask":         "COLD work: the worker's context",
 	"server/server.startDeliveryScheduler go server/server.processChatIntegrationTick":        "COLD work: the scheduler context is store.WithColdWork",
 	"server/server.startDeliveryScheduler go server/server.runDeliverySchedulerTick":          "COLD work: the scheduler context is store.WithColdWork",
-	"server/server.startChatDMReplyJobs go server/server.processChatDMReplyJob":               "COLD work: the delivery scheduler's context",
 	"server/server.startExport go server/server.completeExport":                               "COLD work: server.workerContext",
 	"server/server.createPersonalDataExport go server/server.buildPersonalDataExport":         "COLD work: server.workerContext",
 	"server/server.extractLoopContractAsync go server/server.loopContractFor":                 "COLD work: server.workerContext",

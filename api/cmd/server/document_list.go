@@ -14,6 +14,16 @@ import (
 	"flow/api/internal/store"
 )
 
+func documentHeaderFilter(r *http.Request) func(domain.Document) bool {
+	params := r.URL.Query()
+	creator, icon := strings.TrimSpace(params.Get("creatorId")), strings.TrimSpace(params.Get("icon"))
+	includeMissing := params.Get("includeMissingCreator") == "true"
+	return func(d domain.Document) bool {
+		return (icon == "" || d.Icon == icon) &&
+			(creator == "" || d.Creator.ID == creator || includeMissing && d.Creator.ID == "")
+	}
+}
+
 func pinnedDocumentList(r *http.Request) bool {
 	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
 	return pinned && r.URL.Path == "/api/documents"
@@ -64,9 +74,10 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 	} else {
 		visible = s.projectedDocumentVisibility(policy)
 	}
+	matches := documentHeaderFilter(r)
 	entries := slices.DeleteFunc(read.Entries, func(entry store.DocumentDirectoryEntry) bool {
 		document := entry.Document
-		return teamOutside || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
+		return teamOutside || !matches(document) || !visible(document) || teamID != "" && !slices.Contains(document.TeamIDs, teamID) || archived != "all" && (archived == "true") != (document.ArchivedAt != nil)
 	})
 	project := directoryDocumentProjection(policy, key)
 	slices.SortStableFunc(entries, func(a, b store.DocumentDirectoryEntry) int {
@@ -113,6 +124,9 @@ func (s *server) serveBoundedDocumentDirectoryList(w http.ResponseWriter, r *htt
 				load := read.LoadPageItem
 				if spool.passthrough {
 					load = read.Load
+				}
+				if documentListLoadHook != nil {
+					documentListLoadHook(entry.Document.ID)
 				}
 				value, err := load(r.Context(), entry.Ordinal)
 				if err != nil {

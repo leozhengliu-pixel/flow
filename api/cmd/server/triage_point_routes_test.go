@@ -228,7 +228,7 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 				}
 				t.Fatal("triage worker did not finish")
 			}
-			serveBetweenAuthAndHandler := func(svc *server, sessionToken string, between func(read *triagePointRead)) *httptest.ResponseRecorder {
+			serveBetweenAuthAndHandler := func(svc *server, path, sessionToken string, between func(read *triagePointRead)) *httptest.ResponseRecorder {
 				t.Helper()
 				w := httptest.NewRecorder()
 				r := newReq(http.MethodGet, path, sessionToken)
@@ -274,7 +274,7 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 				})
 			}()
 			awaitModel()
-			w = serveBetweenAuthAndHandler(service, f.sessions[owner.ID], func(read *triagePointRead) {
+			w = serveBetweenAuthAndHandler(service, path, f.sessions[owner.ID], func(read *triagePointRead) {
 				if read.issue.SuggestionsGeneratedAt == nil || !read.issue.SuggestionsGeneratedAt.Equal(initialStamp) {
 					t.Fatalf("middleware read unexpected initial timestamp: %v (want %v)", read.issue.SuggestionsGeneratedAt, initialStamp)
 				}
@@ -325,7 +325,7 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 				t.Fatal("retry was not queued")
 			}
 			awaitModel()
-			w = serveBetweenAuthAndHandler(service, f.sessions[owner.ID], func(read *triagePointRead) {
+			w = serveBetweenAuthAndHandler(service, path, f.sessions[owner.ID], func(read *triagePointRead) {
 				if read.issue.SuggestionsGeneratedAt == nil || !read.issue.SuggestionsGeneratedAt.Equal(beforeStamp) {
 					t.Fatalf("middleware read unexpected timestamp: %v (want %v)", read.issue.SuggestionsGeneratedAt, beforeStamp)
 				}
@@ -356,7 +356,7 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 			if err := repo.Logout(t.Context(), freshAdminToken); err != nil {
 				t.Fatal(err)
 			}
-			w = serveBetweenAuthAndHandler(service, f.sessions[owner.ID], func(read *triagePointRead) {
+			w = serveBetweenAuthAndHandler(service, path, f.sessions[owner.ID], func(read *triagePointRead) {
 				modelRelease <- struct{}{}
 				awaitIdle(service)
 			})
@@ -375,7 +375,7 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 				t.Fatal("startTriageIntelligenceRun did not start")
 			}
 			awaitModel()
-			w = serveBetweenAuthAndHandler(service, f.sessions[owner.ID], func(read *triagePointRead) {
+			w = serveBetweenAuthAndHandler(service, path, f.sessions[owner.ID], func(read *triagePointRead) {
 				modelRelease <- struct{}{}
 				awaitIdle(service)
 			})
@@ -400,7 +400,7 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 				t.Fatal("revocation-check refresh was not queued")
 			}
 			awaitModel()
-			w = serveBetweenAuthAndHandler(service, ephemeralMemberToken, func(read *triagePointRead) {
+			w = serveBetweenAuthAndHandler(service, path, ephemeralMemberToken, func(read *triagePointRead) {
 				modelRelease <- struct{}{}
 				awaitIdle(service)
 				if err := repo.Logout(t.Context(), ephemeralMemberToken); err != nil {
@@ -454,6 +454,20 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 			if beforeCross.SuggestionsGeneratedAt == nil || !beforeCross.SuggestionsGeneratedAt.After(afterBGStamp) {
 				t.Fatalf("unexpected pre-cross-replica status: %+v", beforeCross)
 			}
+			otherIssueStamp := func() string {
+				t.Helper()
+				var stamp string
+				other := "/api/issue-records/" + f.privateIssue + "/suggestions"
+				got := serveBetweenAuthAndHandler(readerSvc, other, f.sessions[f.principals[4].user.ID], func(read *triagePointRead) {
+					if !read.hasSharedSeq || read.issue.ID != f.privateIssue {
+						t.Fatal("missing peer refresh stamp for the other issue")
+					}
+					stamp = fmt.Sprint(read.sharedSeq)
+				})
+				decodeStatus(got, http.StatusOK)
+				return stamp
+			}
+			beforeOther := otherIssueStamp()
 			setThinking("Cross-replica completion.")
 			w = httptest.NewRecorder()
 			writerHandler.ServeHTTP(w, newReq(http.MethodPost, path+"/refresh", f.sessions[owner.ID]))
@@ -461,13 +475,16 @@ func TestPointTriageSuggestionsConcurrentCompletion(t *testing.T) {
 				t.Fatal("cross-replica refresh was not queued")
 			}
 			awaitModel()
-			w = serveBetweenAuthAndHandler(readerSvc, f.sessions[owner.ID], func(read *triagePointRead) {
+			w = serveBetweenAuthAndHandler(readerSvc, path, f.sessions[owner.ID], func(read *triagePointRead) {
 				modelRelease <- struct{}{}
 				awaitIdle(writerSvc)
 			})
 			cross := decodeStatus(w, http.StatusOK)
 			if cross.Pending || cross.Failed || cross.SuggestionsGeneratedAt == nil || !cross.SuggestionsGeneratedAt.After(*beforeCross.SuggestionsGeneratedAt) || cross.Thinking != "Cross-replica completion." {
 				t.Fatalf("cross-replica concurrent completion returned stale status: %+v (before=%v)", cross, *beforeCross.SuggestionsGeneratedAt)
+			}
+			if otherIssueStamp() != beforeOther {
+				t.Fatal("another issue's refresh invalidated this poll")
 			}
 			if used := readerView.MetadataWorkUsedForTesting(); used != 0 {
 				t.Fatalf("cross-replica re-read leaked %d work bytes", used)

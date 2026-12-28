@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { BootstrapData, Issue, IssueTemplate } from '@/types/flow'
+import type { BootstrapData, Draft, Issue, IssueTemplate } from '@/types/flow'
 
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-templates-test' }))
@@ -9,7 +9,7 @@ vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof 
 import { Shell } from '@/components/settings/mention-field-shell'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
-import { CreateIssueDialog } from './create-issue-dialog'
+import { CreateIssueDialog, type CreateIssueDialogProps } from './create-issue-dialog'
 
 const template = (over: Partial<IssueTemplate>) => ({ id: 'tpl', name: 'Template', priority: 0, labelIds: [], creator: viewer, createdAt: '', updatedAt: '', templateType: 'standard', ...over }) as IssueTemplate
 const bug = template({ id: 'bug', name: 'Bug report', title: 'Bug: ', priority: 2, scope: 'workspace' })
@@ -26,11 +26,12 @@ const settle = async () => {
   await act(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
 }
 
-function mount(templates: IssueTemplate[]) {
-  const data = makeBootstrap({ issueTemplates: templates, teamSettings: {}, cycleSettings: {}, teamMembers: [] } as unknown as Partial<BootstrapData>)
+function mount(templates: IssueTemplate[], props: Partial<CreateIssueDialogProps> = {}, drafts: Draft[] = []) {
+  const data = makeBootstrap({ issueTemplates: templates, drafts, teamSettings: {}, cycleSettings: {}, teamMembers: [] } as unknown as Partial<BootstrapData>)
   const onCreate = vi.fn().mockResolvedValue(makeIssue() as Issue)
-  render(<Shell data={data}><CreateIssueDialog open data={data} initialTeamId="team-1" onOpenChange={vi.fn()} onCreate={onCreate}/></Shell>)
-  return { onCreate }
+  const dialog = (data: BootstrapData) => <Shell data={data}><CreateIssueDialog open data={data} initialTeamId="team-1" onOpenChange={vi.fn()} onCreate={onCreate} {...props}/></Shell>
+  const view = render(dialog(data))
+  return { onCreate, unmount: view.unmount, refresh: (issueTemplates: IssueTemplate[]) => view.rerender(dialog({ ...data, issueTemplates })) }
 }
 
 beforeEach(() => {
@@ -44,6 +45,154 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('new issue: create from a template', () => {
+  it.each(['server', 'local'])('restores answers from a %s draft', async source => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const form = template({ ...teamForm, formFields: [...teamForm.formFields!,
+      { id: 'devices', type: 'checkboxes', label: 'Devices', required: false, options: ['Phone', 'Tablet', 'Laptop'] },
+    ] })
+    const onOpenChange = vi.fn()
+    const drafts: Draft[] = []
+    if (source === 'local') api.createDraft.mockRejectedValue(new Error('Offline'))
+    else api.createDraft.mockImplementation(async input => {
+      const saved = { ...JSON.parse(JSON.stringify(input)), id: 'saved', userId: viewer.id }
+      drafts.push(saved)
+      return saved
+    })
+    const view = mount([form], { onOpenChange })
+    await settle()
+    await user.click(screen.getByRole('combobox', { name: 'Choose a template' }))
+    await user.click(await screen.findByRole('option', { name: /Support request/, hidden: true }))
+    await user.type(screen.getByLabelText(/^Title/), 'Crash')
+    await user.type(screen.getByLabelText(/Repro steps/), 'Open the page')
+    await user.selectOptions(screen.getByLabelText('Platform'), 'Web')
+    await user.click(screen.getByLabelText('Phone'))
+    await user.click(screen.getByLabelText('Laptop'))
+    await user.click(screen.getByRole('button', { name: 'Save draft' }))
+    if (source === 'local') await screen.findByText('Offline')
+    else await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    view.unmount()
+
+    const changed = template({ ...form, formFields: [
+      ...form.formFields!.filter(field => field.id !== 'f-platform').map(field =>
+        field.id === 'devices' ? { ...field, options: ['Phone', 'Tablet'] } : field),
+      { id: 'new', type: 'text', label: 'Platform', required: false },
+    ] })
+    const { onCreate } = mount([changed], { draftId: source === 'local' ? 'local:team-1' : 'saved' }, drafts)
+    expect(await screen.findByLabelText(/^Title/)).toHaveValue('Crash')
+    expect(screen.getByLabelText(/Repro steps/)).toHaveValue('Open the page')
+    expect(screen.getByLabelText('Phone')).toBeChecked()
+    expect(screen.getByLabelText('Tablet')).not.toBeChecked()
+    expect(screen.getByLabelText('Platform')).toHaveValue('')
+    expect(api.createDraft.mock.calls[0][0]).toMatchObject({
+      body: '', metadata: { formValues: { 'f-steps': 'Open the page', 'f-platform': 'Web', devices: ['Phone', 'Laptop'] } },
+    })
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce())
+    expect(onCreate.mock.calls[0][0].description).toBe('**Repro steps**\nOpen the page\n\nTell us what you saw.\n\n**Devices**\n- Phone')
+  })
+
+  it.each([true, false])('preserves a text answer after a date field change until edited (edit %s)', async edit => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const key = `flow:issue-draft:${viewer.id}:workspace:workspace-1:team-1`
+    const answer = 'After lunch'
+    const form = template({ ...teamForm, formFields: [...teamForm.formFields!,
+      { id: 'when', type: 'date', label: 'When', required: false },
+    ] })
+    localStorage.setItem(key, JSON.stringify({ title: 'Crash', teamId: 'team-1', templateId: form.id,
+      formValues: { 'f-steps': 'Open', when: answer } }))
+    const { onCreate } = mount([form], { draftId: 'local:team-1' })
+    const date = await screen.findByLabelText('When')
+    expect(date).toHaveValue('')
+    const saved = () => JSON.parse(localStorage.getItem(key)!).formValues
+    await waitFor(() => expect(JSON.parse(localStorage.getItem(key)!).updatedAt).toBeDefined())
+    expect(saved().when).toBe(answer)
+    await user.type(screen.getByLabelText(/Repro steps/), ' page')
+    await waitFor(() => expect(saved()['f-steps']).toBe('Open page'))
+    expect(saved().when).toBe(answer)
+    if (edit) {
+      await user.type(date, '2027-01-03')
+      await waitFor(() => expect(saved().when).toBe('2027-01-03'))
+    }
+    await user.click(screen.getByRole('button', { name: 'Create issue' }))
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce())
+    expect(onCreate.mock.calls[0][0].description).toBe('**Repro steps**\nOpen page\n\nTell us what you saw.' + (edit ? '\n\n**When**\n2027-01-03' : ''))
+  })
+
+  it('explicitly clears the last answer when resaving an issue draft', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const draft = {
+      id: 'saved', userId: viewer.id, type: 'issue', title: 'Crash', body: '', createdAt: '', updatedAt: '',
+      metadata: { templateId: teamForm.id, formValues: { 'f-steps': 'Open' } },
+    }
+    api.updateDraft.mockResolvedValue(draft)
+    mount([teamForm], { draftId: draft.id }, [draft])
+    await user.clear(await screen.findByLabelText(/Repro steps/))
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(api.updateDraft).toHaveBeenCalledOnce())
+    expect(api.updateDraft.mock.calls[0][1].metadata.formValues).toBeNull()
+  })
+
+  it('resaves only current answers', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const draft = {
+      id: 'saved', userId: viewer.id, type: 'issue', title: 'Crash', body: '', createdAt: '', updatedAt: '',
+      metadata: { templateId: teamForm.id, formValues: { 'f-steps': 'Open', 'f-platform': 'Web', removed: 'Old answer' } },
+    }
+    api.updateDraft.mockResolvedValue(draft)
+    const view = mount([bug], { draftId: draft.id, initialTemplateId: bug.id }, [draft])
+    await settle()
+    view.refresh([bug, teamForm])
+    expect(await screen.findByLabelText('Platform')).toHaveValue('Web')
+    await user.type(screen.getByLabelText(/Repro steps/), ' again')
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(api.updateDraft).toHaveBeenCalledOnce())
+    expect(api.updateDraft.mock.calls[0][1].metadata.formValues).toEqual({ 'f-steps': 'Open again', 'f-platform': 'Web' })
+  })
+
+  it('saves a new answer alongside an unopened team draft', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const prefix = `flow:issue-draft:${viewer.id}:workspace:workspace-1:`
+    const original = JSON.stringify({ teamId: 'team-1', templateId: teamForm.id, formValues: { 'f-steps': 'First' } })
+    localStorage.setItem(prefix + 'team-1', original)
+    const view = mount([teamForm])
+    await settle()
+    await user.click(screen.getByRole('combobox', { name: 'Choose a template' }))
+    await user.click(await screen.findByRole('option', { name: /Support request/, hidden: true }))
+    await user.type(screen.getByLabelText(/Repro steps/), 'Second')
+    view.unmount()
+    expect(localStorage.getItem(prefix + 'team-1')).toBe(original)
+    const extra = Object.keys(localStorage).find(key => key.startsWith(prefix + 'extra:'))
+    expect(localStorage.getItem(extra!)).toContain('Second')
+  })
+
+  it('saves answers without a title', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const view = mount([teamForm])
+    await settle()
+    await user.click(screen.getByRole('combobox', { name: 'Choose a template' }))
+    await user.click(await screen.findByRole('option', { name: /Support request/, hidden: true }))
+    await user.type(screen.getByLabelText(/Repro steps/), 'Private reply')
+    expect(screen.queryByRole('button', { name: 'Save draft' })).toBeInTheDocument()
+    view.unmount()
+    mount([teamForm], { draftId: 'local:team-1' })
+    expect(await screen.findByLabelText(/Repro steps/)).toHaveValue('Private reply')
+    expect(screen.getByLabelText(/^Title/)).toHaveValue('')
+  })
+
+  it('keeps an edited description on template refresh', async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const initial = { ...bug, body: 'Starting text' }
+    const view = mount([initial], { initialTemplateId: initial.id })
+    await settle()
+    const editor = await screen.findByLabelText('Issue description')
+    expect(editor).toHaveTextContent('Starting text')
+    await user.click(editor)
+    await user.keyboard('My edit')
+    expect(editor).toHaveTextContent('My edit')
+    view.refresh([{ ...initial, body: 'New template text' }])
+    expect(screen.getByLabelText('Issue description')).toHaveTextContent('My edit')
+  })
+
   it('shows a Template chip next to the team and applies the chosen template', async () => {
     const user = userEvent.setup({ pointerEventsCheck: 0 })
     const { onCreate } = mount([bug])

@@ -201,6 +201,18 @@ DELETE /api/issues/{id}/attachments/{attachmentId}
 GET    /api/events
 ```
 
+`POST /api/issues/batch` and `POST /api/issue-records/batch` accept `issueIds`,
+`update` and an optional `expectedVersions` object, for example
+`{"issueIds":["a","b"],"update":{"priority":2},"expectedVersions":{"a":3,"b":7}}`.
+When supplied, the map must contain exactly one positive integer per distinct
+selected ID. Invalid entries return HTTP 400. Omit the map for an unchecked edit.
+As with PATCH, an older version is accepted when field history shows that
+none of the fields being edited changed. A [version conflict](api.md#updates-that-change-nothing)
+cancels the whole request. HTTP 409 returns `code: "VERSION_CONFLICT"` and
+two matching arrays. `staleIds` lists only conflicting IDs in selection order
+and `current` contains their issue records in that order. A rejected batch
+starts no loops.
+
 `GET /api/issues` returns a cursor page (`items`, `nextCursor`, `hasMore`,
 `total`). The optional `filter` parameter is a JSON expression tree: use
 `{"and":[...]}` or `{"or":[...]}` groups containing `{field, operator,

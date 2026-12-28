@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"io/fs"
 	"math/rand/v2"
 	"time"
 
+	"flow/api/internal/objectstore"
 	"flow/api/internal/store"
 )
 
@@ -22,6 +25,17 @@ import (
 // What stays in a process is only what cannot move: the requests following a reply (SSE), a connector call in
 // flight with its question to the person (agent_runtime_elicitations.go), and the run's discovered connector
 // tools (a cache: another process discovers them again).
+
+// Unknown read failures can use the remaining attempts of this run.
+func retryAgentRead(err error, attempts int) bool {
+	if err == nil || errors.Is(err, store.ErrStoredValueInvalid) || errors.Is(err, fs.ErrNotExist) ||
+		errors.Is(err, sql.ErrNoRows) || errors.Is(err, store.ErrAgentRunNotFound) {
+		return false
+	}
+	return chatMessagePointReadTransient(err) || storeReadRetryAfter(err) > 0 || store.IsDatabaseLockConflict(err) ||
+		errors.Is(err, store.ErrTransactionWriteBudget) || objectstore.IsStorageError(err) ||
+		errors.Is(err, sql.ErrTxDone) || attempts < agentRuntimeMaxAttempts
+}
 
 // errAgentRunStateBusy is returned when a state kept changing under an update (other servers kept storing first).
 var errAgentRunStateBusy = errors.New("agent run state changed concurrently too often")

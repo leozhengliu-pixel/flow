@@ -34,17 +34,22 @@ type applicationDeliveryFixture struct {
 // test fixture.
 func selectedFixtureStore(t *testing.T) *store.SQLiteStore {
 	t.Helper()
-	config := metadataPrepareDatabase(t)
-	config.FixtureProfile, config.FixturePassword = "test", "test-password"
-	if config.Driver == "sqlite" {
-		config.MaxOpenConns = 1
-	}
-	repo, err := store.OpenDatabase(config)
+	repo, err := store.OpenDatabase(selectedFixtureConfig(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
 	return repo
+}
+
+func selectedFixtureConfig(t *testing.T) store.DatabaseConfig {
+	t.Helper()
+	config := metadataPrepareDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	if config.Driver == "sqlite" {
+		config.MaxOpenConns = 1
+	}
+	return config
 }
 
 // newApplicationDeliveryFixture installs an application on one team, in a fresh
@@ -644,7 +649,7 @@ func TestApplicationNotificationsOfAnUnreadIssue(t *testing.T) {
 	for name, team := range map[string]string{"own": f.team.ID, "foreign": f.other.ID} {
 		issues[name] = requestJSON[domain.Issue](t, f.handler, http.MethodPost, "/api/issues?workspace=test-workspace", map[string]any{"title": "Title of " + name, "teamId": team}, http.StatusCreated).ID
 	}
-	f.s.queueAppUserNotification(t.Context(), f.workspace, f.s.store.MustWorkspaceID(f.workspace), hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "")
+	f.s.queueAppUserNotification(t.Context(), f.workspace, f.s.store.MustWorkspaceID(f.workspace), hook, f.installed, "issueUnassignedFromYou", "removed", map[string]any{"issueId": issues["removed"]}, issues["removed"], "", false)
 	delivery, found := f.delivery(t, hook, "notification:removed")
 	if !found || delivery.PublicTeamIDs != nil {
 		t.Fatalf("queued=%t teams=%v, want unrecorded teams", found, delivery.PublicTeamIDs)

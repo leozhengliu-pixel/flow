@@ -10,7 +10,7 @@ export function documentCanvasFeedback(page, title) {
   return { feedback: visible(page.locator(selector)), frameFeedback: { selector, text: title } }
 }
 const issueTitleSelector = '[contenteditable=true][aria-label="Issue title"], [contenteditable=true][aria-label="事项标题"]'
-const issueTitle = page => page.locator(issueTitleSelector).filter({ visible: true }).first()
+export const issueTitle = page => page.locator(issueTitleSelector).filter({ visible: true }).first()
 const documentButton = /^(New document|新建文档)$/
 const docsMenu = /^(Documents|文档)$/
 // Radix opens on pointerdown. Measure the visible menu item from that input.

@@ -1,8 +1,13 @@
+import { MemoryRouter } from 'react-router-dom'
+import { backlog, started } from '@/test/fixtures'
+import type { UserSettings } from '@/types/flow'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { StrictMode } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
+import { reportIssueUpdateError } from '@/lib/issue-update-errors'
 import { toast } from '@/lib/toast'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
@@ -94,4 +99,58 @@ describe('row context menu', () => {
       await waitFor(() => expect(refused).toHaveBeenCalledWith('Could not remove relation', { description: 'Refused by the server' }))
     } finally { remove.mockRestore(); refused.mockRestore() }
   })
+})
+
+it.each([
+  ['Copy', 'Copy git branch name', 'copied'],
+  ['Copy', 'Copy as prompt', 'copied'],
+  ['Copy', 'Copy as prompt', 'copied before failed edit'],
+  ['Open in', 'Custom link', 'copied'],
+  ['Open in', 'Custom link', 'denied'],
+  ['Open in', 'Custom link', 'unavailable'],
+])('honors the start preference from the row menu for %s / %s with clipboard %s', async (menu, action, clipboard) => {
+  layout.desktop = true
+  userEvent.setup()
+  const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  const launch = vi.spyOn(window, 'open').mockReturnValue(null)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const success = vi.spyOn(toast, 'success').mockReturnValue(0)
+  try {
+    const issue = makeIssue({ state: backlog })
+    const data = makeBootstrap({ issues: [issue] })
+    const branch = action === 'Copy git branch name'
+    data.userSettings = { [data.viewer.id]: {
+      gitBranchMoveStarted: branch, codingToolMoveStarted: !branch,
+      enabledCodingTools: ['customUrl'], customDeepLinkUrlTemplate: 'https://example.test/?q={{prompt}}',
+    } as UserSettings }
+    const onUpdateIssue = vi.fn().mockResolvedValue(issue)
+    if (clipboard === 'copied before failed edit') onUpdateIssue.mockImplementationOnce(async () => {
+      const failure = new Error('Conflict')
+      reportIssueUpdateError(failure, 'Issue changed in another session')
+      throw failure
+    })
+    const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
+    render(<MemoryRouter><I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue }}>
+      <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()}/>
+    </IssueRowActionsProvider></I18nProvider></MemoryRouter>)
+    fireEvent.contextMenu(screen.getByRole('link', { name: new RegExp(row.identifier) }))
+    fireEvent.keyDown((await screen.findByText(menu)).closest('[role=menuitem]')!, { key: 'ArrowRight' })
+    const item = await screen.findByText(action)
+    if (clipboard === 'denied') copy.mockRejectedValueOnce(new Error('Clipboard denied'))
+    const original = Object.getOwnPropertyDescriptor(navigator, 'clipboard')!
+    if (clipboard === 'unavailable') Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    try { await act(async () => { fireEvent.click(item) }) }
+    finally { Object.defineProperty(navigator, 'clipboard', original) }
+    if (menu === 'Open in') expect(launch).toHaveBeenCalledOnce()
+    if (clipboard !== 'unavailable') expect(copy).toHaveBeenCalledOnce()
+    if (clipboard === 'denied' || clipboard === 'unavailable') {
+      expect(onUpdateIssue).not.toHaveBeenCalled()
+      return
+    }
+    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(issue.id, { stateId: started.id }))
+    if (clipboard === 'copied before failed edit') {
+      expect(success).toHaveBeenCalledExactlyOnceWith('Prompt copied')
+      expect(error).toHaveBeenCalledExactlyOnceWith('Issue changed in another session')
+    }
+  } finally { copy.mockRestore(); launch.mockRestore(); error.mockRestore(); success.mockRestore() }
 })

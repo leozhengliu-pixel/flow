@@ -71,8 +71,15 @@ func (s *server) localStoreIssueChanges(w http.ResponseWriter, r *http.Request, 
 		writeSyncError(w, err)
 		return
 	}
+	pinned := pinnedSyncChanges(r.Context())
 	for attempt := 1; ; attempt++ {
-		access, err := s.resolveSyncAccess(r)
+		var access store.EventAccess
+		if pinned {
+			// Keep the event cursor, issue versions and journal in one snapshot.
+			r, access, err = s.resolvePinnedSyncAccess(r)
+		} else {
+			access, err = s.resolveSyncAccess(r)
+		}
 		if err != nil {
 			writeSyncError(w, err)
 			return
@@ -80,6 +87,11 @@ func (s *server) localStoreIssueChanges(w http.ResponseWriter, r *http.Request, 
 		result, err := s.readLocalStoreIssueChanges(r, journal, access, workspaceID, q.Get("authzEpoch"), after, limit)
 		if err == nil {
 			s.writeSyncJSON(w, r, result, syncV2DeltaBytes)
+			return
+		}
+		if pinned {
+			// Only delivery can retry a pinned page, with fresh authorization.
+			writeSyncError(w, err)
 			return
 		}
 		if errors.Is(err, store.ErrMetadataCursor) && attempt < syncChangesAttempts {

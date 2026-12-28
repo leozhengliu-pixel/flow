@@ -21,6 +21,23 @@ const PATTERNS = [
 ]
 
 describe('Pulse translations', () => {
+  it('labels both new update counts and the retry action', () => {
+    expect(translateToChinese('New update available')).toBe('有新动态')
+    expect(translateToChinese('New updates available')).toBe('有新动态')
+    expect(translateToChinese('Retry')).toBe('重试')
+  })
+
+  it.each([
+    'Guests cannot access Pulse',
+    'invalid pulse filter',
+    'view not found',
+    'invalid limit',
+    'invalid cursor',
+    'view must be following, popular, all or created',
+  ])('translates the feed error %s', message => {
+    expect(translateToChinese(message)).toMatch(/[一-龥]/)
+  })
+
   it('has a Chinese translation for every t() string in Pulse surfaces', () => {
     const missing: string[] = []
     for (const [path, source] of Object.entries(sources)) {

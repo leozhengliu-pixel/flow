@@ -24,7 +24,7 @@ import { TeamIcon } from '@/components/issue/issue-icons'
 import type { BootstrapData, IssueLabel, LabelGroup, LabelResourceType, Team } from '@/types/flow'
 import { toggleFavoriteFor } from '@/lib/favorites'
 import { groupsForResource, isWorkspaceLabel, labelResourceType } from '@/lib/labels'
-import { labelPath } from '@/lib/app-routes'
+import { labelGroupPath, labelPath } from '@/lib/app-routes'
 import { useStoredState } from '@/hooks/use-stored-state'
 import { useI18n } from '@/i18n/i18n'
 import { ColorSwatchPicker } from '@/components/ui/color-swatch-picker'
@@ -55,6 +55,7 @@ interface RowContext {
   data: BootstrapData
   resourceType: LabelResourceType
   columns: LabelColumn[]
+  href: (label: IssueLabel) => string
   usage: (label: IssueLabel) => number
   rules: (label: IssueLabel) => LabelRuleUsage
   /** The team whose labels are listed: its own labels have no sub-team. */
@@ -218,7 +219,17 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     const ids = [group.id, ...childIds]
     return current.includes(group.id) ? current.filter(id => !ids.includes(id)) : [...new Set([...current, ...ids])]
   })
-  const context: RowContext = { data, resourceType, columns, usage, rules, contextTeamId: team?.id }
+  const nameCounts = useMemo(() => {
+    const counts: Record<LabelResourceType, Map<string, number>> = { issue: new Map(), project: new Map(), initiative: new Map() }
+    for (const label of data.labels) {
+      const names = counts[labelResourceType(label)]
+      const { name } = label
+      names.set(name, (names.get(name) ?? 0) + 1)
+    }
+    return counts
+  }, [data.labels])
+  const href = (label: IssueLabel) => labelPath(data.workspace.urlKey, resourceType, label.name, label, nameCounts[resourceType])
+  const context: RowContext = { data, resourceType, columns, href, usage, rules, contextTeamId: team?.id }
   const renderEntry = (entry: Entry) => entry.kind === 'group'
     ? <GroupSectionRows
       key={entry.group.id}
@@ -439,7 +450,7 @@ function ValueCells({ context, label, usage, rules, teamUsage, lastAppliedAt, gr
     let content: ReactNode = null
     if (column === 'team') content = team && team.id !== context.contextTeamId ? <span data-i18n-ignore>{team.name}</span> : null
     else if (column === 'rules') content = rules && rules.total > 0 ? <RulesCount rules={rules} data={data}/> : null
-    else if (column === 'usage') content = usage > 0 ? group ? <span className="label-settings-usage is-static">{usage}</span> : <UsageCount count={usage} label={label as IssueLabel} resourceType={resourceType} data={data} teamUsage={teamUsage}/> : null
+    else if (column === 'usage') content = usage > 0 ? group ? <span className="label-settings-usage is-static">{usage}</span> : <UsageCount count={usage} href={context.href(label as IssueLabel)} resourceType={resourceType} data={data} teamUsage={teamUsage}/> : null
     else if (column === 'lastAppliedAt') content = lastAppliedAt ? <DateCell value={lastAppliedAt} relative title={t('Last applied on {date}').replace('{date}', () => longDate(lastAppliedAt, locale))}/> : null
     else if (column === 'createdAt') content = created ? <DateCell value={created} title={creator ? t('Created by {name}').replace('{name}', () => creator.name) : t('Created {date}').replace('{date}', () => longDate(created, locale))}/> : null
     else if (column === 'archivedAt') content = label.archivedAt ? <DateCell value={label.archivedAt} relative title={t('Archived on {date}').replace('{date}', asIs(longDate(label.archivedAt, locale)))}/> : null
@@ -453,9 +464,8 @@ function DateCell({ value, relative = false, title }: { value: string; relative?
   return <FlowTooltip label={title}><span>{relative ? relativeDate(value, locale) : shortDate(value, locale)}</span></FlowTooltip>
 }
 
-function UsageCount({ count, label, resourceType, data, teamUsage }: { count: number; label: IssueLabel; resourceType: LabelResourceType; data: BootstrapData; teamUsage?: () => Map<string, number> }) {
+function UsageCount({ count, href, resourceType, data, teamUsage }: { count: number; href: string; resourceType: LabelResourceType; data: BootstrapData; teamUsage?: () => Map<string, number> }) {
   const { locale, t } = useI18n()
-  const href = labelPath(data.workspace.urlKey, resourceType, label.name)
   const teams = resourceType === 'issue' && teamUsage ? [...teamUsage().entries()].map(([id, value]) => ({ team: data.teams.find(item => item.id === id), value })).filter(item => item.team) : []
   const noun = NOUNS[resourceType]
   const card = teams.length
@@ -516,9 +526,8 @@ function LabelRow({ context, label, grouped, treeLast = false, selected, groups,
     <LabelRowMenu
       label={label}
       groups={groups}
-      workspaceSlug={data.workspace.urlKey}
+      href={count > 0 ? context.href(label) : undefined}
       resourceType={resourceType}
-      usage={count}
       onEdit={() => setEditing('name')}
       onGroup={groupId => onSave({ groupId })}
       onArchive={() => void archive()}
@@ -578,14 +587,14 @@ function GroupRowMenu({ group, workspaceSlug, resourceType, usage, canConvert, o
       {([false, true] as const).map(multiSelect => <DropdownMenuItem key={String(multiSelect)} className="domain-label-group-type-option" aria-checked={Boolean(group.multiSelect) === multiSelect} onSelect={() => { if (Boolean(group.multiSelect) !== multiSelect) onGroupType(multiSelect) }}><span>{t(multiSelect ? 'Multi-select' : 'Single-select')}</span>{Boolean(group.multiSelect) === multiSelect && <MenuCheckGlyph/>}</DropdownMenuItem>)}
     </DropdownMenuSubContent></DropdownMenuSub>
     {canConvert && <DropdownMenuItem onSelect={onConvert}><MenuIcon name="label"/><span>{t('Convert to label')}</span></DropdownMenuItem>}
-    {usage > 0 && <><DropdownMenuSeparator/><DropdownMenuItem asChild><AppLink href={labelPath(workspaceSlug, resourceType, group.name.toLowerCase())}><MenuIcon name="view"/><span>{t(viewLabel)}</span></AppLink></DropdownMenuItem></>}
+    {usage > 0 && <><DropdownMenuSeparator/><DropdownMenuItem asChild><AppLink href={labelGroupPath(workspaceSlug, resourceType, group.id)}><MenuIcon name="view"/><span>{t(viewLabel)}</span></AppLink></DropdownMenuItem></>}
     <DropdownMenuSeparator/>
     <DropdownMenuItem onSelect={() => void onArchive()}><MenuIcon name="archive"/><span>{t('Archive')}</span></DropdownMenuItem>
     <DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem>
   </>}</MenuShell><Dialog open={moveOpen} onOpenChange={setMoveOpen}><DialogContent data-i18n-ignore className="domain-label-move-dialog"><DialogTitle>{locale === 'zh-CN' ? <>将“<strong>{group.name}</strong>”移动到团队？</> : <>Move <strong>"{group.name}"</strong> to teams?</>}</DialogTitle><p>{t('This label will be moved to each team that uses it and will no longer be available for the whole workspace.')}</p><p>{t('This action cannot be undone.')}</p><footer><button disabled={moving} onClick={() => setMoveOpen(false)}>{t('Cancel')}</button><button className="primary" disabled={moving} onClick={() => void move()}>{t(moving ? 'Moving…' : 'Move label')}</button></footer></DialogContent></Dialog></>
 }
 
-function LabelRowMenu({ label, groups, workspaceSlug, resourceType, usage, onEdit, onGroup, onArchive, onMoveToTeams, onConvert, onDelete }: { label: IssueLabel; groups: LabelGroup[]; workspaceSlug: string; resourceType: LabelResourceType; usage: number; onEdit: () => void; onGroup: (groupId: string) => Promise<void>; onArchive: () => void; onMoveToTeams?: () => Promise<void>; onConvert?: () => Promise<void>; onDelete: () => Promise<void> }) {
+function LabelRowMenu({ label, groups, href, resourceType, onEdit, onGroup, onArchive, onMoveToTeams, onConvert, onDelete }: { label: IssueLabel; groups: LabelGroup[]; href?: string; resourceType: LabelResourceType; onEdit: () => void; onGroup: (groupId: string) => Promise<void>; onArchive: () => void; onMoveToTeams?: () => Promise<void>; onConvert?: () => Promise<void>; onDelete: () => Promise<void> }) {
   const { locale, t } = useI18n()
   const [moveOpen, setMoveOpen] = useState(false)
   const [moving, setMoving] = useState(false)
@@ -598,7 +607,7 @@ function LabelRowMenu({ label, groups, workspaceSlug, resourceType, usage, onEdi
     {canMoveToGroup && <DropdownMenuSub><DropdownMenuSubTrigger><MenuIcon name="move"/><span>{t(label.groupId ? 'Change group' : 'Move to group…')}</span></DropdownMenuSubTrigger><DropdownMenuSubContent data-i18n-ignore className="domain-label-group-submenu" sideOffset={4}>{label.groupId && <DropdownMenuItem onSelect={() => void onGroup('')}><span>{t('Remove from group')}</span></DropdownMenuItem>}{label.groupId && groupOptions.length > 0 && <DropdownMenuSeparator/>}{groupOptions.map(group => <DropdownMenuItem key={group.id} onSelect={() => void onGroup(group.id)}><PaletteMark color={group.color}/><span>{group.name}</span></DropdownMenuItem>)}</DropdownMenuSubContent></DropdownMenuSub>}
     {onConvert && <DropdownMenuItem onSelect={() => void onConvert()}><MenuIcon name="group"/><span>{t('Convert to label group')}</span></DropdownMenuItem>}
     {onMoveToTeams && <DropdownMenuItem onSelect={() => setMoveOpen(true)}><MenuIcon name="teams"/><span>{t('Move to teams…')}</span></DropdownMenuItem>}
-    {usage > 0 && <><DropdownMenuSeparator/><DropdownMenuItem asChild><AppLink href={labelPath(workspaceSlug, resourceType, label.name)}><MenuIcon name="view"/><span>{t(viewLabel)}</span></AppLink></DropdownMenuItem></>}
+    {href && <><DropdownMenuSeparator/><DropdownMenuItem asChild><AppLink href={href}><MenuIcon name="view"/><span>{t(viewLabel)}</span></AppLink></DropdownMenuItem></>}
     <DropdownMenuSeparator/>
     <DropdownMenuItem onSelect={onArchive}><MenuIcon name="archive"/><span>{t('Archive…')}</span></DropdownMenuItem>
     <DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem>

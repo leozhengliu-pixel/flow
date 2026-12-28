@@ -196,7 +196,7 @@ func (s *server) attachSearchResultLinks(r *http.Request, results []domain.Searc
 		slug := result.ID
 		switch result.Type {
 		case "issue":
-			result.URL = root + "/issue/" + url.PathEscape(result.Identifier) + "/" + url.PathEscape(result.Title)
+			result.URL = root + "/issue/" + url.PathEscape(result.Identifier) + "/" + url.PathEscape(routeSlug(result.Title))
 		case "project":
 			for _, item := range data.Projects {
 				if item.ID == result.ID {

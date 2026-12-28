@@ -36,6 +36,7 @@ import (
 // member, and never reach the browser.
 
 const (
+	linkPreviewPath            = "/api/notion/link-preview"
 	googleCalendarCallbackPath = "/api/account/connections/google-calendar/callback"
 	googleCalendarReadScope    = "https://www.googleapis.com/auth/calendar.events.readonly"
 	googleCalendarWindow       = 14 * 24 * time.Hour
@@ -159,7 +160,7 @@ func (s *server) listPersonalConnections(w http.ResponseWriter, r *http.Request)
 			response.Notion.Connection = &connections[index]
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	s.writeIssueRead(w, r, response)
 }
 
 // ---------------------------------------------------------------- outbound

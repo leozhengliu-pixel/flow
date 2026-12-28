@@ -268,7 +268,7 @@ func TestRealtimeReplayRetirement(t *testing.T) {
 	h.ordered = true
 	s := &server{store: selectedFixtureStore(t), realtime: h}
 	live := s.store.DefaultWorkspaceKey()
-	_, stop := h.subscribeLockedMode("removed", "old-id", "", false, false, h.budget.acquire)
+	_, stop := h.subscribeLockedMode("removed", "old-id", "", "", false, false, h.budget.acquire)
 	for _, key := range []string{live, "removed"} {
 		h.followPeerReplay(key, 1)
 		h.publish(key, domain.RealtimeEvent{ID: "second", Seq: 2, Type: "issue.updated"})
@@ -293,7 +293,7 @@ func TestRealtimeReplayRetirement(t *testing.T) {
 
 func TestReplayIdentityAfterHistoryEviction(t *testing.T) {
 	h := newRealtimeHub()
-	_, stop := h.subscribeLockedMode("released", "old-id", "", false, false, h.budget.acquire)
+	_, stop := h.subscribeLockedMode("released", "old-id", "", "", false, false, h.budget.acquire)
 	// The replay byte limit already evicted the history. Order still owns the identity.
 	h.order = map[string]*realtimeSeqOrder{"released": {last: 2}}
 	stop()
@@ -373,27 +373,17 @@ func TestWorkspaceRetirementBusyCatalog(t *testing.T) {
 	s := &server{store: selectedFixtureStore(t), realtime: h}
 	h.sendPresence("removed", nil)
 	done := make(chan struct{})
-	observed := false
-	ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
-		// Notification selection runs inside the catalog write lock.
-		if observed || !strings.Contains(query, "SELECT n.resource_id,") {
-			return
+	release := s.store.HoldWorkspaceCatalogForTesting()
+	go func() { s.pruneWorkspaceState(); close(done) }()
+	select {
+	case <-done:
+		if !h.presenceUnchanged("removed", nil) {
+			t.Error("busy catalog treated as absence")
 		}
-		observed = true
-		go func() { s.pruneWorkspaceState(); close(done) }()
-		select {
-		case <-done:
-			if !h.presenceUnchanged("removed", nil) {
-				t.Error("busy catalog treated as absence")
-			}
-		case <-time.After(2 * time.Second):
-			t.Error("workspace cleanup waited on the catalog writer")
-		}
-	})
-	_, err := s.store.UpdateNotificationRecord(ctx, s.store.DefaultWorkspaceKey(), "missing", "missing", "notification.updated", nil, func(*domain.Notification) {})
-	if !observed {
-		t.Fatalf("notification selection not reached: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Error("workspace cleanup waited on the catalog writer")
 	}
+	release()
 	<-done
 	s.pruneWorkspaceState()
 	if h.presenceUnchanged("removed", nil) {
@@ -420,7 +410,7 @@ func TestWorkspaceRetirementInterval(t *testing.T) {
 func TestStandaloneReplayRetirement(t *testing.T) {
 	h := newRealtimeHub()
 	s := &server{realtime: h}
-	_, stop := h.subscribeLockedMode("gone", "old", "", false, false, h.budget.acquire)
+	_, stop := h.subscribeLockedMode("gone", "old", "", "", false, false, h.budget.acquire)
 	for _, key := range []string{"gone", "live", "unwatched"} {
 		h.publish(key, domain.RealtimeEvent{ID: "first", Type: "issue.updated"})
 	}

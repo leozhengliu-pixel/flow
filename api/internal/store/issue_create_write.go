@@ -106,6 +106,8 @@ func (s *SQLiteStore) createBoundedIssueRecords(ctx context.Context, workspace s
 				cloned.Release()
 			}
 		}()
+		cloned.prepareIssueRows(ctx, "issueSlas")
+		cloned.prepareIssueRows(ctx, "issueSuggestions")
 		traceMark(ctx, "snapshot")
 		if !session {
 			if err := s.writeMu.LockContext(ctx); err != nil {

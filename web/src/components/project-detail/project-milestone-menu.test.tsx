@@ -1,8 +1,9 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, project } from '@/test/fixtures'
+import { setRuntimePreferences } from '@/lib/runtime-preferences'
 import { ProjectDetailsSidebar } from './project-details-sidebar'
 
 beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }) })
@@ -53,4 +54,20 @@ it('offers Open milestone issues first once the milestone has issues', async () 
   await user.click(screen.getByRole('button', { name: 'Alpha actions' }))
   const menu = await screen.findByRole('menu')
   expect(within(menu).getAllByRole('menuitem')[0]).toHaveTextContent('Open milestone issues')
+})
+
+it('starts the milestone target calendar on the chosen weekday', async () => {
+  const user = userEvent.setup()
+  setRuntimePreferences({ firstDay: 'Friday' })
+  try {
+    renderSidebar()
+    await user.click(screen.getByRole('button', { name: 'Alpha actions' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Set target date/ }))
+    const dialog = within(await screen.findByRole('dialog'))
+    for (const grid of dialog.getAllByRole('grid')) {
+      expect(within(grid).getAllByRole('columnheader')[0]).toHaveTextContent('Fr')
+      const cells = within(grid).getAllByRole('gridcell', { hidden: true })
+      expect(cells.filter((_, i) => i % 7 === 0).find(cell => cell.textContent)).toHaveAccessibleName(/^Friday/)
+    }
+  } finally { act(() => setRuntimePreferences({})) }
 })

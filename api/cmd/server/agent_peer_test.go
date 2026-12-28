@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"net/http"
 	"strings"
@@ -30,7 +29,7 @@ func comparePeerDetails(t *testing.T, p syncChangesPair, handler http.Handler, c
 		for i, client := range clients {
 			base := browserPeerGET(t, p, p.host.Config.Handler, client, path)
 			got := browserPeerGET(t, p, handler, client, path)
-			if base.Code >= 500 || got.Code != base.Code || !bytes.Equal(got.Body.Bytes(), base.Body.Bytes()) {
+			if base.Code >= 500 || got.Code != base.Code || !sameBrowserPeerBody(t, got, base) {
 				t.Fatalf("%s viewer %d differs from installed response (%d, %d)", path, i, got.Code, base.Code)
 			}
 		}
@@ -149,8 +148,9 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 			}
 			client, viewer := join("Viewer")
 			_, other := join("Other")
-			project := authRequest[domain.Project](t, p.admin, "POST", p.host.URL+"/api/projects", map[string]any{"name": "Task project", "teamIds": []string{team}}, key, 201)
-			task, err := p.repository.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: key, ResourceType: "project", ResourceID: project.ID, CreatorID: viewer.ID, AppUserID: "app_agent", Prompt: "Saved task"})
+			projectTask := peerProjectTask(t, p, team, viewer.ID)
+			document := authRequest[domain.Document](t, p.admin, "POST", p.host.URL+"/api/documents", map[string]any{"title": "Task document", "teamIds": []string{team}}, key, 201)
+			task, err := p.repository.CreateAgentInitiatedTask(t.Context(), domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: key, ResourceType: "document", ResourceID: document.ID, CreatorID: viewer.ID, AppUserID: "app_agent", Prompt: "Saved task"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,6 +159,7 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			release := holdRouteRefresh(t, p.peer, key)
+			checkSnapshotTask(t, p.peer, p.scalePlatformFixture, client, "/api/agent-tasks/"+projectTask.ID+"?after=")
 			joined := make(chan struct{})
 			v := &p.peer.workspaceVersions
 			v.mu.Lock()
@@ -167,8 +168,10 @@ func TestAgentTaskDetailInstalledRetry(t *testing.T) {
 
 			// Only the installed retry joins the in-flight refresh.
 			stop, done := make(chan struct{}), make(chan error, 1)
-			defer close(stop)
+			stopped := make(chan struct{})
+			defer func() { close(stop); <-stopped }()
 			go func() {
+				defer close(stopped)
 				select {
 				case <-stop:
 					return

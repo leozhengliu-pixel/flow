@@ -32,6 +32,7 @@ describe('insights panel and fullscreen strings', () => {
     expect(translateToChinese('in {value} priority')).toContain('{value}')
     expect(translateToChinese('with {value}')).toContain('{value}')
     expect(translateToChinese('{value}% of issues are at or below this point')).toContain('{value}')
+    expect(translateToChinese('Could not update estimates ({count} failed)')).toBe('有 {count} 个事项的估算值更新失败')
     expect(translateToChinese('{count} statuses')).toContain('{count}')
     expect(translateToChinese('{count} status types')).toContain('{count}')
   })

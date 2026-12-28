@@ -37,10 +37,6 @@ export function IssueAssigneeSlot({ issue, options, onChange, triggerClassName, 
   const { assignee, delegate } = issue
   const assigneeUser = assignee ? toUser(assignee, users) : undefined
   const delegateUser = delegate ? { ...toUser(delegate, users), app: true } : undefined
-  const people = options.filter(option => option.id).map(option => {
-    const known = directoryPerson(users, option.id)
-    return { ...(known ?? { id: option.id, name: option.handle ?? option.label, email: '', active: true }), displayName: option.label, avatarUrl: option.avatarUrl ?? known?.avatarUrl, app: Boolean(option.agent) } as User
-  })
   const ariaLabel = delegate && !assignee ? `Change assignee. ${delegate.name} is delegated` : assignee ? (delegate ? `Change assignee. ${assignee.name} is assigned` : `Assign to. Current assignee is ${assignee.name}`) : (label ?? 'Assign issue')
   const hover = assigneeUser && delegateUser ? <AssigneeDelegateCard assignee={assigneeUser} delegate={delegateUser}/> : delegateUser ? <AgentHoverCard agent={delegateUser}/> : undefined
   const hoverClassName = assignee && delegate ? 'assignee-slot-hover-surface' : delegate ? AGENT_HOVER_CLASS : undefined
@@ -65,11 +61,23 @@ export function IssueAssigneeSlot({ issue, options, onChange, triggerClassName, 
     onAssign={onChange}
     onDelegate={id => onChange(id || NO_AGENT_ID)}
     onUnassignAll={() => onChange(CLEAR_ASSIGNEE_AND_AGENT_ID)}
-    people={people}
+    people={() => rowPeople(options, users)}
     trigger={trigger}
     triggerClassName={sessionLabel ? `${baseTriggerClassName} ${styles.sessionPillTrigger}` : baseTriggerClassName}
     value={assignee?.name}
   />
+}
+
+const converted = new WeakMap<MyIssuesContextOption[], { users: ReadonlyMap<string, User>; people: User[] }>()
+function rowPeople(options: MyIssuesContextOption[], users: ReadonlyMap<string, User>) {
+  const cached = converted.get(options)
+  if (cached?.users === users) return cached.people
+  const people = options.filter(option => option.id).map(option => {
+    const known = directoryPerson(users, option.id)
+    return { ...(known ?? { id: option.id, name: option.handle ?? option.label, email: '', active: true }), displayName: option.label, avatarUrl: option.avatarUrl ?? known?.avatarUrl, app: Boolean(option.agent) } as User
+  })
+  converted.set(options, { users, people })
+  return people
 }
 
 function toUser(person: Person, users: ReadonlyMap<string, User>): User {

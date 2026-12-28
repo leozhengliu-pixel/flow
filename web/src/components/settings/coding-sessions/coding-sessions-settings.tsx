@@ -70,7 +70,7 @@ export function CodingSessionsSettings(props: Props) {
 
 function CodingSessionsOverview({ data, settings: workspaceSettings, disabled, onToggleEnabled, onNavigateSettings, onOpenIntegration, onOpenEnvironment }: Props & { onOpenEnvironment: (id: string) => void }) {
   const { t } = useI18n();
-  const enabled = workspaceSettings.featureFlags["coding-sessions"] ?? true;
+  const enabled = workspaceSettings.featureFlags["coding-sessions"] ?? false;
   const { status, loaded: statusLoaded } = useCodingStatus();
   const models = useCodingModels();
   const { settings, update, error: policyError } = useCodingPolicy(workspaceSettings.codingAgentSettings, enabled);

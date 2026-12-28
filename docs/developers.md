@@ -319,10 +319,11 @@ receiver when saving rotates that secret.
 
 An `AgentSessionEvent` delivery includes `action=created` for a new task and
 `action=prompted` for follow-up input, an `agentSession`, its issue, project
-or document context, `promptContext`, `previousComments`, `guidance`, the
-triggering `agentActivity` and a signed `webhookTimestamp`. `eventId` and
-`Flow-Delivery` identify the delivery. An application can instead configure one
-application-level webhook for every installing workspace. Acknowledge a session
+or document context, `promptContext`, `previousComments`, `guidance` and a
+signed `webhookTimestamp`. Only `prompted` events include the triggering
+`agentActivity`. `eventId` and `Flow-Delivery` identify the event and delivery
+respectively. You can configure one application-level webhook for every
+installing workspace. Acknowledge a session
 within 10 seconds (an activity or an external URL); a session without agent
 activity for 30 minutes reports `stale`. Sessions also take external URLs, a
 plan and ephemeral activities, and an agent can open a session itself; see
@@ -341,7 +342,7 @@ const valid = /^[a-f0-9]{64}$/i.test(signature) &&
   timingSafeEqual(expected, Buffer.from(signature, 'hex'))
 ```
 
-Check the signature before parsing or enqueueing work. Persist delivery IDs and
+Check the signature before parsing or enqueueing work. Persist verified event IDs and
 task versions in durable storage so retries or worker restarts do not execute a
 business action twice. A successful webhook response acknowledges delivery;
 activities report execution progress. Failed deliveries are retried. For the

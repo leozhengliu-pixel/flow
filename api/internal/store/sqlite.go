@@ -2554,7 +2554,7 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 			if err != nil {
 				return err
 			}
-			members, err = lockTeamMoveMemberships(ctx, tx, *data, event.AggregateID, "", accounts)
+			members, err = lockTeamMoveMemberships(ctx, tx, *data, event.AggregateID, "", accounts, false)
 			if err != nil {
 				return err
 			}
@@ -2690,6 +2690,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			_, loaded := base.issues[issue.ID]
 			return !loaded
 		})
+		base.checkNumber = base.checkNumber || base.issues != nil && event != nil && strings.HasPrefix(event.Type, "workflow_state")
 		if err := s.lockReplacedRecords(ctx, tx, workspaceKey, base, issues != nil, kinds); err != nil {
 			return err
 		}
@@ -2772,6 +2773,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			setRebasedField(field, destination.Field(field.index), source.Field(field.index))
 		}
 	} else if before == nil {
+		tx.createWorkspace = event != nil && event.Type == "workspace.created"
 		if err := writeWorkspaceMetadata(ctx, tx, workspaceKey, data.Workspace.ID, raw); err != nil {
 			return err
 		}
@@ -2853,11 +2855,11 @@ func (s *SQLiteStore) CreateWorkspaceWith(ctx context.Context, name, urlKey, reg
 	return created, err
 }
 
-// createWorkspaceLocked is the workspace creation write. The caller holds the
-// workspace write locks. persisted reports whether the workspace's metadata
-// committed (the later membership writes can still fail).
+// createWorkspaceLocked is the workspace creation write. The caller holds writeMu
+// through publication. Keep mu free during SQL so readers with a connection
+// can finish their policy checks. persisted reports the metadata commit.
 func (s *SQLiteStore) createWorkspaceLocked(ctx context.Context, name, urlKey, region string, seed WorkspaceSeed, persisted *bool) (domain.Bootstrap, error) {
-	if _, exists := s.workspaces[urlKey]; exists {
+	if s.HasWorkspace(urlKey) {
 		return domain.Bootstrap{}, ErrWorkspaceKeyTaken
 	}
 	// Rows still under the key (a deleted workspace's that were never
@@ -2868,6 +2870,7 @@ func (s *SQLiteStore) createWorkspaceLocked(ctx context.Context, name, urlKey, r
 	} else if table != "" {
 		return domain.Bootstrap{}, ErrWorkspaceKeyTaken
 	}
+	s.mu.Lock()
 	viewer := s.viewer
 	if actor, ok := actorFromContext(ctx); ok {
 		viewer = actor
@@ -2876,6 +2879,7 @@ func (s *SQLiteStore) createWorkspaceLocked(ctx context.Context, name, urlKey, r
 		viewer = bootstrapViewer()
 		s.viewer = viewer
 	}
+	s.mu.Unlock()
 	data := EmptyWorkspace(name, urlKey, region, viewer)
 	if seed != nil {
 		if err := seed(&data); err != nil {
@@ -3174,7 +3178,9 @@ func (s *SQLiteStore) CancelWorkspaceDeletion(ctx context.Context, workspaceKey 
 	ctx = WithColdWork(ctx, "cancel workspace deletion")
 	var updated domain.Workspace
 	err := s.withDeletionLock(ctx, workspaceKey, func() error {
-		if data, ok := s.BootstrapFor(workspaceKey); ok {
+		if data, ok, err := s.WorkspaceMetadataFieldsContext(ctx, workspaceKey); err != nil {
+			return err
+		} else if ok {
 			if started, err := s.workspacePurgeStarted(ctx, data.Workspace.ID); err != nil {
 				return err
 			} else if started {

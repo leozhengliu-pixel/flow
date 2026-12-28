@@ -75,6 +75,7 @@ func PulsePopularScore(comments, reactions int, createdAt time.Time) float64 {
 // survives writes that copy the workspace without changing updates, and it
 // holds no reference to the update collections it was built from.
 type pulseIndex struct {
+	workspaceID     string
 	fingerprint     uint64
 	recent, popular []*PulseFeedEntry
 	// ready is closed once recent and popular are set; concurrent requests
@@ -196,9 +197,9 @@ func (s *SQLiteStore) PulseFeed(workspace string) (*PulseFeedSnapshot, bool) {
 		cache.entries = map[string]*pulseIndex{}
 	}
 	cached := cache.entries[workspace]
-	build := cached == nil || cached.fingerprint != fingerprint
+	build := cached == nil || cached.workspaceID != data.Workspace.ID || cached.fingerprint != fingerprint
 	if build {
-		cached = &pulseIndex{fingerprint: fingerprint, ready: make(chan struct{})}
+		cached = &pulseIndex{workspaceID: data.Workspace.ID, fingerprint: fingerprint, ready: make(chan struct{})}
 		cache.entries[workspace] = cached
 	}
 	cache.mu.Unlock()

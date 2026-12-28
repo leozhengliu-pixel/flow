@@ -578,6 +578,14 @@ func (s *server) listWorkflowStates(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, states)
 }
 
+func respondWorkflowMutation(w http.ResponseWriter, err error, success int, value any) {
+	if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, "This change exceeds the configured transaction limit. Nothing was changed. An administrator can temporarily raise server.database.maxTransactionBytes for this change.")
+		return
+	}
+	respondMutation(w, err, success, value)
+}
+
 func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
 	var input domain.WorkflowStateMutationInput
 	if !decodeJSON(w, r, &input) || input.Name == nil || strings.TrimSpace(*input.Name) == "" || input.Type == nil {
@@ -625,7 +633,18 @@ func (s *server) createWorkflowState(w http.ResponseWriter, r *http.Request) {
 		remapInheritedWorkflowIssues(data, teamID)
 		return created.ID, nil
 	})
-	respondMutation(w, err, http.StatusCreated, created)
+	if err != nil && created.ID == "" {
+		markCreateReceiptRefused(w)
+	}
+	respondWorkflowMutation(w, err, http.StatusCreated, created)
+}
+
+// A settings page can still hold the shared IDs when a team first copies its workflow.
+func workflowStateForEdit(data *domain.Bootstrap, teamID, id string) *domain.WorkflowState {
+	if state := stateForTeam(data, teamID, id); state != nil {
+		return state
+	}
+	return stateForTeam(data, teamID, teamID+"_"+id)
 }
 
 func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
@@ -653,10 +672,7 @@ func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 		}
 		statesBefore, settingsBefore := slices.Clone(data.States), data.TeamSettings[teamID]
 		materializeTeamStates(data, teamID)
-		state := stateForTeam(data, teamID, stateID)
-		if state == nil {
-			state = stateForTeam(data, teamID, teamID+"_"+stateID)
-		}
+		state := workflowStateForEdit(data, teamID, stateID)
 		if state == nil {
 			return errNotFound
 		}
@@ -708,7 +724,7 @@ func (s *server) updateWorkflowState(w http.ResponseWriter, r *http.Request) {
 		payload["teamId"], payload["state"] = teamID, updated
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, updated)
+	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
@@ -721,10 +737,7 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 		if teamSettings(data, teamID).InheritWorkflowStatuses {
 			return domain.WorkflowState{}, nil, fmt.Errorf("%w: issue statuses are inherited from the parent team", errInvalid)
 		}
-		state := stateForTeam(data, teamID, stateID)
-		if state == nil {
-			state = stateForTeam(data, teamID, teamID+"_"+stateID)
-		}
+		state := workflowStateForEdit(data, teamID, stateID)
 		if state == nil {
 			return domain.WorkflowState{}, nil, errNotFound
 		}
@@ -742,10 +755,7 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 		}
 		var replacement *domain.WorkflowState
 		if input.ReplacementStateID != "" {
-			replacement = stateForTeam(data, teamID, input.ReplacementStateID)
-			if replacement == nil {
-				replacement = stateForTeam(data, teamID, teamID+"_"+input.ReplacementStateID)
-			}
+			replacement = workflowStateForEdit(data, teamID, input.ReplacementStateID)
 			if replacement == nil || replacement.TeamID != teamID || replacement.ID == state.ID {
 				return domain.WorkflowState{}, nil, fmt.Errorf("%w: replacementStateId must be another status in this team", errInvalid)
 			}
@@ -760,7 +770,7 @@ func (s *server) deleteWorkflowState(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), errInvalid.Error()+": "))
 			return
 		}
-		respondMutation(w, err, http.StatusOK, nil)
+		respondWorkflowMutation(w, err, http.StatusOK, nil)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -778,13 +788,24 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		if teamSettings(data, teamID).InheritWorkflowStatuses {
 			return fmt.Errorf("%w: issue statuses are inherited from the parent team", errInvalid)
 		}
+		owner, _ := workflowStateTeam(data, teamID)
 		materializeTeamStates(data, teamID)
 		states := statesForTeam(data, teamID)
-		if len(input.StateIDs) != len(states) || !allUniqueStrings(input.StateIDs) {
+		ids := slices.Clone(input.StateIDs)
+		for i, id := range ids {
+			if state := workflowStateForEdit(data, teamID, id); state != nil {
+				ids[i] = state.ID
+			}
+		}
+		if owner != "" && !slices.Equal(ids, input.StateIDs) && !slices.EqualFunc(ids, states, func(id string, state domain.WorkflowState) bool { return id == state.ID }) {
+			updated = states
+			return errConflict
+		}
+		if len(ids) != len(states) || !allUniqueStrings(ids) {
 			return errInvalid
 		}
 		lastRank := -1
-		for position, id := range input.StateIDs {
+		for position, id := range ids {
 			state := stateForTeam(data, teamID, id)
 			if state == nil {
 				return errInvalid
@@ -808,7 +829,11 @@ func (s *server) reorderWorkflowStates(w http.ResponseWriter, r *http.Request) {
 		remapInheritedWorkflowIssues(data, teamID)
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, updated)
+	if errors.Is(err, errConflict) {
+		writeVersionConflict(w, updated)
+		return
+	}
+	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
 func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Request) {
@@ -889,14 +914,11 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 		}
 		if input.DefaultStateID != nil {
 			requestedID := *input.DefaultStateID
-			if stateForTeam(data, teamID, requestedID) == nil {
+			if settings.InheritWorkflowStatuses || workflowStateForEdit(data, teamID, requestedID) == nil {
 				return errInvalid
 			}
 			materializeTeamStates(data, teamID)
-			state := stateForTeam(data, teamID, requestedID)
-			if state == nil {
-				state = stateForTeam(data, teamID, teamID+"_"+requestedID)
-			}
+			state := workflowStateForEdit(data, teamID, requestedID)
 			if state == nil {
 				return errInvalid
 			}
@@ -1282,7 +1304,7 @@ func (s *server) updateStructuredTeamSettings(w http.ResponseWriter, r *http.Req
 		updated = settings
 		return nil
 	})
-	respondMutation(w, err, http.StatusOK, updated)
+	respondWorkflowMutation(w, err, http.StatusOK, updated)
 }
 
 // teamSettingsIssueCascade lists the teams whose issues a settings patch
@@ -1301,6 +1323,11 @@ func teamSettingsIssueCascade(data *domain.Bootstrap, teamID string, input domai
 	}
 	if input.DefaultStateID != nil && !slices.ContainsFunc(data.States, func(state domain.WorkflowState) bool { return state.TeamID == teamID }) {
 		add(teamID)
+		for _, id := range teamDescendantIDs(data, teamID) {
+			if owner, ok := domain.WorkflowOwner(data.TeamSettings, id); ok && owner == teamID {
+				add(id)
+			}
+		}
 	}
 	if input.Access != nil && strings.EqualFold(*input.Access, "private") && !strings.EqualFold(strings.TrimSpace(data.TeamSettings[teamID].Access), "private") {
 		add(teamID)
@@ -1981,6 +2008,10 @@ func remapInheritedWorkflowIssues(data *domain.Bootstrap, rootTeamID string) {
 			if data.Issues[index].Team.ID != id {
 				continue
 			}
+			if current := stateForTeam(data, id, data.Issues[index].State.ID); current != nil {
+				data.Issues[index].State = *current
+				continue
+			}
 			states := statesForTeam(data, id)
 			next := slices.IndexFunc(states, func(state domain.WorkflowState) bool {
 				return state.Type == data.Issues[index].State.Type && strings.EqualFold(state.Name, data.Issues[index].State.Name)
@@ -2266,7 +2297,7 @@ func materializeTeamStates(data *domain.Bootstrap, teamID string) {
 		data.States = append(data.States, clone)
 	}
 	for index := range data.Issues {
-		if data.Issues[index].Team.ID == teamID {
+		if owner, ok := domain.WorkflowOwner(data.TeamSettings, data.Issues[index].Team.ID); ok && owner == teamID {
 			if state, ok := idMap[data.Issues[index].State.ID]; ok {
 				data.Issues[index].State = state
 			}
@@ -2324,9 +2355,6 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	var data domain.Bootstrap
 	var releasePreflight func()
 	if s.store.BoundedMetadataEnabled() {
-		var closeOutputs func()
-		ctx, closeOutputs = beginIndependentMetadataOutputReads(ctx)
-		defer closeOutputs()
 		read, found, err := s.store.BeginCycleScheduleRead(ctx, key)
 		if err != nil || !found {
 			return err
@@ -2355,13 +2383,7 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 	if !needed {
 		return nil
 	}
-	if s.store.BoundedMetadataEnabled() {
-		ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
-	}
-	ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
-		return cycleScheduleScope(data, now)
-	}})
-	return s.store.MutateWorkspace(ctx, key, "cycles.automatically_maintained", "cycles", nil, func(next *domain.Bootstrap) error {
+	advance := func(next *domain.Bootstrap) error {
 		changed := false
 		for _, team := range next.Teams {
 			if cycleScheduleDue(next, team.ID, now) {
@@ -2373,7 +2395,48 @@ func (s *server) maintainCycleSchedule(ctx context.Context, key string, now time
 			return store.ErrNoMutation
 		}
 		return nil
-	})
+	}
+
+	bounded := s.store.BoundedMetadataEnabled()
+	write := func(group []string) (due []string, err error) {
+		writeCtx := store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+			var scope store.MutationScope
+			scope, due = cycleScheduleScope(data, now)
+			return scope
+		}})
+		if bounded {
+			var closeOutputs func()
+			writeCtx, closeOutputs = beginIndependentMetadataOutputReads(writeCtx)
+			defer closeOutputs()
+			writeCtx = store.ContextWithCycleScheduleMaintenance(writeCtx, now, group...)
+		}
+		err = s.store.MutateWorkspace(writeCtx, key, "cycles.automatically_maintained", "cycles", nil, advance)
+		return due, err
+	}
+
+	// Split only when the group exceeds the work budget even on an idle server.
+	// A team that does so alone must not hold up the teams after it.
+	tooLarge := func(err error) bool {
+		return errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) && !store.MayHaveCommitted(err)
+	}
+	var run func([]string) error
+	run = func(group []string) error {
+		due, err := write(group)
+		if !bounded || len(due) < 2 || ctx.Err() != nil || !tooLarge(err) {
+			return err
+		}
+		mid := len(due) / 2
+		left := run(due[:mid])
+		if left != nil && !tooLarge(left) {
+			return left
+		}
+		right := run(due[mid:])
+		if left == nil || right != nil && !tooLarge(right) {
+			return right
+		}
+		return errors.Join(left, right)
+	}
+	return run(nil)
 }
 
 // cycleScheduleDue reports whether automatic cycles need maintenance: the current cycle's last

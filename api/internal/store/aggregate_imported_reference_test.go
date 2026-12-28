@@ -7,6 +7,11 @@ import "testing"
 func TestAggregateImportedReferences(t *testing.T) {
 	for _, key := range []struct{ event, id string }{
 		{"settings.project_archive", "workspace"},
+		{"cycles.automatically_maintained", "cycle_48"},
+		{"webhook.deleted", "webhook_stream"},
+		{"webhook.updated", "webhook_app_42"},
+		{"webhook.updated", "imported"},
+		{"webhook.deleted", "application_webhooks"},
 		{"document.attachment_created", "project-alias"},
 		{"comment.created", "project_milestone_1"},
 	} {

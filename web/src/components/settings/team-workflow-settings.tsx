@@ -1,3 +1,5 @@
+import { firstById } from '@/lib/first-by-id';
+import { abortableDelay } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -48,6 +50,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
+  ApiError,
   createEmailIntakeAddress,
   createTriageResponsibility,
   createTriageRule,
@@ -464,6 +467,7 @@ function useTeamSettings(
   team: Team,
   onReload: () => Promise<void>,
 ) {
+  const { t } = useI18n();
   const [settings, setSettings] = useState(
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
   );
@@ -492,7 +496,7 @@ function useTeamSettings(
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       setSettings(previous);
-      toast.error(message(error));
+      toast.error(t(message(error)));
     }
   };
   return { settings, setSettings, save };
@@ -1934,9 +1938,10 @@ function TriageSettings({
     rules = data.triageRoutingRules
       .filter((item) => item.teamId === team.id)
       .sort((a, b) => a.position - b.position);
+  const teamUsers = useMemo(() => firstById(data.users), [data.users]);
   const members = data.teamMembers
     .filter((item) => item.teamId === team.id)
-    .map((item) => data.users.find((user) => user.id === item.userId))
+    .map((item) => teamUsers.get(item.userId))
     .filter(Boolean) as BootstrapData["users"];
   const [name, setName] = useState(""),
     [userId, setUserId] = useState(""),
@@ -2038,7 +2043,7 @@ function TriageSettings({
                   {item.userIds
                     .map(
                       (id) =>
-                        data.users.find((user) => user.id === id)?.displayName,
+                        teamUsers.get(id)?.displayName,
                     )
                     .filter(Boolean)
                     .join(", ")}
@@ -2752,7 +2757,11 @@ function StatusesSettings({
   const [createType, setCreateType] = useState<WorkflowStateType | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<WorkflowState | null>(null);
+  const lastReorder = useRef(0);
+  const pending = useRef<WorkflowState[][]>([]);
+  const [deleteTarget, setDeleting] = useState<WorkflowState | null>(null);
+  const deleting = deleteTarget && (states.find(state => state.id === deleteTarget.id ||
+    (!deleteTarget.teamId && state.id === `${team.id}_${deleteTarget.id}`)) ?? deleteTarget);
   const [counts, setCounts] = useState<Record<string,number>>({});
   const [loading, setLoading] = useState(!inherited);
   const [loadError, setLoadError] = useState<string>();
@@ -2770,12 +2779,15 @@ function StatusesSettings({
   });
   useEffect(() => {
     if (inherited) return;
+    const generation = lastReorder.current;
     let active=true;
     const controller=new AbortController();
-    void Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
-      .then(([next,usage])=>{if(active){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
-      .catch(error=>{if(active)setLoadError(message(error))})
-      .finally(()=>{if(active)setLoading(false)});
+    const deadline = abortableDelay(30_000, controller.signal).then(() => { throw new Error('Issue read timed out') })
+    const load = Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
+    void Promise.race([load, deadline])
+      .then(([next,usage])=>{if(active && generation === lastReorder.current && !pending.current.length){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
+      .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length)setLoadError(message(error))})
+      .finally(()=>{controller.abort();if(active)setLoading(false)});
     return ()=>{active=false;controller.abort()};
   }, [data, inherited, team.id, loadRetry]);
   const reload = async () => {
@@ -2785,7 +2797,9 @@ function StatusesSettings({
       await onReload();
       return;
     }
+    const generation = lastReorder.current;
     const [next,usage]=await Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'})]);
+    if (generation !== lastReorder.current || pending.current.length) return;
     setStates(next);
     setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])));
     await onReload();
@@ -2795,8 +2809,27 @@ function StatusesSettings({
       await action();
       refreshAfterConfirmedWrite(reload);
     } catch (error) {
-      toast.error(message(error));
+      toast.error(t(message(error)));
     }
+  };
+  const reorder = async (next: WorkflowState[]) => {
+    setStates(next);
+    if (pending.current.push(next) > 1) return;
+    let confirmed = states;
+    for (const move of pending.current) {
+      try {
+        const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
+        confirmed = await reorderWorkflowStates(team.id, ids, data.workspace.urlKey);
+      } catch (error) {
+        toast.error(t(message(error)));
+        if (error instanceof ApiError && error.status === 409) break;
+      }
+    }
+    pending.current = [];
+    lastReorder.current++;
+    setStates(confirmed);
+    setCounts(current => Object.fromEntries(confirmed.map(({ id }) => [id, current[id] ?? (id.startsWith(`${team.id}_`) ? current[id.slice(team.id.length + 1)] : 0)])));
+    refreshAfterConfirmedWrite(reload);
   };
   const move = (state: WorkflowState, delta: number) => {
     const group = states.filter(
@@ -2809,13 +2842,7 @@ function StatusesSettings({
       left = next.findIndex((item) => item.id === group[index].id),
       right = next.findIndex((item) => item.id === group[target].id);
     [next[left], next[right]] = [next[right], next[left]];
-    setStates(next);
-    void run(() =>
-      reorderWorkflowStates(
-        team.id,
-        next.map((item) => item.id),
-      ),
-    );
+    reorder(next);
   };
   const drop = (target: WorkflowState) => {
     const source = states.find((item) => item.id === dragging);
@@ -2831,13 +2858,7 @@ function StatusesSettings({
     const next = states.filter((item) => item.id !== source.id),
       targetIndex = next.findIndex((item) => item.id === target.id);
     next.splice(targetIndex, 0, source);
-    setStates(next);
-    void run(() =>
-      reorderWorkflowStates(
-        team.id,
-        next.map((item) => item.id),
-      ),
-    );
+    reorder(next);
   };
   const busy = createType !== null || editing !== null;
   return (
@@ -2912,9 +2933,9 @@ function StatusesSettings({
               </header>
               {groupStates.map((state) => {
                 const usage = loading||loadError ? undefined : counts[state.id]??0;
-                return editing === state.id ? (
+                return editing && (editing === state.id || state.id === `${team.id}_${editing}`) ? (
                   <IssueStateEditor
-                    key={state.id}
+                    key={editing}
                     state={state}
                     onCancel={() => setEditing(null)}
                     onSave={async (input) => {
@@ -2931,7 +2952,7 @@ function StatusesSettings({
                     usage={usage}
                     canModify={canModify}
                     canDelete={canModify&&groupStates.length>1}
-                    canReorder={canModify&&groupStates.length>1}
+                    canReorder={canModify && usage !== undefined && groupStates.length > 1}
                     dragging={dragging === state.id}
                     workspaceKey={data.workspace.urlKey}
                     teamKey={team.key}
@@ -2973,7 +2994,7 @@ function StatusesSettings({
           onChange={(value) => saveOrder({ progressOrder: value as TeamSettings["progressOrder"] })}
         />
       </TeamSection>
-      {deleting&&<WorkflowStateDeleteDialog key={deleting.id} teamId={team.id} state={states.find(state=>state.id===deleting.id)??deleting} states={states} usage={loading||loadError?undefined:counts[deleting.id]??0} loading={loading} loadError={loadError} onRetry={()=>setLoadRetry(value=>value+1)} onClose={()=>setDeleting(null)} onDeleted={async () => {
+      {deleting&&<WorkflowStateDeleteDialog key={deleteTarget?.id} teamId={team.id} state={deleting} states={states} usage={loading||loadError?undefined:counts[deleting.id]??0} loading={loading} loadError={loadError} onRetry={()=>setLoadRetry(value=>value+1)} onClose={()=>setDeleting(null)} onDeleted={async () => {
         setStates(current => current.filter(state => state.id !== deleting.id));
         setDeleting(null);
         refreshAfterConfirmedWrite(reload);

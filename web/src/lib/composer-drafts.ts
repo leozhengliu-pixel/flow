@@ -76,7 +76,15 @@ export function draftSources(userId: string, targets: Map<string, string>) {
   for (const [key, target] of targets) sources.set(target, [...(sources.get(target) ?? []), key])
   const retire = new Map([...sources].map(([key, older]) => [key, key.startsWith(issueDraftPrefix(userId))
     ? issueDraft(key).retire : localDraft(key, older, draft => draft.userId === userId).retire]))
-  return { targets, sources, prepareClear: (key: string) => draftCleanup(key, retire.get(key)) }
+  const prepareClear = (key: string, copies?: string[]) => {
+    const clear = copies?.map(source => draftCleanup(source)) ?? [draftCleanup(key, retire.get(key))]
+    for (const source of copies?.filter(source => source !== key) ?? sources.get(key) ?? []) {
+      const draft = ClientStorage.get<{ userId?: string }>(source)
+      if (draft && (!draft.userId || draft.userId === userId)) clear.push(draftCleanup(key, undefined, ClientStorage.stringify({ ...draft, userId, migrated: true })))
+    }
+    return () => clear.forEach(remove => remove())
+  }
+  return { targets, sources, prepareClear }
 }
 
 export function issueDraft<T extends { updatedAt?: string; userId?: string }>(key: string, resume = true) {

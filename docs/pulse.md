@@ -34,8 +34,13 @@ project status, project status type or project labels, with "is" / "is not"
 conditions that must all match or any match. Use **Find in feed…** to search
 update text, project and initiative names, and authors.
 
-Updates you have not seen yet are above the **Last seen** line. When new updates
-arrive while Pulse is open, a **New updates available** pill appears at the top.
+In Recent and For me, the **Last seen** line moves when you fully refresh
+the feed. Popular and For me append newly ranked cards as you scroll.
+Choose **New updates available** to catch up on up to 100 updates at once.
+Refreshing keeps cards with open threads or unsent replies, even beyond
+the first 100 updates. Switching views keeps only cards with unsent replies.
+If the next page fails to load, choose **Retry** to continue.
+
 Archived projects and resources you cannot access never appear in the feed.
 
 ### Why am I seeing this?
@@ -121,6 +126,14 @@ Opening a summary shows **Your Pulse**:
   (`{ "subscribed": boolean }`),
   `GET /api/pulse/summaries/{id}` (+ `/report`, `/audio`) and
   `GET /api/pulse/capabilities`.
+- Ranked pages from `GET /api/pulse/feed` can shift between requests.
+  Changes to reactions and comments can move a Popular update across the cursor.
+  Following a project can add older updates to For me. For these two views the
+  browser requests the first 30, 60, 90 and then 100 entries without a cursor
+  and appends updates with unseen IDs. For me holds newer updates until you
+  select **New updates available**. If a page adds nothing and more results are
+  available, the browser tries the next size once. After HTTP 503, Retry
+  continues from the previous cursor with 30 entries.
 - Realtime: project and initiative update events reach every member who can
   see the project or initiative, and a `notification.created` event
   (`{ "id", "recipientId" }`) reaches only the recipient whenever a

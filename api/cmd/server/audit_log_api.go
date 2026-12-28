@@ -70,7 +70,7 @@ func (s *server) listAuditLog(w http.ResponseWriter, r *http.Request) {
 		writeAuditCSV(w, entries)
 		return
 	}
-	writeJSON(w, http.StatusOK, entries[:min(len(entries), auditListLimit)])
+	s.writeIssueRead(w, r, entries[:min(len(entries), auditListLimit)])
 }
 
 func auditEntryType(entry domain.AuditLogEntry) string {

@@ -35,6 +35,54 @@ func (b *malformedVisibilityBody) Read(p []byte) (int, error) {
 	return copy(p, "{"), io.EOF
 }
 
+func TestInstalledReadRetryRate(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	limits := defaultAPIRateLimitConfig()
+	limits.Budgets[apiRateSession] = apiRateBudget{Requests: 1}
+	t.Run("directory", func(t *testing.T) {
+		s := &server{store: f.repository, apiRateLimiter: newAPIRateLimiter(limits, nil)}
+		mux := http.NewServeMux()
+		calls := 0
+		mux.HandleFunc("GET /api/projects", func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			if calls == 1 {
+				publicDirectoryError(w, r, store.ErrResourceAccessChanged)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		})
+		for _, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+			w := serveWorkspaceReadRetry(s, mux, scaleSmallReadRequest(f, "/api/projects"))
+			if w.Code != want || calls != 2 || w.Header().Get("X-RateLimit-Requests-Remaining") != "0" {
+				t.Fatalf("calls=%d status=%d want=%d", calls, w.Code, want)
+			}
+		}
+	})
+	t.Run("different subject", func(t *testing.T) {
+		buckets := &scriptedBuckets{}
+		s := &server{store: f.repository, apiRateLimiter: newAPIRateLimiter(limits, buckets)}
+		user := domain.User{ID: "first"}
+		limited := s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if authUser(r).ID == "first" {
+				user.ID = "second"
+				if !deferAuthorizationRetry(r, store.ErrResourceAccessChanged) {
+					t.Fatal("missing manifest retry")
+				}
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		handler := s.retryInstalledAuthorization(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			limited.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authUserContextKey{}, user)))
+		}))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, scaleSmallReadRequest(f, "/api/sync/manifest?surface=resource-window"))
+		if w.Code != http.StatusNoContent || len(buckets.keys) != 2 || buckets.keys[0] == buckets.keys[1] {
+			t.Fatalf("status=%d charges=%d", w.Code, len(buckets.keys))
+		}
+	})
+}
+
 func TestWorkspaceReadAdmission(t *testing.T) {
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
@@ -229,12 +277,26 @@ func TestWorkspaceReadAgentRun(t *testing.T) {
 }
 
 func TestWorkspaceReadCodingFallback(t *testing.T) {
+	t.Run("project snapshot", func(t *testing.T) {
+		checkCodingSessionDelivery(t, "project")
+	})
+	// Document anchors still require an installed read after the snapshot.
+	checkCodingSessionDelivery(t, "document")
+}
+
+func checkCodingSessionDelivery(t *testing.T, kind string) {
+	t.Helper()
 	f := newInitiativeLinkFixture(t)
 	s := f.peers.servers[0]
 	s.initCoding(appconfig.CodingConfig{})
-	project := f.project(t, "Session project", f.public)
+	var ref string
+	if kind == "project" {
+		ref = f.project(t, "Session project", f.public)
+	} else {
+		ref = f.document(t, map[string]any{"title": "Session document", "teamIds": []string{f.public}})
+	}
 	move := f.policyMoves(t)
-	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: "project", ResourceID: project, TeamID: f.public,
+	task := domain.AgentTask{ID: idgen.New("task-"), WorkspaceKey: f.key, ResourceType: kind, ResourceID: ref, TeamID: f.public,
 		CreatorID: f.data.Viewer.ID, CodingSessionID: idgen.New("session-"), Status: "pending", CreatedAt: time.Now().UTC()}
 	session := domain.CodingSession{ID: task.CodingSessionID, WorkspaceKey: f.key, AgentSessionID: task.ID, CreatorID: task.CreatorID, CreatedAt: task.CreatedAt}
 	created := false
@@ -284,6 +346,36 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 			t.Errorf("%s: status %d after %d attempts, want %d after %d", path, w.Code, count, status, attempts)
 		}
 	}
+	logout := func(t *testing.T) {
+		t.Helper()
+		if err := f.peers.stores[1].Logout(t.Context(), sessionTokenOf(t, f.admin, f.host.URL)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kind == "project" {
+		create(t)
+		t.Run("policy changed during list", func(t *testing.T) {
+			run(t, list, func(_ int, pinned bool) {
+				if !pinned {
+					t.Fatal("expected a project snapshot")
+				}
+				move()
+			}, 2, http.StatusServiceUnavailable)
+		})
+		t.Run("session ended during detail retry", func(t *testing.T) {
+			run(t, list+"/"+session.ID, func(attempt int, pinned bool) {
+				if !pinned {
+					t.Fatal("expected a project snapshot")
+				}
+				if attempt == 1 {
+					move()
+				} else {
+					logout(t)
+				}
+			}, 2, http.StatusForbidden)
+		})
+		return
+	}
 	t.Run("new anchor on policy retry", func(t *testing.T) {
 		run(t, list, func(attempt int, pinned bool) {
 			if pinned != (attempt <= 2) {
@@ -307,9 +399,7 @@ func TestWorkspaceReadCodingFallback(t *testing.T) {
 		create(t)
 		run(t, list+"/"+session.ID, func(_ int, pinned bool) {
 			if !pinned {
-				if err := f.peers.stores[1].Logout(t.Context(), sessionTokenOf(t, f.admin, f.host.URL)); err != nil {
-					t.Fatal(err)
-				}
+				logout(t)
 			}
 		}, 2, http.StatusForbidden)
 	})

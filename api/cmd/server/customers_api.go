@@ -20,11 +20,18 @@ import (
 
 const maxCustomerExternalIDs = 50
 
+func checkCustomerIdentityLimits(domains, externalIDs []string) error {
+	if len(externalIDs) > maxCustomerExternalIDs || len(domains) > maxCustomerExternalIDs {
+		return fmt.Errorf("%w: a customer has at most %d domains and %d external ids", errInvalid, maxCustomerExternalIDs, maxCustomerExternalIDs)
+	}
+	return nil
+}
+
 // validateCustomerIdentity rejects external ids already used by another
 // customer and oversized identity lists.
 func validateCustomerIdentity(data *domain.Bootstrap, customer domain.Customer) error {
-	if len(customer.ExternalIDs) > maxCustomerExternalIDs || len(customer.Domains) > maxCustomerExternalIDs {
-		return fmt.Errorf("%w: a customer has at most %d domains and %d external ids", errInvalid, maxCustomerExternalIDs, maxCustomerExternalIDs)
+	if err := checkCustomerIdentityLimits(customer.Domains, customer.ExternalIDs); err != nil {
+		return err
 	}
 	for _, value := range customer.ExternalIDs {
 		if len(value) > 255 {
@@ -108,7 +115,10 @@ func (s *server) upsertCustomer(w http.ResponseWriter, r *http.Request) {
 	// The event type is decided inside the write; the snapshot is checked
 	// first so webhooks receive create vs update.
 	eventType := "customer.updated"
-	if data, ok := s.store.WorkspaceMetadata(workspaceKey(r)); ok && upsertCustomerMatch(&data, input.ID, externalIDs, domains) < 0 {
+	if data, ok, readErr := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "customers"); readErr != nil {
+		writeStoreReadUnavailable(w, store.ErrDatabaseUnavailable)
+		return
+	} else if ok && upsertCustomerMatch(&data, input.ID, externalIDs, domains) < 0 {
 		eventType = "customer.created"
 	}
 	err := s.store.MutateWorkspaceWithAggregate(r.Context(), workspaceKey(r), eventType, input, func(data *domain.Bootstrap) (string, error) {

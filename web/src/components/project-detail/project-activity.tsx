@@ -1,5 +1,5 @@
 import { currentWriteSession } from '@/lib/api-client'
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Flag, MessageCircle, MoreHorizontal, Paperclip, SmilePlus, Trash2, X } from 'lucide-react'
@@ -47,7 +47,7 @@ import { getMostRecent, reconcileSelection, selectionFromRoute } from '@/compone
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 
-export function ProjectActivity({ activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
+export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, drafts = [], issueData, project, projectUpdates, viewer, viewerRole, users, threadSubscriptions, onCommentProject, onUpdateProjectComment, onDeleteProjectComment, onReactProjectComment, onResolveProjectComment, onProjectCommentThreadSubscription, onCreateIssue, onCommentProjectUpdate, onCreateUpdate, onDeleteUpdate, onReactProjectUpdate, onUpdateProjectUpdate, onUploadProjectUpdateAttachment, onDeleteProjectUpdateAttachment }: ProjectDetailProps) {
   const workspaceId = issueData?.workspace.id
   const [linked] = useState(() => linkedDraft(drafts, project.id, workspaceId, 'comment', 'project_update'))
   const parentDrafts = useMemo(() => ({
@@ -59,11 +59,10 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
   const [composerMode, setComposerMode] = useState<'comment'|'update'>(() => selectedDraft?.type === 'comment' ? 'comment' : 'update')
   const draftType: ComposerDraftType = composerMode === 'comment' ? 'comment' : 'project_update'
   // One autosave per draft (the comment and the update), shared with any other mount of this project's composer.
-  const [openingDrafts] = useState(parentDrafts)
-  const draftAutosaves = useMemo(() => ({
-    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment, parentDrafts === openingDrafts ? 'open' : 'refresh'),
-    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update, parentDrafts === openingDrafts ? 'open' : 'refresh'),
-  }), [openingDrafts, parentDrafts, project.id, workspaceId])
+  const [draftAutosaves, setDraftAutosaves] = useState(() => ({
+    comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
+    project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
+  }))
   const initialDraft = draftAutosaves[draftType].latest ?? selectedDraft
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
@@ -169,21 +168,37 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     ...(phone ? propertyEvents.map(event => ({ type: 'property' as const, createdAt: event.time, event })) : []),
   ].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt)), [feed, phone, propertyEvents])
 
+  const input = useMemo(() => ({ type: draftType, resourceId: project.id, title: project.name, body, metadata: { resourceType: 'project', health, bodyData: composerMode === 'comment' ? commentData : undefined } }), [body, commentData, composerMode, draftType, health, project.id, project.name])
+  const posting = useRef<{ edit: typeof input; submitted: string; owner: AbortSignal } | null>(null)
   useEffect(() => {
-    if (saving) return
+    if (posting.current?.edit.type === draftType) { posting.current.edit = input; return }
     const autosave = draftAutosaves[draftType]
     if (!body.trim()) { autosave.cancelPending(); return }
     // The autosave debounces, sends one request at a time and skips content the server already has.
-    autosave.schedule({ type: draftType, resourceId: project.id, title: project.name, body: body.trim(), metadata: { resourceType: 'project', health, bodyData: composerMode === 'comment' ? commentData : undefined } })
-  }, [body, commentData, composerMode, draftAutosaves, draftType, health, project.id, project.name, saving])
+    autosave.schedule({ ...input, body: body.trim() })
+  }, [body, draftAutosaves, draftType, input, saving])
   // Leaving the project saves what is still waiting for the autosave delay.
   const draftAutosavesRef = useLatestRef(draftAutosaves)
-  useEffect(() => () => { draftAutosavesRef.current.comment.flush(); draftAutosavesRef.current.project_update.flush() }, [draftAutosavesRef, project.id])
+  const savePostEdit = useCallback(() => {
+    const pending = posting.current
+    posting.current = null
+    if (!pending || pending.owner.aborted) return
+    const { edit, submitted } = pending
+    if (edit.body !== submitted && edit.body.trim()) draftAutosavesRef.current[edit.type].schedule({ ...edit, body: edit.body.trim() })
+  }, [draftAutosavesRef])
+  useEffect(() => () => { savePostEdit(); draftAutosavesRef.current.comment.flush(); draftAutosavesRef.current.project_update.flush() }, [draftAutosavesRef, project.id, savePostEdit])
 
   const switchComposerMode = (next: 'comment' | 'update') => {
     if (next === composerMode) return
     const nextType: ComposerDraftType = next === 'comment' ? 'comment' : 'project_update'
-    const nextDraft = draftAutosaves[nextType].latest ?? parentDrafts[nextType]
+    const selected = parentDrafts[nextType]
+    const revision = linked && selected === linked && drafts.find(item =>
+      item.id === linked.linkedId && item.type === nextType && item.resourceId === project.id)
+    const saved = revision ? { ...revision, linkedId: linked.linkedId } : selected
+    const pending = posting.current?.edit.type === nextType ? posting.current.edit : undefined
+    const autosave = pending ? draftAutosaves[nextType] : composerDraftAutosave(nextType, 'project', project.id, workspaceId, saved)
+    if (autosave !== draftAutosaves[nextType]) setDraftAutosaves(current => ({ ...current, [nextType]: autosave }))
+    const nextDraft = pending ?? autosave.latest ?? (serverDraftId(saved) ? undefined : readComposerDraft(nextType, project.id, workspaceId))
     setComposerMode(next)
     setEditorKey(key => key + 1)
     setBody(nextDraft?.body ?? '')
@@ -195,6 +210,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     if (!body.trim() || saving || pendingUploads > 0) return
     const owner = currentWriteSession()
     setSaving(true)
+    posting.current = { edit: input, submitted: body, owner }
     const savedType = draftType
     // The draft leaves with the post: deleted after any save it has in flight, or handed back if the post fails.
     const sentDraft = draftAutosaves[savedType].detach()
@@ -214,10 +230,15 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
       sentDraft.restore()
       toast.error('Could not post to project', { description: error instanceof Error ? error.message : undefined })
     }
-    finally { setSaving(false) }
+    finally {
+      savePostEdit()
+      setSaving(false)
+    }
   }
 
   const cancel = () => {
+    const local = readComposerDraft(draftType, project.id, workspaceId)
+    if (local && !serverDraftId(local) && !draftAutosaves[draftType].draftId) draftAutosaves[draftType].hooks.cleared?.()
     void draftAutosaves[draftType].discard()
     setBody('')
     setCommentData(undefined)
@@ -225,7 +246,7 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     setEditorKey(key => key + 1)
   }
 
-  const targetedUpdateId = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('updateId') ?? undefined : undefined
+  const targetedUpdateId = linkedUpdate ?? (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('updateId') ?? undefined : undefined)
   const updateRefs = projectUpdates.map(update => ({ id: update.id, createdAt: update.createdAt }))
   const selectionState = reconcileSelection(
     selectionFromRoute(targetedUpdateId, `project:${project.id}`),
@@ -268,16 +289,20 @@ export function ProjectActivity({ activities, drafts = [], issueData, project, p
     {phone && composerMode === 'update' && <div className="project-activity__tools"><button className="project-activity__agent" onClick={() => setAgentOpen(true)} type="button"><AgentWriteIcon size={14}/>{t('Write with Agent')}</button></div>}
 
     <Dialog.Root onOpenChange={open => { if (!open) setDeleteTarget(undefined) }} open={Boolean(deleteTarget)}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="project-detail-page__dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} className="project-detail-page__delete-dialog project-activity__delete-dialog"><Dialog.Title>Delete this project update?</Dialog.Title><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button autoFocus className="is-danger" onClick={() => deleteTarget && void onDeleteUpdate(project.id, deleteTarget.id).then(() => setDeleteTarget(undefined))} type="button">Delete</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
-    <EditUpdateDialog key={editing?.id ?? 'edit-closed'} onOpenChange={open => { if (!open) setEditing(undefined) }} open={Boolean(editing)} update={editing} onSave={async (updateId, input) => { await onUpdateProjectUpdate(project.id, updateId, input); setEditing(undefined) }}/>
+    <EditUpdateDialog key={editing?.id ?? 'edit-closed'} onOpenChange={open => { if (!open) setEditing(undefined) }} open={Boolean(editing)} update={editing} onSave={async (updateId, input) => { await onUpdateProjectUpdate(project.id, updateId, input) }}/>
   </div>
   </ActivityPage>
 }
 
 function UpdateEntry({ changes, onComment, onDelete, onDeleteAttachment, onEdit, onReact, renderAgentThread, update, viewerId }: { changes: ProjectPropertyChange[]; onComment: (body: string, bodyData?: Record<string, unknown>) => Promise<ProjectUpdate>; onDelete: () => void; onDeleteAttachment: (attachmentId:string)=>Promise<ProjectUpdate>; onEdit: () => void; onReact: (emoji: string) => Promise<ProjectUpdate>; renderAgentThread?: (threadIds: string[]) => ReactNode; update: ProjectUpdate; viewerId: string }) {
   const [commentsOpen, setCommentsOpen] = useState(false)
-  const [comment, setComment] = useState('')
-  const [commentData, setCommentData] = useState<Record<string, unknown>>()
-  const postComment = () => { if (comment.trim()) void onComment(comment.trim(), commentData).then(() => { setComment(''); setCommentData(undefined) }) }
+  const [draft, setDraft] = useState<{ comment: string; data?: Record<string, unknown> }>({ comment: '' })
+  const { comment } = draft
+  const postComment = () => {
+    if (comment.trim()) void onComment(comment.trim(), draft.data).then(() => {
+      setDraft(current => current.comment === comment ? { comment: '' } : current)
+    })
+  }
   const composerSelectionActions = useComposerSelectionActions()
   // An agent mentioned in the update's comments answers in this thread; its replies count as the thread's comments.
   const agentThreads = useAgentCommentThreadIds()
@@ -287,7 +312,7 @@ function UpdateEntry({ changes, onComment, onDelete, onDeleteAttachment, onEdit,
   return <article className="project-activity__update" data-update-id={update.id}><header><span className={`project-activity__update-health is-${update.health}`}><HealthGlyph health={update.health}/>{healthLabel(update.health)}</span><Avatar id={update.user.id} name={update.user.displayName}/><strong>{update.user.displayName}</strong><time>{formatDistanceToNowStrict(new Date(update.createdAt), { addSuffix: true })}</time><DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Open update menu" type="button"><MoreHorizontal size={14}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="project-detail-page__menu" sideOffset={4}><DropdownMenu.Item onSelect={onEdit}><span>Edit</span></DropdownMenu.Item><DropdownMenu.Item className="is-danger" onSelect={onDelete}><Trash2 size={14}/><span>Delete</span></DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root></header><div className="project-activity__rich"><RichComment body={update.body} data={update.bodyData}/></div>{changes.length > 0 && <ul aria-label="Changes since last update" className="project-activity__changes">{changes.map(change => <li key={change.field}><span>{PROPERTY_LABELS[change.field] ?? change.field}</span><span>{formatPropertyValue(change.field, change.from)}</span><span aria-hidden="true">→</span><span>{formatPropertyValue(change.field, change.to)}</span></li>)}</ul>}{update.attachments?.length>0&&<div className="project-activity__attachments">{update.attachments.map(attachment=><span key={attachment.id}><a href={attachment.url} target="_blank" rel="noreferrer"><Paperclip size={12}/>{attachment.title||'Attachment'}</a><button aria-label={`Remove ${attachment.title||'attachment'}`} onClick={()=>void onDeleteAttachment(attachment.id)}><X size={11}/></button></span>)}</div>}
     <div className="project-activity__reactions">{Object.entries(update.reactions ?? {}).map(([emoji, users]) => <button aria-pressed={users.includes(viewerId)} key={emoji} onClick={() => void onReact(emoji)} type="button">{emoji} {users.length}</button>)}</div>
     <footer><button aria-label={`${commentCount} comments`} onClick={() => setCommentsOpen(value => !value)} type="button"><MessageCircle size={13}/>{commentCount || null}</button><EmojiPicker onSelect={async emoji => { await onReact(emoji) }}><button aria-label="Add reaction" type="button"><SmilePlus size={13}/></button></EmojiPicker></footer>
-    {commentsOpen && <div className="project-activity__comments">{(update.comments ?? []).map(item => <CommentEntry comment={item} key={item.id}/>)}{agentThread && renderAgentThread ? renderAgentThread(threadIds) : <div className="project-activity__comment-box"><Avatar id={viewerId} name="You"/><MentionTextField ariaLabel="Add comment" selectionActions={composerSelectionActions} onChange={(markdown, snapshot) => { setComment(markdown); setCommentData(snapshot.document as Record<string, unknown> | undefined) }} onSubmit={postComment} placeholder="Leave a comment…" value={comment}/><button disabled={!comment.trim()} onClick={postComment} type="button">Comment</button></div>}</div>}
+    {commentsOpen && <div className="project-activity__comments">{(update.comments ?? []).map(item => <CommentEntry comment={item} key={item.id}/>)}{agentThread && renderAgentThread ? renderAgentThread(threadIds) : <div className="project-activity__comment-box"><Avatar id={viewerId} name="You"/><MentionTextField ariaLabel="Add comment" selectionActions={composerSelectionActions} onChange={(comment, snapshot) => setDraft({ comment, data: snapshot.document as Record<string, unknown> | undefined })} onSubmit={postComment} placeholder="Leave a comment…" value={comment}/><button disabled={!comment.trim()} onClick={postComment} type="button">Comment</button></div>}</div>}
   </article>
 }
 
@@ -494,7 +519,16 @@ function activityLabel(event: ProjectDetailProps['activities'][number], t: (text
 function EditUpdateDialog({ onOpenChange, onSave, open, update }: { onOpenChange: (open: boolean) => void; onSave: (id: string, input: { body?: string; health?: Project['health'] }) => Promise<void>; open: boolean; update?: ProjectUpdate }) {
   const [body, setBody] = useState(update?.body ?? '')
   const [health, setHealth] = useState<Project['health']>(update?.health ?? 'onTrack')
-  const save = () => { if (update && body.trim()) void onSave(update.id, { body: body.trim(), health }) }
+  const pending = useRef<symbol | undefined>(undefined)
+  useLayoutEffect(() => () => { pending.current = undefined }, [body, health])
+  const save = () => {
+    if (!update || !body.trim()) return
+    const attempt = Symbol()
+    pending.current = attempt
+    void onSave(update.id, { body: body.trim(), health }).then(() => {
+      if (pending.current === attempt) onOpenChange(false)
+    })
+  }
   return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="project-detail-page__dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby={undefined} className="project-detail-page__form-dialog project-activity__edit-dialog" onOpenAutoFocus={event => { event.preventDefault(); (event.currentTarget as HTMLElement).focus() }}><Dialog.Title>Edit update</Dialog.Title><div className="project-activity__edit-health">{PROJECT_HEALTHS.slice(0,3).map(option => <button className={health === option.id ? 'is-active' : ''} key={option.id} onClick={() => setHealth(option.id)} type="button">{option.label}</button>)}</div><MentionTextField autoFocus ariaLabel="Edit project update" className="project-activity__edit-body" onChange={setBody} onSubmit={save} value={body}/><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button className="is-primary" disabled={!body.trim()} onClick={save} type="button">Save update</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 

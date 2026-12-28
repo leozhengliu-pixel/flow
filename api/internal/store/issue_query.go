@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -367,6 +368,12 @@ func issueAccessFromPolicy(data domain.Bootstrap, userID, role string) IssueReco
 	return IssueRecordAccess{UserID: userID, WorkspaceID: data.Workspace.ID, Admin: admin && len(visible) == active, WorkspaceAdmin: admin, VisibleTeamIDs: visible, ArchivedTeamIDs: ArchivedTeamIDs(data)}
 }
 
+// With few distinct parents MySQL can read the workspace at every level.
+// rewriteSQL adds the parent index hint only to this recursive join.
+const sharedIssueChild = "FROM shared_issues parent CROSS JOIN issue_records child"
+const sharedIssueChildJoin = sharedIssueChild + " WHERE"
+const mysqlSharedIssueChildJoin = sharedIssueChild + mysqlIssueParentIndex + " WHERE"
+
 func issueAccessCTE(query IssueRecordQuery) (string, []any) {
 	access := query.Access
 	if access == nil || access.Admin {
@@ -380,7 +387,7 @@ func issueAccessCTE(query IssueRecordQuery) (string, []any) {
 	// and is an inner join elsewhere.
 	prefix := `WITH RECURSIVE shared_issues(id) AS (
 	 SELECT p.issue_id FROM issue_permission_records p WHERE ` + grant + `
-	 UNION SELECT child.id FROM shared_issues parent CROSS JOIN issue_records child WHERE child.workspace_key=? AND child.parent_id=parent.id
+	 UNION SELECT child.id ` + sharedIssueChildJoin + ` child.workspace_key=? AND child.parent_id=parent.id
 	) `
 	return prefix, append(grantArgs, query.Workspace)
 }
@@ -963,6 +970,52 @@ func issueGroupAttribute(group string) string {
 	return ""
 }
 
+// WithIssueReleases adds just the matching release memberships to the issue
+// policy snapshot. Counts, estimates and cursor scope share that selection.
+func (r *IssueReadSnapshot) WithIssueReleases(ctx context.Context, query IssueRecordQuery) (context.Context, error) {
+	if r.tx == nil || query.Access == nil || query.Access.WorkspaceID != r.workspaceID {
+		return nil, ErrPeerSnapshotRequired
+	}
+	binding, _, err := r.store.directorySnapshot(ctx, query.Workspace, query.Access.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if binding.reader != r.tx {
+		return nil, ErrPeerSnapshotRequired
+	}
+	source := &ResourceRead{store: r.store}
+	defer source.Close()
+	if err := source.reserve(ctx, uint64(len(query.ReleaseIDs))*128+4096); err != nil {
+		return nil, err
+	}
+	if err := source.recoverSnapshotSource(ctx, r.tx, query.Workspace, binding.stamp, []string{"workspace", "releases"}); err != nil {
+		return nil, err
+	}
+	wanted := make(map[string]bool, len(query.ReleaseIDs))
+	for _, id := range query.ReleaseIDs {
+		wanted[id] = true
+	}
+	held := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	held.metadata.Releases = nil
+	err = source.visitNative(ctx, "releases", func(_ int, node metadataLogicalNode) error {
+		return source.withHeader(ctx, node, []string{"ID", "SlugID"}, func(header reflect.Value) error {
+			release := header.Interface().(domain.Release)
+			if !wanted[release.ID] && !wanted[release.SlugID] {
+				return nil
+			}
+			value, err := r.work.projectNode(ctx, node, "ID", "SlugID", "IssueIDs")
+			if err == nil {
+				held.metadata.Releases = append(held.metadata.Releases, value.Interface().(domain.Release))
+			}
+			return err
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return context.WithValue(ctx, workspaceReadKey{}, held), nil
+}
+
 // Release-scoped queries resolve the current associated issue IDs and constrain
 // the row set to those IDs, not the whole workspace collection. The resolved IDs
 // participate in the cursor scope hash so pages cannot cross another release.
@@ -983,11 +1036,12 @@ func (s *SQLiteStore) releaseAssociatedIssueIDs(ctx context.Context, workspace s
 	ids := []string{}
 	_, data, ok := s.workspaceReadSource(ctx, workspace)
 	if !ok && s.BoundedMetadataEnabled() {
-		var err error
-		data, ok, err = s.WorkspaceMetadataFieldsScoped(ctx, workspace, MetadataRecordScope{Fields: []string{"releases"}}, "releases")
-		if err != nil {
-			return nil, err
+		read, found, err := s.BeginSettingsDirectory(ctx, workspace, "releases")
+		if err != nil || !found {
+			return ids, err
 		}
+		defer read.Close()
+		data, ok = read.Data, true
 	}
 	if !ok {
 		return ids, nil
@@ -1555,17 +1609,18 @@ func (s *SQLiteStore) QueryIssueGroups(ctx context.Context, query IssueRecordQue
 	if issueRecordSQLSnapshot(ctx) {
 		return s.countIssueGroups(ctx, query)
 	}
-	// Both caches are keyed by the revision read before counting.
+	// Both caches use the workspace identity and revision read together before counting.
 	generation := s.issueGroupCounts.generation.Load()
-	revision, err := s.issueCountRevision(ctx, query.Workspace)
+	stamp, err := s.issueProjectionStamp(ctx, query.Workspace)
 	if err != nil {
 		return nil, err
 	}
-	cached, cacheKey, ok := s.cacheGetIssueGroups(ctx, query, revision)
+	key := issueGroupCountKey(query, stamp.revision, stamp.workspaceID)
+	cached, cacheKey, ok := s.cacheGetIssueGroups(ctx, query, stamp.revision, key)
 	if ok {
 		return cached, nil
 	}
-	key, now := issueGroupCountKey(query, revision), time.Now()
+	now := time.Now()
 	if groups, ok := s.issueGroupCounts.get(key, now); ok {
 		return groups, nil
 	}

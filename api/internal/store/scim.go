@@ -1640,7 +1640,7 @@ func (s *SQLiteStore) SyncSCIMGroupTeamChanges(ctx context.Context, workspaceID,
 const scimGroupRoleSQL = "SELECT g.role FROM scim_group_memberships m JOIN scim_groups g ON g.id=m.group_id AND g.workspace_id=m.workspace_id WHERE "
 const scimGroupRoleOrder = " AND g.role<>'' ORDER BY m.updated_at DESC,g.updated_at DESC,g.id DESC LIMIT 1"
 
-func scimEffectiveRole(ctx context.Context, tx *sqlTx, workspaceID, userID, direct string) (string, error) {
+func scimEffectiveRole(ctx context.Context, tx rowReader, workspaceID, userID, direct string) (string, error) {
 	var role string
 	err := tx.QueryRowContext(ctx, scimGroupRoleSQL+"m.workspace_id=? AND m.user_id=?"+scimGroupRoleOrder, workspaceID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {

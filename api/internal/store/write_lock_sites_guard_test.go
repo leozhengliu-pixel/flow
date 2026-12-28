@@ -25,6 +25,7 @@ var auditedWriteLockSites = map[string]int{
 	"bounded_discussion_write.go mutateBoundedIssueDiscussion LockContext":     1,
 	"bounded_metadata_peer_apply.go applyResidentCommittedPage Lock":           1,
 	"bounded_record_mutation.go mutateResidentRecords LockContext":             1,
+	"bounded_workspace_create.go createResidentWorkspace LockContext":          1,
 	"chat_request_ask_write.go CreateChatRequestAsk LockContext":               1,
 	"coding_environments.go migrateWorkspaceCodingEnvironments Lock":           1,
 	"coding_migration.go migrateCodingEnvironmentsBounded Lock":                1,

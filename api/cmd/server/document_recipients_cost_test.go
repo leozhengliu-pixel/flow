@@ -20,6 +20,9 @@ type documentCostStep struct{ name, method, path, body, kind string }
 
 // One fresh edit checks the statement bound without running the timing suite.
 func TestDocumentNoticeStatementBound(t *testing.T) {
+	if raceDetector {
+		t.Skip("the race detector pushes this save past its deadline; the regular shards check the bound")
+	}
 	measureDocumentRecipients(t, true, 0)
 }
 

@@ -156,11 +156,24 @@ type codingEnvironmentRequest struct {
 // codingEnvironmentAccess checks the workspace, the coding-sessions feature
 // flag and the caller's role. Guests are refused.
 func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request) (codingEnvironmentRequest, bool) {
-	read := s.store.WorkspaceMetadata
-	if s.store.BoundedMetadataEnabled() {
-		read = s.store.WorkspaceSettingsMetadata
+	var data domain.Bootstrap
+	var ok bool
+	_, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if pinned {
+		var err error
+		data, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return codingEnvironmentRequest{}, false
+		}
+		ok = true
+	} else {
+		read := s.store.WorkspaceMetadata
+		if s.store.BoundedMetadataEnabled() {
+			read = s.store.WorkspaceSettingsMetadata
+		}
+		data, ok = read(workspaceKey(r))
 	}
-	data, ok := read(workspaceKey(r))
 	if !ok {
 		writeError(w, http.StatusNotFound, "Workspace not found")
 		return codingEnvironmentRequest{}, false
@@ -174,7 +187,10 @@ func (s *server) codingEnvironmentAccess(w http.ResponseWriter, r *http.Request)
 		request.admin = true
 		return request, true
 	}
-	role, status, err := s.store.WorkspaceRole(r.Context(), data.Workspace.ID, request.user.ID)
+	role, status, err := data.ViewerRole, "active", error(nil)
+	if !pinned {
+		role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, request.user.ID)
+	}
 	if writeAuthCheckFailure(w, err) {
 		markCreateReceiptRefused(w)
 		return codingEnvironmentRequest{}, false
@@ -441,7 +457,7 @@ func (s *server) listCodingEnvironments(w http.ResponseWriter, r *http.Request) 
 		writeCodingEnvironmentError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, environments)
+	s.writeIssueRead(w, r, environments)
 }
 
 func (s *server) getCodingEnvironment(w http.ResponseWriter, r *http.Request) {
@@ -454,7 +470,7 @@ func (s *server) getCodingEnvironment(w http.ResponseWriter, r *http.Request) {
 		writeCodingEnvironmentError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, environment)
+	s.writeIssueRead(w, r, environment)
 }
 
 // codingEnvironmentFields are the fields create and PATCH accept.
@@ -787,7 +803,7 @@ func (s *server) listCodingSnapshots(w http.ResponseWriter, r *http.Request) {
 		writeCodingEnvironmentError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, snapshots)
+	s.writeIssueRead(w, r, snapshots)
 }
 
 func (s *server) refreshCodingSnapshot(w http.ResponseWriter, r *http.Request) {
@@ -808,6 +824,8 @@ func (s *server) refreshCodingSnapshot(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, snapshot)
 }
 
+const codingSnapshotAccessDenied = "Only workspace admins and the environment's owners can manage its snapshots"
+
 // managedCodingSnapshot loads the path's snapshot and requires an admin or
 // owner of its environment.
 func (s *server) managedCodingSnapshot(w http.ResponseWriter, r *http.Request) (codingEnvironmentRequest, domain.CodingEnvironmentSnapshot, bool) {
@@ -826,7 +844,7 @@ func (s *server) managedCodingSnapshot(w http.ResponseWriter, r *http.Request) (
 		return request, snapshot, false
 	}
 	if !request.canManage(environment) {
-		writeError(w, http.StatusForbidden, "Only workspace admins and the environment's owners can manage its snapshots")
+		writeError(w, http.StatusForbidden, codingSnapshotAccessDenied)
 		return request, snapshot, false
 	}
 	return request, snapshot, true
@@ -863,6 +881,21 @@ func (s *server) getCodingSnapshotLogs(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeCodingEnvironmentError(w, err)
 			return
+		}
+		if !s.validateIssueRead(w, r, nil) {
+			return
+		}
+		// Environment ownership changes independently of the workspace epoch.
+		if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && !request.admin {
+			env, err := s.store.CodingEnvironmentRecord(read.request.Context(), request.workspace, snapshot.EnvironmentID)
+			if err != nil {
+				writeCodingEnvironmentError(w, err)
+				return
+			}
+			if !request.canManage(env) {
+				writeError(w, http.StatusForbidden, codingSnapshotAccessDenied)
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"logs": string(logs), "complete": codingSnapshotFinished(snapshot.Status), "after": last})
 		return

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { firstById } from '@/lib/first-by-id'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { ProjectIcon, NoProjectIcon } from '@/components/issue/issue-icons'
 import { MilestoneProgressIcon } from '@/components/issue/milestone-progress-icon'
@@ -6,7 +7,7 @@ import { isMilestoneDateOverdue } from '@/components/issue/milestone-progress'
 import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
 import { PropertyMenu } from '@/components/property/property-menu'
 import { PropertyShortcutTooltip } from '@/components/property/issue-property-hover'
-import { NewProjectDialog, type NewProjectDraft } from '@/components/projects-page/new-project-dialog'
+import { NewProjectDialog, type NewProjectChoice, type NewProjectDraft } from '@/components/projects-page/new-project-dialog'
 import { projectPeopleChoices } from '@/components/projects-page/project-people'
 import { ProjectStatusGlyph } from '@/components/projects-page/project-property-picker'
 import { normalizeProjectIcon } from '@/components/views/project-icon'
@@ -22,6 +23,7 @@ import {
   sortProjectsByRelevance,
 } from '@/components/projects-page/projects-relevance'
 
+import { useExitPresence } from '@/components/ui/motion'
 import { NestingLine } from '@/components/ui/nesting-line'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import './issue-project-picker.css'
@@ -47,22 +49,29 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
   const [createOpen, setCreateOpen] = useState(false)
   const [createdProjects, setCreatedProjects] = useState<Project[]>([])
   const [createdMilestones, setCreatedMilestones] = useState<Record<string, ProjectMilestone[]>>({})
-  const allProjects = [...createdProjects, ...data.projects.filter(item => !createdProjects.some(created => created.id === item.id))]
-  const project = allProjects.find(item => item.id === issue.project?.id)
-  const projects = sortProjectsByRelevance(
-    allProjects
-      .filter(item => !item.archivedAt && (!item.teamIds.length || item.teamIds.includes(issue.team.id)))
-      .map(relevanceInputFromProject),
-    { id: data.viewer.id, activeTeamIds: [issue.team.id] },
-  ).map(item => allProjects.find(project => project.id === item.id)!)
+  const byId = useMemo(() => {
+    const map = new Map(createdProjects.map(item => [item.id, item]))
+    for (const item of data.projects) if (!map.has(item.id)) map.set(item.id, item)
+    return map
+  }, [createdProjects, data.projects])
+  const project = issue.project ? byId.get(issue.project.id) : undefined
+  const [rankedAt, setRankedAt] = useState(Date.now)
+  const projects = useMemo(() => {
+    const eligible = [...byId.values()].filter(item => !item.archivedAt && (!item.teamIds.length || item.teamIds.includes(issue.team.id))).map(relevanceInputFromProject)
+    const ranked = sortProjectsByRelevance(eligible, { id: data.viewer.id, activeTeamIds: [issue.team.id] }, { now: rankedAt })
+    return ranked.map(item => byId.get(item.id)!)
+  }, [byId, data.viewer.id, issue.team.id, rankedAt])
+  const createPresent = useExitPresence(createOpen)
+  const dependencyUsers = useMemo(() => createPresent ? firstById(data.users) : undefined, [createPresent, data.users])
+  const dependencies = useMemo<NewProjectChoice[]>(() => createPresent ? data.projects.filter(item => !item.archivedAt && item.id !== issue.project?.id).map(item => ({ id: item.id, label: item.name, icon: normalizeProjectIcon(item.icon), color: item.color, group: data.viewer?.id && (item.lead?.id === data.viewer.id || (item.memberIds ?? []).includes(data.viewer.id)) ? 'your' : 'other', previewData: { summary: projectSummaryText(item), status: item.status.name, milestone: (item.milestones ?? [])[0]?.name, team: (item.teamIds ?? []).map(id => data.teams.find(team => team.id === id)?.name).filter(Boolean).join(', '), lead: item.lead?.displayName, member: (item.memberIds ?? []).map(id => dependencyUsers?.get(id)?.displayName).find(Boolean), memberId: (item.memberIds ?? []).find(id => dependencyUsers?.has(id)), memberAvatarUrl: (item.memberIds ?? []).map(id => dependencyUsers?.get(id)?.avatarUrl).find(Boolean), priority: item.priorityLabel, targetDate: item.targetDate, progress: Math.round(item.progress * 100), issueCount: item.issueCount } })) : [], [createPresent, data.projects, data.teams, dependencyUsers, data.viewer.id, issue.project?.id])
   const milestones = [...(project?.milestones ?? []), ...(project ? createdMilestones[project.id] ?? [] : [])].filter((item, index, values) => values.findIndex(value => value.id === item.id) === index)
   const milestone = milestones.find(item => item.id === issue.projectMilestoneId)
   const milestoneProgress = useMilestoneIssueProgress(data, data.issues, project && milestones.length ? [project.id] : [])
   const projectLabels = labelsForResource(data.labels, 'project', data.labelGroups)
-  const projectOptions = [
+  const projectOptions = useMemo(() => [
     { id: '', label: t('No project'), shortcut: '0', icon: <NoProjectIcon size={16}/> },
     ...projects.map(item => ({ id: item.id, label: item.name, icon: <ProjectIcon size={16} style={{ color: item.color }}/>, i18nIgnore: true })),
-  ]
+  ], [projects, t])
   const milestoneOptions = [
     { id: '', label: t('No milestone'), shortcut: '0', icon: <MilestoneProgressIcon unassigned/> },
     ...milestones.map(item => ({ id: item.id, label: item.name, icon: <MilestoneProgressIcon overdue={isMilestoneDateOverdue(item.targetDate)} progress={milestoneProgress(project!.id, item.id)}/>, end: item.targetDate ? formatDate(item.targetDate, { month: 'short', day: 'numeric' }) : undefined, i18nIgnore: true })),
@@ -89,6 +98,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
     selectedId={project?.id ?? ''}
     options={projectOptions}
     kind="project"
+    onOpenChange={open => { if (open) setRankedAt(Date.now()) }}
     teamName={issue.team.name}
     searchPlaceholder={project ? t('Move to project…') : t('Add to project…')}
     searchShortcut="Shift P"
@@ -121,7 +131,7 @@ export function IssueProjectPicker({ data, issue, grouped = false, presence = []
   return <>
     {grouped ? <div ref={rootRef}><section className="property-group issue-project-group"><h4>{t('Project')}</h4>{body}</section></div> : <div ref={rootRef} className="issue-project-property">{body}</div>}
     <NewProjectDialog
-      dependencies={data.projects.filter(item => !item.archivedAt && item.id !== issue.project?.id).map(item => ({ id: item.id, label: item.name, icon: normalizeProjectIcon(item.icon), color: item.color, group: data.viewer?.id && (item.lead?.id === data.viewer.id || (item.memberIds ?? []).includes(data.viewer.id)) ? 'your' : 'other', previewData: { summary: projectSummaryText(item), status: item.status.name, milestone: (item.milestones ?? [])[0]?.name, team: (item.teamIds ?? []).map(id => data.teams.find(team => team.id === id)?.name).filter(Boolean).join(', '), lead: item.lead?.displayName, member: (item.memberIds ?? []).map(id => data.users.find(user => user.id === id)?.displayName).find(Boolean), memberId: (item.memberIds ?? []).find(id => data.users.some(user => user.id === id)), memberAvatarUrl: (item.memberIds ?? []).map(id => data.users.find(user => user.id === id)?.avatarUrl).find(Boolean), priority: item.priorityLabel, targetDate: item.targetDate, progress: Math.round(item.progress * 100), issueCount: item.issueCount } }))}
+      dependencies={dependencies}
       initiatives={data.initiatives.map(item => ({ id: item.id, label: item.name, color: item.color }))}
       labels={projectLabelOptions(projectLabels, data.labelGroups)}
       leads={peopleChoices}

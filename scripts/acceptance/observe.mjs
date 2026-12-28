@@ -11,7 +11,7 @@ const round = ms => Math.round(ms)
 export const p95 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.95 * values.length) - 1] : null
 export const p50 = values => values.length ? values.toSorted((a, b) => a - b)[Math.ceil(.5 * values.length) - 1] : null
 
-export function watch(context, origin) {
+export function watch(context, origin, injected) {
   const requests = [], errors = []
   const monitor = { requests, errors, signingIn: false }
   const pending = new Map()
@@ -50,6 +50,10 @@ export function watch(context, origin) {
       if (entry.type() !== 'error') return
       const url = entry.location().url
       const path = URL.canParse(url) ? new URL(url).pathname : ''
+      if (injected && entry.text().startsWith('Failed to load resource:')) {
+        const item = requests.findLast(item => item.tab === tab && item.path === path)
+        if (item?.injected && entry.text().includes(`status of ${item.status}`)) return
+      }
       if (entry.text().includes('401') && requests.some(item => item.tab === tabs.get(page) && item.path === path &&
         Date.now() - item.at < timeout && expectedAnonymous(item))) return
       errors.push({ at: Date.now(), tab: tabs.get(page), message: entry.text().slice(0, 500), path })
@@ -76,6 +80,7 @@ export function watch(context, origin) {
     if (!item) return
     item.firstByteMs = Date.now() - item.at
     item.status = response.status()
+    if (injected?.get(response.request()) === item.status) item.injected = true
     item.live = item.path === livePath && item.status === 200
     item.requestId = response.headers()['x-request-id']
     item.serverTiming = response.headers()['server-timing']
@@ -96,7 +101,7 @@ export function requestFailures(request, at = Date.now()) {
   const problems = []
   // Session is allowed to be absent before signing in. Domain 4xx responses
   // otherwise fail, including conflicts and throttling.
-  if (request.status >= 400 && !expectedAnonymous(request)) problems.push(`HTTP ${request.status}`)
+  if (request.status >= 400 && !request.injected && !expectedAnonymous(request)) problems.push(`HTTP ${request.status}`)
   const pendingMs = request.ms ?? at - request.at
   if ((!request.live || request.firstByteMs >= 10_000) && pendingMs > 10_000) problems.push(`request exceeded 10 s (${pendingMs} ms)`)
   if (request.error && request.error !== 'net::ERR_ABORTED') problems.push(request.error)

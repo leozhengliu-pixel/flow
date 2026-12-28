@@ -53,7 +53,14 @@ func TestColdPublicationLease(t *testing.T) {
 		if err := owner.recoverDirectorySourceAlone(read, tx, []string{"workspace"}, key); err != nil {
 			t.Fatal(err)
 		}
-		if snapshotRecoveryDerived.Load() == before || owner.source.Stamp() != stamp || (owner.source == known.source) != installed {
+		want := int64(1)
+		if installed {
+			want = 0
+		}
+		if got := snapshotRecoveryDerived.Load() - before; got != want || owner.source.snapshotDerived == installed {
+			t.Fatalf("derived count=%d want=%d, installed=%t", got, want, installed)
+		}
+		if owner.source.Stamp() != stamp || (owner.source == known.source) != installed {
 			t.Fatalf("unexpected directory source, installed=%t", installed)
 		}
 		if (owner.source.fenceState.Load() != nil) != installed || known.source.fenceState.Load() == nil {

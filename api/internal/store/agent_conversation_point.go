@@ -17,6 +17,10 @@ import (
 )
 
 const agentSessionField = "agentSessions"
+const AgentHistoryPageSize = 200
+
+// ErrStoredValueInvalid marks a complete value that cannot be decoded within its fixed limit.
+var ErrStoredValueInvalid = errors.New("invalid stored value")
 
 var ErrAgentConversationSelection = errors.New("invalid agent conversation selection")
 
@@ -110,30 +114,55 @@ func (s *SQLiteStore) ReadAgentConversation(ctx context.Context, workspace, owne
 	return read, nil
 }
 
-// ReadAgentHistory owns the active conversations of one user. Offloaded
-// bodies stay in content storage, just as in the legacy history response.
-func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, use func([]domain.AgentSession)) error {
+// ReadAgentHistory selects summaries and one lookahead row. A nil cursor
+// keeps the full history in stored order with inline messages.
+func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID string, after *domain.AgentSession, use func([]domain.AgentSession, bool, func())) error {
 	work := &ResourceRead{store: s}
 	defer work.Close()
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
-		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
-	var size, count int
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+work.byteLength("data")+`),0),COUNT(*)`+where, workspace, ownerID).Scan(&size, &count); err != nil {
-		return err
-	}
-	if count == 0 {
-		if err := tx.Commit(); err != nil {
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	pinned = pinned && issueRecordSQLSnapshot(ctx)
+	if !pinned {
+		var err error
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
 			return err
 		}
-		use([]domain.AgentSession{})
+		defer tx.Rollback()
+	}
+	finish := func(items []domain.AgentSession, more bool) error {
+		if !pinned {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+		}
+		use(items, more, work.Close)
 		return nil
 	}
-	if count > metadataWorkBytes()/4096 {
+	where := ` FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND ` +
+		s.metadataRecordKeyEquals("COALESCE("+s.jsonText("data", "userId")+",'')", "?") + ` AND ` + s.jsonText("data", "deletedAt") + ` IS NULL`
+	args := []any{workspace, ownerID}
+	projection, order := "data", " ORDER BY collection_order,record_key"
+	sizes := "SELECT " + work.byteLength("data") + " AS bytes_used" + where
+	if after != nil {
+		projection = fmt.Sprintf("CASE WHEN %s<=%d THEN data ELSE %s END", work.byteLength("data"), defaultAgentOffloadBytes, recordWithoutFieldsSQL(s.dialect, []string{"messages", "feedback"}))
+		stamp := s.timestampTextKey(s.jsonText("data", "updatedAt"))
+		if after.ID != "" {
+			where += " AND (" + stamp + ",record_key)<(?,?)"
+			args = append(args, formatStoredTime(after.UpdatedAt), after.ID)
+		}
+		order = " ORDER BY " + stamp + " DESC,record_key DESC"
+		sizes = "SELECT " + stamp + " AS stamp_key,record_key," + work.byteLength(projection) + " AS n" + where + order + fmt.Sprintf(" LIMIT %d", AgentHistoryPageSize+1)
+		sizes = fmt.Sprintf(`SELECT CASE WHEN SUM(8*n+4096) OVER w <= %d AND ROW_NUMBER() OVER w <= %d THEN n END AS bytes_used
+			FROM (%s) recent WINDOW w AS (ORDER BY stamp_key DESC,record_key DESC)`, min(metadataWorkBytes(), s.metadataRecordWorkLimit())-(64<<10), AgentHistoryPageSize, sizes)
+	}
+	var size, count, found int
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(bytes_used),0),COUNT(bytes_used),COUNT(*) FROM ("+sizes+") page_sizes", args...).Scan(&size, &count, &found); err != nil {
+		return err
+	}
+	if found == 0 {
+		return finish([]domain.AgentSession{}, false)
+	}
+	if count == 0 || count > metadataWorkBytes()/4096 {
 		return ErrMetadataWorkBudget
 	}
 	if err := reserveAgentRecord(ctx, work, size); err != nil {
@@ -142,7 +171,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := work.reserve(ctx, uint64(count)*4096); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT data`+where+` ORDER BY collection_order,record_key`, workspace, ownerID)
+	rows, err := tx.QueryContext(ctx, "SELECT "+projection+","+work.byteLength("data")+where+order+fmt.Sprintf(" LIMIT %d", count), args...)
 	if err != nil {
 		return err
 	}
@@ -150,12 +179,16 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	sessions := make([]domain.AgentSession, 0, count)
 	for rows.Next() {
 		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		var stored int
+		if err := rows.Scan(&raw, &stored); err != nil {
 			return err
 		}
 		var session domain.AgentSession
 		if err := json.Unmarshal(raw, &session); err != nil {
 			return err
+		}
+		if after != nil && (stored > defaultAgentOffloadBytes || AgentSessionHasOffloaded(session)) {
+			session.Messages, session.Feedback, session.MessagesOmitted = []domain.AgentMessage{}, nil, true
 		}
 		if session.UserID == ownerID && session.DeletedAt == nil {
 			sessions = append(sessions, session)
@@ -164,11 +197,7 @@ func (s *SQLiteStore) ReadAgentHistory(ctx context.Context, workspace, ownerID s
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	use(sessions)
-	return nil
+	return finish(sessions, found > count)
 }
 
 func admitAgentSessionBodies(ctx context.Context, owner *ResourceRead, session domain.AgentSession) error {
@@ -227,7 +256,9 @@ func (s *SQLiteStore) agentSessionPoint(ctx context.Context, query agentPointQue
 	var raw []byte
 	err = query.QueryRowContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='agentSessions' AND `+s.metadataRecordKeyEquals("record_key", "?"), workspace, id).Scan(&raw)
 	if err == nil {
-		err = json.Unmarshal(raw, &session)
+		if err = json.Unmarshal(raw, &session); err != nil {
+			err = errors.Join(ErrStoredValueInvalid, err)
+		}
 	}
 	if err == nil && (session.UserID != ownerID || session.DeletedAt != nil || session.ID != ref && session.SlugID != ref) {
 		err = sql.ErrNoRows
@@ -237,7 +268,7 @@ func (s *SQLiteStore) agentSessionPoint(ctx context.Context, query agentPointQue
 
 func reserveAgentRecord(ctx context.Context, work *ResourceRead, size int) error {
 	if size < 0 || size > (metadataWorkBytes()-(64<<10))/8 {
-		return ErrMetadataWorkBudget
+		return errors.Join(ErrStoredValueInvalid, ErrMetadataWorkBudget)
 	}
 	return work.reserve(ctx, uint64(size)*8+(64<<10))
 }
@@ -360,11 +391,12 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		scope.Write = append(scope.Write, RecordKey{field, id})
 		return nil
 	}
+	var empty bool
 	var next domain.AgentSession
 	var order int
 	shapes := []string{}
 	if create {
-		order, err = agentPointAppendOrder(ctx, tx, workspace, agentSessionField)
+		order, empty, err = agentPointAppendOrder(ctx, tx, workspace, agentSessionField)
 		next.ID, next.UserID = aggregate, ownerID
 		shapes = append(shapes, agentSessionField)
 	} else {
@@ -406,7 +438,7 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		}
 	}
 	if activity != nil {
-		order, err := agentPointAppendOrder(ctx, tx, workspace, "agentActivities")
+		order, _, err := agentPointAppendOrder(ctx, tx, workspace, "agentActivities")
 		if err != nil {
 			return err
 		}
@@ -468,6 +500,15 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 		if err != nil {
 			return err
 		}
+		index, _, _ := metadataLogicalField(agentSessionField)
+		if layout := source.fields[index].sessionLayout(); stamp == source.Stamp() && !source.behind.Load() && (!create || order >= 0) {
+			if empty {
+				layout = &sessionLayout{}
+			}
+			if layout != nil && !slices.Contains(metadataAppendPrependKinds(ctx), agentSessionField) {
+				candidate.fields[index].patchSessionLayout(ctx, layout, nil, nil, map[string]reflect.Value{next.ID: reflect.ValueOf(next)}, nil)
+			}
+		}
 		publication, err = s.prepareMetadataLogicalPublication(ctx, tx, workspace, candidate, stamp, stamp == source.Stamp(), true)
 		if err != nil {
 			candidate.Release()
@@ -492,13 +533,65 @@ func (s *SQLiteStore) writeAgentConversation(ctx context.Context, workspace, own
 	return nil
 }
 
-func agentPointAppendOrder(ctx context.Context, tx *sqlTx, workspace, field string) (int, error) {
+// Local writes replace or append a row. Peer patches supply recovery order.
+func (frame metadataLogicalNode) patchSessionLayout(ctx context.Context, prior *sessionLayout, before, order []string, changed map[string]reflect.Value, records map[string]coldPublishRecord) {
+	n, ok, err := metadataLogicalCollectionSize(ctx, frame)
+	if err != nil || !ok || n == 0 || len(prior.rows) != prior.count || order != nil && len(order) != n {
+		return
+	}
+	var tail string
+	same := n == prior.count && (order == nil || &before[0] == &order[0])
+	for id, value := range changed {
+		next := value.Interface().(domain.AgentSession)
+		i, known := prior.ids[id]
+		wrongSize := order == nil && (known && n != prior.count || !known && n != prior.count+1)
+		if wrongSize || records[id].physical || next.ID != id || !issueKeyUsable(RecordKey{agentSessionField, id}) || len(next.SlugID) > 256 {
+			return
+		}
+		tail = id
+		same = same && known && prior.rows[i].slug == next.SlugID && prior.rows[i].messages == (len(next.Messages) > 0)
+	}
+	if same {
+		frame.keepSessionLayout(ctx, prior)
+		return
+	}
+	_, _ = directoryIndexForFrame(ctx, frame, "session-rows", func(reserve func(int64) error) (*sessionLayout, error) {
+		updated := sessionLayout{bytes: int64(n) * 768, firstMessages: n}
+		if err := reserve(updated.bytes); err != nil {
+			return nil, err
+		}
+		updated.rows = make([]sessionLayoutRow, n)
+		updated.ids, updated.slugs = make(map[string]int, n), make(map[string]int, n)
+		for i := range n {
+			id := tail
+			if order != nil {
+				id = order[i]
+			} else if i < prior.count {
+				id = prior.rows[i].id
+			}
+			if v, ok := changed[id]; ok {
+				next := v.Interface().(domain.AgentSession)
+				updated.addRow(strings.Clone(id), strings.Clone(next.SlugID), len(next.Messages) > 0)
+			} else if old, ok := prior.ids[id]; ok {
+				row := prior.rows[old]
+				updated.addRow(row.id, row.slug, row.messages)
+			} else {
+				return nil, ErrBoundedMetadataCoverage
+			}
+			updated.count++
+		}
+		updated.first, updated.last = updated.rows[0].id, updated.rows[n-1].id
+		return &updated, nil
+	})
+}
+
+func agentPointAppendOrder(ctx context.Context, tx *sqlTx, workspace, field string) (int, bool, error) {
 	var highest sql.NullInt64
 	err := tx.QueryRowContext(ctx, `SELECT MAX(collection_order) FROM workspace_metadata_records WHERE workspace_key=? AND field=?`, workspace, field).Scan(&highest)
 	if highest.Valid {
-		return int(highest.Int64) + 1, err
+		return int(highest.Int64) + 1, false, err
 	}
-	return 0, err
+	return 0, true, err
 }
 
 func (s *SQLiteStore) agentPointActor(ctx context.Context, tx *sqlTx, workspace string, actor domain.User, before, after *domain.Bootstrap,
@@ -507,7 +600,7 @@ func (s *SQLiteStore) agentPointActor(ctx context.Context, tx *sqlTx, workspace 
 	var order int
 	err := tx.QueryRowContext(ctx, `SELECT data,collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field='users' AND record_key=?`, workspace, actor.ID).Scan(&previous, &order)
 	if errors.Is(err, sql.ErrNoRows) {
-		order, err = agentPointAppendOrder(ctx, tx, workspace, "users")
+		order, _, err = agentPointAppendOrder(ctx, tx, workspace, "users")
 		*shapes = append(*shapes, "users")
 	}
 	if err != nil {

@@ -12,10 +12,11 @@ import (
 type advancedScheduleMaintenanceKey struct{}
 
 // ContextWithAdvancedScheduleMaintenance carries the ticker's captured clock
-// into its closed write profile. Only the storage job supplies trash retention.
-func ContextWithAdvancedScheduleMaintenance(ctx context.Context, now time.Time, retention time.Duration) context.Context {
-	ctx = context.WithValue(ctx, advancedScheduleStreamKey{}, true)
-	return context.WithValue(ctx, advancedScheduleMaintenanceKey{}, &advancedScheduleState{now: now, retention: retention})
+// into preflight and the write. A nil selection includes all projects.
+// An empty selection omits them for SLA checks and expired Trash cleanup.
+func ContextWithAdvancedScheduleMaintenance(ctx context.Context, now time.Time, retention time.Duration, projects map[string]bool) context.Context {
+	ctx = context.WithValue(trackMetadataWorkDemand(ctx), advancedScheduleStreamKey{}, true)
+	return context.WithValue(ctx, advancedScheduleMaintenanceKey{}, &advancedScheduleState{now: now, retention: retention, noProject: projects != nil && len(projects) == 0})
 }
 
 func advancedScheduleMaintenance(ctx context.Context) *advancedScheduleState {
@@ -109,6 +110,13 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	}); err != nil {
 		return data, err
 	}
+	state := advancedScheduleMaintenance(ctx)
+	if state != nil && state.noProject {
+		if preflight {
+			return data, ctx.Err()
+		}
+		return loadAdvancedScheduleMaintenance(ctx, owner, source, state, data)
+	}
 	projectIndex, _, _ := metadataLogicalField("projects")
 	missing, err := source.fields[projectIndex].isNil(ctx)
 	if err != nil {
@@ -182,17 +190,20 @@ func loadAdvancedScheduleMetadata(ctx context.Context, owner *ResourceRead, sour
 	if preflight {
 		return data, ctx.Err()
 	}
-	state := advancedScheduleMaintenance(ctx)
 	if state == nil {
 		return data, ErrBoundedMetadataCoverage
 	}
+	return loadAdvancedScheduleMaintenance(ctx, owner, source, state, data)
+}
+
+func loadAdvancedScheduleMaintenance(ctx context.Context, owner *ResourceRead, source *metadataLogicalSource, state *advancedScheduleState, data domain.Bootstrap) (domain.Bootstrap, error) {
 	if state.retention > 0 {
 		if err := loadAdvancedScheduleTrash(ctx, owner, source, state, &data); err != nil {
 			return data, err
 		}
 	}
 	index, _, _ := metadataLogicalField("slaEvents")
-	missing, err = source.fields[index].isNil(ctx)
+	missing, err := source.fields[index].isNil(ctx)
 	if err != nil {
 		return data, err
 	}

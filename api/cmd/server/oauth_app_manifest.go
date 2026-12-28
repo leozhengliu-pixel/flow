@@ -442,7 +442,9 @@ func manifestWebhookEnabled(m oauthAppManifest) bool {
 func (s *server) respondManifestApplication(w http.ResponseWriter, r *http.Request, status int, app domain.OAuthApplication, formSecret string) {
 	response := manifestApplicationResponse{OAuthApplication: app}
 	if app.WebhookEnabled {
-		if _, signing, _ := s.store.WebhookSigningSecret(r.Context(), store.ApplicationWebhookSecretRef(app.ClientID)); !signing {
+		if _, signing, err := s.store.WebhookSigningSecret(r.Context(), store.ApplicationWebhookSecretRef(app.ClientID)); err != nil {
+			w.Header().Set("Warning", `199 Flow "Manifest saved. Retry the update to confirm webhook signing."`)
+		} else if !signing {
 			secret, err := s.storeApplicationWebhookSecret(r, app, formSecret)
 			if err != nil {
 				respondMutation(w, err, status, nil)

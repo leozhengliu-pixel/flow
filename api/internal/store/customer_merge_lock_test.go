@@ -59,6 +59,7 @@ func TestCustomerMergeProjectSummaryLockOrder(t *testing.T) {
 		return nil
 	}
 
+	waitForPeer := fixtureLockWait(t, ctx, f.SQLiteStore)
 	projectLock := make(chan struct{}, 1)
 	merge = WithSQLStatementArgsObserverForTesting(merge, func(q string, args []any) {
 		if strings.Contains(q, "FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR UPDATE") &&
@@ -88,7 +89,7 @@ func TestCustomerMergeProjectSummaryLockOrder(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
-		if !awaitRowLockWait(t, f.SQLiteStore, done) {
+		if !waitForPeer(done) {
 			t.Errorf("merge finished before waiting for the project: %v", mergeErr)
 		}
 	})

@@ -25,8 +25,9 @@ func TestDeliveryAuditOutcomes(t *testing.T) {
 					for _, reload := range []bool{false, true} {
 						repo.SetWebhookSink(nil)
 						repo.SetRealtimeSink(nil)
+						hook := domain.Webhook{ID: target, AuditLog: true, Enabled: true, CreatedAt: fixed, UpdatedAt: fixed}
 						if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), workspace, "scale_p21_sw45.reset", "", nil, func(data *domain.Bootstrap) error {
-							data.Webhooks = []domain.Webhook{{ID: target, AuditLog: true, Enabled: true, CreatedAt: fixed, UpdatedAt: fixed}}
+							data.Webhooks = []domain.Webhook{hook}
 							data.Drafts = []domain.Draft{{ID: target + "-draft", ContentData: map[string]any{
 								"id": target, "marker": "earlier nested aggregate", "hiddenCount": 37,
 							}}}
@@ -55,7 +56,7 @@ func TestDeliveryAuditOutcomes(t *testing.T) {
 						switch operation {
 						case "cursor":
 							wantCursor, wantSeq = "exact-cursor", 7
-							service.mutateAuditStream(service.store.MustWorkspaceID(workspace), workspace, target, func(item *domain.Webhook) {
+							service.mutateAuditStream(service.store.MustWorkspaceID(workspace), workspace, hook, true, func(item *domain.Webhook) {
 								item.AuditCursorID, item.AuditCursorSeq = "exact-cursor", 7
 								item.NextAttemptAt = &fixed
 							})

@@ -13,7 +13,7 @@
     "selectDocumentSnapshot": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Copies only the resident team policy and viewer when the installed logical source and policy stamp match the caller's exact pinned snapshot stamp under both locks, falling back to native field decoding otherwise.",
+      "reason": "Comment, permission and history panels retain the prepared generation after checking the transaction and stamp. If a prepared source needs installation during resource authorization, the browser repeats admission after the wait. History binds revision reads to the selected document ordinal. Only other reads can request collection recovery. Copies only the resident team policy and viewer when the installed logical source and policy stamp match the caller's exact pinned snapshot stamp under both locks, falling back to native field decoding otherwise.",
       "accessors": ["resident-state"],
       "temperature": "hot",
       "callers": ["BeginDocumentDetailRead", "documentDetailFromSnapshot"]

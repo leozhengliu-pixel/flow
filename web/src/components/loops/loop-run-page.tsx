@@ -490,7 +490,7 @@ export function LoopRunPage({
                   >
                     <Play className="loops-run-trigger" size={14} aria-hidden="true" />
                     <span className="loops-run-row-label" data-i18n-ignore>
-                      {runTriggerText(run, t)}
+                      {run.triggerReason === "bulk_limit" ? runSkipNote(run, t)?.reason : runTriggerText(run, t)}
                     </span>
                     <RunStatusIcon status={run.status} />
                     {run.status !== "running" && showDuration && <span className="loops-run-row-meta">{runDuration(run.startedAt, run.finishedAt)}</span>}

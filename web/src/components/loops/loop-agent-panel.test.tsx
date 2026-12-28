@@ -42,12 +42,13 @@ const session = (messages: AgentMessage[], title = 'Triage agent') => ({ id: 'se
 
 function renderPanel(props: Partial<Parameters<typeof LoopAgentPanel>[0]> = {}) {
   const callbacks = { onLoopSaved: vi.fn(), onPublished: vi.fn(), onNavigateLoop: vi.fn() }
-  render(
+  const panel = (changes = props) => (
     <I18nProvider>
-      <LoopAgentPanel data={makeBootstrap()} loopId="loop-9" title="Triage agent" visual={{ templateId: 'triage-agent', icon: 'Triage' }} open onClose={vi.fn()} {...callbacks} {...props} />
-    </I18nProvider>,
+      <LoopAgentPanel data={makeBootstrap()} loopId="loop-9" title="Triage agent" visual={{ templateId: 'triage-agent', icon: 'Triage' }} open onClose={vi.fn()} {...callbacks} {...changes} />
+    </I18nProvider>
   )
-  return callbacks
+  const view = render(panel())
+  return { ...callbacks, update: (changes: typeof props) => view.rerender(panel(changes)) }
 }
 
 describe('LoopAgentPanel', () => {
@@ -56,6 +57,81 @@ describe('LoopAgentPanel', () => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
     for (const mock of [...Object.values(api), ...Object.values(stream)]) mock.mockReset()
     api.fetchAgentStatus.mockResolvedValue({ enabled: true })
+  })
+
+  it('finds the loop on a later history page and opens the conversation', async () => {
+    api.listAgentSessions.mockResolvedValueOnce({ items: [{ ...session([]), loopIds: [] }], nextCursor: 'older' })
+      .mockResolvedValueOnce({ items: [session([])] })
+    api.getAgentSession.mockResolvedValueOnce(session([userMessage, reply]))
+    renderPanel()
+    await waitFor(() => expect(api.getAgentSession).toHaveBeenCalledWith('session-1'))
+    expect(api.listAgentSessions).toHaveBeenLastCalledWith('older')
+  })
+
+  it('rechecks the first page once when a loop chat moved ahead of the cursor', async () => {
+    const chat = session([{ ...userMessage, content: 'Moved chat' }, { ...reply, parts: [] }])
+    api.listAgentSessions.mockResolvedValueOnce({ items: [], nextCursor: 'older' })
+      .mockResolvedValueOnce({ items: [], nextCursor: '' }).mockResolvedValueOnce({ items: [chat], nextCursor: 'older' })
+    renderPanel({ autoMessage: SETUP })
+    expect(await screen.findByText('Moved chat')).toBeVisible()
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['older'], ['']])
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('does not start a chat when the final first-page check fails', async () => {
+    api.listAgentSessions.mockResolvedValueOnce({ items: [], nextCursor: '' }).mockRejectedValueOnce(new Error('busy'))
+    renderPanel({ autoMessage: SETUP })
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('uses a live loop chat while a history page is pending', async () => {
+    let finish!: () => void
+    api.listAgentSessions.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [], nextCursor: 'older' })
+    })).mockResolvedValue([])
+    renderPanel({ autoMessage: SETUP })
+    act(() => pushAgentSession(session([{ ...userMessage, content: 'Live chat' }, { ...reply, parts: [] }])))
+    await act(async () => finish())
+    expect(await screen.findByText('Live chat')).toBeVisible()
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('stops on a repeated history cursor', async () => {
+    for (const nextCursor of ['one', 'two', 'one', '']) api.listAgentSessions.mockResolvedValueOnce({ items: [], nextCursor })
+    renderPanel({ autoMessage: SETUP })
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
+    expect(api.listAgentSessions).toHaveBeenCalledTimes(3)
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('stops paging when the loop changes or closes', async () => {
+    const finish: (() => void)[] = []
+    api.listAgentSessions.mockImplementation(() => new Promise(resolve => {
+      finish.push(() => resolve({ items: [], nextCursor: 'older' }))
+    }))
+    const { update } = renderPanel()
+    update({ loopId: 'loop-10' })
+    await act(async () => finish[0]())
+    update({ open: false })
+    await act(async () => finish[1]())
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['']])
+  })
+
+  it('shows a failed history read without starting a second conversation', async () => {
+    api.listAgentSessions.mockRejectedValueOnce(new Error('busy'))
+    renderPanel({ autoMessage: SETUP })
+    expect(await screen.findByText("Couldn't load chat history.")).toBeVisible()
+    expect(stream.streamNewAgentSession).not.toHaveBeenCalled()
+  })
+
+  it('shows a live chat that arrives after a failed history read', async () => {
+    api.listAgentSessions.mockRejectedValueOnce(new Error('busy'))
+    renderPanel()
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't load chat history.")
+    act(() => pushAgentSession(session([{ ...userMessage, content: 'Live chat' }, { ...reply, parts: [] }])))
+    expect(await screen.findByText('Live chat')).toBeVisible()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('polls a turn still running on the server and then shows the whole conversation', async () => {
@@ -112,6 +188,7 @@ describe('LoopAgentPanel', () => {
     renderPanel({ autoMessage: SETUP })
     const panel = await screen.findByRole('complementary', { name: 'Loop agent' })
     await waitFor(() => expect(stream.streamNewAgentSession).toHaveBeenCalled())
+    expect(api.listAgentSessions.mock.calls).toEqual([[''], ['']])
     expect(await within(panel).findByText('Should the triage loop skip any issues?')).toBeVisible()
     expect(within(panel).getByRole('button', { name: 'Skip already assigned' })).toBeEnabled()
     expect(within(panel).queryByRole('button', { name: 'Skip' })).toBeNull()

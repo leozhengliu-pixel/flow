@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"go/ast"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +23,42 @@ func pulseReasonTypes(reasons []pulseReason) []string {
 		result = append(result, reason.Type)
 	}
 	return result
+}
+
+func TestPulseUnreadSubscriptionGuard(t *testing.T) {
+	fn := authIngressBoundaryFunction(t, "pulse_feed.go", "*pulseRules", "pulseUnread")
+	checks := 0
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		if call, ok := node.(*ast.CallExpr); ok {
+			if method, ok := call.Fun.(*ast.SelectorExpr); ok {
+				switch method.Sel.Name {
+				case "pulseIsFollowing", "forMeReasons", "subscriptionReasons":
+					checks++
+				}
+			}
+		}
+		return true
+	})
+	if checks != 1 {
+		t.Fatalf("got %d subscription checks in the unread scan, want one", checks)
+	}
+}
+
+func TestPulseUnreadLazySubscriptions(t *testing.T) {
+	now := time.Now().UTC()
+	snapshot := &store.PulseFeedSnapshot{
+		Projects: []domain.Project{{ID: "followed"}, {ID: "other"}},
+		Recent: []*store.PulseFeedEntry{
+			{Kind: "project", SourceID: "followed", CreatedAt: now},
+			{Kind: "project", SourceID: "other", CreatedAt: now, Mentions: []string{"me"}},
+			{Kind: "project", SourceID: "other", CreatedAt: now, Mentions: []string{"someone"}},
+		},
+	}
+	viewer := pulseViewer{ID: "me", Explicit: map[string]bool{"project:followed": true}}
+	count, latest, err := newPulseRules(snapshot).pulseUnread(httptest.NewRequest("GET", "/", nil), &store.PulseRead{}, viewer, nil, now)
+	if err != nil || count != 2 || latest == nil || !latest.Equal(now) {
+		t.Fatalf("count %d, latest %v, err %v", count, latest, err)
+	}
 }
 
 func TestPulseForMeRules(t *testing.T) {

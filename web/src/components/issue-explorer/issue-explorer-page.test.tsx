@@ -1,12 +1,19 @@
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import type { ReactNode } from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { backlog, started, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
+import * as issueList from '@/components/my-issues/my-issues-list'
+import { getCommandContext } from '@/components/command/command-context'
+import * as bulk from '@/components/my-issues/my-issues-bulk-action-bar'
+import * as panels from './saved-view-panels'
+import * as paged from './paged-issue-list'
+import * as model from './issue-explorer-model'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
 
 vi.mock('./issue-explorer-surface', () => ({
@@ -24,6 +31,78 @@ function dataWithGroups(first: number, second: number) {
 
 describe('complete issue grouping', () => {
   beforeEach(() => localStorage.clear())
+
+  it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    onTestFinished(() => { list.mockRestore() })
+    const props = () => list.mock.calls.at(-1)![0]
+    const row = () => props().groups.flatMap(group => group.issues)[0]
+    const data = { ...dataWithGroups(0, 1), teamSettings: {} }
+    data.issues[0].version = 1
+    let reject!: (error: Error) => void
+    const onUpdateIssue = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail })).mockRejectedValue(new Error('Second failure'))
+    const view = render(page(data, { onUpdateIssue }))
+    act(() => { props().onSelectIssue!(row().id, true, false) })
+    await act(async () => { props().onPropertyChange!(row(), 'priority', '1') })
+    expect(row().priority).toBe(1)
+    act(() => { props().onPropertyChange!(row(), 'priority', '3') })
+    const confirmed = { ...data.issues[0], version: 2, priority: 4, updatedAt: '2026-12-22T16:00:00Z' }
+    const refresh = () => view.rerender(page({ ...data, issues: [confirmed] }, { onUpdateIssue }))
+    if (timing === 'before') refresh()
+    await act(async () => { reject(new Error('First failure')) })
+    expect(onUpdateIssue).toHaveBeenCalledTimes(2)
+    if (timing === 'after') refresh()
+    expect(getCommandContext()).toMatchObject({ source: 'selection', issues: [{ id: confirmed.id, version: 2 }] })
+    expect(row()).toMatchObject({ priority: 4, version: 2 })
+  })
+
+  it('makes no full row passes when checking one windowed issue', async () => {
+    const build = vi.spyOn(model, 'buildExplorerIssueGroups')
+    try {
+      const { container } = render(page({ ...dataWithGroups(100, 0), teamSettings: {} }, { windowedList: true, defaultDisplayOverrides: { grouping: 'status', ordering: 'dueDate' } }))
+      const checkbox = (await screen.findAllByRole('checkbox', { name: 'Select issue' }))[0]
+      const groups = build.mock.results.at(-1)!.value as ReturnType<typeof model.buildExplorerIssueGroups>
+      const rows = groups.flatMap(group => group.issues)
+      expect(rows).toHaveLength(100)
+      const tail = rows[99]
+      expect(container.querySelector(`[data-issue-row-id="${tail.id}"]`)).toBeNull()
+      // Entry keys, identifier samples, selection and estimate totals all reach the last row on a full pass.
+      const reads = { id: 0, identifier: 0, teamId: 0 }
+      for (const key of ['id', 'identifier', 'teamId'] as const) {
+        const value = tail[key]
+        Object.defineProperty(tail, key, { get() { reads[key]++; return value } })
+      }
+      build.mockClear()
+      fireEvent.click(checkbox)
+      expect(build).not.toHaveBeenCalled()
+      expect(checkbox).toHaveAttribute('aria-checked', 'true')
+      expect(reads).toEqual({ id: 0, identifier: 0, teamId: 0 })
+    } finally { build.mockRestore() }
+  })
+
+  it('skips hidden groups between the ends of a Shift selection', () => {
+    const data = dataWithGroups(1, 2)
+    data.issues[2].priority = 3
+    render(page({ ...data, teamSettings: {} }, { defaultDisplayOverrides: { grouping: 'priority', hiddenGroupIds: ['priority-2'] } }))
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    expect(boxes).toHaveLength(2)
+    fireEvent.click(boxes[0])
+    fireEvent.click(boxes[1], { shiftKey: true })
+    const context = getCommandContext()
+    expect(context?.kind === 'issues' && context.issues.map(issue => issue.id).sort()).toEqual(['issue-0', 'issue-2'])
+  })
+
+  it('keeps prior selections and anchors Shift at the last group row', async () => {
+    render(page({ ...dataWithGroups(3, 3), teamSettings: {} }))
+    const boxes = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    const checked = () => boxes.map(box => box.getAttribute('aria-checked') === 'true')
+    fireEvent.click(boxes[5])
+    fireEvent.contextMenu(boxes[0].closest('section')!.querySelector('header')!)
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Select all in group' }))
+    expect(checked()).toEqual([true, true, true, false, false, true])
+    fireEvent.click(boxes[5], { shiftKey: true })
+    expect(checked()).toEqual([true, true, false, false, false, false])
+  })
 
   it('shows the desktop backlog introduction and creates in the scoped backlog', () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
@@ -87,6 +166,133 @@ describe('complete issue grouping', () => {
     render(page(data, { savedView: { ...savedView, id: 'new' } }))
     expect(screen.getByRole('button', { name: 'Toggle details' })).toHaveAttribute('aria-pressed', 'false')
     vi.unstubAllGlobals()
+  })
+
+  it.each(['unchanged', 'selected', 'reselected'] as const)('finishes a bulk edit after one selected row leaves the list (%s)', async choice => {
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => bar.mockRestore())
+    const data = { ...dataWithGroups(0, 4), teamSettings: {} }
+    let finish!: () => void
+    const onUpdateIssues = vi.fn(() => new Promise<typeof data.issues>(resolve => {
+      finish = () => resolve(data.issues.slice(0, 3))
+    }))
+    const view = render(page(data, { onUpdateIssues }))
+    const boxes = () => screen.getAllByRole('checkbox', { name: 'Select issue' })
+    for (const box of boxes().slice(0, 3)) fireEvent.click(box)
+    const props = () => bar.mock.lastCall![0]
+    expect(props().selectedIssues).toHaveLength(3)
+    act(() => props().onAction('priority', props().selectedIssues, '1'))
+    if (choice === 'selected') fireEvent.click(boxes()[3])
+    view.rerender(page({ ...data, issues: data.issues.slice(1) }, { onUpdateIssues }))
+    if (choice === 'reselected') {
+      fireEvent.click(boxes()[0])
+      fireEvent.click(boxes()[0])
+    }
+    const ids = () => props().selectedIssues.map(row => row.id)
+    const remaining = choice === 'selected' ? ['issue-1', 'issue-2', 'issue-3'] : ['issue-1', 'issue-2']
+    expect(ids()).toEqual(remaining)
+    await act(async () => finish())
+    expect(ids()).toEqual(choice === 'unchanged' ? [] : remaining)
+  })
+
+  it.each(['Escape', 'button'])('clears the current issue selection with %s', control => {
+    render(page({ ...dataWithGroups(0, 2), teamSettings: {} }))
+    for (const box of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(box)
+    const clear = screen.getByRole('button', { name: 'Clear selected' })
+    if (control === 'Escape') fireEvent.keyDown(document.body, { key: 'Escape' })
+    else fireEvent.click(clear)
+    expect(clear).not.toBeInTheDocument()
+  })
+
+  it.each(['priority', 'estimate'] as const)('keeps the second selection while two bulk %s edits overlap', async action => {
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => { panel.mockRestore(); bar.mockRestore() })
+    const data = dataWithGroups(0, 2)
+    data.teamSettings = { 'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as BootstrapData['teamSettings'][string] }
+    const finish: (() => void)[] = []
+    const onUpdateIssues = vi.fn((ids: string[]) => new Promise<typeof data.issues>(resolve => {
+      finish.push(() => resolve(data.issues.filter(issue => ids.includes(issue.id))))
+    }))
+    render(page(data, { onUpdateIssues }))
+    if (action === 'estimate') {
+      fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+      act(() => panel.mock.lastCall![0].onDrillChange!(data.issues.map(issue => model.issueToExplorerRow(issue, data.workspace.urlKey))))
+    }
+    const props = () => bar.mock.lastCall![0]
+    const submit = () => act(() => { props().onAction(action, props().selectedIssues, '1') })
+    const [first, second] = screen.getAllByRole('checkbox', { name: 'Select issue' })
+    fireEvent.click(first)
+    submit()
+    fireEvent.click(first)
+    fireEvent.click(second)
+    submit()
+    expect(finish).toHaveLength(2)
+    const selection = props().selectedIssues
+    expect(selection).toHaveLength(1)
+    await act(async () => finish[0]())
+    expect(props().selectedIssues).toEqual(selection)
+    await act(async () => finish[1]())
+    expect(props().selectedIssues).toEqual([])
+  })
+
+  it.each(['success', 'conflict', 'disabled'])('sets estimates for selected drill rows outside the list (%s)', async outcome => {
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+    onTestFinished(() => { panel.mockRestore(); list.mockRestore(); bar.mockRestore(); error.mockRestore() })
+    const first = makeIssue({ version: 3 })
+    const second = makeIssue({ id: 'other', title: 'Insights only', version: 5,
+      team: outcome === 'success' ? first.team : { ...first.team, id: 'team-2', key: 'TWO' } })
+    const data = makeBootstrap({ issues: [first], favorites: [], issueCollectionPaged: true, teams: outcome === 'success' ? [first.team] : [first.team, second.team],
+      teamSettings: {
+        'team-1': { teamId: 'team-1', estimateType: 'fibonacci' } as BootstrapData['teamSettings'][string],
+        'team-2': { teamId: 'team-2', estimateType: outcome === 'disabled' ? 'notUsed' : 'exponential' } as BootstrapData['teamSettings'][string],
+      } })
+    const issues = [first, second]
+    const onUpdateIssues = vi.fn(async (ids: string[]) => {
+      if (outcome === 'conflict' && ids.includes(second.id)) throw new Error('Conflict')
+      return issues.filter(issue => ids.includes(issue.id))
+    })
+    render(page(data, { onUpdateIssues }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+    act(() => panel.mock.calls.at(-1)![0].onDrillChange!(issues.map(issue => model.issueToExplorerRow(issue, data.workspace.urlKey))))
+    for (const checkbox of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(checkbox)
+    const props = () => bar.mock.calls.at(-1)![0]
+    expect(props().selectedIssues).toHaveLength(2)
+    await act(async () => { props().onAction('estimate', props().selectedIssues, '3') })
+    const ids = onUpdateIssues.mock.calls.flatMap(([ids]) => ids)
+    expect(ids.sort()).toEqual(outcome === 'disabled' ? [first.id] : [first.id, second.id].sort())
+    expect(onUpdateIssues).toHaveBeenCalledWith(expect.arrayContaining([first.id]), { estimate: 3 },
+      expect.arrayContaining(issues.map(({ id, version }) => expect.objectContaining({ id, version }))))
+    if (outcome === 'success') expect(error).not.toHaveBeenCalled()
+    else expect(error).toHaveBeenCalledWith('Could not update estimates (1 failed)')
+    expect(props().selectedIssues.map(row => row.id)).toEqual(outcome === 'success' ? [] : [second.id])
+  })
+
+  it('retries a drill selection with the refreshed version', async () => {
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => { panel.mockRestore(); list.mockRestore(); bar.mockRestore() })
+    const data = makeBootstrap({ issues: [], favorites: [], teamSettings: {}, issueCollectionPaged: true })
+    const issue = makeIssue({ version: 3, state: started })
+    const onUpdateIssues = vi.fn().mockRejectedValue(new Error('Conflict'))
+    const view = render(page(data, { onUpdateIssues }))
+    fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+    act(() => panel.mock.calls.at(-1)![0].onDrillChange!([model.issueToExplorerRow(issue, data.workspace.urlKey)]))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Select issue' }))
+    const submit = () => act(async () => {
+      const props = bar.mock.calls.at(-1)![0]
+      props.onAction('priority', props.selectedIssues, '1')
+    })
+    await submit()
+    expect(onUpdateIssues).toHaveBeenLastCalledWith([issue.id], { priority: 1 }, [expect.objectContaining({ id: issue.id, version: 3 })])
+    view.rerender(page({ ...data, issues: [{ ...issue, version: 4, title: 'Updated drill row' }] }, { onUpdateIssues }))
+    expect(screen.getByText('Updated drill row')).toBeInTheDocument()
+    await submit()
+    expect(onUpdateIssues).toHaveBeenLastCalledWith([issue.id], { priority: 1 }, [expect.objectContaining({ id: issue.id, version: 4 })])
   })
 
   it('opens workspace insights without a saved view and restores the list after closing a drill', async () => {

@@ -2,6 +2,7 @@ import { Suspense, useState, type ReactNode } from 'react'
 import { NoAssigneeIcon } from '@/components/issue/issue-icons'
 import { avatarColor } from '@/components/issue/avatar-color'
 import { UserAvatar } from '@/components/ui/user-avatar'
+import { useFlowHotkeys } from '@/components/ui/menu-shortcuts'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { assigneeShortcut } from '@/lib/agent-members'
 import { openMemberInvite, viewerCanInvite } from '@/lib/invite-navigation'
@@ -67,22 +68,23 @@ export function MyIssuesBulkActionBar({ selectedIssues, loading = false, error, 
     if (!selectedIssues.length) setOpen(false)
   }
   // ⌘K acts on the selection too: it lists issue actions for these rows first.
-  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title })) } : undefined)
+  useRegisterCommandContext(selectedIssues.length ? { kind: 'issues', source: 'selection', issues: selectedIssues.map(issue => ({ id: issue.id, identifier: issue.identifier, title: issue.title, version: issue.version })) } : undefined)
   const [seenOpen, setSeenOpen] = useState(open)
   if (seenOpen !== open) {
     setSeenOpen(open)
     if (!open) { setPendingAction(undefined); setLabelGroup(undefined); setLabelQuery('') }
   }
+  useFlowHotkeys({ Escape: onClear }, selectedIssues.length > 0 && !loading)
   if (!selectedIssues.length) return null
   const count = selectedIssues.length
   const options = pendingAction ? actionOptions?.(pendingAction) ?? [] : []
   return <>
-    <div className={styles.bar} role="toolbar" aria-label={`${count} selected issues`} data-my-issues-bulk-bar="true" data-error={Boolean(error)}>
-      <span className={styles.count}>{loading ? 'Updating...' : <><span className={styles.countNumber}>{count}</span>{' selected'}</>}</span>
+    <div className={styles.bar} role="toolbar" aria-label={t(`${count} selected ${count === 1 ? 'issue' : 'issues'}`)} data-my-issues-bulk-bar="true" data-error={Boolean(error)}>
+      <span className={styles.count}>{loading ? t('Updating...') : <><span className={styles.countNumber}>{count}</span>{' '}{t('selected')}</>}</span>
       <button className={styles.actionsButton} aria-label={t('Open command menu')} aria-expanded={open} disabled={loading} onClick={() => setOpen(true)}>{t('Actions')}<span className={styles.desktopShortcut} aria-hidden="true"><CommandIcon size={14}/></span><ChevronRight className={styles.phoneChevron} size={12}/></button>
       <button className={styles.iconButton} aria-label="Ask Flow" tabIndex={-1} disabled={loading} onClick={() => { setAgentIssues([...selectedIssues]); setAgentOpen(true); onAskFlow?.(selectedIssues) }}><AgentPointerIcon/></button>
       <button className={styles.clearButton} aria-label="Clear selected" disabled={loading} onClick={onClear}><X size={15}/></button>
-      {error && <span className={styles.error} role="alert">{error}</span>}
+      {error && <span className={styles.error} role="alert">{t(error)}</span>}
     </div>
     <Dialog.Root open={open} onOpenChange={setOpen}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay}/><Dialog.Content data-flow-motion="dialog" className={styles.commandDialog} aria-describedby={undefined}>
       <Dialog.Title className={styles.commandTitle}>{pendingAction === 'labels' && labelGroup ? labelGroup.name : pendingAction ? actions.find(action => action.id === pendingAction)?.label : count === 1 ? `${selectedIssues[0].identifier} · ${selectedIssues[0].title}` : `${count} selected issues`}</Dialog.Title>

@@ -105,6 +105,18 @@ func TestDashboardLifecycleResultsShareSubscriptionAndExport(t *testing.T) {
 	if exportResponse.Code != http.StatusOK || exportResponse.Header().Get("Content-Type") != "text/csv; charset=utf-8" || exportResponse.Body.Len() == 0 {
 		t.Fatalf("dashboard export: status=%d headers=%v body=%q", exportResponse.Code, exportResponse.Header(), exportResponse.Body.String())
 	}
+	query := "?workspace=" + url.QueryEscape(bootstrap.Workspace.URLKey)
+	scoped := requestJSON[struct {
+		Dashboard domain.Dashboard `json:"dashboard"`
+	}](t, handler, http.MethodGet, "/api/shared/dashboards/"+dashboard.ShareToken+query, nil, http.StatusOK)
+	if scoped.Dashboard.ID != dashboard.ID {
+		t.Fatalf("shared dashboard id = %q", scoped.Dashboard.ID)
+	}
+	download := httptest.NewRecorder()
+	handler.ServeHTTP(download, httptest.NewRequest(http.MethodGet, exportRequest.URL.Path+query, nil))
+	if download.Code != http.StatusOK || download.Body.String() != exportResponse.Body.String() {
+		t.Fatalf("workspace dashboard export returned %d", download.Code)
+	}
 	requestJSON[domain.Dashboard](t, handler, http.MethodDelete, "/api/dashboards/"+dashboard.ID+"/share", nil, http.StatusOK)
 	requestJSON[any](t, handler, http.MethodDelete, "/api/favorites/dashboard/"+dashboard.ID, nil, http.StatusNoContent)
 	requestJSON[any](t, handler, http.MethodDelete, "/api/dashboards/"+dashboard.ID, nil, http.StatusNoContent)

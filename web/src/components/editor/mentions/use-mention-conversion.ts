@@ -13,7 +13,7 @@ import type { BootstrapData } from '@/types/flow'
  */
 export function convertEditorMentions(editor: Editor, data: BootstrapData, anyText = false) {
   if (editor.isDestroyed || !editor.schema.nodes.mention) return []
-  const result = convertMentionLinks(editor.getJSON(), data, { text: true, anyText })
+  const result = convertMentionLinks(editor.getJSON(), data, { text: true, anyText, preserveLinks: true })
   if (!result.changed) return result.unresolved
   const { state } = editor
   const next = ProseNode.fromJSON(editor.schema, result.content)

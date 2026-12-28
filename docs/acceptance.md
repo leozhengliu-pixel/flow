@@ -57,6 +57,34 @@ when it opens the resulting database. The second build arm reuses the upgraded
 database, including generated activity from the first arm. The `ci` profile
 uses 3 teams, 18 users, 24 projects, 360 issues, and 36 documents.
 
+### Opt-in groups journeys
+
+```sh
+scripts/acceptance/run.sh --profile groups --db mysql --paged true --revision HEAD
+```
+
+The `groups` profile runs once on a fresh database with the small fixture,
+one English desktop context per journey and no background load. It defaults
+to `--db mysql --paged true`. The nine journeys share a six-minute
+browser budget. Inspect `browser.json` and the failing journey's screenshot
+and trace in `groups/`. The request log marks the single simulated batch
+conflict as injected. The import fixture supplies a running job and progress
+responses so the settings page polls on its own schedule.
+
+| Journey | Product change that would fail the check |
+| --- | --- |
+| Bulk across pages | Split the retry into individual writes, clear the 30 checks on conflict, or leave the Backlog and Done counts stale. |
+| Shift over a hidden group | Include hidden Todo issues or skip the visible rows between the endpoints. |
+| Rapid milestone order | Let the first move overwrite the second after reload. |
+| Project comment tabs | Clear the newer comment or update draft when the pending comment posts. |
+| Diary replacement | Drop the new text during deletion or save the replacement twice. |
+| Running import | Reload the workspace on each progress poll. |
+| Pulse live reply | Insert the arriving update above the reader or clear the reply editor. |
+| Recently deleted | Remove the row while leaving the issue unavailable at its original link. |
+| Member edits selection | Lose a checked row on a live title edit or overwrite the title on a priority change. |
+
+### Other profiles
+
 Use `--profile authorization` to measure the authenticated requests for
 document save, comments open, and estimate edit in Chromium at 300 users,
 20 teams, and 2,000 projects. This profile keeps the issue and document

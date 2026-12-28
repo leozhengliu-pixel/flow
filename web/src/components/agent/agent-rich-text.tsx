@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Markdown } from '@tiptap/markdown'
+import { editorMarkdown } from '@/components/editor/editor-markdown'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { TableKit } from '@tiptap/extension-table'
 import { Link } from '@tiptap/extension-link'
@@ -28,7 +28,7 @@ export function AgentRichText({ ariaLabel = 'AI message', className = 'agent-ric
     immediatelyRender: false,
     editable: false,
     // Code blocks use the editor's node view: line numbers, hover header (language, settings, copy) and syntax highlighting.
-    extensions: [FlowStarterKit.configure({ codeBlock: false, link: false }), (autoLinkEmails ? Link : UserMessageLink).configure({ openOnClick: false, ...(autoLinkEmails ? {} : { shouldAutoLink: (url: string) => !/^mailto:/i.test(url) }) }), LinkBehavior, FlowCodeBlock, Markdown, MathBlock, ...structuredBlocks, TableKit.configure({ table: { resizable: false } }), AgentEntityNode],
+    extensions: [FlowStarterKit.configure({ codeBlock: false, link: false }), (autoLinkEmails ? Link : UserMessageLink).configure({ openOnClick: false, ...(autoLinkEmails ? {} : { shouldAutoLink: (url: string) => !/^mailto:/i.test(url) }) }), LinkBehavior, FlowCodeBlock, editorMarkdown(), MathBlock, ...structuredBlocks, TableKit.configure({ table: { resizable: false } }), AgentEntityNode],
     content: content || ' ',
     contentType: 'markdown',
     editorProps: { attributes: { class: `${className} ${styles.richText}`, role: 'document', 'aria-label': ariaLabel } },

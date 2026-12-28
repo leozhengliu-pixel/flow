@@ -79,6 +79,8 @@ func (s *SQLiteStore) issueNestedChildStep(columns, base string) string {
 	return "SELECT c.id," + columns + " FROM nest_tree t" + join + s.issueParentIndex("c") + join + "issue_records i WHERE c.workspace_key=? AND c.parent_id=t.id AND i.workspace_key=c.workspace_key AND i.id=c.id AND t.depth<" + strconv.Itoa(maxNestedDepth) + " AND " + base
 }
 
+const mysqlIssueParentIndex = " FORCE INDEX (issue_records_parent_idx)"
+
 // issueParentIndex is issue_records under alias, read through the parent
 // index where the dialect can name it.
 func (s *SQLiteStore) issueParentIndex(alias string) string {
@@ -86,7 +88,7 @@ func (s *SQLiteStore) issueParentIndex(alias string) string {
 	case "sqlite":
 		return "issue_records " + alias + " INDEXED BY issue_records_parent_idx"
 	case "mysql":
-		return "issue_records " + alias + " FORCE INDEX (issue_records_parent_idx)"
+		return "issue_records " + alias + mysqlIssueParentIndex
 	}
 	return "issue_records " + alias
 }

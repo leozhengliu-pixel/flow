@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -392,5 +393,38 @@ func TestWorkspaceKeyFieldCounters(t *testing.T) {
 				t.Fatalf("counter %d: %v", counter, err)
 			}
 		})
+	}
+}
+
+func TestWorkspaceAdoptionActivityParameters(t *testing.T) {
+	// Generate IDs in memory. Observe each dialect's bindings before the
+	// update reaches the driver, without storing any activities.
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	repo := &SQLiteStore{db: &sqlDatabase{DB: db, dialect: "sqlite"}}
+	tx := beginFenceTx(t, repo)
+	if _, err := tx.ExecContext(t.Context(), `CREATE TEMP VIEW workspace_content_records AS
+		WITH RECURSIVE ids(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM ids WHERE n<65536)
+		SELECT 'old' AS workspace_key, 'activity' AS kind, CAST(n AS TEXT) AS id FROM ids`); err != nil {
+		t.Fatal(err)
+	}
+	for dialect, want := range map[string]int{"sqlite": 3, "postgres": 3, "mysql": 2} {
+		repo.dialect = dialect
+		ctx, cancel := context.WithCancel(t.Context())
+		params := 0
+		ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, "UPDATE workspace_content_records SET workspace_key=") {
+				params = len(args)
+				cancel()
+			}
+		})
+		_, err := repo.moveWorkspaceKeyRows(ctx, tx, []workspaceKeyTablePlan{{table: "workspace_content_records"}}, "old", "new", true)
+		cancel()
+		if params != want {
+			t.Errorf("%s: activity update bound %d parameters, want %d, err=%v", dialect, params, want, err)
+		}
 	}
 }

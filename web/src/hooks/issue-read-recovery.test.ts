@@ -35,6 +35,156 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
+it('reconciles an overflowing cycle queue in one refresh', async () => {
+  const query = { filter: { field: 'cycle', values: ['current'] } }
+  const issueIds = Array.from({ length: 2001 }, (_, i) => String(i))
+  renderHook(() => useScopedIssueRecords(data, query))
+  await advance(0)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', issueIds } })) })
+  await advance(600)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(new URL(read.mock.calls[1][0], location.href).searchParams.get('filter')!)).toEqual(query.filter)
+})
+
+it('bounds cycle arrival reads at 20,000 rows and keeps query order and membership', async () => {
+  const query = { teamId: 'team-1', archived: 'false' as const, filter: { field: 'cycle', values: ['current'] } }
+  const matches = (issue: typeof data.issues[number]) => issue.cycleId === 'current' && !issue.archivedAt
+  const template = makeIssue({ cycleId: 'current' })
+  const members = Array.from({ length: 19999 }, (_, i) => ({ ...template, id: 'row-' + i, sortOrder: i }))
+  const joined = { ...template, cycleId: 'current', id: 'new', sortOrder: 10000, version: 2 }
+  let records = members
+  let rows = 0
+  const requests = vi.fn(async (url: string) => {
+    const params = new URL(url, location.href).searchParams
+    const filter = JSON.parse(params.get('filter')!)
+    const ids: string[] | undefined = filter.and?.find((term: { field: string }) => term.field === 'id')?.values
+    const source = ids ? records.filter(issue => ids.includes(issue.id)) : records
+    const start = Number(params.get('cursor'))
+    const items = source.slice(start, start + Number(params.get('limit')))
+    rows += items.length
+    const end = start + items.length
+    return Response.json({ items, hasMore: end < source.length, nextCursor: String(end) })
+  })
+  vi.stubGlobal('fetch', requests)
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query, matches),
+    { initialProps: [{ ...joined, cycleId: 'other', version: 1 }] })
+  await advance(0)
+  expect(result.current.issues).toHaveLength(19999)
+  expect(requests).toHaveBeenCalledTimes(80)
+  requests.mockClear()
+  rows = 0
+  records = [...members.slice(0, 10000), joined, ...members.slice(10000)]
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', issueIds: [joined.id] } })) })
+  rerender([joined])
+  expect(result.current.loading).toBe(false)
+  await advance(300)
+  expect(result.current.issues.map(issue => issue.id)).toEqual(records.map(issue => issue.id))
+  const cost = { requests: requests.mock.calls.length, rows }
+  console.info('cycle arrival', cost)
+  expect(cost).toEqual({ requests: 1, rows: 1 })
+  rerender([{ ...joined, cycleId: 'other', version: 3 }])
+  expect(result.current.issues).toHaveLength(19999)
+  expect(result.current.issues.some(issue => issue.id === joined.id)).toBe(false)
+  records = members.slice(1)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', removedIssueIds: ['row-0'] } })) })
+  await advance(300)
+  expect(result.current.issues.map(issue => issue.id)).toEqual(records.map(issue => issue.id))
+})
+
+it('reads a newly joined issue into an open paged cycle without adding stale cached members', async () => {
+  const member = makeIssue({ id: 'original', cycleId: 'current' })
+  const stale = makeIssue({ id: 'stale', cycleId: 'current' })
+  const moved = makeIssue({ id: 'moved', cycleId: 'current', version: 2 })
+  const query = { teamId: member.team.id, archived: 'false' as const, filter: { field: 'cycle', operator: 'in', values: ['current'] } }
+  const matches = (issue: typeof member) => issue.cycleId === 'current' && !issue.archivedAt && issue.team.id === member.team.id
+  read.mockResolvedValueOnce(Response.json({ items: [member] })).mockResolvedValueOnce(Response.json({ items: [member, moved] }))
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query, matches),
+    { initialProps: [stale, { ...moved, cycleId: 'previous', version: 1 }] })
+  await advance(0)
+  expect(result.current.issues).toEqual([member])
+  const edited = { ...member, version: member.version + 1, priority: 2 }
+  rerender([stale, edited, { ...moved, cycleId: 'previous', version: 1 }])
+  await advance(0)
+  expect(read).toHaveBeenCalledTimes(1)
+  rerender([stale, moved])
+  await advance(299)
+  expect(read).toHaveBeenCalledTimes(1)
+  await advance(1)
+  expect(result.current.issues).toEqual([member, moved])
+  rerender([stale, { ...moved, priority: 1, version: 3 }])
+  await advance(300)
+  expect(result.current.issues[1].priority).toBe(1)
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
+it('refreshes a returning cycle member after a read started while it was away', async () => {
+  const member = makeIssue({ cycleId: 'current', version: 1 })
+  const returned = { ...member, version: 3 }
+  const query = { filter: { field: 'cycle', values: ['current'] } }
+  const matches = (issue: typeof member) => issue.cycleId === 'current'
+  let finish!: () => void
+  read.mockResolvedValueOnce(Response.json({ items: [member] }))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(Response.json({ items: [] })) }))
+    .mockResolvedValueOnce(Response.json({ items: [returned] }))
+  const { result, rerender } = renderHook(({ issues, revision }) =>
+    useScopedIssueRecords({ ...data, issues, issueCollectionRevision: revision }, query, matches),
+    { initialProps: { issues: [member], revision: 1 } })
+  await advance(0)
+  expect(result.current.issues).toEqual([member])
+  rerender({ issues: [{ ...member, cycleId: 'other', version: 2 }], revision: 2 })
+  await advance(0)
+  expect(result.current.issues).toEqual([])
+  rerender({ issues: [returned], revision: 2 })
+  await act(async () => finish())
+  await advance(300)
+  expect(result.current.issues).toEqual([returned])
+})
+
+it.each(['running', 'idle'])('coalesces 20 cycle arrivals while the read is %s', async phase => {
+  const joined = Array.from({ length: 20 }, (_, i) => makeIssue({ id: 'joined-' + i, cycleId: 'current' }))
+  const query = { filter: { field: 'cycle', operator: 'in', values: ['current'] } }
+  const matches = (issue: typeof joined[number]) => issue.cycleId === 'current'
+  let finish!: () => void
+  let signal!: AbortSignal
+  const requests = vi.fn(async (_url: string, init: RequestInit): Promise<Response> => {
+    if (requests.mock.calls.length > 1) return Response.json({ items: joined })
+    signal = init.signal!
+    return new Promise<Response>(resolve => { finish = () => resolve(Response.json({ items: [] })) })
+  })
+  vi.stubGlobal('fetch', requests)
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, query, matches),
+    { initialProps: data.issues })
+  await advance(0)
+  if (phase === 'idle') await act(async () => finish())
+  for (let count = 1; count <= joined.length; count++) {
+    rerender(joined.slice(0, count))
+    await advance(50)
+  }
+  if (phase === 'running') {
+    await advance(500)
+    expect(signal.aborted).toBe(false)
+    await act(async () => finish())
+  }
+  expect(requests).toHaveBeenCalledTimes(1)
+  await advance(300)
+  expect(result.current.issues).toEqual(joined)
+  await advance(1000)
+  expect(requests).toHaveBeenCalledTimes(2)
+})
+
+it('uses the conflict version for an out-of-scope child on the next nested selection', async () => {
+  const parent = makeIssue({ id: 'parent', subIssueIds: ['child'], version: 2 })
+  const child = makeIssue({ id: 'child', parentId: parent.id, assignee: undefined, version: 1 })
+  read.mockResolvedValueOnce(Response.json({ items: [parent] })).mockResolvedValueOnce(Response.json({ items: [child] }))
+  const { result, rerender } = renderHook((issues: typeof data.issues) => useScopedIssueRecords({ ...data, issues }, {}, undefined, true, 'tree'), { initialProps: data.issues })
+  await advance(0)
+  expect(result.current.hierarchy.map(row => row.version)).toEqual([2, 1])
+  rerender([{ ...child, version: 3, priority: 4 }])
+  expect(result.current.hierarchy[1]).toMatchObject({ version: 3, priority: 4 })
+  expect(result.current.issues).toEqual([parent])
+  expect(read).toHaveBeenCalledTimes(2)
+})
+
 const hooks = {
   useScoped: () => useScopedIssueRecords(data, {}).issues[0]?.title,
   useGroups: () => useIssueRecordGroupBatch(data, [{ groupBy: 'team' }])?.[0][0].count.toString(),

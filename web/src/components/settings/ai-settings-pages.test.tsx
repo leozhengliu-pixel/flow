@@ -8,6 +8,7 @@ import { fetchAICredits } from '@/lib/ai-credits-api'
 import { parseAppRoute, settingsPath, type SettingsPageId } from '@/lib/app-routes'
 import { makeBootstrap } from '@/test/fixtures'
 import type { BootstrapData, WorkspaceSettings } from '@/types/flow'
+import { sidebarEntryAvailable } from '@/components/layout/sidebar-customization-state'
 import { FeatureSettingsPage } from './feature-settings'
 
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), updateWorkspacePreferences: vi.fn(), updateWorkspaceAgentGuidance: vi.fn() }))
@@ -95,6 +96,18 @@ describe('AI & agents hub', () => {
 })
 
 describe('Flow Agent page', () => {
+  it('enables the agent sidebar entry on the first click with a legacy workspace flag', async () => {
+    const workspaceSettings = { ...settings, featureFlags: { ai: false } }
+    vi.mocked(updateWorkspacePreferences).mockImplementationOnce(async patch => ({
+      ...workspaceSettings, featureFlags: { ...workspaceSettings.featureFlags, ...patch.featureFlags },
+    }))
+    renderPage('ai-agent', { workspaceSettings })
+    await userEvent.setup().click(screen.getByRole('checkbox', { name: 'Enable Flow Agent' }))
+    expect(updateWorkspacePreferences).toHaveBeenCalledOnce()
+    const saved = await vi.mocked(updateWorkspacePreferences).mock.results[0].value as WorkspaceSettings
+    expect(sidebarEntryAvailable('agent', saved.featureFlags)).toBe(true)
+  })
+
   it('shows the agent, web access and MCP connector controls and saves them', async () => {
     vi.mocked(updateWorkspacePreferences).mockResolvedValue(settings)
     const navigate = renderPage('ai-agent')

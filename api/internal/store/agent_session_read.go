@@ -103,7 +103,7 @@ func (r *AgentSessionRead) visitAgentSessions(ctx context.Context, match AgentSe
 		if name != "agentSessions" {
 			return nil
 		}
-		return sessions.Children(ctx, func(_ reflect.Value, session metadataLogicalNode) error {
+		check := func(_ reflect.Value, session metadataLogicalNode) error {
 			matched := true
 			err := session.Children(ctx, func(key reflect.Value, node metadataLogicalNode) error {
 				var wanted *string
@@ -124,7 +124,11 @@ func (r *AgentSessionRead) visitAgentSessions(ctx context.Context, match AgentSe
 				return err
 			}
 			return visit(session)
-		})
+		}
+		if match.ID != nil {
+			return sessions.visitSessionInputs(ctx, AgentSessionLifecycleScope{ID: *match.ID}, check)
+		}
+		return sessions.Children(ctx, check)
 	})
 	if err == nil {
 		err = ctx.Err()

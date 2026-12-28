@@ -19,7 +19,10 @@ func (s *server) listDocumentPermissions(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	permissions := slices.Clone(document.Permissions)
-	writeJSON(w, http.StatusOK, permissions)
+	authority := takeDocumentReadAuthority(r, "permissions")
+	if s.validateIssueRead(w, r, authority.Close) {
+		writeJSON(w, http.StatusOK, permissions)
+	}
 }
 
 func validDocumentPermission(data domain.Bootstrap, permission domain.DocumentPermission) bool {
@@ -61,12 +64,36 @@ func (s *server) replaceDocumentPermissions(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		if len(scope.Read) > 0 {
-			data, _, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey(r), scope)
+			read, found, err := s.store.BeginInstalledMetadataRead(r.Context(), workspaceKey(r))
+			if err == nil && !found {
+				err = errNotFound
+			}
 			if err != nil {
 				respondMutation(w, err, http.StatusOK, nil)
 				return
 			}
-			viewerData.Users = data.Users
+			defer read.Close()
+			release, err := s.store.RetainDocumentSnapshot(r.Context(), len(scope.Read)*2048)
+			if writeAuthorizationReadFailure(w, r, err) {
+				return
+			}
+			defer release()
+			viewerData.Users = nil
+			err = store.VisitMetadataBatches(scope.Read, 1, func(batch []store.RecordKey) error {
+				part, err := read.Select(r.Context(), store.MetadataRecordScope{Read: batch})
+				if err != nil {
+					return err
+				}
+				for _, user := range part.Data.Users {
+					viewerData.Users = append(viewerData.Users, domain.User{ID: strings.Clone(user.ID)})
+				}
+				part.Close()
+				return nil
+			})
+			if err != nil {
+				respondMutation(w, err, http.StatusOK, nil)
+				return
+			}
 		}
 	}
 	var updated []domain.DocumentPermission
@@ -239,7 +266,11 @@ func (s *server) listDocumentComments(w http.ResponseWriter, r *http.Request) {
 		if documentReadPreparedHook != nil {
 			documentReadPreparedHook()
 		}
-		if authority != nil {
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
+			if !s.validateIssueRead(w, r, authority.Close) {
+				return
+			}
+		} else if authority != nil {
 			// Keep the header's authority through comment retrieval.
 			if err := authority.ValidateAuthority(r.Context()); errors.Is(err, store.ErrResourceAccessChanged) {
 				if !s.retryDocumentReadAuthorization(w, r, attempt) {

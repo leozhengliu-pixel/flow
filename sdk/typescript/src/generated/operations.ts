@@ -300,10 +300,16 @@ export interface GetDocumentsQuery {
   includeArchived?: boolean
   /** Filter object (JSON). Filterable fields: id, title, slugId, creator, teams, projects, issue, createdAt, updatedAt, archivedAt. Comparators: eq, neq, in, nin, lt, lte, gt, gte, eqIgnoreCase, neqIgnoreCase, startsWith, startsWithIgnoreCase, notStartsWith, endsWith, notEndsWith, contains, notContains, containsIgnoreCase, notContainsIgnoreCase, null; combine with and/or. */
   filter?: Record<string, unknown>
-  /** Only resources of these teams (comma-separated ids). */
+  /** One team ID for the array or comma-separated team IDs for pages. */
   teamId?: string
   /** Indexed title and content keyword search for connections (up to 500 candidates), with searchSnippet and matchedTerms on each match. */
   query?: string
+  /** Match the creator ID exactly. */
+  creatorId?: string
+  /** Match the document icon exactly. */
+  icon?: string
+  /** Case-insensitive substring in the title for pages, or in the title and content for the array. */
+  q?: string
 }
 
 /** Arguments of `getDocuments`. */
@@ -317,14 +323,20 @@ export interface GetDocumentsLegacyQuery {
   includeArchived?: boolean
   /** Filter object (JSON). Filterable fields: id, title, slugId, creator, teams, projects, issue, createdAt, updatedAt, archivedAt. Comparators: eq, neq, in, nin, lt, lte, gt, gte, eqIgnoreCase, neqIgnoreCase, startsWith, startsWithIgnoreCase, notStartsWith, endsWith, notEndsWith, contains, notContains, containsIgnoreCase, notContainsIgnoreCase, null; combine with and/or. */
   filter?: Record<string, unknown>
-  /** Only resources of these teams (comma-separated ids). */
+  /** One team ID for the array or comma-separated team IDs for pages. */
   teamId?: string
   /** Indexed title and content keyword search for connections (up to 500 candidates), with searchSnippet and matchedTerms on each match. */
   query?: string
-  /** Text search over title and content. */
+  /** Match the creator ID exactly. */
+  creatorId?: string
+  /** Match the document icon exactly. */
+  icon?: string
+  /** Case-insensitive substring in the title for pages, or in the title and content for the array. */
   q?: string
   /** false (default) returns active documents, true only archived ones, all both. */
   archived?: "true" | "false" | "all"
+  /** With creatorId, also include documents without a creator ID. Defaults to false. */
+  includeMissingCreator?: boolean
 }
 
 /** Arguments of `getDocumentsLegacy`. */
@@ -529,6 +541,8 @@ export interface GetIssueRecordsQuery {
   teamId?: string
   /** Only issues of these projects (comma-separated ids). */
   projectId?: string
+  /** Only issues of these releases (comma-separated ids or slugs). */
+  releaseId?: string
   /** Only issues in these workflow states (comma-separated ids). */
   stateId?: string
   /** false (default) returns active issues, true only archived ones, all both. includeArchived=true is the same as archived=all. */
@@ -564,6 +578,8 @@ export interface GetIssueRecordsLegacyQuery {
   teamId?: string
   /** Only issues of these projects (comma-separated ids). */
   projectId?: string
+  /** Only issues of these releases (comma-separated ids or slugs). */
+  releaseId?: string
   /** Only issues in these workflow states (comma-separated ids). */
   stateId?: string
   /** false (default) returns active issues, true only archived ones, all both. includeArchived=true is the same as archived=all. */
@@ -1499,7 +1515,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
+   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. If a cursor returns 400 for different filters, restart without the cursor. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
    * Returns the connection form; `getDocumentsLegacy` returns the original response.
    */
   getDocuments(request?: GetDocumentsRequest, options?: RequestOptions): Promise<DocumentConnection> {
@@ -1509,7 +1525,7 @@ export class FlowApi {
   /**
    * `GET /api/documents`
    * List documents
-   * Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).
+   * Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. If a cursor returns 400 for different filters, restart without the cursor. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.
    * Returns the original response (no pagination arguments); `getDocuments` returns the connection form.
    */
   getDocumentsLegacy(request?: GetDocumentsLegacyRequest, options?: RequestOptions): Promise<Document[]> {
@@ -1699,7 +1715,7 @@ export class FlowApi {
   /**
    * `GET /api/issue-records`
    * Query issues
-   * Cursor-paged issue query over an indexed keyset, at most 100 per page. With first/last/after/before/orderBy (or connection=1) the response is a connection and pages in both directions: pageInfo.endCursor continues forward with `first` + `after`, pageInfo.startCursor backward with `last` + `before` (`last` alone returns the final page). Without them the original page {items, hasMore, nextCursor, total} paged with `limit` + `cursor` (forward only) is returned. Cursors are bound to the filter and ordering they were issued for. Default order in connection form is createdAt, newest first.
+   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
    * Returns the connection form; `getIssueRecordsLegacy` returns the original response.
    */
   getIssueRecords(request?: GetIssueRecordsRequest, options?: RequestOptions): Promise<IssueConnection> {
@@ -1709,7 +1725,7 @@ export class FlowApi {
   /**
    * `GET /api/issue-records`
    * Query issues
-   * Cursor-paged issue query over an indexed keyset, at most 100 per page. With first/last/after/before/orderBy (or connection=1) the response is a connection and pages in both directions: pageInfo.endCursor continues forward with `first` + `after`, pageInfo.startCursor backward with `last` + `before` (`last` alone returns the final page). Without them the original page {items, hasMore, nextCursor, total} paged with `limit` + `cursor` (forward only) is returned. Cursors are bound to the filter and ordering they were issued for. Default order in connection form is createdAt, newest first.
+   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
    * Returns the original response (no pagination arguments); `getIssueRecords` returns the connection form.
    */
   getIssueRecordsLegacy(request?: GetIssueRecordsLegacyRequest, options?: RequestOptions): Promise<IssueRecordPage> {
@@ -1929,7 +1945,7 @@ export class FlowApi {
   /**
    * `PUT /api/oauth-applications/{id}/manifest`
    * Replace an application's configuration from a manifest
-   * Omitted optional blocks (display, webhook, agent, github) are cleared; client ID and secret are kept. webhookSecret is returned the first time the webhook is enabled. 400 with issues when the manifest is invalid. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.
+   * Send the full manifest. Omitted optional blocks are cleared. You keep the client ID and secret. When Flow creates a signing secret, you receive webhookSecret. On 200 with Warning 199 Flow, repeat the PUT to confirm signing. Invalid manifests return 400 with issues.
    */
   putOauthApplicationsIdManifest(request: PutOauthApplicationsIdManifestRequest, options?: RequestOptions): Promise<ManifestApplication> {
     return this.transport.request({ method: "PUT", path: "/api/oauth-applications/{id}/manifest", pathParams: request.path, body: request.body, ...options })
@@ -1955,7 +1971,7 @@ export class FlowApi {
   /**
    * `PUT /api/oauth-applications/{id}/webhook`
    * Configure the webhook of an OAuth application
-   * Enabling the webhook for the first time creates the application's signing secret, returned once. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.
+   * Save your settings. An enabled webhook returns secret when Flow creates it. A 200 with Warning 199 Flow means signing or the installation count is unconfirmed. Keep any secret and repeat the PUT to confirm.
    */
   putOauthApplicationsIdWebhook(request: PutOauthApplicationsIdWebhookRequest, options?: RequestOptions): Promise<ApplicationWebhookSettings> {
     return this.transport.request({ method: "PUT", path: "/api/oauth-applications/{id}/webhook", pathParams: request.path, body: request.body, ...options })
@@ -1982,7 +1998,7 @@ export class FlowApi {
   /**
    * `POST /api/oauth-applications/manifest`
    * Create an application from a manifest
-   * The response carries the client secret and, when the webhook is enabled, its signing secret (Cache-Control: no-store). 400 with issues when the manifest is invalid.
+   * Save clientSecret and any webhookSecret from the 201 response (Cache-Control: no-store). With Warning 199 Flow, confirm signing by sending the full manifest by PUT to the returned application ID. Invalid manifests return 400 with issues.
    */
   postOauthApplicationsManifest(request: PostOauthApplicationsManifestRequest, options?: RequestOptions): Promise<ManifestApplication> {
     return this.transport.request({ method: "POST", path: "/api/oauth-applications/manifest", idempotentCreate: true, body: request.body, ...options })

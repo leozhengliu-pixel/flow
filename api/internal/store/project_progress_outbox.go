@@ -776,7 +776,7 @@ func (p *progressPage) readTarget(ctx context.Context, tx *sqlTx, owner *Resourc
 		return err
 	}
 	defer release()
-	read, err := s.metadataCollectionsInSnapshot(parser, tx, workspace, true, "projects")
+	read, err := s.metadataCollectionsInSnapshot(parser, tx, workspace, true, 0, "projects")
 	if err != nil {
 		return err
 	}

@@ -1,3 +1,4 @@
+import { firstById } from '@/lib/first-by-id'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AlertCircle, GitMerge, GitPullRequest, RefreshCw, Search, Zap } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -56,7 +57,7 @@ import { reviewProviderIdentifier } from "./review-provider-model";
 import { ReviewStateIcon, ReviewTitle } from "./review-state-icon";
 import { ReviewGroupChevron, ReviewPhoneStateIcon } from "./review-row-icons";
 import { ReviewOverview } from "./review-overview";
-import { getAnchoredCommentEvent, scrollToAnchoredComment } from "@/lib/review-comment-navigation";
+import { getAnchoredCommentEvent, getAnchoredCommentRedirectPath, scrollToAnchoredComment } from "@/lib/review-comment-navigation";
 import { AiBurstGlyph } from "@/components/ui/agent-glyph";
 
 export function ReviewsPage({
@@ -76,7 +77,7 @@ export function ReviewsPage({
   view: "for-you" | "created";
   review?: CodeReview;
   tab?: ReviewRouteTab;
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace: boolean }) => void;
   onReload: () => Promise<void>;
   onOpenSidebar?: () => void;
   returnPath?: string;
@@ -473,7 +474,7 @@ function ReviewDetail({
   setBusy: (busy: boolean) => void;
   fullWindow: boolean;
   onToggleFull: (value: boolean) => void;
-  onNavigate: (path: string) => void;
+  onNavigate: (path: string, options?: { replace: boolean }) => void;
   onMutate: (input: Parameters<typeof updateReview>[1]) => Promise<void>;
   onReload: () => Promise<void>;
   onOpenPicker: (value: "reviewers" | "issues") => void;
@@ -596,18 +597,27 @@ function ReviewDetail({
     const hash = typeof window !== "undefined" ? window.location.hash : "";
     if (!hash) return;
     const anchored = getAnchoredCommentEvent(review.events, hash);
-    if (anchored?.path && tab !== "changes") {
-      onNavigate(reviewPath(data.workspace.urlKey, review, "changes") + hash);
+    if (anchored && tab !== (anchored.path ? "changes" : "overview")) {
+      onNavigate(getAnchoredCommentRedirectPath({
+        reviewPath: reviewPath(data.workspace.urlKey, review, tab),
+        events: review.events,
+        targetCommentHash: hash,
+        search: window.location.search,
+      }), { replace: true });
       return;
     }
+    if (anchored?.path) return;
     const timer = window.setTimeout(() => scrollToAnchoredComment(hash), 50);
     return () => window.clearTimeout(timer);
   }, [review.events, review.id, tab, data.workspace.urlKey, onNavigate, review]);
 
+  const tabSearch = agentSessionId && agentInURL ? `?showAgent=${agentShown}&agentSessionId=${encodeURIComponent(agentSessionId)}` : agentShown ? "?showAgent=true" : "";
+  const pageUrl = new URL(reviewPath(data.workspace.urlKey, review, tab) + tabSearch, location.origin).href;
   return (
     <>
       <div className="review-detail-chrome">
       <PullRequestHeader
+        pageUrl={pageUrl}
         data={data}
         review={review}
         issues={issues}
@@ -619,7 +629,7 @@ function ReviewDetail({
         onOpenPicker={onOpenPicker}
         onOpenSidebar={onOpenSidebar}
         returnPath={backPath}
-        tabSearch={agentSessionId && agentInURL ? `?showAgent=${agentShown}&agentSessionId=${encodeURIComponent(agentSessionId)}` : agentShown ? "?showAgent=true" : ""}
+        tabSearch={tabSearch}
         tabActions={
           agentSessionId ? (
             <ReviewAgentToggle
@@ -632,6 +642,7 @@ function ReviewDetail({
         }
         menu={
           <PullRequestActionsMenu
+            pageUrl={pageUrl}
             review={review}
             busy={busy}
             canQuickApprove={canReview}
@@ -726,6 +737,7 @@ function PeopleIssuePicker({
   const [query, setQuery] = useState('');
   const linked = useIssuesById(type === 'issues' ? selected : [], data);
   const issueOptions = useIssueSearch(query, data.issues, type === 'issues' && Boolean(data.issueCollectionPaged), data.workspace.urlKey);
+  const reviewers = useMemo(() => type === "reviewers" ? firstById(data.users) : undefined, [type, data.users]);
   const options =
     type === "reviewers"
       ? data.users.map((user) => ({
@@ -765,7 +777,7 @@ function PeopleIssuePicker({
         <div role="listbox" aria-multiselectable onKeyDown={command.onKeyDown}>
           {command.filteredOptions.map((option) => {
             const checked = command.isSelected(option.id),
-              user = type === "reviewers" ? data.users.find((item) => item.id === option.id) : undefined;
+              user = reviewers?.get(option.id);
             return (
               <button
                 type="button"

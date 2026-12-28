@@ -773,6 +773,9 @@ func applyWorkflowActions(data *domain.Bootstrap, definition domain.WorkflowDefi
 		}
 		switch action.Type {
 		case "notify":
+			if run.ResourceType == "issue" && run.ResourceID != "" && issue == nil {
+				continue
+			}
 			recipient := action.Config["recipientId"]
 			if recipient == "" {
 				recipient = definition.CreatorID
@@ -1298,7 +1301,18 @@ func (s *server) receiveEmailIntake(w http.ResponseWriter, r *http.Request) {
 type pushSubscriptionInput struct{ Endpoint, P256DH, Auth string }
 
 func (s *server) listPushSubscriptions(w http.ResponseWriter, r *http.Request) {
-	data := s.workspaceData(r)
+	var data domain.Bootstrap
+	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok {
+		data.Viewer = authUser(r)
+		var err error
+		data.PushSubscriptions, err = read.ViewerPushSubscriptions(r.Context(), workspaceKey(r), data.Viewer.ID)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+	} else {
+		data = s.workspaceData(r)
+	}
 	result := make([]domain.PushSubscription, 0)
 	for _, item := range data.PushSubscriptions {
 		if item.UserID == data.Viewer.ID {
@@ -1306,7 +1320,7 @@ func (s *server) listPushSubscriptions(w http.ResponseWriter, r *http.Request) {
 			result = append(result, item)
 		}
 	}
-	writeJSON(w, http.StatusOK, result)
+	s.writeIssueRead(w, r, result)
 }
 func (s *server) createPushSubscription(w http.ResponseWriter, r *http.Request) {
 	var input pushSubscriptionInput

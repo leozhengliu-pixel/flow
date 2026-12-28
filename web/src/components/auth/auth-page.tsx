@@ -41,7 +41,9 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
   const requestedMode = route[0] || 'login'
   const mode = AUTH_MODES.has(requestedMode) ? requestedMode : 'login'
   const inviteToken = mode === 'invite' ? route[1] ?? '' : ''
-  const returnTo = params.get('returnTo') || (requestedMode !== mode ? `${location.pathname}${location.search}` : undefined)
+  const returnTo = requestedMode !== mode ? `${location.pathname}${location.search}${location.hash}` : params.get('returnTo') || undefined
+  const authLink = (path: string) => returnTo ? `${path}${path.includes('?') ? '&' : '?'}returnTo=${encodeURIComponent(returnTo)}` : path
+  const invitationToken = returnTo?.match(/^\/invite\/([A-Za-z0-9_-]+)$/)?.[1]
   const [email, setEmail] = useState(params.get('email') ?? '')
   const [name, setName] = useState('')
   const [password, setPassword] = useState('')
@@ -86,7 +88,7 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
       onAuthenticated(authenticated, returnTo)
     })
     if (mode === 'signup') void run(async () => {
-      const result = await registerAccount({ name: submittedName, email: submittedEmail, password: submittedPassword })
+      const result = await registerAccount({ invitationToken, name: submittedName, email: submittedEmail, password: submittedPassword })
       const next = new URLSearchParams({ email: submittedEmail, ...(returnTo ? { returnTo } : {}) })
       if (result.verificationToken) next.set('token', result.verificationToken)
       navigate(`/verify-email?${next}`)
@@ -130,7 +132,14 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
       {token && !message && <button className="auth-primary" disabled={pending} onClick={() => void run(async () => { await verifyEmail(token); setMessage('Email verified. You can now sign in.') })}>{pending ? <GridLoader className="auth-spinner"/> : 'Verify email'}</button>}
       {message && <div className="auth-success" role="status"><Check/>{message}</div>}
       <button className="auth-text-button" onClick={() => navigate(`/login?email=${encodeURIComponent(params.get('email') ?? '')}${returnTo ? `&returnTo=${encodeURIComponent(returnTo)}` : ''}`)}>Continue to login</button>
-      <button className="auth-text-button" disabled={pending} onClick={() => void run(async () => { const result = await resendVerification(params.get('email') ?? ''); if (result.verificationToken) navigate(`/verify-email?email=${encodeURIComponent(params.get('email') ?? '')}&token=${encodeURIComponent(result.verificationToken)}`); else setMessage('A new verification email has been sent.'); })}>Resend verification email</button>
+      <button className="auth-text-button" disabled={pending} onClick={() => void run(async () => {
+        const result = await resendVerification(params.get('email') ?? '', invitationToken)
+        if (result.verificationToken) {
+          const next = new URLSearchParams(params)
+          next.set('token', result.verificationToken)
+          navigate(`/verify-email?${next}`)
+        } else setMessage('A new verification email has been sent.')
+      })}>Resend verification email</button>
       {error && <div className="auth-error" role="alert">{error}</div>}
     </AuthShell>
   }
@@ -139,12 +148,15 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
   const isForgot = mode === 'forgot-password'
   const isReset = mode === 'reset-password'
   return <AuthShell>
-    {(isForgot || isReset) && <button className="auth-back" onClick={() => navigate('/login')}><ArrowLeft/>Back</button>}
+    {(isForgot || isReset) && <button className="auth-back" onClick={() => navigate(authLink('/login'))}><ArrowLeft/>Back</button>}
     <h1>{isSignup ? 'Create your account' : isForgot ? 'Reset your password' : isReset ? 'Choose a new password' : 'Log in to Flow'}</h1>
     {!isReset&&!isForgot&&providers.providers.map(provider=><a className="auth-google auth-provider" href={provider.startUrl} key={provider.id} onClick={(event) => {
-      if (provider.id !== 'google' && provider.id !== 'oidc') return
+      if (provider.id === 'saml') {
+        if (returnTo) event.currentTarget.href = withClientKey(provider.startUrl, createGoogleLoginState({ returnTo }).key)
+        return
+      }
       event.preventDefault()
-      const state = createGoogleLoginState()
+      const state = createGoogleLoginState({ returnTo })
       window.location.assign(withClientKey(provider.startUrl, state.key))
     }}><span>{provider.id==='google'?'G':provider.id==='saml'?'S':'O'}</span>Continue with <b>{provider.name}</b></a>)}
     {!isReset && !isForgot && providers.email&&providers.providers.length>0&&<div className="auth-divider"><span>or</span></div>}
@@ -152,14 +164,14 @@ export function AuthPage({ session, onAuthenticated, onInvitationAccepted }: Pro
       {isSignup && <label>Full name<input name="name" autoFocus autoComplete="name" value={name} onChange={event => setName(event.target.value)} placeholder="Your name" required/></label>}
       {!isReset && <label>Email address<input name="email" autoFocus={!isSignup} type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com" required/></label>}
       {!isForgot && <label>Password<div className="auth-password"><input name="password" autoFocus={isReset} type={showPassword ? 'text' : 'password'} autoComplete={isSignup ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} placeholder={isSignup || isReset ? 'At least 8 characters' : 'Enter your password'} minLength={8} required/><button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(value => !value)}>{showPassword ? <EyeOff/> : <Eye/>}</button></div></label>}
-      {!isSignup && !isForgot && !isReset && <button type="button" className="auth-forgot" onClick={() => navigate(`/forgot-password?email=${encodeURIComponent(email)}`)}>Forgot password?</button>}
+      {!isSignup && !isForgot && !isReset && <button type="button" className="auth-forgot" onClick={() => navigate(authLink(`/forgot-password?email=${encodeURIComponent(email)}`))}>Forgot password?</button>}
       <button className="auth-primary" disabled={pending}>{pending ? <GridLoader className="auth-spinner"/> : isSignup ? 'Create account' : isForgot ? 'Send reset link' : isReset ? 'Update password' : 'Continue'}</button>
     </form>}
     {message && <div className="auth-success" role="status"><Check/>{message}</div>}
-    {isReset&&message&&<button className="auth-primary auth-continue" onClick={()=>navigate('/login')}>Continue to login</button>}
-    {devToken && <button className="auth-dev-link" onClick={() => navigate(`/reset-password?token=${encodeURIComponent(devToken)}`)}>Open development reset link</button>}
+    {isReset&&message&&<button className="auth-primary auth-continue" onClick={()=>navigate(authLink('/login'))}>Continue to login</button>}
+    {devToken && <button className="auth-dev-link" onClick={() => navigate(authLink(`/reset-password?token=${encodeURIComponent(devToken)}`))}>Open development reset link</button>}
     {error && <div className="auth-error" role="alert">{error}</div>}
-    {providers.email&&!isForgot && !isReset && <p className="auth-switch">{isSignup ? 'Already have an account?' : 'New to Flow?'} <button onClick={() => navigate(isSignup ? '/login' : '/signup')}>{isSignup ? 'Log in' : 'Create an account'}</button></p>}
+    {providers.email&&!isForgot && !isReset && <p className="auth-switch">{isSignup ? 'Already have an account?' : 'New to Flow?'} <button onClick={() => navigate(authLink(isSignup ? '/login' : '/signup'))}>{isSignup ? 'Log in' : 'Create an account'}</button></p>}
   </AuthShell>
 }
 

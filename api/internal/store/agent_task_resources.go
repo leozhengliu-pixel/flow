@@ -18,6 +18,12 @@ func (s *SQLiteStore) ReadAgentTaskResource(ctx context.Context, workspace, user
 		return ErrMetadataRecordQuery
 	}
 	if s.BoundedMetadataEnabled() {
+		if binding, pinned := ctx.Value(issueRecordSQLSnapshotKey{}).(issueReadBinding); pinned {
+			if _, _, ok := s.pinnedSnapshotStamp(ctx, binding.reader, workspace); !ok || kind != "project" || key != nil || userID == "" {
+				return ErrPeerSnapshotRequired
+			}
+			return s.readTaskProjectSnapshot(ctx, binding.reader, workspace, userID, ref, inspect)
+		}
 		return s.readInstalledAgentTaskResource(ctx, workspace, userID, key, kind, ref, inspect)
 	}
 	data, found := s.legacyAgentTaskResource(workspace, kind, ref)
@@ -30,6 +36,34 @@ func (s *SQLiteStore) ReadAgentTaskResource(ctx context.Context, workspace, user
 		if err != nil {
 			return err
 		}
+	}
+	return projectAgentTaskResource(ctx, userID, data, inspect)
+}
+
+// Tasks name an exact project ID. Keep every matching header until the
+// usual team projection has run, including duplicate IDs in inline arrays.
+// The enclosing issue snapshot checks the live session and epoch at delivery.
+func (s *SQLiteStore) readTaskProjectSnapshot(ctx context.Context, tx *sqlTx, workspace, userID, ref string, inspect func(domain.Bootstrap)) error {
+	data, _, err := s.IssueQueryAccess(ctx, workspace, userID)
+	if err != nil {
+		return err
+	}
+	if s.metadataResidency.requireCoverage {
+		if err := s.checkAuthorizationJournal(ctx, tx, workspace); err != nil {
+			return err
+		}
+	}
+	inline, err := s.authorizationInlineFields(ctx, tx, workspace, []string{"projects"})
+	if err != nil {
+		return err
+	}
+	owner := &ResourceRead{store: s}
+	defer owner.Close()
+	err = owner.visitAuthorizationReference(ctx, tx, workspace, "projects", ref, inline, reflect.TypeFor[domain.Project](), []string{"ID", "TeamIDs"}, func(value reflect.Value) {
+		data.Projects = append(data.Projects, value.Interface().(domain.Project))
+	})
+	if err != nil {
+		return err
 	}
 	return projectAgentTaskResource(ctx, userID, data, inspect)
 }

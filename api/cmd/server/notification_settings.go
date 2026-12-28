@@ -154,7 +154,7 @@ func (s *server) dispatchNotificationDigests(ctx context.Context, workspace stri
 					s.finishNotificationDigest(ctx, workspace, []domain.NotificationDelivery{delivery}, itemErr)
 					continue
 				}
-				item = notificationEmailItem{Title: notification.Type, URL: s.mailer.appURL + "/" + url.PathEscape(workspace) + "/inbox", Icon: item.Icon, Line: inviterDisplayName(notification.Actor)}
+				item = notificationEmailItem{Title: notification.Type, URL: notificationOwnPage(s.mailer.appURL+"/"+url.PathEscape(workspace), notification), Icon: item.Icon, Line: inviterDisplayName(notification.Actor)}
 			}
 			sendable = append(sendable, delivery)
 			items = append(items, item)

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -117,12 +118,16 @@ func checkIssueFieldVersion(ctx context.Context, tx *sqlTx, workspace string, is
 	if err := json.Unmarshal(raw, &history); err != nil {
 		return err
 	}
+	return history.check(issue.Version, expected, fields)
+}
+
+func (history issueFieldHistory) check(version, expected int64, fields []string) error {
 	// Missing history (including a write by an older server during a
 	// rolling upgrade) must fail closed, not assume the fields were untouched.
-	if history.Version != issue.Version || expected < history.BaseVersion {
+	if history.Version != version || expected > version || expected < history.BaseVersion {
 		return ErrIssueVersion
 	}
-	values := issueCASValues(issue)
+	values := issueCASValues(domain.Issue{})
 	for _, field := range fields {
 		if _, known := values[field]; !known {
 			return ErrIssueVersion
@@ -132,6 +137,83 @@ func checkIssueFieldVersion(ctx context.Context, tx *sqlTx, workspace string, is
 		}
 	}
 	return nil
+}
+
+type issueBatchVersionsKey struct{}
+
+// WithIssueBatchVersions keeps request preconditions separate from the event.
+func WithIssueBatchVersions(ctx context.Context, input domain.BatchIssueUpdateInput) context.Context {
+	return context.WithValue(ctx, issueBatchVersionsKey{}, input)
+}
+
+type IssueBatchConflict struct {
+	Current  []domain.Issue
+	StaleIDs []string
+	Access   AccessContext
+}
+
+func (*IssueBatchConflict) Error() string { return ErrIssueVersion.Error() }
+
+// ResolveReferences refreshes display names after the batch transaction ends.
+func (c *IssueBatchConflict) ResolveReferences(ctx context.Context, s *SQLiteStore, workspace string) error {
+	return s.resolveIssueReferences(ctx, workspace, c.Current)
+}
+
+// Both writers hold the selected row locks until this attempt ends.
+func (s *SQLiteStore) checkIssueBatchVersions(ctx context.Context, tx *sqlTx, workspace string, loaded map[string]domain.Issue) error {
+	input, _ := ctx.Value(issueBatchVersionsKey{}).(domain.BatchIssueUpdateInput)
+	var changed []string
+	for _, id := range input.IssueIDs {
+		if id == "" || loaded[id].ID != id {
+			return ErrInvalidValue
+		}
+		if loaded[id].Version != input.ExpectedVersions[id] {
+			changed = append(changed, id)
+		}
+	}
+	if len(changed) == 0 && input.Update.ExpectedDocumentVersion == nil {
+		return nil
+	}
+	if s.BoundedMetadataEnabled() {
+		// Each checkpoint holds only the fixed set of PATCH fields.
+		work := &ResourceRead{store: s}
+		defer work.Close()
+		if err := work.reserve(ctx, 64<<10+uint64(len(changed))*(16<<10)+uint64(len(input.IssueIDs))*4096); err != nil {
+			return err
+		}
+	}
+	histories, err := scopedContentChunked[issueFieldHistory](ctx, tx, workspace, issueFieldHistoryKind, changed)
+	if err != nil {
+		return err
+	}
+	fields, _ := issueCASFields(input.Update)
+	conflict := &IssueBatchConflict{}
+	for _, id := range input.IssueIDs {
+		issue, expected, history := loaded[id], input.ExpectedVersions[id], histories[id]
+		document := cmp.Or(issue.DocumentContent, &domain.DocumentContent{}).Version
+		if issue.Version != expected && (len(history) != 1 || history[0].ID != id || history[0].check(issue.Version, expected, fields) != nil) ||
+			input.Update.ExpectedDocumentVersion != nil && document != *input.Update.ExpectedDocumentVersion {
+			conflict.Current = append(conflict.Current, issue)
+			conflict.StaleIDs = append(conflict.StaleIDs, id)
+		}
+	}
+	if len(conflict.Current) == 0 {
+		return nil
+	}
+	if actor, ok := actorFromContext(ctx); ok {
+		read := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
+		conflict.Access, err = s.ResolveAccess(read, workspace, actor.ID, nil)
+	}
+	if authority := writeAuthorityFrom(ctx); err == nil && authority != nil {
+		err = s.lockWriteAuthority(ctx, tx, authority, authzEpochShared)
+		if errors.Is(err, ErrResourceAccessChanged) {
+			return ErrAuthForbidden
+		}
+	}
+	if err == nil && s.BoundedMetadataEnabled() {
+		err = s.KeepIssueResults(ctx, conflict.Current, nil)
+	}
+	return cmp.Or[error](err, conflict)
 }
 
 // All issue upsert paths call this before replacing their rows. The caller
@@ -154,6 +236,11 @@ func (s *SQLiteStore) recordIssueFieldHistory(ctx context.Context, tx *sqlTx, wo
 		previous = make(map[string][]byte, len(records))
 		for id, record := range records {
 			previous[id] = record.raw
+		}
+		if gone := tx.deletedParents; gone != nil {
+			skip := func(id string) bool { return !gone[optionalString(records[id].issue.ParentID)] }
+			ids = slices.DeleteFunc(ids, skip)
+			issues = slices.DeleteFunc(slices.Clone(issues), func(i domain.Issue) bool { return skip(i.ID) })
 		}
 	}
 	histories, err := scopedContentChunked[issueFieldHistory](ctx, tx, workspace, issueFieldHistoryKind, ids)

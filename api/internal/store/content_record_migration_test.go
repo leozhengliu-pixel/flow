@@ -2,20 +2,24 @@ package store
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 )
+
+func selectedFixtureStore(t *testing.T) *SQLiteStore {
+	t.Helper()
+	config := preparationDatabase(t)
+	config.FixtureProfile, config.FixturePassword = "test", "test-password"
+	repo := openPreparationDatabase(t, config)
+	t.Cleanup(func() { repo.Close() })
+	return repo
+}
 
 // A version-0 row whose JSON has no id, or another id, is rewritten in place:
 // keyed on the JSON id, the rewrite added a second row and left the original at
 // version 0, so the migration selected it forever and the store never opened.
 func TestContentIndexMigrationRewritesRowsUnderTheirStoredKey(t *testing.T) {
-	repo, err := OpenSQLiteTestFixture(filepath.Join(t.TempDir(), "flow.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo.Close() })
+	repo := selectedFixtureStore(t)
 	stamp := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC).Format(time.RFC3339Nano)
 	rows := map[string]string{
 		"no-json-id":    `{"body":"legacy"}`,

@@ -46,6 +46,7 @@ var adminRoleHandlers = map[string]string{
 	"deletePost":                     "or the author",
 	"finishConnectorOAuth":           "signed callback",
 	"finishIntegrationOAuth":         "signed callback",
+	"getCodingSnapshotLogs":          "or an environment owner",
 	"getCodingStatus":                "admins see more",
 	"getCodingUsage":                 "admins see more",
 	"listAPIKeys":                    "browser session only",
@@ -156,6 +157,19 @@ func TestAdminRoleHandlersAreAdminOnlyRoutes(t *testing.T) {
 			}
 		}
 		return false
+	}
+	// These browser reads always require a workspace admin, including when
+	// their handler delegates the role check to workspace authorization.
+	for handler, pattern := range map[string]string{
+		"listApplicationInstallations": "GET /api/application-installations",
+		"listAuditLog":                 "GET /api/workspace/audit-log",
+		"listWebhooks":                 "GET /api/webhooks",
+		"listWebhookDeliveries":        "GET /api/webhooks/{id}/deliveries",
+	} {
+		method, path, _ := strings.Cut(pattern, " ")
+		if !slices.Contains(routes[handler], pattern) || !adminOnlyRequest(httptest.NewRequest(method, routeWildcard.ReplaceAllString(path, "x"), nil)) {
+			t.Errorf("%s must require a workspace admin for %s", handler, pattern)
+		}
 	}
 	unused := maps.Clone(adminRoleHandlers)
 	for handler, patterns := range routes {

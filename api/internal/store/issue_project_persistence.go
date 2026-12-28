@@ -96,7 +96,7 @@ func (s *SQLiteStore) planIssueMetadataFields(ctx context.Context, tx *sqlTx, wo
 		}
 	}
 	slices.Sort(names)
-	read, err := s.metadataCollectionsInSnapshot(ctx, tx, workspace, true, names...)
+	read, err := s.metadataCollectionsInSnapshot(ctx, tx, workspace, true, summaryRootLimit, names...)
 	if err != nil {
 		return nil, err
 	}

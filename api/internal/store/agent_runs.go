@@ -154,6 +154,11 @@ const AgentRunGuardKey = "guard:state"
 const AgentLoopStateKey = "loop:state"
 const AgentLoopReplyPrefix = "loop-reply:"
 
+// AgentRunReply identifies the saved answer of a recovered chat.
+type AgentRunReply struct {
+	WorkspaceKey, SessionID, UserID, MessageID string
+}
+
 // AgentRunResult ends a run.
 type AgentRunResult struct {
 	Attempt int
@@ -165,6 +170,9 @@ type AgentRunResult struct {
 	ConsumeState *AgentSessionState
 	// ConfirmLoopFinish checks an unconfirmed result while the run row is locked.
 	ConfirmLoopFinish func([]byte) (bool, error)
+	// IfReplyCompleted leaves an open reply leased unless its last attempt expired.
+	IfReplyCompleted *AgentRunReply
+	expired          *AgentRun
 }
 
 // AgentRunChange is one entry of a run's change set: what a write tool call
@@ -366,7 +374,7 @@ func (s *SQLiteStore) enqueueChatResume(ctx context.Context, parent, id, query s
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_run_keys(run_id,idem_key,workspace_key,result,created_at)
-		SELECT ?,idem_key,workspace_key,result,created_at FROM agent_run_keys WHERE run_id=? AND idem_key IN (?,?)`,
+		SELECT ?,idem_key,workspace_key,result,created_at FROM agent_run_keys WHERE run_id=? AND (idem_key IN (?,?) OR idem_key LIKE 'mcp:%')`,
 		id, parent, AgentRunLedgerKey, AgentChatBudgetKey); err != nil {
 		return err
 	}
@@ -421,6 +429,7 @@ func (s *SQLiteStore) CountActiveAgentRuns(ctx context.Context, workspace string
 type agentRunCandidate struct {
 	id, workspace string
 	priority      int
+	attempts      int
 }
 
 // ClaimAgentRuns leases due runs to the caller: at most Free[lane] per lane,
@@ -452,7 +461,7 @@ func (s *SQLiteStore) ClaimAgentRuns(ctx context.Context, claim AgentRunClaim) (
 	}
 	at := millis(now)
 	marks := strings.TrimSuffix(strings.Repeat("?,", len(lanes)), ",")
-	query := `SELECT id,workspace_key,priority FROM agent_runs WHERE status='queued' AND next_attempt_at<=? AND priority IN (` + marks + `) ORDER BY priority,next_attempt_at,id LIMIT 32`
+	query := `SELECT id,workspace_key,priority,attempts FROM agent_runs WHERE status='queued' AND next_attempt_at<=? AND priority IN (` + marks + `) ORDER BY priority,next_attempt_at,id LIMIT 32`
 	locking := s.dialect != "sqlite"
 	if locking {
 		// Rows another claimer has locked are skipped instead of waited on.
@@ -479,7 +488,7 @@ func (s *SQLiteStore) ClaimAgentRuns(ctx context.Context, claim AgentRunClaim) (
 	workspaces := []any{}
 	for rows.Next() {
 		var candidate agentRunCandidate
-		if err := rows.Scan(&candidate.id, &candidate.workspace, &candidate.priority); err != nil {
+		if err := rows.Scan(&candidate.id, &candidate.workspace, &candidate.priority, &candidate.attempts); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -532,7 +541,7 @@ func (s *SQLiteStore) ClaimAgentRuns(ctx context.Context, claim AgentRunClaim) (
 			}
 			candidate := candidates[best]
 			taken[candidate.id] = true
-			result, err := exec(`UPDATE agent_runs SET status='leased',lease_owner=?,lease_until=?,heartbeat_at=?,attempts=attempts+1,cancel_requested=0,updated_at=? WHERE id=? AND status='queued'`, claim.Owner, millis(now.Add(lease)), at, at, candidate.id)
+			result, err := exec(`UPDATE agent_runs SET status='leased',lease_owner=?,lease_until=?,heartbeat_at=?,attempts=attempts+1,cancel_requested=0,updated_at=? WHERE id=? AND status='queued' AND next_attempt_at<=? AND attempts=?`, claim.Owner, millis(now.Add(lease)), at, at, candidate.id, at, candidate.attempts)
 			if err != nil {
 				return nil, err
 			}
@@ -566,7 +575,9 @@ func (s *SQLiteStore) ClaimAgentRuns(ctx context.Context, claim AgentRunClaim) (
 		if err != nil {
 			return nil, err
 		}
-		runs = append(runs, run)
+		if run.Status == AgentRunLeased && run.LeaseOwner == claim.Owner && run.LeaseUntil == millis(now.Add(lease)) {
+			runs = append(runs, run)
+		}
 	}
 	return runs, rows.Err()
 }
@@ -599,6 +610,24 @@ func (s *SQLiteStore) HeartbeatAgentRunAttempt(ctx context.Context, run AgentRun
 	return s.AgentRun(ctx, id)
 }
 
+// ReturnUncheckedChatClaim keeps the original lease delay for a claim no worker received.
+func (s *SQLiteStore) ReturnUncheckedChatClaim(ctx context.Context, run AgentRun) error {
+	_, err := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE agent_runs SET status='queued',lease_owner='',next_attempt_at=lease_until,
+		lease_until=0,attempts=attempts-1 WHERE id=? AND kind='chat' AND status='leased' AND lease_owner=? AND lease_until=?
+		AND attempts=? AND wrote=0 AND cancel_requested=0`, run.ID, run.LeaseOwner, run.LeaseUntil, run.Attempts)
+	return err
+}
+
+// FailAwaitingChat applies a saved reply failure to the same suspended attempt.
+func (s *SQLiteStore) FailAwaitingChat(ctx context.Context, run AgentRun) error {
+	result, err := s.db.ExecContext(ctx, `UPDATE agent_runs SET status='failed',error_text='',updated_at=?
+		WHERE id=? AND kind='chat' AND status='awaiting' AND attempts=?`, millis(time.Now()), run.ID, run.Attempts)
+	if err == nil && rowsAffected(result) != 1 {
+		return ErrAgentRunLeaseLost
+	}
+	return err
+}
+
 // FinishAgentRun ends a run the owner holds and revokes its tokens.
 func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outcome AgentRunResult, now time.Time) (AgentRun, error) {
 	switch outcome.Status {
@@ -623,7 +652,8 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 		WHEN kind='chat' AND cancel_requested=1 AND ?='awaiting' THEN 'canceled'
 		WHEN kind='loop' AND cancel_requested=1 THEN 'canceled' ELSE ? END,
 		lease_owner='',lease_until=0,finished_at=?,error_text=CASE WHEN kind='loop' AND cancel_requested=1 THEN '' ELSE ? END,usage_json=?,updated_at=?
-		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt)
+		WHERE id=? AND lease_owner=? AND status IN ('leased','running') AND (?=0 OR attempts=?)
+		AND (? OR (lease_until<? AND cancel_requested=0))`, outcome.Status, outcome.Status, at, truncateText(outcome.Error, 2048), usage, at, id, owner, outcome.Attempt, outcome.Attempt, outcome.expired == nil, at)
 	if err != nil {
 		return AgentRun{}, err
 	}
@@ -637,6 +667,25 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 			return AgentRun{}, err
 		}
 		return AgentRun{}, ErrAgentRunLeaseLost
+	}
+	if reply := outcome.IfReplyCompleted; reply != nil {
+		work := &ResourceRead{store: s}
+		defer work.Close()
+		session, _, err := s.agentSessionPoint(ctx, tx, reply.WorkspaceKey, reply.UserID, reply.SessionID, "", work)
+		if err != nil && (outcome.expired == nil || !errors.Is(err, sql.ErrNoRows)) {
+			return AgentRun{}, err
+		}
+		if err != nil || session.ID != reply.SessionID || !slices.ContainsFunc(session.Messages, func(m domain.AgentMessage) bool {
+			return m.ID == reply.MessageID && m.Status == "" && m.Outcome != nil && m.Outcome.Status == "completed"
+		}) {
+			if outcome.expired == nil {
+				return AgentRun{}, nil // Roll back the provisional finish.
+			}
+			outcome.Status, outcome.Error = AgentRunInterrupted, agentRunExpiredMessage
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_runs SET status='interrupted',error_text=? WHERE id=?`, agentRunExpiredMessage, id); err != nil {
+				return AgentRun{}, err
+			}
+		}
 	}
 	if outcome.ConfirmLoopFinish != nil {
 		var raw []byte
@@ -667,7 +716,14 @@ func (s *SQLiteStore) FinishAgentRun(ctx context.Context, id, owner string, outc
 	if err := tx.Commit(); err != nil {
 		return AgentRun{}, err
 	}
-	return s.AgentRun(ctx, id)
+	current, err := s.AgentRun(ctx, id)
+	if err != nil && outcome.expired != nil {
+		// Report the committed release even when the follow-up read failed.
+		current = *outcome.expired
+		current.Status, current.Error, current.FinishedAt = outcome.Status, outcome.Error, at
+		current.LeaseOwner, current.LeaseUntil, current.UpdatedAt = "", 0, at
+	}
+	return current, err
 }
 
 // A worker still holding a canceled lease needs its input until the run ends.
@@ -785,6 +841,8 @@ func (s *SQLiteStore) MarkAgentRunAttemptWrote(ctx context.Context, id string, a
 	return err
 }
 
+const agentRunExpiredMessage = "The worker stopped responding (lease expired)."
+
 // ReleaseExpiredAgentRuns recovers runs whose lease expired while leased or
 // running: a run that wrote nothing and has attempts left is queued again;
 // the others become interrupted (returned, so the caller can tell the
@@ -798,21 +856,23 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	if err != nil {
 		return nil, nil, err
 	}
+	var failures []error
 	expired := []AgentRun{}
 	for rows.Next() {
 		run, err := scanAgentRun(rows.Scan)
 		if err != nil {
-			rows.Close()
-			return nil, nil, err
+			failures = append(failures, err)
+			continue
 		}
 		expired = append(expired, run)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		failures = append(failures, err)
 	}
 	const revoke = `UPDATE agent_run_tokens SET revoked_at=? WHERE run_id=? AND revoked_at=0`
 	for _, run := range expired {
+		var err error
 		retry := !run.Wrote && run.Attempts < maxAttempts && !run.CancelRequested
 		var result sql.Result
 		var tx *sqlTx
@@ -822,7 +882,8 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			if run.Kind == AgentRunKindChat || run.Kind == AgentRunKindLoop {
 				tx, err = s.db.BeginTx(ctx, nil)
 				if err != nil {
-					return requeued, interrupted, err
+					failures = append(failures, err)
+					continue
 				}
 				exec = tx.ExecContext
 			}
@@ -836,24 +897,46 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 				tx.Rollback()
 			}
 		} else {
-			status, message := AgentRunInterrupted, "The worker stopped responding (lease expired)."
+			status, message := AgentRunInterrupted, agentRunExpiredMessage
 			if run.CancelRequested {
 				status, message = AgentRunCanceled, ""
+			} else if run.Kind == AgentRunKindChat {
+				var principal struct{ UserID string }
+				var payload struct{ Chat struct{ MessageID string } }
+				if json.Unmarshal(run.Principal, &principal) == nil && principal.UserID != "" && json.Unmarshal(run.Payload, &payload) == nil && payload.Chat.MessageID != "" {
+					outcome := AgentRunResult{Status: AgentRunDone, Attempt: run.Attempts, expired: &run,
+						IfReplyCompleted: &AgentRunReply{run.WorkspaceKey, run.SessionID, principal.UserID, payload.Chat.MessageID}}
+					if parent, resume := strings.CutPrefix(run.IdempotencyKey, AgentChatResumePrefix); resume {
+						outcome.ConsumeState = &AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: parent}
+					}
+					current, err := s.FinishAgentRun(ctx, run.ID, run.LeaseOwner, outcome, now)
+					if errors.Is(err, ErrAgentRunLeaseLost) || errors.Is(err, ErrAgentRunNotFound) {
+						continue
+					}
+					if err != nil {
+						failures = append(failures, err)
+					}
+					if current.Status == AgentRunInterrupted {
+						interrupted = append(interrupted, current)
+					}
+					continue
+				}
 			}
 			result, err = s.cancelOrExpireAgentRun(ctx, run.ID, `UPDATE agent_runs SET status=?,lease_owner='',lease_until=0,finished_at=?,error_text=?,updated_at=? WHERE id=? AND status=? AND lease_owner=? AND lease_until<?`, status, at, message, at, run.ID, run.Status, run.LeaseOwner, at)
 		}
 		if err != nil {
-			return requeued, interrupted, err
+			failures = append(failures, err)
+			continue
 		}
 		if count, err := result.RowsAffected(); err != nil || count != 1 {
 			if err != nil {
-				return requeued, interrupted, err
+				failures = append(failures, err)
 			}
 			continue
 		}
 		if tx == nil {
 			if _, err := s.db.ExecContext(ctx, revoke, at, run.ID); err != nil {
-				return requeued, interrupted, err
+				failures = append(failures, err)
 			}
 		}
 		current, err := s.AgentRun(ctx, run.ID)
@@ -861,7 +944,14 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 			continue // Deleted meanwhile, for example with its chat.
 		}
 		if err != nil {
-			return requeued, interrupted, err
+			failures = append(failures, err)
+			current = run
+			current.LeaseOwner, current.LeaseUntil, current.UpdatedAt = "", 0, at
+			if retry {
+				current.Status, current.NextAttemptAt = AgentRunQueued, at
+			} else if !run.CancelRequested {
+				current.Status, current.Error, current.FinishedAt = AgentRunInterrupted, agentRunExpiredMessage, at
+			}
 		}
 		if retry {
 			requeued = append(requeued, current)
@@ -874,7 +964,7 @@ func (s *SQLiteStore) ReleaseExpiredAgentRuns(ctx context.Context, now time.Time
 	}
 	// Tokens are useless a day after they expired.
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM agent_run_tokens WHERE expires_at<?`, millis(now.Add(-24*time.Hour)))
-	return requeued, interrupted, nil
+	return requeued, interrupted, errors.Join(failures...)
 }
 
 // ---------------------------------------------------------------- tokens

@@ -186,6 +186,99 @@ func TestTypedAggregateSuggestionWriters(t *testing.T) {
 	}
 }
 
+var batchPublicationCases = []struct{ event, id, payload string }{
+	{"agent.sessions_purged", "agent_sessions", "null"},
+	{"ai.conversation_created", "ai", `{"title":"Notes"}`},
+	{"custom_emoji.created", "custom_emoji", `{"name":"hello"}`},
+	{"cycles.automatically_maintained", "cycles", "null"},
+	{"drafts.deleted", "all", `{"count":1}`},
+	{"notification.welcome_test", "welcome", "null"},
+	{"project_update_settings.updated", "project_update_settings", `{"enabled":true}`},
+	{"release_pipeline.created", "release_pipeline", `{"name":"Release"}`},
+	{"release_pipeline.reordered", "release_pipelines", `{"ids":["release_pipeline_1"]}`},
+	{"review.imported", "review-import", `{"count":1}`},
+	{"schedules.maintained", "advanced_schedules", "null"},
+	{"webhook.deleted", "audit_log_stream", "null"},
+	{"webhook.updated", "application_webhooks", `{"managed":true}`},
+	{"webhook.updated", "audit_log_stream", `{"enabled":true}`},
+}
+
+func TestBatchMarkerPublication(t *testing.T) {
+	if len(batchPublicationCases) != len(aggregateMarkers) {
+		t.Fatal("each aggregate marker needs a publication comparison")
+	}
+	useProductionAggregateLookups(t)
+	before := localSQLiteFixture()
+	before.Webhooks = []domain.Webhook{{ID: "webhook_app_42", Name: "Before", ManagedBy: "application"}, {ID: "webhook_stream", AuditLog: true}}
+	before.AgentSessions = []domain.AgentSession{{ID: "agent_session_1", UserID: before.Viewer.ID}}
+	before.AIConversations = []domain.AIConversation{{ID: "ai_conversation_1", UserID: before.Viewer.ID}}
+	before.Drafts = []domain.Draft{{ID: "draft_1", UserID: before.Viewer.ID}}
+	before.CustomEmojis = []domain.CustomEmoji{{ID: "custom_emoji_1", Name: "hello"}}
+	before.ReleasePipelines = []domain.ReleasePipeline{{ID: "release_pipeline_1", Name: "Release"}}
+	before.Settings["projectUpdates"] = map[string]any{"enabled": false}
+	after := cloneBootstrap(before)
+	after.Webhooks[0].Name = "After"
+	after.Webhooks = after.Webhooks[:1]
+	after.Cycles[0].Status = "completed"
+	after.Drafts, after.AgentSessions = nil, nil
+	after.Settings["projectUpdates"] = map[string]any{"enabled": true}
+	left, right, release := aggregateImages(t, before, after, "stored-frame")
+	defer release()
+	probe := &SQLiteStore{metadataResidency: newMetadataResidency()}
+	for _, tc := range batchPublicationCases {
+		t.Run(tc.event+"/"+tc.id, func(t *testing.T) {
+			ctx := t.Context()
+			payload := json.RawMessage(tc.payload)
+			// Check both legacy winners directly, before measuring the typed path.
+			legacy := func(prior bool) (metadataAggregateNode, error) {
+				image := right
+				if prior {
+					image = left
+				}
+				node, err := metadataAggregateResolve(ctx, image, tc.id)
+				if node != nil {
+					t.Fatalf("legacy lookup found an entity (prior=%t)", prior)
+				}
+				return node, err
+			}
+			counts := CountAggregateResolutionForTesting()
+			want, err := probe.prepareMetadataAggregateResolvedOutputs(ctx, legacy, tc.id, true, payload, tc.event, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer want.Close()
+			if got := counts(); got.ImageSearches != 2 {
+				t.Fatalf("legacy before and after lookups: %+v", got)
+			}
+			if nativeAggregateEntity(before, tc.id) != nil || nativeAggregateEntity(after, tc.id) != nil {
+				t.Fatal("legacy native lookup found an entity")
+			}
+			counts = CountAggregateResolutionForTesting()
+			ref := eventAggregateRef(tc.event, tc.id)
+			got, err := probe.prepareMetadataAggregatePublication(ctx, left, right, ref, true, payload, tc.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer got.Close()
+			previous := aggregatePreviousValuesRef(before, after, ref)
+			realtime := enrichRealtimePayload(payload, aggregateJSONValueRef(after, ref), tc.event)
+			if work := counts(); work != (AggregateResolutionCounts{}) || ref != (RecordKey{Kind: aggregateExternal, ID: tc.id}) {
+				t.Errorf("batch reference %+v, work %+v", ref, work)
+			}
+			hook := func(previous, snapshot json.RawMessage) domain.DomainEvent {
+				return webhookEvent(ctx, domain.DomainEvent{Type: tc.event, AggregateID: tc.id, Payload: payload, PreviousValues: previous}, snapshot)
+			}
+			expected := hook(want.PreviousValues, want.RealtimePayload)
+			if !reflect.DeepEqual(hook(got.PreviousValues, got.RealtimePayload), expected) || !reflect.DeepEqual(hook(previous, realtime), expected) {
+				t.Fatal("batch changed the event, previous values or realtime snapshot")
+			}
+			if got := storedEventAggregateRef(tc.event, tc.id); got != (RecordKey{ID: tc.id}) {
+				t.Errorf("changed stored reference: %+v", got)
+			}
+		})
+	}
+}
+
 func TestTypedAggregateCheckSpoolAccounting(t *testing.T) {
 	source, err := captureMetadataLogicalSource(t.Context(), aggregateRefImage(), copyStamp{})
 	if err != nil {

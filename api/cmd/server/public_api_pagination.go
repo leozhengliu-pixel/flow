@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -41,9 +42,11 @@ type pageArgs struct {
 	OrderBy  string
 	// IncludeArchived returns archived (and retired) resources too.
 	IncludeArchived bool
+	FilterKey       string
 }
 
 type pageCursor struct {
+	FilterKey  string `json:"f,omitempty"`
 	OrderBy    string `json:"o"`
 	At         string `json:"t"`
 	ID         string `json:"i"`
@@ -58,7 +61,11 @@ type pageKey struct {
 }
 
 func (k pageKey) cursor(orderBy string) string {
-	raw, _ := json.Marshal(pageCursor{OrderBy: orderBy, At: k.At.UTC().Format(time.RFC3339Nano), ID: k.ID, Occurrence: k.Occurrence})
+	return (pageArgs{OrderBy: orderBy}).cursor(k)
+}
+
+func (args pageArgs) cursor(k pageKey) string {
+	raw, _ := json.Marshal(pageCursor{FilterKey: args.FilterKey, OrderBy: args.OrderBy, At: k.At.UTC().Format(time.RFC3339Nano), ID: k.ID, Occurrence: k.Occurrence})
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
@@ -162,6 +169,23 @@ func parsePageArgs(r *http.Request, orderings ...string) (pageArgs, error) {
 		}
 		args.IncludeArchived = value
 	}
+	pageFilters := false
+	if r.URL.Path == "/api/documents" {
+		fields := documentPageFilters(query)
+		pageFilters = fields != (documentPageFilter{})
+		team, archived := strings.TrimSpace(query.Get("teamId")), includeArchived(r)
+		search, filter := strings.TrimSpace(query.Get("query")), strings.TrimSpace(query.Get("filter"))
+		// Also without filters, so that only cursors of older servers lack the key.
+		raw, _ := json.Marshal([]any{fields, team, search, filter, archived})
+		sum := sha256.Sum256(raw)
+		args.FilterKey = encodeCursorBytes(sum[:])
+	}
+	for _, cursor := range []*pageCursor{args.After, args.Before} {
+		// Servers before this check issued cursors without a key, also for the older filters.
+		if cursor != nil && cursor.FilterKey != args.FilterKey && (cursor.FilterKey != "" || pageFilters) {
+			return args, fmt.Errorf("%w: cursor was issued for different filters", errPageArgs)
+		}
+	}
 	return args, nil
 }
 
@@ -259,8 +283,8 @@ func paginateConnection[T any](items []T, key func(T) pageKey, args pageArgs) co
 		result.Nodes = []T{}
 	}
 	if len(result.Nodes) > 0 {
-		startCursor := key(result.Nodes[0]).cursor(args.OrderBy)
-		endCursor := key(result.Nodes[len(result.Nodes)-1]).cursor(args.OrderBy)
+		startCursor := args.cursor(key(result.Nodes[0]))
+		endCursor := args.cursor(key(result.Nodes[len(result.Nodes)-1]))
 		result.PageInfo.StartCursor, result.PageInfo.EndCursor = &startCursor, &endCursor
 	}
 	return result

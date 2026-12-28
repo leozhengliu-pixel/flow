@@ -9,6 +9,7 @@ import { toast } from "@/lib/toast";
 
 import { useI18n } from "@/i18n/i18n";
 import { createAgentSession } from "@/lib/api";
+import { reviewPath } from "@/lib/app-routes";
 import { targetCommentHash } from "@/lib/review-comment-navigation";
 import type { ReviewEvent } from "@/types/flow";
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
@@ -23,7 +24,7 @@ export type PullRequestCommentActionsProps = {
   event: ReviewEvent;
   reviewId: string;
   issueIds?: string[];
-  reviewUrl?: string;
+  reviewSlug?: string;
   onAgentSessionCreated?: (sessionId: string) => void;
 };
 
@@ -31,7 +32,7 @@ export function PullRequestCommentActions({
   event,
   reviewId,
   issueIds = [],
-  reviewUrl,
+  reviewSlug,
   onAgentSessionCreated,
 }: PullRequestCommentActionsProps) {
   const { t } = useI18n();
@@ -43,7 +44,8 @@ export function PullRequestCommentActions({
 
   const copyLink = async () => {
     const hash = targetCommentHash(event.id);
-    const url = `${reviewUrl ?? location.href.split("#")[0]}#${hash}`;
+    const path = reviewSlug ? reviewPath(workspace, { slugId: reviewSlug }, isCodeComment ? "changes" : "overview") : location.pathname;
+    const url = new URL(`${path}#${hash}`, location.origin).href;
     await navigator.clipboard.writeText(url);
     toast.success(t("Comment URL copied to clipboard"));
   };

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -12,7 +13,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/i18n/i18n";
-import { listAgentSessions } from "@/lib/api";
+import { readAgentHistory } from "@/lib/agent-history";
 import type { AgentSession } from "@/types/flow";
 import {
   buildChatHistory,
@@ -39,6 +40,7 @@ export function AgentChatHistoryPopover({
   open,
   anchorRef,
   sessions,
+  removed,
   related,
   toolbarSessionIds,
   onSelect,
@@ -48,6 +50,7 @@ export function AgentChatHistoryPopover({
   /** The history button; the popover sits above it, right-aligned, and clicks on it do not count as outside clicks. */
   anchorRef: RefObject<HTMLElement | null>;
   sessions: AgentSession[] | undefined;
+  removed?: Set<string>;
   /** The page entity, to list its chats first. */
   related?: ChatHistoryEntity;
   /** Chats currently open in the toolbar chat; they carry a "Toolbar" label. */
@@ -64,6 +67,7 @@ export function AgentChatHistoryPopover({
       onSelect={onSelect}
       related={related}
       sessions={sessions}
+      removed={removed}
       toolbarSessionIds={toolbarSessionIds}
     />
   );
@@ -72,6 +76,7 @@ export function AgentChatHistoryPopover({
 function ChatHistoryDialog({
   anchorRef,
   sessions,
+  removed,
   related,
   toolbarSessionIds,
   onSelect,
@@ -83,28 +88,40 @@ function ChatHistoryDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
-  const [focusedId, setFocusedId] = useState<string>();
+  const [pickedId, setPickedId] = useState<string>();
   const [position, setPosition] = useState<CSSProperties>();
   const [fade, setFade] = useState({ top: false, bottom: false });
 
   // Some pages load the workspace without the viewer's chats (project and issue pages), so ask for them on open.
   const [listed, setListed] = useState<AgentSession[]>();
+  const [status, setStatus] = useState<"loading" | "more" | "done" | "failed">("loading");
+  const progress = useRef({ cursor: "", seen: new Set<string>() });
+  const emptyPage = useRef(false);
+  const pause = useEffectEvent(() => !related && !query.trim());
+  if (status === "more" && (related || query.trim())) setStatus("loading");
   useEffect(() => {
+    if (status !== "loading") return;
     let active = true;
-    void Promise.resolve()
-      .then(() => listAgentSessions())
-      .then((next) => { if (active && Array.isArray(next)) setListed(next); })
-      .catch(() => undefined);
+    void readAgentHistory(items => {
+      if (active) setListed(previous => (previous ?? []).concat(items));
+      if (active) emptyPage.current = !items.length;
+      return active;
+    }, progress.current, pause)
+      .then(() => active && setStatus(progress.current.cursor ? "more" : "done"))
+      .catch(() => active && setStatus("failed"));
     return () => { active = false; };
-  }, []);
+  }, [status]);
+  // A chat removed from live data stays removed even if an earlier request returns it.
+  const [observed, setObserved] = useState(() => new Set(sessions?.map(item => item.id)));
+  if (sessions?.some(item => !observed.has(item.id))) setObserved(new Set([...observed, ...sessions.map(item => item.id)]));
   const sourceSessions = useMemo(() => {
     const byId = new Map((sessions ?? []).map((item) => [item.id, item]));
     for (const item of listed ?? []) {
       const known = byId.get(item.id);
-      if (!known || Date.parse(item.updatedAt) > Date.parse(known.updatedAt)) byId.set(item.id, item);
+      if (known ? Date.parse(item.updatedAt) > Date.parse(known.updatedAt) : !observed.has(item.id) && !removed?.has(item.id)) byId.set(item.id, item);
     }
     return chatHistorySessions([...byId.values()]);
-  }, [sessions, listed]);
+  }, [sessions, listed, observed, removed]);
   const newChat = t("New chat");
   const history = useMemo(
     () => buildChatHistory(sourceSessions, { query, related, fallbackTitle: newChat }),
@@ -143,26 +160,34 @@ function ChatHistoryDialog({
     return () => document.removeEventListener("pointerdown", onPointerDown, true);
   }, [anchorRef, onClose]);
 
-  const updateFade = useCallback(() => {
+  const updateViewport = useCallback((manual = false) => {
     const viewport = viewportRef.current;
     if (!viewport) return;
     const top = viewport.scrollTop > 0;
     const bottom = viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1;
     setFade((current) => (current.top === top && current.bottom === bottom ? current : { top, bottom }));
-  }, []);
-  useLayoutEffect(updateFade, [updateFade, history, position]);
+    if (status === "more" && (manual || viewport.clientHeight > 0 && !emptyPage.current) &&
+      viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 128) setStatus("loading");
+  }, [status]);
+  useLayoutEffect(updateViewport, [updateViewport, history, position]);
 
   const focusRow = useCallback((id: string | undefined, scroll: boolean) => {
-    setFocusedId(id);
+    setPickedId(id);
     if (!id || !scroll) return;
     const rows = dialogRef.current?.querySelectorAll<HTMLElement>("[data-row-id]") ?? [];
     Array.from(rows).find((element) => element.dataset.rowId === id)?.scrollIntoView?.({ block: "nearest" });
   }, []);
 
   const rows = history.rows;
+  const focusedId = pickedId ?? (query.trim() ? rows[0]?.id : undefined);
   const move = (step: 1 | -1) => {
+    if (step === 1) updateViewport(true);
     if (!rows.length) return;
     const index = rows.findIndex((session) => session.id === focusedId);
+    if (step === 1 && index === rows.length - 1 && progress.current.cursor && status !== "failed") {
+      if (status === "more") setStatus("loading");
+      return;
+    }
     const next = index < 0 ? (step === 1 ? 0 : rows.length - 1) : (index + step + rows.length) % rows.length;
     focusRow(rows[next].id, true);
   };
@@ -173,7 +198,7 @@ function ChatHistoryDialog({
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || (status === "failed" && (event.key === "Tab" || event.target instanceof HTMLButtonElement && event.key === "Enter"))) return;
     switch (event.key) {
       case "Escape":
         event.preventDefault();
@@ -189,7 +214,6 @@ function ChatHistoryDialog({
         move(-1);
         break;
       case "Tab":
-        // Focus stays in the search field; Tab walks the list like the arrow keys.
         event.preventDefault();
         move(event.shiftKey ? -1 : 1);
         break;
@@ -199,6 +223,7 @@ function ChatHistoryDialog({
         focusRow(rows[0].id, true);
         break;
       case "End":
+        if (status === "more") setStatus("loading");
         if (!rows.length) break;
         event.preventDefault();
         focusRow(rows[rows.length - 1].id, true);
@@ -264,10 +289,11 @@ function ChatHistoryDialog({
     >
       <div className={styles.header}>
         <form onSubmit={(event) => event.preventDefault()}>
-          <span className="sr-only" role="status">{t("Showing {count} items").replace("{count}", () => String(rows.length))}</span>
+          <span className="sr-only" role="status">{t(rows.length === 1 ? "Showing {count} item" : "Showing {count} items").replace("{count}", () => String(rows.length))}</span>
           <input
             aria-activedescendant={focusedId ? rowId(focusedId) : undefined}
             aria-autocomplete="list"
+            aria-description={t("Scroll down or search to load older chats.")}
             aria-controls={listId}
             aria-expanded="true"
             aria-label={t("Chat history")}
@@ -277,8 +303,7 @@ function ChatHistoryDialog({
               const value = event.target.value;
               setQuery(value);
               // A search puts the cursor on its best match; clearing it leaves nothing highlighted.
-              const first = buildChatHistory(sourceSessions, { query: value, related, fallbackTitle: newChat }).rows[0];
-              setFocusedId(value.trim() ? first?.id : undefined);
+              setPickedId(undefined);
               viewportRef.current?.scrollTo?.({ top: 0 });
             }}
             placeholder={t("Chat history")}
@@ -290,10 +315,11 @@ function ChatHistoryDialog({
         </form>
       </div>
       <div className={styles.body}>
-        <div className={styles.viewport} onScroll={updateFade} ref={viewportRef}>
+        <div className={styles.viewport} onScroll={() => updateViewport(true)}
+          onWheel={event => { if (event.deltaY > 0) updateViewport(true); }} onTouchMove={() => updateViewport(true)} ref={viewportRef}>
           <div aria-hidden="true" className={styles.fadeTop} data-visible={fade.top} />
           <div aria-label={t("Chat history")} className={styles.list} id={listId} role="listbox">
-            {rows.length === 0 ? (
+            {rows.length === 0 && status === "done" ? (
               <div className={styles.empty}>{t("No matching history")}</div>
             ) : history.sections.map((section, index) => (
               <div className={styles.section} key={section.id} role="group" aria-label={history.flat ? undefined : sectionLabel(section)}>
@@ -303,6 +329,7 @@ function ChatHistoryDialog({
               </div>
             ))}
           </div>
+          {status === "failed" && <div role="alert">{t("Couldn't load chat history.")} <button onClick={() => { inputRef.current?.focus(); setStatus("loading"); }}>{t("Retry")}</button></div>}
           <div aria-hidden="true" className={styles.fadeBottom} data-visible={fade.bottom} />
         </div>
       </div>

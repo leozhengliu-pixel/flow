@@ -2,6 +2,8 @@ import { clearStoredNavigation, readNavigationCache, writeNavigationCache } from
 import * as surfaces from '@/lib/resource-window-adapters'
 import { ApiError, currentReadSession } from '@/lib/api-client'
 import * as api from '@/lib/api'
+import { cyclePath, myIssuesPath, workspaceSavedViewPath, pulseViewPath } from '@/lib/app-routes'
+import { issueBreadcrumbs } from '@/lib/issue-navigation-context'
 import { toast } from '@/lib/toast'
 import * as resume from '@/lib/local-store-resume'
 import { resetDraftAutosaves } from '@/lib/draft-autosave'
@@ -22,7 +24,7 @@ import { ActionDialogHost } from '@/components/ui/action-dialogs'
 import { registerSessionEditor } from '@/lib/session-cache-registry'
 import { queueIssueWrite } from '@/lib/issue-mutation-queue'
 
-let receive: (event: { type: string; payload: { entity: typeof saved } }) => Promise<void>
+let receive: (event: { type: string; aggregateId?: string; payload: { entity?: typeof saved; draftIds?: string[] } }) => Promise<void>
 vi.mock('@/hooks/use-workspace-realtime', () => ({ useWorkspaceRealtime: ({ onRemoteSync }: { onRemoteSync: typeof receive }) => {
   receive = onRemoteSync
   return { connected: false, presence: [] }
@@ -33,19 +35,23 @@ vi.mock('@/components/layout/sidebar', async original => ({
 }))
 vi.mock('@/lib/route-pages', async () => {
   const page = Object.assign(() => null, { preload: async () => {} })
+  const { AuthPage } = await import('./components/auth/auth-page')
   const { InviteLinkAccept } = await import('./components/auth/invite-link-accept')
   return {
-    CreateIssueDialog: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
+    CreateIssueDialog: page, PulsePage: page, IssueExplorerPage: page, DetailPane: Object.assign(({ data }: { data: ReturnType<typeof makeBootstrap> }) => data.issues[0]?.id === 'issue_12'
       ? <Composer drafts={data.drafts} draftType="comment" draftResourceId="issue_12" draftTitle="Test issue" draftMetadata={{ resourceType: 'issue' }}/>
       : <div>Issue editor</div>, { preload: page.preload }), ProjectDetailPage: page, InviteLinkAccept, CommandMenu: page, BulkActionBar: page,
-    SettingsPage: ({ onLogout }: { onLogout: () => void }) => <button onClick={onLogout}>Sign out</button>,
-    AuthPage: () => <div>Signed out</div>,
+    SettingsPage: ({ onLogout, onWorkspaceUpdate }: { onLogout: () => void; onWorkspaceUpdate: (input: { name: string }) => void }) =>
+      <><button onClick={onLogout}>Sign out</button><button onClick={() => onWorkspaceUpdate({ name: 'Updated' })}>Update workspace</button></>,
+    AuthPage: (props: Parameters<typeof AuthPage>[0]) => useLocation().pathname.startsWith('/invite/') ? <AuthPage {...props}/> : <div>Signed out</div>,
+    CycleDetailPage: ({ cycle }: { cycle: { name: string } }) => <h1 data-testid="cycle-title">{cycle.name}</h1>,
+    WorkspaceOnboarding: () => <div>Create workspace</div>,
     MyIssuesPage: ({ data, onUpdateIssues, onNavigateView }: {
       data: ReturnType<typeof makeBootstrap>
       onUpdateIssues: (ids: string[], input: { priority: number }) => Promise<unknown>
       onNavigateView: (view: string, href: string) => void
     }) => <main>
-      <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 })}>Edit batch</button>
+      <button onClick={() => void onUpdateIssues(['issue-1'], { priority: 1 }).catch(() => {})}>Edit batch</button>
       <button onClick={() => onNavigateView('assigned', '/other/my-issues')}>Switch</button>
       <button onClick={() => onNavigateView('assigned', '/workspace/issue/TST-12')}>Open issue</button>
       {data.drafts?.map(draft => draft.body)}
@@ -551,14 +557,16 @@ it('assigns older issue drafts only after startup verifies the session and accou
   expect(localStorage.getItem(key)).toBeNull()
 })
 
-it.each([true, false])('applies a paged batch reply only in its original workspace (switch: %s)', async change => {
+it.each([[true, false], [false, false], [true, true], [false, true]])('applies a paged batch reply only in its original workspace (switch: %s, conflict: %s)', async (change, conflict) => {
+  const notice = vi.spyOn(toast, 'error').mockReturnValue(0)
   const first = makeBootstrap({ issueCollectionPaged: true, userSettings: {}, issues: [] })
   const other = { ...first, workspace: { ...first.workspace, id: 'second', urlKey: 'other' } }
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
   const batch = vi.fn(async () => {
     await pending
-    return Response.json([makeIssue({ title: 'Batch reply' })])
+    const current = [makeIssue({ title: 'Batch reply', version: 2 })]
+    return conflict ? Response.json({ code: 'VERSION_CONFLICT', current }, { status: 409 }) : Response.json(current)
   })
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
@@ -576,6 +584,7 @@ it.each([true, false])('applies a paged batch reply only in its original workspa
   await act(async () => { finish() })
   if (change) expect(page).not.toHaveTextContent('Batch reply')
   else expect(page).toHaveTextContent('Batch reply')
+  expect(notice).toHaveBeenCalledTimes(conflict && !change ? 1 : 0)
 })
 
 const saved = {
@@ -583,7 +592,7 @@ const saved = {
   title: 'Test issue', metadata: { resourceType: 'issue' }, createdAt: '', updatedAt: '',
 }
 
-async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', response = 'saved') {
+async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', response = 'saved', rows = [saved]) {
   resetDraftAutosaves()
   const path = '/workspace/my-issues'
   window.history.replaceState(null, '', path)
@@ -599,14 +608,22 @@ async function openStoredIssues(start: 'prepared' | 'resumed' | 'ordinary', resp
   if (start === 'ordinary') vi.spyOn(resume, 'loadLocalWorkspace').mockResolvedValueOnce(data)
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
+  const actualList = api.listDrafts
   const list = vi.spyOn(api, 'listDrafts').mockImplementation(async key => {
     if (key !== 'workspace') return []
     if (start !== 'ordinary') await pending
     if (response === 'fail' && list.mock.calls.length === 1) throw new Error('offline')
-    return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, saved]
+    return [{ ...saved, userId: 'other', id: 'elsewhere', body: 'Other account' }, ...rows]
   })
+  if (response === 'paged') list.mockImplementation(actualList)
   if (response === 'retry') list.mockRejectedValueOnce(new Error('offline'))
+  if (response === 'busy') list.mockRejectedValueOnce(Object.assign(new ApiError('Unavailable', 429), { retryAfterMs: 3000 }))
   vi.stubGlobal('fetch', async (url: string) => {
+    if (response === 'paged' && url === '/api/drafts') return Response.json([saved], { headers: { 'X-Next-Cursor': 'next' } })
+    if (response === 'paged' && url === '/api/drafts?cursor=next') {
+      if (list.mock.calls.length === 1) return Response.json({}, { status: 429, headers: { 'Retry-After': '3' } })
+      return Response.json([{ ...saved, id: 'later', body: 'Later page' }])
+    }
     if (url === '/api/auth/logout') return new Response(null, { status: 204 })
     if (url === '/api/auth/session') return Response.json(startup.session)
     if (url === '/api/account/bootstrap') return Response.json(startup.account)
@@ -629,6 +646,90 @@ it.each(['prepared', 'resumed', 'ordinary'] as const)('loads viewer drafts once 
   await finish()
   expect(screen.getByRole('main')).toHaveTextContent(saved.body)
   expect(screen.getByRole('main')).not.toHaveTextContent('Other account')
+  expect(list).toHaveBeenCalledOnce()
+})
+
+it.each(['prepared', 'ordinary'] as const)('retries incomplete drafts after the server pause on %s startup', async start => {
+  vi.useFakeTimers()
+  const { list } = await openStoredIssues(start, 'paged')
+  await advance(0)
+  expect(list).toHaveBeenCalledOnce()
+  const page = screen.getByRole('main')
+  expect(page).toHaveTextContent(saved.body)
+  await act(async () => { await receive({ type: 'draft.deleted', aggregateId: saved.id, payload: {} }) })
+  await advance(2999)
+  expect(list).toHaveBeenCalledOnce()
+  await advance(1001)
+  expect(page).toHaveTextContent('Later page')
+  expect(page).not.toHaveTextContent(saved.body)
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('retries the first deferred draft read after the server pause', async () => {
+  vi.useFakeTimers()
+  const { list, finish } = await openStoredIssues('prepared', 'busy')
+  await finish()
+  await advance(2999)
+  expect(list).toHaveBeenCalledOnce()
+  await advance(1)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('main')).toHaveTextContent(saved.body)
+})
+
+it.each([400, 429])('handles a first-page %i during a scheduled draft retry', async status => {
+  vi.useFakeTimers()
+  const { list } = await openStoredIssues('prepared', 'paged')
+  await advance(0)
+  list.mockRejectedValueOnce(Object.assign(new ApiError('Unavailable', status), { retryAfterMs: 5000 }))
+  await advance(3000)
+  expect(list).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('main')).toHaveTextContent(saved.body)
+  await advance(4999)
+  expect(list).toHaveBeenCalledTimes(2)
+  await advance(1)
+  if (status === 429) {
+    // The third attempt uses the existing 30-second pause.
+    await advance(24_999)
+    expect(list).toHaveBeenCalledTimes(2)
+    await advance(1)
+    expect(list).toHaveBeenCalledTimes(3)
+    expect(screen.getByRole('main')).toHaveTextContent('Later page')
+  } else {
+    await act(async () => { await receive({ type: 'draft.created', payload: { entity: { ...saved, id: 'new' } } }) })
+    await advance(60_000)
+    expect(list).toHaveBeenCalledTimes(2)
+  }
+})
+
+it('keeps a full draft replacement when an earlier startup list arrives', async () => {
+  const { list, finish } = await openStoredIssues('prepared')
+  list.mockResolvedValueOnce([{ ...saved, id: 'new', body: 'Replacement' }])
+  await act(async () => { await receive({ type: 'drafts.deleted', payload: {} }) })
+  const page = screen.getByRole('main')
+  expect(page).toHaveTextContent('Replacement')
+  await finish()
+  expect(page).toHaveTextContent('Replacement')
+  expect(page).not.toHaveTextContent(saved.body)
+  expect(list).toHaveBeenCalledTimes(2)
+})
+
+it('merges startup drafts by revision and remembers single and bulk deletions', async () => {
+  const row = (id: string, body: string, revision: number) => ({ ...saved, id, body, updatedAt: `2026-01-01T00:00:00.00000000${revision}Z` })
+  const { list, finish } = await openStoredIssues('prepared', 'saved', [
+    saved, row('a', 'Old page', 1), row('b', 'New page', 2),
+    row('c', 'Deleted singly', 1), row('d', 'Deleted together', 1),
+  ])
+  await act(async () => {
+    await receive({ type: 'draft.deleted', aggregateId: 'c', payload: {} })
+    await receive({ type: 'draft.created', payload: { entity: row('new', 'Just created', 1) } })
+    await receive({ type: 'draft.updated', payload: { entity: row('a', 'New event', 2) } })
+    await receive({ type: 'draft.updated', payload: { entity: row('b', 'Old event', 1) } })
+    await receive({ type: 'drafts.deleted', payload: { draftIds: ['d'] } })
+  })
+  await finish()
+  const page = screen.getByRole('main')
+  for (const body of [saved.body, 'Just created', 'New event', 'New page']) expect(page.textContent?.split(body)).toHaveLength(2)
+  expect(page).not.toHaveTextContent(/Old page|Old event|Deleted singly|Deleted together|Other account/)
   expect(list).toHaveBeenCalledOnce()
 })
 
@@ -725,4 +826,162 @@ it.each(['sign-out', 'switch'])('ignores a late viewer draft after %s', async ac
   await finish()
   expect(screen.getByText(action === 'switch' ? /other Test issue/ : 'Signed out')).toBeVisible()
   expect(screen.queryByText(saved.body, { exact: false })).toBeNull()
+})
+
+it('opens the first workspace from a mail invitation after sign-in', async () => {
+  const data = makeBootstrap({ userSettings: {} })
+  const membership = { workspace: data.workspace, role: 'Member' }
+  let joined = false
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: joined ? [membership] : [] })
+    if (url === '/api/auth/providers') return Response.json({ email: true, providers: [] })
+    if (url === '/api/invitations/preview/mail') return Response.json({ ...membership, email: viewer.email, role: 'member' })
+    if (url === '/api/invitations/accept') {
+      joined = JSON.parse(String(init.body)).token === 'mail'
+      return Response.json(membership)
+    }
+    if (joined && url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={['/invite/mail']}><I18nProvider><Location/><App/></I18nProvider></MemoryRouter>)
+  })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Join workspace' })) })
+  expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues/assigned')
+  expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
+})
+
+it('opens a numbered cycle link in its team and keeps the cycle in the issue trail', async () => {
+  const data = makeBootstrap({ userSettings: {}, teamSettings: {}, cycleSettings: {}, teamMembers: [], members: [], favorites: [], savedViews: [], documents: [] })
+  const team = data.teams[0]
+  const other = { ...team, key: 'OTH', id: 'other' }
+  data.teams = [other, team]
+  const cycle = {
+    id: 'release', teamId: team.id, number: 1, name: 'Release week', status: 'current' as const,
+    description: '', startsAt: '2026-08-01', endsAt: '2026-08-07', capacity: 5, resources: [],
+    favorite: false, createdAt: '2026-07-31', updatedAt: '2026-07-31',
+  }
+  data.cycles = [{ ...cycle, id: 'planning', name: 'Planning week', teamId: other.id }, cycle]
+  const path = cyclePath(data.workspace.urlKey, team.key, cycle)
+  await openPage(path, async () => Response.json(data))
+  expect.soft(screen.getByTestId('cycle-title')).toHaveTextContent(cycle.name)
+  expect(issueBreadcrumbs(data, data.issues[0], path).at(-1)).toMatchObject({ label: cycle.name, href: path })
+})
+
+it.each(['failed request', 'membership change'])('retries a former workspace address after a %s', async reason => {
+  const data = makeBootstrap({ userSettings: {} })
+  const path = myIssuesPath('former', 'created')
+  const account = { viewer, workspaces: [{ workspace: data.workspace }] }
+  const joined = { ...data.workspace, id: 'new', urlKey: 'joined' }
+  const lookup = vi.fn()
+    .mockImplementationOnce(() => reason === 'failed request' ? Response.json({}, { status: 400 }) : Response.json(account))
+    .mockImplementation(() => Response.json({ ...account, renamedWorkspaceId: reason === 'failed request' ? data.workspace.id : joined.id }))
+  history.replaceState(null, '', path)
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap?previousKey=former') return lookup()
+    if (url === '/api/account/bootstrap') return new Headers(init.headers).get('X-Workspace-Key') === 'former'
+      ? Response.json({}, { status: 404 }) : Response.json(account)
+    if (url === '/api/workspaces/workspace') {
+      account.workspaces.push({ workspace: joined })
+      return Response.json(data)
+    }
+    if (url === '/api/issue-records/bootstrap') return Response.json(new Headers(init.headers).get('X-Workspace-Key') === 'joined' ? { ...data, workspace: joined } : data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><Location/>
+      <Link to="/workspace/settings/account/preferences">Workspace settings</Link><Link to={path}>Former address</Link><App/>
+    </I18nProvider></MemoryRouter>)
+  })
+  expect(screen.getByText('This workspace does not exist.')).toBeVisible()
+  expect(lookup).toHaveBeenCalledOnce()
+  await act(async () => { fireEvent.click(screen.getByText('Workspace settings')) })
+  if (reason === 'membership change') await act(async () => { fireEvent.click(screen.getByText('Update workspace')) })
+  await act(async () => { fireEvent.click(screen.getByText('Former address')) })
+  expect(lookup).toHaveBeenCalledTimes(2)
+  expect(screen.getByRole('status')).toHaveTextContent(myIssuesPath(reason === 'failed request' ? 'workspace' : 'joined', 'created'))
+})
+
+it.each([true, false])('waits for one former key lookup and uses the latest address (found %s)', async found => {
+  const data = makeBootstrap({ userSettings: {} })
+  const account = { viewer, workspaces: [{ workspace: data.workspace }] }
+  const path = myIssuesPath('old', 'created')
+  const suffix = '?filter=a%26b#last'
+  function Address() {
+    const { pathname, search, hash } = useLocation()
+    return <>
+      <output data-testid="address">{pathname + search + hash}</output>
+      <Link to={path + suffix}>Filter issues</Link>
+      <Link to={path + '#another'}>Another section</Link>
+    </>
+  }
+  let answer!: () => void
+  const pending = new Promise<void>(resolve => { answer = resolve })
+  const lookup = vi.fn(async () => {
+    await pending
+    return Response.json({ ...account, renamedWorkspaceId: found ? data.workspace.id : undefined })
+  })
+  history.replaceState(null, '', path)
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap?previousKey=old') return lookup()
+    if (url === '/api/account/bootstrap') return new Headers(init.headers).get('X-Workspace-Key') === 'old'
+      ? Response.json({}, { status: 404 }) : Response.json(account)
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><Address/><App/></I18nProvider></MemoryRouter>)
+  })
+  await act(async () => { fireEvent.click(screen.getByText('Filter issues')) })
+  expect.soft(document.querySelector('.organization-not-found')).toBeNull()
+  await act(async () => answer())
+  if (found) {
+    expect(screen.getByTestId('address')).toHaveTextContent(myIssuesPath(data.workspace.urlKey, 'created') + suffix)
+  } else {
+    expect(screen.getByText('This workspace does not exist.')).toBeVisible()
+    await act(async () => { fireEvent.click(screen.getByText('Another section')) })
+  }
+  expect(lookup).toHaveBeenCalledOnce()
+})
+
+it('reopens a former workspace address with its original query and fragment', async () => {
+  const data = makeBootstrap({ userSettings: {} })
+  const account = { viewer, workspaces: [{ workspace: data.workspace }] }
+  const suffix = '?filter=one%26two#section'
+  const path = myIssuesPath('before', 'created') + suffix
+  function Address() {
+    const { pathname, search, hash } = useLocation()
+    return <output>{pathname + search + hash}</output>
+  }
+  history.replaceState(null, '', path)
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.startsWith('/api/account/bootstrap') && new Headers(init.headers).get('X-Workspace-Key') === 'before') {
+      return Response.json({}, { status: 404 })
+    }
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json(account)
+    if (url === '/api/account/bootstrap?previousKey=before') return Response.json({ ...account, renamedWorkspaceId: data.workspace.id })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+  await act(async () => {
+    render(<MemoryRouter initialEntries={[path]}><I18nProvider><Address/><App/></I18nProvider></MemoryRouter>)
+  })
+  expect(screen.getByRole('status')).toHaveTextContent(myIssuesPath(data.workspace.urlKey, 'created') + suffix)
+  expect(screen.getByText(`workspace ${data.issues[0].title}`)).toBeVisible()
+})
+
+it('resolves a generic saved view link to the matching Pulse feed', async () => {
+  const data = makeBootstrap({ userSettings: {}, savedViews: [{
+    id: 'feed', slugId: 'news', resource: 'pulse', scope: 'personal', name: 'News', view: 'all',
+    description: '', createdAt: '', updatedAt: '', display: {}, filters: [],
+  }] })
+  data.workspaceSettings.featureFlags.pulse = true
+  const path = workspaceSavedViewPath(data.workspace.urlKey, 'news')
+  history.replaceState(null, '', path)
+  await openPage(path, async () => Response.json(data))
+  expect(screen.getByRole('status')).toHaveTextContent(pulseViewPath(data.workspace.urlKey, 'feed'))
 })

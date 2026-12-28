@@ -1575,20 +1575,61 @@
         "summary": "GET /api/agent/sessions",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
-          "2XX": {
-            "description": "Success. The response is not described by this document.",
+          "200": {
+            "description": "Without a cursor, all active chats in stored order. Cursor pages return up to 200 chats, newest first. Short chats stay complete. Large or offloaded chats omit messages and feedback and set messagesOmitted.",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object"
+                          }
+                        },
+                        "nextCursor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "nextCursor"
+                      ]
+                    }
+                  ]
+                }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           },
           "default": {
             "$ref": "#/components/responses/Error"
           }
         },
         "x-flow-internal": true,
-        "x-flow-source": "main.go"
+        "x-flow-source": "main.go",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "allowEmptyValue": true,
+            "description": "Start with an empty cursor. Follow nextCursor until empty. Omit cursor for all active chats as an array in stored order with inline messages.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "post_agent_sessions",
@@ -8428,7 +8469,7 @@
     },
     "/api/documents": {
       "get": {
-        "description": "Connection with pagination arguments; otherwise the legacy array (q, teamId, archived).",
+        "description": "Use connection=1 or first, last, after, before or orderBy for pages. Keep filters unchanged between pages. If a cursor returns 400 for different filters, restart without the cursor. The array form supports q, teamId, archived, creatorId, icon and includeMissingCreator.",
         "operationId": "get_documents",
         "parameters": [
           {
@@ -8476,7 +8517,7 @@
             "name": "filter"
           },
           {
-            "description": "Only resources of these teams (comma-separated ids).",
+            "description": "One team ID for the array or comma-separated team IDs for pages.",
             "in": "query",
             "name": "teamId",
             "schema": {
@@ -8492,13 +8533,28 @@
             }
           },
           {
-            "description": "Text search over title and content.",
+            "description": "Match the creator ID exactly.",
+            "in": "query",
+            "name": "creatorId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Match the document icon exactly.",
+            "in": "query",
+            "name": "icon",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Case-insensitive substring in the title for pages, or in the title and content for the array.",
             "in": "query",
             "name": "q",
             "schema": {
               "type": "string"
-            },
-            "x-flow-form": "legacy"
+            }
           },
           {
             "description": "false (default) returns active documents, true only archived ones, all both.",
@@ -8511,6 +8567,15 @@
                 "all"
               ],
               "type": "string"
+            },
+            "x-flow-form": "legacy"
+          },
+          {
+            "description": "With creatorId, also include documents without a creator ID. Defaults to false.",
+            "in": "query",
+            "name": "includeMissingCreator",
+            "schema": {
+              "type": "boolean"
             },
             "x-flow-form": "legacy"
           }
@@ -15710,7 +15775,7 @@
     },
     "/api/issue-records": {
       "get": {
-        "description": "Cursor-paged issue query over an indexed keyset, at most 100 per page. With first/last/after/before/orderBy (or connection=1) the response is a connection and pages in both directions: pageInfo.endCursor continues forward with `first` + `after`, pageInfo.startCursor backward with `last` + `before` (`last` alone returns the final page). Without them the original page {items, hasMore, nextCursor, total} paged with `limit` + `cursor` (forward only) is returned. Cursors are bound to the filter and ordering they were issued for. Default order in connection form is createdAt, newest first.",
+        "description": "Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.",
         "operationId": "get_issue_records",
         "parameters": [
           {
@@ -15849,6 +15914,14 @@
             "description": "Only issues of these projects (comma-separated ids).",
             "in": "query",
             "name": "projectId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only issues of these releases (comma-separated ids or slugs).",
+            "in": "query",
+            "name": "releaseId",
             "schema": {
               "type": "string"
             }
@@ -22957,7 +23030,7 @@
         "x-flow-source": "oauth_platform.go"
       },
       "put": {
-        "description": "Omitted optional blocks (display, webhook, agent, github) are cleared; client ID and secret are kept. webhookSecret is returned the first time the webhook is enabled. 400 with issues when the manifest is invalid. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.",
+        "description": "Send the full manifest. Omitted optional blocks are cleared. You keep the client ID and secret. When Flow creates a signing secret, you receive webhookSecret. On 200 with Warning 199 Flow, repeat the PUT to confirm signing. Invalid manifests return 400 with issues.",
         "operationId": "put_oauth_applications_id_manifest",
         "parameters": [
           {
@@ -23307,7 +23380,7 @@
         "x-flow-source": "main.go"
       },
       "put": {
-        "description": "Enabling the webhook for the first time creates the application's signing secret, returned once. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification.",
+        "description": "Save your settings. An enabled webhook returns secret when Flow creates it. A 200 with Warning 199 Flow means signing or the installation count is unconfirmed. Keep any secret and repeat the PUT to confirm.",
         "operationId": "put_oauth_applications_id_webhook",
         "parameters": [
           {
@@ -23620,7 +23693,7 @@
     },
     "/api/oauth-applications/manifest": {
       "post": {
-        "description": "The response carries the client secret and, when the webhook is enabled, its signing secret (Cache-Control: no-store). 400 with issues when the manifest is invalid.",
+        "description": "Save clientSecret and any webhookSecret from the 201 response (Cache-Control: no-store). With Warning 199 Flow, confirm signing by sending the full manifest by PUT to the returned application ID. Invalid manifests return 400 with issues.",
         "operationId": "post_oauth_applications_manifest",
         "requestBody": {
           "content": {
@@ -48137,7 +48210,7 @@
         "type": "object"
       },
       "ManifestApplication": {
-        "description": "ManifestApplication is an application saved from a manifest, with the webhook signing secret the first time its webhook is enabled.",
+        "description": "ManifestApplication includes webhookSecret when your save creates a signing secret.",
         "properties": {
           "clientId": {
             "type": "string"

@@ -197,8 +197,14 @@ func (s *server) resourceHistory(w http.ResponseWriter, r *http.Request, kind st
 		return
 	}
 	if access.WorkspaceID != "" {
+		if kind == "initiative" {
+			id = authorizedInitiativeID(r, access, id)
+		}
 		entries := s.resourceAuditHistory(r, access.WorkspaceID, access.ViewerRole(), kind, id)
-		if s.finishResourceSubview(w, r, access) {
+		if !s.validateIssueRead(w, r, nil) {
+			return
+		}
+		if r.Context().Value(issueReadSnapshotKey{}) != nil || s.finishResourceSubview(w, r, access) {
 			writePage(w, r, entries)
 		}
 		return
@@ -569,7 +575,7 @@ func (s *server) deleteDocumentDraft(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 func (s *server) documentContentHistory(w http.ResponseWriter, r *http.Request) {
-	if s.scaleHistory(w, r) || s.serveAuthorizedDocumentHistory(w, r) {
+	if s.scaleHistory(w, r) || s.serveAuthorizedDocumentHistory(w, r) || s.retryBrowserRead(w, r, store.ErrPeerSnapshotRequired, nil) {
 		return
 	}
 	var data domain.Bootstrap

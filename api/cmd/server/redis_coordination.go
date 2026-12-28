@@ -226,11 +226,23 @@ func (q *remoteEventQueue) push(workspace string, event domain.RealtimeEvent, pe
 		q.noteClientLocked(workspace, event)
 		q.heads[workspace] = max(q.heads[workspace], event.Seq)
 		q.waking[workspace] = true
-	} else if !q.overflow[workspace] {
+	} else if q.overflow[workspace] {
+		marker := &q.pending[workspace][0]
+		if marker.ResyncRecipientID != "" && notificationSignalRecipient(event) != marker.ResyncRecipientID {
+			marker.ResyncRecipientID = ""
+			q.bytes[workspace] = realtimeEventBytes(*marker)
+		}
+	} else {
 		size := realtimeEventBytes(event)
 		if len(q.pending[workspace]) >= remoteEventQueueMaxEvents || size > remoteEventQueueMaxBytes-q.bytes[workspace] {
 			diagnoseRealtimeResync("redis-sidechannel-overflow")
-			q.pending[workspace] = []domain.RealtimeEvent{{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}}
+			marker := domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}
+			// Limit recovery to one inbox only while every discarded signal belongs to it.
+			if id := notificationSignalRecipient(event); id != "" && len(id) <= remoteEventQueueMaxBytes-realtimeEventBytes(marker) &&
+				!slices.ContainsFunc(q.pending[workspace], func(e domain.RealtimeEvent) bool { return notificationSignalRecipient(e) != id }) {
+				marker.ResyncRecipientID = id
+			}
+			q.pending[workspace] = []domain.RealtimeEvent{marker}
 			q.bytes[workspace] = realtimeEventBytes(q.pending[workspace][0])
 			q.overflow[workspace] = true
 		} else {

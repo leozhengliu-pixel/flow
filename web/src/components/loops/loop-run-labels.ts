@@ -100,8 +100,9 @@ export const SUMMARY_STATUS_LABELS: Record<string, string> = {
 };
 
 /** A run the agent skipped because a skip condition in its instructions applied: the label and the condition. */
-export function runSkipNote(run: Pick<LoopRun, "status" | "summary">, t: Translate) {
+export function runSkipNote(run: Pick<LoopRun, "status" | "summary" | "triggerReason" | "triggerValue">, t: Translate) {
   if (run.status !== "completed" || run.summary?.status !== "skipped") return undefined;
+  if (run.triggerReason === "bulk_limit") return { label: t(SUMMARY_STATUS_LABELS.skipped), reason: t("Run skipped. The bulk edit matched {count} issues, over the limit of 25.").replace("{count}", () => run.triggerValue ?? "") };
   return { label: t(SUMMARY_STATUS_LABELS.skipped), reason: run.summary.skipReason?.trim() || undefined };
 }
 

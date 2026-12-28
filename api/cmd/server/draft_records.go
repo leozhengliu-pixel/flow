@@ -32,7 +32,7 @@ func (s *server) listDrafts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	drafts, err := s.store.UserDrafts(r.Context(), access)
+	drafts, next, err := s.store.UserDraftPage(r.Context(), access, r.URL.Query().Get("cursor"))
 	if deferAuthorizationRetry(r, err) || errors.Is(err, store.ErrAccessPolicyMoved) &&
 		(!s.validateIssueRead(w, r, nil) || s.writePolicyMoved(w, r, &err)) {
 		return
@@ -44,7 +44,14 @@ func (s *server) listDrafts(w http.ResponseWriter, r *http.Request) {
 	if r.Context().Value(issueReadSnapshotKey{}) == nil && !s.validateResourceWindowAccess(w, r, access) {
 		return
 	}
-	s.writeIssueRead(w, r, drafts)
+	if !s.validateIssueRead(w, r, nil) {
+		return
+	}
+	if next != "" {
+		w.Header().Set("X-Next-Cursor", next)
+		w.Header().Add("Access-Control-Expose-Headers", "X-Next-Cursor")
+	}
+	writeJSON(w, http.StatusOK, drafts)
 }
 
 func (s *server) draftRecordValidator(r *http.Request, repo *store.SQLiteStore) (func(*domain.Bootstrap, domain.Draft) error, error) {

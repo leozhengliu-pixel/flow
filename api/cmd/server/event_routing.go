@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -32,6 +33,11 @@ type webhookPass struct{ only, retry map[string]bool }
 // once per webhook and event, Slack posts start after the step's last read,
 // and each loop is remembered here.
 type routedEvent struct {
+	bulk        []domain.DomainEvent
+	bulkBytes   int
+	bulkLocale  string
+	bulkChoices sync.Map // Initial destinations by issue and key, summary decisions by channel.
+	bulkRetry   []waitingLoopStart
 	workspace   string
 	workspaceID string
 	event       domain.DomainEvent
@@ -59,10 +65,14 @@ func (e *routedEvent) size() int {
 		t := e.start.trigger
 		return len(e.workspace) + len(e.workspaceID) + len(e.event.ID) + len(e.start.loopID) +
 			len(t.Kind) + len(t.EventType) + len(t.ActorID) + len(t.EntityType) + len(t.EntityID) +
-			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence)
+			len(t.SourceKey) + len(t.Label) + len(t.Reason.Code) + len(t.Reason.Value) + len(t.Occurrence) + len(t.bulkRunID)
+	}
+	retry := cap(e.bulkRetry) * int(reflect.TypeFor[waitingLoopStart]().Size())
+	for _, start := range e.bulkRetry[:cap(e.bulkRetry)] {
+		retry += (&routedEvent{start: &start}).size()
 	}
 	// Include the delivery ID and its map entry in the queue budget.
-	return len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot) + 96*len(e.pending)
+	return retry + e.bulkBytes + len(e.event.Payload) + len(e.event.PreviousValues) + len(e.event.Snapshot) + 96*len(e.pending)
 }
 
 func (e *routedEvent) entity() string { return e.workspace + "\x00" + e.event.AggregateID }
@@ -120,7 +130,7 @@ func (s *server) routeEvent(ctx context.Context, e *routedEvent, last bool) erro
 	resource, _ := classifyWebhookEvent(e.event.Type)
 	ctx, done := s.store.WithEventReceivers(ctx, store.EventReach{
 		Webhooks: e.step <= 1 && (resource != "" || legacyWebhookResourceType(e.event.Type) != ""),
-		Slack:    e.step <= 2 && teamSlackEvent(e.event),
+		Slack:    e.step <= 2 && (len(e.bulk) > 0 || teamSlackEvent(e.event)),
 		Loops:    loopEventCandidate(e.event),
 	}, last, e.event)
 	defer func() {

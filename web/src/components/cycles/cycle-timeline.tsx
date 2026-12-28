@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import type { Cycle, Issue } from '@/types/flow'
+import type { Cycle, Issue, TeamSettings } from '@/types/flow'
 import { useI18n } from '@/i18n/i18n'
 import { EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints } from '@/lib/estimates'
@@ -48,18 +48,21 @@ export function CycleCapacityRing({ ratio }: { ratio: number }) {
   </svg>
 }
 
-type CardProps = { cycle: Cycle; issues: Issue[]; stats: ReturnType<typeof cycleStats>; derivedStatus?: string; onOpen: () => void; actions?: ReactNode; className?: string }
+type CardProps = { estimateSettings?: TeamSettings; cycle: Cycle; issues: Issue[]; stats: ReturnType<typeof cycleStats>; derivedStatus?: string; onOpen: () => void; actions?: ReactNode; className?: string }
 
 /**
  * One cycle on the timeline: its start date on the rail, the cycle and its status, capacity and
  * scope, and, once it has started, the chart with the Scope / Started / Completed legend.
  * The whole card opens the cycle; the options menu is a sibling control above it.
  */
-export function CycleTimelineCard({ cycle, issues, stats, derivedStatus = cycle.status, onOpen, actions, className }: CardProps) {
+export function CycleTimelineCard({ estimateSettings, cycle, issues, stats, derivedStatus = cycle.status, onOpen, actions, className }: CardProps) {
   const { t, formatDate } = useI18n()
   const upcoming = cycle.status === 'upcoming'
   const refreshKey = useMemo(() => issues.filter(issue => issue.cycleId === cycle.id).map(issue => `${issue.id}:${issue.state.id}:${issue.estimate ?? ''}:${issue.updatedAt}`).join('|'), [issues, cycle.id])
-  const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, `${stats.scope}:${stats.started}:${stats.completed}:${refreshKey}`)
+  const { graph } = useCycleGraph(upcoming ? undefined : cycle.id, JSON.stringify([
+    cycle.startsAt, cycle.endsAt, stats.estimates, estimateSettings?.estimateType, estimateSettings?.estimateAllowZero,
+    estimateSettings?.estimateCountUnestimated, stats.scope, stats.started, stats.completed,
+  ]) + refreshKey)
   const measure = stats.estimates ? 'points' : 'issues'
   const series = graph ? cycleGraphSeries(graph, measure) : undefined
   // The graph replays the cycle's history: a completed cycle keeps the figures it ended with,

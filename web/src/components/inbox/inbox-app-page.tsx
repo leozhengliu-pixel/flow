@@ -122,8 +122,9 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   // Paged workspaces ship no notifications in the bootstrap: read them from the API.
   const paged = Boolean(data.issueCollectionPaged)
   // Desktop/email notifications link to `/inbox?notification=<id>`.
-  const [selectedId, setSelectedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
-  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId })
+  const [linkedId, setLinkedId] = useState<string | null>(() => typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('notification'))
+  const [selectedId, setSelectedId] = useState(paged ? null : linkedId)
+  const pagedInbox = usePagedInbox({ enabled: paged, workspaceKey: data.workspace.urlKey, viewerId: data.viewer.id, live: data.notifications, loadedIssues: data.issues, selectedId: linkedId, activeId: selectedId })
   const inboxData = useMemo(() => paged ? { ...data, notifications: pagedInbox.notifications, issues: pagedInbox.issues } : data, [data, paged, pagedInbox.issues, pagedInbox.notifications])
   const source = useMemo(() => projectInbox(inboxData, t), [inboxData, t])
   const savedPulseFrequency = effectivePulseFrequency(data)
@@ -151,7 +152,14 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   useRequestEntityUpdates('project', [selectedProjection?.projectId])
   useRequestEntityUpdates('initiative', [selectedProjection?.initiativeId ?? (selectedProjection?.hostKind?.startsWith('initiative') ? selectedProjection.sourceId : undefined)])
   // …and the opened issue's full record and history (the list only holds summaries).
-  const selectedIssueId = selectedProjection?.issueId || undefined
+  const [opening, setOpening] = useState<{ id: string; issueId: string }>()
+  const openingIssue = opening && opening.id === selectedId && !issueById.has(opening.issueId) ? opening.issueId : undefined
+  const { waitForSummary } = pagedInbox
+  useEffect(() => {
+    if (openingIssue) waitForSummary(openingIssue, () => setOpening(undefined))
+  }, [openingIssue, pagedInbox.notifications, waitForSummary])
+  if (opening && !openingIssue) setOpening(undefined)
+  const selectedIssueId = selectedProjection?.issueId || openingIssue
   const selectedIssue = selectedIssueId ? data.issues.find(issue => issue.id === selectedIssueId) : undefined
   const selectedIssueSummary = !selectedIssue || selectedIssue.isSummary
   const version = selectedIssue?.version ?? 0
@@ -219,6 +227,13 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     setSyncedSource({ listPending, source })
     setNotifications(source)
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
+  }
+
+  if (paged && linkedId && !pagedInbox.selecting) {
+    setLinkedId(null)
+    if (source.some(item => item.id === linkedId)) setSelectedId(linkedId)
+    const issueId = pagedInbox.notifications.find(item => item.id === linkedId)?.issueId
+    if (issueId && !issueById.has(issueId)) setOpening({ id: linkedId, issueId })
   }
 
   const { replace: replacePaged, reload: reloadPaged } = pagedInbox
@@ -326,7 +341,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
-    onSelectedIdChange={setSelectedId}
+    onSelectedIdChange={id => { setLinkedId(null); setSelectedId(id) }}
     adapter={adapter}
     displayOptions={displayOptions}
     onDisplayOptionsChange={setDisplayOptions}
@@ -383,6 +398,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       await onSubscriberChange(issue, subscribed)
     } : undefined}
     renderDetail={notification => {
+      if (openingIssue) return { loading: true, content: null }
       const projection = notifications.find(item => item.id === notification.id)
       const issue = projection ? issueById.get(projection.issueId) : undefined
       const project = projection?.projectId ? data.projects.find(item => item.id === projection.projectId) : undefined

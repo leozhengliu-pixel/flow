@@ -67,16 +67,19 @@ func (s *server) signingKeyNeedsReupload(ctx context.Context, userID string) boo
 }
 
 func (s *server) getCommitSigningKey(w http.ResponseWriter, r *http.Request) {
-	_, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), requestActor(s, r).ID, false)
+	ctx, release := beginIndependentMetadataOutputReads(r.Context())
+	defer release()
+	_, settings, ok := s.accountPanel(w, r.WithContext(ctx), requestActor(s, r).ID, false)
 	if !ok {
-		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	if settings.CommitSigningKey == nil {
-		writeJSON(w, http.StatusOK, nil)
-		return
+	var response any
+	if settings.CommitSigningKey != nil {
+		response = commitSigningKeyResponse{CommitSigningKey: *settings.CommitSigningKey, NeedsReupload: s.signingKeyNeedsReupload(r.Context(), requestActor(s, r).ID)}
 	}
-	writeJSON(w, http.StatusOK, commitSigningKeyResponse{CommitSigningKey: *settings.CommitSigningKey, NeedsReupload: s.signingKeyNeedsReupload(r.Context(), requestActor(s, r).ID)})
+	if s.validateIssueRead(w, r, release) {
+		writeJSON(w, http.StatusOK, response)
+	}
 }
 
 func (s *server) addCommitSigningKey(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +138,10 @@ func (s *server) removeCommitSigningKey(w http.ResponseWriter, r *http.Request) 
 	actor := requestActor(s, r)
 	// Coding sessions (track E): the stored private key goes first, so a
 	// failure leaves the key listed and the removal can be retried.
-	if _, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), actor.ID, false); ok && settings.CommitSigningKey != nil {
+	if settings, ok, err := s.requestAccountSettings(r.Context(), workspaceKey(r), actor.ID); err != nil {
+		writeStoreFailure(w, err, "could not read the signing key")
+		return
+	} else if ok && settings.CommitSigningKey != nil {
 		if err := s.store.DeleteSigningKeyMaterial(r.Context(), actor.ID); err != nil {
 			slog.ErrorContext(r.Context(), "commit signing key material not deleted", "user_id", actor.ID, "error", err.Error())
 			writeStoreFailure(w, err, "the signing key could not be removed; try again")

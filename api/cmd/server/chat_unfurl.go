@@ -115,7 +115,8 @@ type chatLinkTarget struct {
 	kind, id string
 	// team is the team key of cycle and team links; anchor the comment or
 	// update a link points at.
-	team, anchor string
+	team, anchor       string
+	viewPath, fragment string
 }
 
 // chatLinkTarget parses a link to a page of this workspace.
@@ -137,6 +138,9 @@ func (s *server) chatLinkTarget(record domain.ChatIntegrationRecord, raw string)
 		return chatLinkTarget{kind: "unknown"}, true
 	}
 	target := chatLinkTarget{kind: parts[1], id: parts[2]}
+	if link.Fragment != "" {
+		target.fragment = "#" + link.EscapedFragment()
+	}
 	switch parts[1] {
 	case "issue":
 		if anchor, ok := strings.CutPrefix(link.Fragment, "comment-"); ok && anchor != "" {
@@ -155,6 +159,15 @@ func (s *server) chatLinkTarget(record domain.ChatIntegrationRecord, raw string)
 		}
 	default:
 		return chatLinkTarget{kind: "unknown"}, true
+	}
+	// A preview can describe the parent while its button opens the selected view.
+	if (target.kind == "team" || target.kind == "project" || target.kind == "initiative") && len(parts) >= 5 {
+		if parts[3] == "view" {
+			target.viewPath = "/view/" + url.PathEscape(parts[4])
+		}
+		if target.kind == "team" && len(parts) >= 6 && parts[3] == "projects" && parts[4] == "view" {
+			target.viewPath = "/projects/view/" + url.PathEscape(parts[5])
+		}
 	}
 	return target, true
 }
@@ -430,6 +443,9 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			return neutral, "", nil
 		}
 		content := chatIssuePreview(viewer, issue, base)
+		if target.kind == "issue" {
+			content.link += target.fragment
+		}
 		if target.kind == "comment" {
 			comment, err := s.store.ResourceComment(ctx, record.WorkspaceKey, issue.ID, target.anchor)
 			if err == nil {
@@ -484,7 +500,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			} else if feed, ok := s.store.PulseFeed(record.WorkspaceKey); ok {
 				updates = feed.ProjectUpdates[project.ID]
 			}
-			link := base + "/project/" + url.PathEscape(firstNonEmpty(project.SlugID, project.ID)) + "/overview"
+			link := base + "/project/" + url.PathEscape(firstNonEmpty(project.SlugID, project.ID)) + firstNonEmpty(target.viewPath, "/overview")
 			if target.kind == "project_update" {
 				index := slices.IndexFunc(updates, func(update domain.ProjectUpdate) bool { return update.ID == target.anchor })
 				if index < 0 {
@@ -492,7 +508,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 				}
 				return chatPreviewAnswer(viewer.language, chatProjectUpdatePreview(viewer, project, updates[index], link, s.chatAppOrigin())), "project:" + project.ID, nil
 			}
-			return chatPreviewAnswer(viewer.language, chatProjectPreview(viewer, data, project, updates, link)), "project:" + project.ID, nil
+			return chatPreviewAnswer(viewer.language, chatProjectPreview(viewer, data, project, updates, link+target.fragment)), "project:" + project.ID, nil
 		}
 	case "initiative":
 		for _, initiative := range metadata.Initiatives {
@@ -505,7 +521,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			}
 			health, template := chatHealthText(viewer.language, initiative.Health)
 			content := chatPreviewContent{
-				title: initiative.Name, link: base + "/initiative/" + url.PathEscape(firstNonEmpty(initiative.SlugID, initiative.ID)) + "/overview", template: template,
+				title: initiative.Name, link: base + "/initiative/" + url.PathEscape(firstNonEmpty(initiative.SlugID, initiative.ID)) + firstNonEmpty(target.viewPath, "/overview") + target.fragment, template: template,
 				fields: []chatPreviewField{
 					{chatT(viewer.language, "health"), health},
 					{chatT(viewer.language, "owner"), firstNonEmpty(chatPersonLabel(initiative.Owner, viewer.users), chatT(viewer.language, "no_owner"))},
@@ -540,7 +556,9 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 		if !current.personal && !chatDocumentGroupGrant(*document) {
 			return neutral, "", nil
 		}
-		return chatPreviewAnswer(viewer.language, chatDocumentPreview(viewer, data, *document, base)), "document:" + document.ID, nil
+		content := chatDocumentPreview(viewer, data, *document, base)
+		content.link += target.fragment
+		return chatPreviewAnswer(viewer.language, content), "document:" + document.ID, nil
 	case "view":
 		for _, view := range metadata.SavedViews {
 			if !matches(view.ID, view.SlugID, nil) {
@@ -566,7 +584,7 @@ func (s *server) chatLinkPreviewFor(ctx context.Context, record domain.ChatInteg
 			return neutral, "", nil
 		}
 		if target.kind == "team" {
-			content := chatPreviewContent{title: team.Name, link: base + "/team/" + url.PathEscape(team.Key) + "/active", template: "indigo",
+			content := chatPreviewContent{title: team.Name, link: base + "/team/" + url.PathEscape(team.Key) + firstNonEmpty(target.viewPath, "/active"), template: "indigo",
 				fields:  []chatPreviewField{{chatT(viewer.language, "team_key"), team.Key}},
 				summary: chatPreviewEscape(chatPreviewSnippet(teamSettings(&data, team.ID).Description, chatPreviewSummaryLimit))}
 			return chatPreviewAnswer(viewer.language, content), "", nil

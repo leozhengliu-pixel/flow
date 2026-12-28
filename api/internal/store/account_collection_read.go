@@ -74,11 +74,7 @@ func (s *SQLiteStore) BeginSavedSettingsRead(ctx context.Context, workspace, use
 	// An inferred workspace shares its policy snapshot with the settings
 	// read. Only the caller ends that transaction and validates delivery.
 	if issueRecordSQLSnapshot(ctx) {
-		binding, _, err := s.directorySnapshot(ctx, workspace, userID)
-		if err != nil {
-			return nil, false, err
-		}
-		return s.savedSettingsFromSnapshot(ctx, binding.reader, workspace, userID, binding.stamp)
+		return s.BeginPinnedAccountRead(ctx, workspace, userID, false)
 	}
 	point, err := s.HydrateWorkspaceMetadata(ctx, workspace, MetadataRecordScope{Read: []RecordKey{{Kind: "userSettings", ID: userID}}})
 	if _, ok := point.Data.UserSettings[userID]; err == nil && ok {
@@ -97,16 +93,29 @@ func (s *SQLiteStore) BeginSavedSettingsRead(ctx context.Context, workspace, use
 	if err != nil {
 		return nil, false, err
 	}
-	return s.savedSettingsFromSnapshot(ctx, tx, workspace, userID, stamp)
+	return s.savedSettingsFromSnapshot(ctx, tx, workspace, userID, stamp, false)
 }
 
-func (s *SQLiteStore) savedSettingsFromSnapshot(ctx context.Context, tx *sqlTx, workspace, userID string, stamp copyStamp) (*AccountCollectionRead, bool, error) {
+// BeginPinnedAccountRead selects only the signed-in viewer's account records.
+func (s *SQLiteStore) BeginPinnedAccountRead(ctx context.Context, workspace, userID string, passkeys bool) (*AccountCollectionRead, bool, error) {
+	binding, _, err := s.directorySnapshot(ctx, workspace, userID)
+	if err != nil {
+		return nil, false, err
+	}
+	return s.savedSettingsFromSnapshot(ctx, binding.reader, workspace, userID, binding.stamp, passkeys)
+}
+
+func (s *SQLiteStore) savedSettingsFromSnapshot(ctx context.Context, tx *sqlTx, workspace, userID string, stamp copyStamp, passkeys bool) (*AccountCollectionRead, bool, error) {
 	read := &AccountCollectionRead{owner: &ResourceRead{store: s}}
-	if err := read.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, []string{"workspace", "users", "userSettings"}); err != nil {
+	fields := []string{"workspace", "users", "userSettings"}
+	if passkeys {
+		fields = append(fields, "passkeys")
+	}
+	if err := read.owner.recoverSnapshotSource(ctx, tx, workspace, stamp, fields); err != nil {
 		read.Close()
 		return nil, false, err
 	}
-	return read.selectAccount(ctx, read.owner.source, userID, false)
+	return read.selectAccount(ctx, read.owner.source, userID, passkeys)
 }
 
 func (read *AccountCollectionRead) selectAccount(ctx context.Context, source *metadataLogicalSource, userID string, includePasskeys bool) (*AccountCollectionRead, bool, error) {

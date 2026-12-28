@@ -10,7 +10,7 @@ const EMPTY_DOCUMENTS: FlowDocument[] = []
 const EMPTY_SETTINGS: Record<string, Pick<TeamSettings, 'parentTeamId'>> = {}
 
 export function PeopleProvider({ users, workspaceName, workspaceKey, presence, children, members = EMPTY_MEMBERS, teams = EMPTY_TEAMS, teamMembers = EMPTY_TEAM_MEMBERS, projects = EMPTY_PROJECTS, documents = EMPTY_DOCUMENTS, teamSettings = EMPTY_SETTINGS, viewerId }: { users: User[]; viewerId?: string; workspaceName?: string; workspaceKey?: string; presence?: Presence[]; children: ReactNode; members?: WorkspaceMember[]; teams?: Team[]; teamMembers?: TeamMember[]; projects?: Project[]; documents?: FlowDocument[]; teamSettings?: Record<string, Pick<TeamSettings, 'parentTeamId'>> }) {
-  const value = useMemo(() => {
+  const directory = useMemo(() => {
     const teamNames = new Map(teams.map(team => [team.id, team.name]))
     const userTeams = new Map<string, string[]>()
     const userTeamIds = new Map<string, string[]>()
@@ -38,7 +38,8 @@ export function PeopleProvider({ users, workspaceName, workspaceKey, presence, c
       if (document.archivedAt) continue
       for (const id of new Set([...(document.teamIds ?? []), ...(document.projectIds ?? []).flatMap(projectId => projectTeams.get(projectId) ?? [])])) { const entry = teamDirectory.get(id); if (entry) entry.documentCount += 1 }
     }
-    return { teamDirectory, users: new Map(users.map(user => [user.id, user])), members: new Map(members.map(member => [member.user.id, member])), teams: userTeams, teamIds: userTeamIds, projects: userProjects, onlineUserIds: presence ? new Set(presence.map(item => item.user.id)) : undefined, workspaceName, workspaceKey, viewerId }
-  }, [users, members, teams, teamMembers, projects, documents, teamSettings, presence, workspaceName, workspaceKey, viewerId])
+    return { teamDirectory, users: new Map(users.map(user => [user.id, user])), members: new Map(members.map(member => [member.user.id, member])), teams: userTeams, teamIds: userTeamIds, projects: userProjects, workspaceName, workspaceKey, viewerId }
+  }, [users, members, teams, teamMembers, projects, documents, teamSettings, workspaceName, workspaceKey, viewerId])
+  const value = useMemo(() => ({ ...directory, onlineUserIds: presence ? new Set(presence.map(item => item.user.id)) : undefined }), [directory, presence])
   return <PeopleContext.Provider value={value}>{children}</PeopleContext.Provider>
 }

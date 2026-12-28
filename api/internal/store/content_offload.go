@@ -603,7 +603,7 @@ func (s *SQLiteStore) LoadDocumentRevisionBodies(ctx context.Context, workspace 
 	if len(keys) == 0 {
 		return nil
 	}
-	bodies, err := s.db.content.fetch(ctx, s.db, workspace, keys)
+	bodies, err := s.db.content.fetch(ctx, s.db, workspace, keys, false)
 	if err != nil {
 		return err
 	}
@@ -659,7 +659,7 @@ func (s *SQLiteStore) LoadAgentSessionBodies(ctx context.Context, workspace stri
 	if len(keys) == 0 {
 		return session, nil
 	}
-	bodies, err := s.db.content.fetch(ctx, s.db, workspace, keys)
+	bodies, err := s.db.content.fetch(ctx, s.db, workspace, keys, true)
 	if err != nil {
 		return session, err
 	}
@@ -667,7 +667,7 @@ func (s *SQLiteStore) LoadAgentSessionBodies(ctx context.Context, workspace stri
 	fill := func(refs domain.OffloadedContent, set func(name string, body []byte)) domain.OffloadedContent {
 		var left domain.OffloadedContent
 		for name, ref := range refs {
-			if body, ok := bodies[ref.Key]; ok {
+			if body, ok := bodies[ref.Key]; ok && json.Valid(body) && (name == "result" || bytes.TrimSpace(body)[0] == '"') {
 				set(name, body)
 				continue
 			}
@@ -680,7 +680,7 @@ func (s *SQLiteStore) LoadAgentSessionBodies(ctx context.Context, workspace stri
 	}
 	text := func(body []byte) string {
 		var value string
-		_ = json.Unmarshal(body, &value)
+		_ = json.Unmarshal(body, &value) // Checked by fill.
 		return value
 	}
 	messages := make([]domain.AgentMessage, len(session.Messages))
@@ -744,7 +744,7 @@ func (s *SQLiteStore) LoadOffloadedJSON(ctx context.Context, workspace string, r
 	if len(keys) == 0 {
 		return raw, nil
 	}
-	bodies, err := s.db.content.fetch(ctx, s.db, s.offloadWorkspace(workspace), keys)
+	bodies, err := s.db.content.fetch(ctx, s.db, s.offloadWorkspace(workspace), keys, false)
 	if err != nil {
 		return raw, err
 	}
@@ -1011,7 +1011,8 @@ func WithoutReplacedAgentBodyRefs(message domain.AgentMessage) domain.AgentMessa
 }
 
 // fetch returns the bodies for keys that exist.
-func (c *contentOffload) fetch(ctx context.Context, reader metadataReader, workspace string, keys map[string]bool) (map[string][]byte, error) {
+// A transcript keeps references to unavailable parts and can still show the rest.
+func (c *contentOffload) fetch(ctx context.Context, reader metadataReader, workspace string, keys map[string]bool, transcript bool) (map[string][]byte, error) {
 	bodies := make(map[string][]byte, len(keys))
 	wanted := make([]string, 0, len(keys))
 	remainingPacked := metadataWorkBytes() / 4
@@ -1066,6 +1067,9 @@ func (c *contentOffload) fetch(ctx context.Context, reader metadataReader, works
 			}
 			c.databaseReads.Add(1)
 			body, err := gunzipBody(data)
+			if err != nil && transcript {
+				continue
+			}
 			if err != nil {
 				rows.Close()
 				return nil, fmt.Errorf("offloaded content %s: %w", key, err)
@@ -1098,7 +1102,7 @@ func (c *contentOffload) fetch(ctx context.Context, reader metadataReader, works
 				body, err := c.readObject(ctx, workspace, key)
 				mu.Lock()
 				if err != nil {
-					if firstErr == nil && !errors.Is(err, errOffloadedObjectMissing) {
+					if firstErr == nil && !errors.Is(err, errOffloadedObjectMissing) && !(transcript && errors.Is(err, ErrStoredValueInvalid)) {
 						firstErr = fmt.Errorf("offloaded content %s: %w", key, err)
 					}
 				} else {
@@ -1126,7 +1130,7 @@ func offloadedObjectKey(workspace, key string) string {
 }
 
 func (c *contentOffload) readObject(ctx context.Context, workspace, key string) ([]byte, error) {
-	reader, _, _, err := c.objects.Open(ctx, offloadedObjectKey(workspace, key))
+	reader, _, size, err := c.objects.Open(ctx, offloadedObjectKey(workspace, key))
 	if err != nil {
 		message := strings.ToLower(err.Error())
 		if errors.Is(err, fs.ErrNotExist) || strings.Contains(message, "nosuchkey") || strings.Contains(message, "not found") {
@@ -1136,10 +1140,17 @@ func (c *contentOffload) readObject(ctx context.Context, workspace, key string) 
 	}
 	defer reader.Close()
 	data, err := io.ReadAll(reader)
-	if err != nil {
-		return nil, err
+	if err == nil && int64(len(data)) < size {
+		err = io.ErrUnexpectedEOF
 	}
-	return gunzipBody(data)
+	if err != nil {
+		return nil, &objectstore.Error{Op: "read", Err: err}
+	}
+	body, err := gunzipBody(data)
+	if err != nil {
+		return nil, errors.Join(ErrStoredValueInvalid, err)
+	}
+	return body, nil
 }
 
 func gzipBody(body []byte) []byte {

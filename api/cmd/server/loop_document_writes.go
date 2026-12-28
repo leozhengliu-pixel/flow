@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"slices"
@@ -62,13 +63,10 @@ func loopAppendText(args map[string]any) (string, bool) {
 	return text.String(), true
 }
 
-func (s *server) loopFindDocument(workspace, ref string) (domain.Document, bool) {
-	data, ok := s.store.WorkspaceMetadataFields(workspace, "documents")
-	if !ok {
-		return domain.Document{}, false
-	}
+func (s *server) loopFindDocument(ctx context.Context, workspace, ref string) (domain.Document, bool, error) {
+	data, _, readErr := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "documents")
 	document, err := mcpFindDocument(data, ref)
-	return document, err == nil
+	return document, readErr == nil && err == nil, readErr
 }
 
 // loopPriorDocumentWrites are the document writes the run and its replies
@@ -95,7 +93,7 @@ func loopPriorDocumentWrites(rec *loopRunRecorder) []domain.LoopRunToolCall {
 // already made is not made again, including one whose call failed after the
 // document was written. A reply on the run page (rec.answering) is not held
 // to the contract.
-func (s *server) prepareLoopDocumentWrite(rec *loopRunRecorder, data domain.Bootstrap, contract *domain.LoopOutputContract, call domain.AgentToolCall) (*loopDocumentWrite, error) {
+func (s *server) prepareLoopDocumentWrite(ctx context.Context, rec *loopRunRecorder, data domain.Bootstrap, contract *domain.LoopOutputContract, call domain.AgentToolCall) (*loopDocumentWrite, error) {
 	args := loopToolArgs(call)
 	gate := contract != nil && !rec.answering
 	ref := loopStringArg(args, "id")
@@ -112,10 +110,10 @@ func (s *server) prepareLoopDocumentWrite(rec *loopRunRecorder, data domain.Boot
 		}
 		return prepared, nil
 	}
-	document, found := s.loopFindDocument(rec.workspace, ref)
+	document, found, err := s.loopFindDocument(ctx, rec.workspace, ref)
 	if !found {
 		// The tool reports the missing document.
-		return &loopDocumentWrite{record: &domain.LoopRunDocumentWrite{Mode: loopOpUpdate}}, nil
+		return &loopDocumentWrite{record: &domain.LoopRunDocumentWrite{Mode: loopOpUpdate}}, err
 	}
 	op := ""
 	if gate {
@@ -150,10 +148,10 @@ func (s *server) prepareLoopDocumentWrite(rec *loopRunRecorder, data domain.Boot
 			prepared.applied = fmt.Sprintf("This text was already appended to %q earlier in this run; it was not appended again. Continue with the steps that are not done yet.", document.Title)
 			return prepared, nil
 		}
-		if prior.Status != "completed" && document.Version > prior.Document.VersionBefore && strings.Contains(document.Content, strings.TrimSpace(text)) {
+		if (prior.Status != "completed" || prior.Document.VersionAfter == 0) && document.Version > prior.Document.VersionBefore && strings.Contains(document.Content, strings.TrimSpace(text)) {
 			// The earlier call wrote the document but its result was lost.
 			prepared.record.Changed, prepared.record.VersionAfter = true, document.Version
-			prepared.applied = fmt.Sprintf("An earlier attempt in this run already appended this text to %q (its call reported an error after the write); it was not appended again.", document.Title)
+			prepared.applied = fmt.Sprintf("An earlier attempt in this run already appended this text to %q. It was not appended again.", document.Title)
 			return prepared, nil
 		}
 	}
@@ -299,7 +297,10 @@ func (s *server) claimLoopOccurrenceAppend(rec *loopRunRecorder, prepared *loopD
 			// a reply on the run): the checks above cover repeats.
 			return nil
 		}
-		appended, running := s.loopOccurrenceAppendState(rec.workspace, existing, document)
+		appended, running, err := s.loopOccurrenceAppendState(rec.workspace, existing, document)
+		if err != nil && !errors.Is(err, store.ErrLoopRunNotFound) {
+			return err
+		}
 		if appended || running {
 			record.ExistingRunID = existing.RunID
 			if running {
@@ -324,19 +325,19 @@ func (s *server) claimLoopOccurrenceAppend(rec *loopRunRecorder, prepared *loopD
 // in the document, or whether that run is still working (and may append).
 // A claim left pending by a run that ended (interrupted, or its result was
 // lost) counts as appended when the document shows the claimed text.
-func (s *server) loopOccurrenceAppendState(workspace string, existing store.LoopDocumentAppend, document domain.Document) (appended, running bool) {
+func (s *server) loopOccurrenceAppendState(workspace string, existing store.LoopDocumentAppend, document domain.Document) (appended, running bool, err error) {
 	if existing.Status == store.LoopAppendAppended {
-		return true, false
+		return true, false, nil
 	}
 	if existing.TextProbe != "" && document.Version > existing.VersionBefore && strings.Contains(document.Content, existing.TextProbe) {
 		if err := s.store.SettleLoopDocumentAppend(context.Background(), workspace, existing, true, document.Version); err != nil {
 			log.Printf("Loop document append settle workspace=%s run=%s: %v", workspace, existing.RunID, err)
 		}
-		return true, false
+		return true, false, nil
 	}
 	run, err := s.store.LoopRun(context.Background(), workspace, existing.RunID)
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	busy := run.Status == "running"
 	for _, reply := range run.Replies {
@@ -344,7 +345,7 @@ func (s *server) loopOccurrenceAppendState(workspace string, existing store.Loop
 	}
 	// A run whose server stopped heartbeating is about to be interrupted.
 	stale := run.HeartbeatAt != nil && time.Since(*run.HeartbeatAt) > s.loopLimits().LeaseTTL
-	return false, busy && !stale
+	return false, busy && !stale, nil
 }
 
 // settleLoopDocumentClaim records the outcome of an append that claimed its
@@ -357,7 +358,9 @@ func (s *server) settleLoopDocumentClaim(workspace string, prepared *loopDocumen
 	changed, version := prepared.record.Changed, prepared.record.VersionAfter
 	if callErr != nil {
 		// The call failed; it may still have written the document.
-		if document, ok := s.loopFindDocument(workspace, prepared.claim.DocumentID); ok && document.Content != prepared.content {
+		if document, ok, err := s.loopFindDocument(s.coldWorkerContext(context.Background()), workspace, prepared.claim.DocumentID); err != nil {
+			return
+		} else if ok && document.Content != prepared.content {
 			changed, version = true, document.Version
 		}
 	}
@@ -382,7 +385,7 @@ func (s *server) verifyLoopDocumentWrite(workspace string, prepared *loopDocumen
 		if json.Unmarshal(result, &receipt) != nil || receipt.ID == "" {
 			return
 		}
-		if document, ok := s.loopFindDocument(workspace, receipt.ID); ok {
+		if document, ok, _ := s.loopFindDocument(s.coldWorkerContext(context.Background()), workspace, receipt.ID); ok {
 			record.ID, record.Title, record.VersionAfter, record.Changed = document.ID, document.Title, document.Version, true
 			record.TeamIDs = slices.Clone(document.TeamIDs)
 		}
@@ -391,7 +394,9 @@ func (s *server) verifyLoopDocumentWrite(workspace string, prepared *loopDocumen
 	if record.ID == "" {
 		return
 	}
-	if document, ok := s.loopFindDocument(workspace, record.ID); ok {
+	if document, ok, err := s.loopFindDocument(s.coldWorkerContext(context.Background()), workspace, record.ID); err != nil {
+		prepared.claim = nil // Leave the stored claim pending for the next read.
+	} else if ok {
 		record.Title, record.VersionAfter, record.TeamIDs = document.Title, document.Version, slices.Clone(document.TeamIDs)
 		record.Changed = document.Content != prepared.content || document.Title != prepared.title
 	}

@@ -218,3 +218,36 @@ func TestChatLinkPreviewLanguageAndLeaks(t *testing.T) {
 		t.Fatalf("long title not cut: %d runes", len(runes))
 	}
 }
+
+func TestChatPreviewKeepsLinkedView(t *testing.T) {
+	f := newChatWorkflowFixture(t)
+	chatPreviewCases(t, f)
+	workspace := f.record.WorkspaceKey
+	data := f.s.store.Bootstrap()
+	team := data.Issues[0].Team.Key
+	args := map[string]any{"__flowBaseURL": f.s.allowedOrigin}
+	for _, segments := range [][]string{
+		{"team", team, "view", "payments-bugs-0123456789ab"},
+		{"team", team, "projects", "view", "projects-1"},
+		{"project", "payments-0123456789ab", "view", "issues-1"},
+		{"initiative", "growth-0123456789ab", "view", "projects-2"},
+	} {
+		address := mcpWorkspaceURL(workspace, args, segments...)
+		text := chatPreviewText(f.preview(t, f.identity.OpenID, address, ""))
+		if !strings.Contains(text, `"url":"`+address+`"`) {
+			t.Errorf("preview did not retain %s", address)
+		}
+	}
+
+	for _, address := range []string{
+		mcpWorkspaceURL(workspace, args, "document", "spec-0123456789ab") + "#comment-thread",
+		mcpWorkspaceURL(workspace, args, "initiative", "growth-0123456789ab", "overview") + "#update-initiative_update_1",
+		mcpWorkspaceURL(workspace, args, "issue", data.Issues[0].Identifier) + "#activity-event",
+		milestoneURL(f.s.allowedOrigin+"/"+workspace, map[string]any{"slugId": "payments-0123456789ab"}, "project_milestone_1"),
+	} {
+		text := chatPreviewText(f.preview(t, f.identity.OpenID, address, ""))
+		if !strings.Contains(text, `"url":"`+address+`"`) {
+			t.Errorf("preview did not retain %s", address)
+		}
+	}
+}

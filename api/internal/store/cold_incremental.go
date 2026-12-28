@@ -88,6 +88,7 @@ type coldPublishState struct {
 	manifest      map[string]string
 	manifestRows  bool
 	splitSave     bool
+	pageFields    []string // Only for a private project page, never a publication.
 }
 
 // coldPublishBase is the state the installed generation (source) is exact at.
@@ -100,6 +101,7 @@ type coldPublishBase struct {
 	// Set only for an optimistic reload. An independent snapshot can still
 	// use its retained base after the live installation changes.
 	stillInstalled func() bool
+	projectPage    bool
 }
 
 func (b *coldPublishBase) release() {
@@ -322,7 +324,7 @@ func (s *SQLiteStore) coldPublishReloadState(ctx context.Context, tx *sqlTx, wor
 	if err != nil || source.Stamp() != stamp {
 		return nil
 	}
-	state, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil)
+	state, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil, nil)
 	if err != nil || state.stamp != source.Stamp() {
 		if err != nil && !errors.Is(err, errColdPublishInexact) {
 			slog.Info("bounded metadata: reloaded generation not kept as the COLD publication base", "workspace", workspace, "error", err)
@@ -761,12 +763,17 @@ func (s *SQLiteStore) readColdPublishState(ctx context.Context, tx *sqlTx, works
 	if err != nil {
 		return nil, err
 	}
-	return s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil)
+	return s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, nil, nil, nil)
+}
+
+type coldPublishKeyRead struct {
+	fields          map[string]bool
+	rows, rootBytes int
 }
 
 // readColdPublishStateWithStamp requires a stamp read for workspace in tx's snapshot.
-func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase) (*coldPublishState, error) {
-	state := &coldPublishState{stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
+func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sqlTx, workspace string, stamp copyStamp, reuseRoot *[]byte, base *coldPublishBase, keys *coldPublishKeyRead) (*coldPublishState, error) {
+	state := &coldPublishState{workspace: workspace, stamp: stamp, records: map[string]map[string]coldPublishRecord{}, occurrences: map[string][]byte{}, manifest: map[string]string{}}
 	var enabled, capturing int
 	if err := tx.QueryRowContext(ctx, `SELECT enabled,capturing,generation FROM record_journal_mode WHERE id=1`).Scan(&enabled, &capturing, &state.generation); err != nil {
 		return nil, err
@@ -774,22 +781,25 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	if enabled != 1 || capturing != 1 {
 		return nil, coldPublishInexact("record journal not capturing")
 	}
-	if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
+	rootLimit, fields := coldPublishRootBytes, []string(nil)
+	if keys != nil {
+		rootLimit, fields = min(rootLimit, keys.rootBytes), sortedKeys(keys.fields)
+	} else if base != nil && base.projectPage {
+		fields = append([]string{"workspace", "projects"}, coldPublishDependencies["projects"]...)
+		state.pageFields = fields
+	} else if err := state.readFieldVersions(ctx, tx, workspace); err != nil {
 		return nil, err
 	}
-	rootLength := "LENGTH(data)"
-	if s.dialect == "sqlite" {
-		rootLength = "LENGTH(CAST(data AS BLOB))"
-	}
+	rootLength := metadataByteLength(s.dialect, "data")
 	var size int64
 	var root []byte
-	if err := tx.QueryRowContext(ctx, `SELECT `+rootLength+`,CASE WHEN `+rootLength+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, coldPublishRootBytes, workspace).Scan(&size, &root); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT `+rootLength+`,CASE WHEN `+rootLength+`<=? THEN data ELSE NULL END FROM workspace_states WHERE workspace_key=?`, rootLimit, workspace).Scan(&size, &root); err != nil {
 		return nil, err
 	}
-	if size > coldPublishRootBytes || root == nil {
+	if size > int64(rootLimit) || root == nil {
 		return nil, coldPublishInexact("root size")
 	}
-	if err := state.readRoot(root); err != nil {
+	if err := state.readRoot(root, fields...); err != nil {
 		return nil, coldPublishInexact("root: " + err.Error())
 	}
 	// Small roots fit the caller's parser lease alongside its read windows.
@@ -811,7 +821,19 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	if s.dialect == "sqlite" {
 		physical = "CASE WHEN typeof(r.record_key)='blob' THEN 1 ELSE 0 END"
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key WHERE r.workspace_key=?`, workspace)
+	query, args := `SELECT r.field,r.record_key,r.collection_order,COALESCE(v.version,-1),`+physical+` FROM workspace_metadata_records r LEFT JOIN record_versions v ON v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key WHERE r.workspace_key=?`, []any{workspace}
+	if keys != nil {
+		where, values := bindList("r.field", fields)
+		query, args = `SELECT r.field,r.record_key,r.collection_order,-1,`+physical+` FROM workspace_metadata_records r WHERE r.workspace_key=? AND `+where+` LIMIT `+strconv.Itoa(keys.rows+1), append(args, values...)
+	} else if state.pageFields != nil {
+		// Probe versions only for rows in the directory and its normalization inputs.
+		where, values := bindList("r.field", fields)
+		query = `SELECT r.field,r.record_key,r.collection_order,COALESCE((SELECT v.version FROM record_versions v
+			WHERE v.workspace_key=r.workspace_key AND v.field=r.field AND v.record_key=r.record_key),-1),` + physical +
+			` FROM workspace_metadata_records r WHERE r.workspace_key=? AND ` + where
+		args = append(args, values...)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -840,9 +862,9 @@ func (s *SQLiteStore) readColdPublishStateWithStamp(ctx context.Context, tx *sql
 	return state, rows.Err()
 }
 
-// readRoot records the root's occurrences of every field (in root order, as
-// recovery reads them) and its manifest (readManifest's semantics).
-func (state *coldPublishState) readRoot(root []byte) error {
+// readRoot records selected fields (all by default) in recovery order and
+// reads the collection manifest. Only a full read can certify split saves.
+func (state *coldPublishState) readRoot(root []byte, names ...string) error {
 	decoder := json.NewDecoder(bytes.NewReader(root))
 	token, err := decoder.Token()
 	if err != nil {
@@ -854,10 +876,12 @@ func (state *coldPublishState) readRoot(root []byte) error {
 	if delim, ok := token.(json.Delim); !ok || delim != '{' {
 		return errors.New("root is not an object")
 	}
-	names := coldPublishFieldNames()
+	canCertify := len(names) == 0
+	if canCertify {
+		names = coldPublishFieldNames()
+	}
 	// A repeated or differently spelled manifest can resolve differently
 	// in the database. Only certify one canonical documents marker.
-	manifestSeen := false
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
@@ -872,8 +896,8 @@ func (state *coldPublishState) readRoot(root []byte) error {
 			return err
 		}
 		if strings.EqualFold(key, metadataCollectionsKey) {
-			state.splitSave = !manifestSeen && key == metadataCollectionsKey
-			manifestSeen = true
+			state.splitSave = canCertify && key == metadataCollectionsKey
+			canCertify = false
 			if err := state.readManifest(raw); err != nil {
 				return err
 			}
@@ -947,7 +971,11 @@ func diffColdPublishStates(before, after *coldPublishState) map[string]*coldPubl
 		}
 		return changes[name]
 	}
-	for _, name := range coldPublishFieldNames() {
+	fields := after.pageFields
+	if fields == nil {
+		fields = coldPublishFieldNames()
+	}
+	for _, name := range fields {
 		if !bytes.Equal(before.occurrences[name], after.occurrences[name]) {
 			get(name).root = true
 		}
@@ -1116,7 +1144,7 @@ func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *s
 	installed := base.source
 	var root []byte
 	markBuildPhase(ctx, "delta.scan")
-	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root, base)
+	after, err := s.readColdPublishStateWithStamp(ctx, tx, workspace, stamp, &root, base, nil)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -1164,7 +1192,10 @@ func (s *SQLiteStore) deriveColdPublicationWithFinish(ctx context.Context, tx *s
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	source.pinFenceState(workspace, after)
+	if after.pageFields == nil {
+		source.checkSessionLayout(ctx, after)
+		source.pinFenceState(workspace, after)
+	}
 	return source, after, plan, changes, nil
 }
 
@@ -1218,13 +1249,22 @@ func (s *SQLiteStore) snapshotSourceFromKnown(ctx context.Context, tx *sqlTx, ke
 		}
 		return known.source, true, nil
 	}
-	source, _, _, _, err := s.deriveColdPublication(metadataLogicalUnpinnedContext(ctx), tx, base, stamp, owner)
+	// The page flight has checked journal coverage. Full directory and
+	// browser recoveries can share other fields and need the complete state.
+	base.projectPage = key.projectGeneration != "" && key.deltaOnly
+	rows := &ResourceRead{store: s, deltaOnly: owner != nil && owner.deltaOnly, rowBudget: &metadataHydrationBudget{bytes: metadataWorkBytes(), work: metadataWorkBytes() - 128<<10}}
+	defer rows.Close()
+	source, _, _, _, err := s.deriveColdPublication(metadataLogicalUnpinnedContext(ctx), tx, base, stamp, rows)
 	if errors.Is(err, errColdPublishInexact) {
 		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err
 	}
+	// A shared snapshot can outlive the reader that decoded its rows.
+	source.snapshotRowReleases, rows.release = rows.release, nil
+	source.snapshotDerived = true
+	snapshotRecoveryDerived.Add(1)
 	return source, true, nil
 }
 
@@ -1304,6 +1344,7 @@ func (s *SQLiteStore) planColdPublish(ctx context.Context, tx *sqlTx, workspace 
 		}
 	}
 	labels := newColdLabelUses(s, workspace, after)
+	labels.owner = owner
 	// A project change reaches labels and issues only through label counts:
 	// when every changed project uses the same labels as before, it does not.
 	countNeutral := links.matches(changes["projects"], before, after)
@@ -1599,12 +1640,12 @@ func (s *SQLiteStore) coldPublishUserChange(ctx context.Context, tx *sqlTx, work
 			users.runes[r] = true
 		}
 		_, inBefore := oldRows[key]
-		record, inAfter := newRows[key]
+		_, inAfter := newRows[key]
 		users.bodyOnly = users.bodyOnly && inBefore && inAfter
 		if !inAfter {
 			continue
 		}
-		raw, err := s.readColdPublishRow(ctx, tx, workspace, "users", key, record, nil)
+		raw, err := s.readColdPublishRow(ctx, tx, workspace, "users", key, after, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -1758,15 +1799,15 @@ func (s *SQLiteStore) readColdPublishRows(ctx context.Context, tx *sqlTx, worksp
 		decoded = map[string]reflect.Value{}
 	}
 	for _, key := range keys {
-		record, present := records[key]
+		_, present := records[key]
 		if !present || decoded[key].IsValid() {
 			continue
 		}
-		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, record, owner)
+		raw, err := s.readColdPublishRow(ctx, tx, workspace, name, key, after, owner)
 		if err != nil {
 			return err
 		}
-		value, err := decodeColdPublishRow(raw, field.Type.Elem())
+		value, err := decodeColdPublishRow(ctx, owner, raw, field.Type.Elem())
 		if err != nil {
 			return err
 		}
@@ -1832,7 +1873,13 @@ func coldPublishRecoveryOrder(records map[string]coldPublishRecord, isMap bool) 
 
 // readColdPublishRow reads a canonical body with document markers resolved,
 // matching logical recovery.
-func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, record coldPublishRecord, owner *ResourceRead) ([]byte, error) {
+func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspace, name, key string, after *coldPublishState, owner *ResourceRead) ([]byte, error) {
+	record := after.records[name][key]
+	limit := metadataRecoveryRecordBytes()
+	if after.pageFields != nil && name == "projects" {
+		// Keep wide rows on the directory pager, including during label checks.
+		limit = min(limit, projectDirectoryBatchRowBytes)
+	}
 	data, length := "data", "LENGTH(data)"
 	if s.dialect == "sqlite" {
 		data, length = "CAST(data AS BLOB)", "LENGTH(CAST(data AS BLOB))"
@@ -1844,17 +1891,17 @@ func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspa
 	var size int64
 	var raw []byte
 	if err := tx.QueryRowContext(ctx, `SELECT `+length+`,CASE WHEN `+length+`<=? THEN `+data+` ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`,
-		metadataRecoveryRecordBytes(), workspace, name, recordKey).Scan(&size, &raw); err != nil {
+		limit, workspace, name, recordKey).Scan(&size, &raw); err != nil {
 		return nil, err
 	}
-	if size > metadataRecoveryRecordBytes() || int64(len(raw)) != size {
+	if size > limit || int64(len(raw)) != size {
 		return nil, ErrMetadataWorkBudget
 	}
 	row := []metadataCacheRow{{Field: name, Key: key, Data: raw}}
 	if err := s.inlineOffloadedRows(ctx, workspace, tx, row, owner); err != nil {
 		return nil, err
 	}
-	if int64(len(row[0].Data)) > metadataRecoveryRecordBytes() {
+	if int64(len(row[0].Data)) > limit {
 		return nil, ErrMetadataWorkBudget
 	}
 	return row[0].Data, nil
@@ -1862,10 +1909,19 @@ func (s *SQLiteStore) readColdPublishRow(ctx context.Context, tx *sqlTx, workspa
 
 // decodeColdPublishRow decodes one row into a fresh item (recovery's
 // decodeBytes).
-func decodeColdPublishRow(raw []byte, typ reflect.Type) (reflect.Value, error) {
-	budget := metadataHydrationBudget{bytes: int(metadataRecoveryRecordBytes()), work: metadataWorkBytes() - 128<<10}
+func decodeColdPublishRow(ctx context.Context, owner *ResourceRead, raw []byte, typ reflect.Type) (reflect.Value, error) {
+	budget := &metadataHydrationBudget{bytes: int(metadataRecoveryRecordBytes()), work: metadataWorkBytes() - 128<<10}
+	if owner != nil && owner.rowBudget != nil {
+		budget = owner.rowBudget
+	}
+	before := budget.work
 	if err := budget.consume(raw); err != nil {
 		return reflect.Value{}, err
+	}
+	if owner != nil && owner.rowBudget != nil {
+		if err := owner.reserve(ctx, uint64(before-budget.work)); err != nil {
+			return reflect.Value{}, err
+		}
 	}
 	value := reflect.New(typ).Elem()
 	if err := json.Unmarshal(raw, value.Addr().Interface()); err != nil {
@@ -1948,6 +2004,10 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		if !ok || name == "-" {
 			return nil
 		}
+		if after.pageFields != nil && !slices.Contains(after.pageFields, name) {
+			// Keep the partial recovery's empty fields outside the page.
+			return b.shareField(index, raw.fields[index])
+		}
 		if !plan.rebuild[name] && !plan.patch[name] {
 			return b.shareField(index, node)
 		}
@@ -1967,7 +2027,16 @@ func (s *SQLiteStore) buildColdPublication(ctx context.Context, tx *sqlTx, works
 		if plan.rebuild[name] {
 			return n.field(normalizeCtx, b, name, raw.fields[index])
 		}
-		return s.patchColdPublicationField(normalizeCtx, b, name, node, plan, patched[name])
+		if err := s.patchColdPublicationField(normalizeCtx, b, name, node, plan, patched[name]); err != nil || name != agentSessionField {
+			return err
+		}
+		// coldPublishOrdersFrom shares its slice only for unchanged keys and order numbers.
+		prior, before, order := node.sessionLayout(), plan.before[name], plan.order[name]
+		if prior == nil || prior.count != len(before) || len(plan.keys[name]) > 128 {
+			return nil
+		}
+		b.source.fields[index].patchSessionLayout(normalizeCtx, prior, before, order, patched[name], after.records[name])
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -2073,6 +2142,7 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 				position[key] = index
 			}
 		}
+		var sessions map[string]int
 		// A successful display check has walked the entire project row.
 		// Use its key only on the same immutable frame and exact child.
 		var verified *documentProjectIndex
@@ -2081,6 +2151,10 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 				if display := prior.display.Load(); display != nil && display.current {
 					verified = prior
 				}
+			}
+		} else if name == agentSessionField {
+			if layout := node.sessionLayout(); layout != nil {
+				sessions = layout.ids
 			}
 		}
 		run := metadataLogicalCopyRun{b: b}
@@ -2125,7 +2199,7 @@ func (s *SQLiteStore) patchColdPublicationField(ctx context.Context, b *metadata
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if verified == nil || verified.rows[index].id != key || verified.rows[index].node != item {
+			if at, known := sessions[key]; (!known || at != index) && (verified == nil || verified.rows[index].id != key || verified.rows[index].node != item) {
 				if match, err := coldPublishItemID(ctx, item, key); err != nil {
 					return err
 				} else if !match {
@@ -2251,6 +2325,7 @@ var coldLabelCaches sync.Map // coldLabelCacheKey -> *coldLabelCache
 var coldLabelCacheMiss atomic.Pointer[func(coldLabelCacheKey)]
 
 type coldLabelUses struct {
+	owner     *ResourceRead
 	store     *SQLiteStore
 	workspace string
 	cache     *coldLabelCache
@@ -2308,7 +2383,7 @@ func coldCountedLabels(labels []string) []string {
 }
 
 // A label miss already decoded this patch row in the same read snapshot.
-// Bound the earlier lifetime to one optional page. A rejected or oversized
+// Writers keep at most one optional page. A rejected or oversized
 // value follows the ordinary patch read, without changing writer admission.
 type coldProjectPatch struct {
 	plan    *coldPublishPlan
@@ -2354,17 +2429,25 @@ func (u *coldLabelUses) use(ctx context.Context, tx *sqlTx, after *coldPublishSt
 	if ok && cached.version == record.version {
 		return domain.Project{ID: cached.id, LabelIDs: cached.labels, ArchivedAt: cached.archive}, nil
 	}
-	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, record, nil)
+	raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, "projects", key, after, nil)
 	if err != nil {
 		return domain.Project{}, err
 	}
-	value, err := decodeColdPublishRow(raw, reflect.TypeFor[domain.Project]())
+	value, err := decodeColdPublishRow(ctx, u.owner, raw, reflect.TypeFor[domain.Project]())
 	if err != nil {
 		return domain.Project{}, err
 	}
 	project := value.Interface().(domain.Project)
 	project = domain.Project{ID: project.ID, LabelIDs: project.LabelIDs, ArchivedAt: project.ArchivedAt}
-	if patch.keep(ctx, u.store, key, raw, value) {
+	// Snapshot rows already have a reservation through the end of the patch.
+	charged := patch != nil && u.owner != nil && u.owner.rowBudget != nil
+	if charged {
+		if patch.plan.rows["projects"] == nil {
+			patch.plan.rows["projects"] = make(map[string]reflect.Value)
+		}
+		patch.plan.rows["projects"][key] = value
+	}
+	if charged || patch.keep(ctx, u.store, key, raw, value) {
 		// Do not give the shared cache mutable aliases into patch input.
 		project.LabelIDs = slices.Clone(project.LabelIDs)
 		if project.ArchivedAt != nil {
@@ -2456,9 +2539,9 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 			return false, nil
 		}
 		var current []string
-		if record, ok := after.records[field][key]; ok {
+		if _, ok := after.records[field][key]; ok {
 			if field == "initiatives" {
-				raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, field, key, record, nil)
+				raw, err := u.store.readColdPublishRow(ctx, tx, u.workspace, field, key, after, nil)
 				if err != nil {
 					return false, err
 				}
@@ -2466,7 +2549,10 @@ func (u *coldLabelUses) unchanged(ctx context.Context, tx *sqlTx, installed *met
 					ID       string   `json:"id"`
 					LabelIDs []string `json:"labelIds"`
 				}
-				value, err := decodeColdPublishRow(raw, reflect.TypeFor[initiativeLabels]())
+				value, err := decodeColdPublishRow(ctx, u.owner, raw, reflect.TypeFor[initiativeLabels]())
+				if err != nil && u.owner != nil && u.owner.rowBudget != nil {
+					return false, err
+				}
 				if err != nil {
 					return false, nil
 				}

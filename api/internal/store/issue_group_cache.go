@@ -105,20 +105,22 @@ func (c *issueGroupCountCache) drop(workspace string) {
 
 // issueGroupCountKey identifies a count: the query as resolved (release scope
 // applied, group selection cleared) with the viewer's access, at a revision.
-func issueGroupCountKey(query IssueRecordQuery, revision int64) [32]byte {
+func issueGroupCountKey(query IssueRecordQuery, revision int64, owner string) [32]byte {
 	// The query's encoding carries its Access (user, teams, roles).
 	raw, _ := json.Marshal(struct {
 		Query    IssueRecordQuery
 		Revision int64
-	}{query, revision})
+		Owner    string
+	}{query, revision, owner})
 	return sha256.Sum256(raw)
 }
 
-// issueCountRevision covers both physical issue writes and label tombstones.
-func (s *SQLiteStore) issueCountRevision(ctx context.Context, workspace string) (int64, error) {
-	var revision int64
-	err := s.db.QueryRowContext(ctx, `SELECT `+issueProjectionRevisionSQL, workspace, workspace).Scan(&revision)
-	return revision, err
+// Pages and group counts read the workspace identity and issue revision together.
+func (s *SQLiteStore) issueProjectionStamp(ctx context.Context, workspace string) (copyStamp, error) {
+	var stamp copyStamp
+	err := s.db.QueryRowContext(ctx, `SELECT `+issueProjectionRevisionSQL+`,COALESCE((SELECT workspace_id FROM workspace_states WHERE workspace_key=?),'')`,
+		workspace, workspace, workspace).Scan(&stamp.revision, &stamp.workspaceID)
+	return stamp, err
 }
 
 // queueIssueCountRevision advances the workspace's issue revision when the

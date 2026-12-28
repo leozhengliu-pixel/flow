@@ -43,6 +43,14 @@ func TestDocumentDirectoryPinnedSnapshot(t *testing.T) {
 			if len(held.metadata.Documents) != 0 {
 				t.Fatal("policy unexpectedly contains documents")
 			}
+			filtered, err := view.BeginDocumentDirectoryRead(ctx, workspace, userID, nil, "Diary")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(filtered.Entries) != 0 || len(filtered.nodes) != 0 || len(filtered.Data.Documents) != 0 {
+				t.Error("icon filter retained an unrelated document")
+			}
+			filtered.Close()
 			plain, err := view.BeginDocumentDirectoryRead(ctx, workspace, userID, nil)
 			if err != nil {
 				t.Fatal(err)

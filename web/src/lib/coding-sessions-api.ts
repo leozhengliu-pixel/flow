@@ -87,8 +87,12 @@ export const createCodingSession = (input: CreateCodingSessionInput, idempotency
  * Flow infers the turn's write scope from the prompt unless `turn.scope` sets it; `turn.includeLeftovers` also commits
  * the uncommitted changes that were in the workspace before the turn ("Commit earlier changes").
  */
-export const promptCodingSession = (sessionId: string, prompt: string, attachments?: string[], files?: AgentMessageAttachment[], turn?: { scope?: CodingTurnScope; includeLeftovers?: boolean }) =>
-  request<CodingSession>(`/api/coding/sessions/${id(sessionId)}/prompt`, jsonRequest("POST", { prompt, attachments, files: files?.length ? files : undefined, scope: turn?.scope, includeLeftovers: turn?.includeLeftovers || undefined }));
+export const promptCodingSession = (sessionId: string, prompt: string, attachments?: string[], files?: AgentMessageAttachment[], turn?: { scope?: CodingTurnScope; includeLeftovers?: boolean; idempotencyKey?: string; workspace?: string }) => {
+  const init = jsonRequest("POST", { prompt, attachments, files: files?.length ? files : undefined, scope: turn?.scope, includeLeftovers: turn?.includeLeftovers || undefined });
+  if (turn?.workspace) init.headers = { ...init.headers, "X-Workspace-Key": turn.workspace };
+  if (turn?.idempotencyKey) init.headers = { ...init.headers, "Idempotency-Key": turn.idempotencyKey };
+  return request<CodingSession>(`/api/coding/sessions/${id(sessionId)}/prompt`, init);
+};
 export const fetchCodingSessionDiff = (sessionId: string, signal?: AbortSignal) => request<CodingSessionDiff>(`/api/coding/sessions/${id(sessionId)}/diff`, { signal });
 export const setCodingSessionSubscription = (sessionId: string, subscribed: boolean) =>
   request<CodingSession>(`/api/coding/sessions/${id(sessionId)}/subscription`, jsonRequest("POST", { subscribed }));

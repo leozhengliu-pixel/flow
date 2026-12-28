@@ -6,6 +6,23 @@ import { makeIssue, teammate, viewer } from '@/test/fixtures'
 import { IssueSubscriberPicker } from './issue-subscriber-picker'
 
 describe('issue subscriber picker', () => {
+  it('uses the person on each option without searching the directory again', async () => {
+    const users = [teammate, viewer]
+    const lookups = vi.spyOn(users, 'find')
+    const issue = makeIssue({ subscriberIds: [teammate.id] })
+    const picker = (people: typeof users) => <I18nProvider><IssueSubscriberPicker issue={issue} users={people} onToggle={vi.fn()}/></I18nProvider>
+    const { rerender } = render(picker(users))
+    expect.soft(lookups).not.toHaveBeenCalled()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Change subscribers' }))
+    expect(await screen.findByRole('option', { name: /Teammate/ })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('option', { name: /Viewer/ })).toHaveAttribute('aria-checked', 'false')
+    expect.soft(lookups).not.toHaveBeenCalled()
+    rerender(picker([viewer, { ...teammate, displayName: 'Renamed', avatarUrl: '/uploads/current.png' }]))
+    const renamed = screen.getByRole('option', { name: /Renamed/ })
+    expect(renamed).toHaveAttribute('aria-checked', 'true')
+    expect(renamed.querySelector('img')).toHaveAttribute('src', '/uploads/current.png')
+    expect(screen.queryByRole('option', { name: /Teammate/ })).toBeNull()
+  })
   it('uses the supplied avatar in the subscription trigger and picker', async () => {
     const user = userEvent.setup()
     const member = { ...viewer, avatarUrl: '/uploads/member-avatar.png' }

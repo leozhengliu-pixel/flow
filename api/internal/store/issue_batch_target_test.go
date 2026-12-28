@@ -169,3 +169,71 @@ func TestIssueWriterMembershipOutage(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueBatchVersionsWriters(t *testing.T) {
+	f, view, src, other := issueBatchTargetFixture(t)
+	ws := f.data.Workspace.URLKey
+	title, priority := "New title", 2
+	ids := []string{other.ID, src.ID}
+	seen := map[string]int64{src.ID: src.Version, other.ID: other.Version}
+	var authority *WriteAuthority
+	run := func(legacy bool, update domain.IssueUpdateInput, mutate func(*domain.Bootstrap) (string, error)) error {
+		ctx := WithIssueRecordMutations(ContextWithActor(scaleResourceOutputContext(t), f.data.Viewer), ids...)
+		ctx = WithWriteAuthority(ctx, authority)
+		input := domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update}
+		ctx = WithIssueBatchVersions(ctx, domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update, ExpectedVersions: seen})
+		if !legacy {
+			return view.mutateBoundedIssueBatch(ContextWithIssueBatchUpdate(ctx, update), ws, "issue.batch_updated", input, mutate)
+		}
+		return f.coldLegacyWrite(WithColdWork(ctx, "batch version fixture"), ws, func(ctx context.Context, facade *SQLiteStore) error {
+			if facade.BoundedMetadataEnabled() {
+				t.Fatal("expected legacy writer")
+			}
+			return facade.mutateIssueScope(ctx, ws, "issue.batch_updated", input, mutate)
+		})
+	}
+	if err := run(true, domain.IssueUpdateInput{Title: &title}, func(data *domain.Bootstrap) (string, error) {
+		for i := range data.Issues {
+			if data.Issues[i].ID == src.ID {
+				data.Issues[i].Title = title
+				data.Issues[i].Version++
+			}
+		}
+		return "batch-title", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, legacy := range []bool{true, false} {
+		called := false
+		check := func(*domain.Bootstrap) (string, error) {
+			called = true
+			return "", ErrNoMutation
+		}
+		err := run(legacy, domain.IssueUpdateInput{Title: &title}, check)
+		var conflict *IssueBatchConflict
+		if called || !errors.As(err, &conflict) || len(conflict.StaleIDs) != 1 || conflict.StaleIDs[0] != src.ID ||
+			len(conflict.Current) != 1 || conflict.Current[0].Title != title || conflict.Current[0].Version != src.Version+1 {
+			t.Fatalf("legacy=%t: expected only the edited row before callback, got %v", legacy, err)
+		}
+		epoch, err := f.AuthzEpoch(t.Context(), f.data.Workspace.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, invalid := range []WriteAuthority{
+			{epoch: epoch, deadline: time.Now().Add(-time.Minute)},
+			{epoch: epoch + "-old"},
+		} {
+			invalid.workspace, invalid.workspaceID, invalid.actor = ws, f.data.Workspace.ID, f.data.Viewer.ID
+			authority = &invalid
+			err = run(legacy, domain.IssueUpdateInput{Title: &title}, check)
+			if called || !errors.Is(err, ErrAuthForbidden) || errors.As(err, &conflict) {
+				t.Fatalf("legacy=%t: invalid authority returned %v", legacy, err)
+			}
+		}
+		authority = nil
+		err = run(legacy, domain.IssueUpdateInput{Priority: &priority}, check)
+		if !called || err != nil && !errors.Is(err, ErrNoMutation) {
+			t.Fatalf("legacy=%t: disjoint update refused: %v", legacy, err)
+		}
+	}
+}

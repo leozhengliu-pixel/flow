@@ -127,14 +127,12 @@ func (s *server) chatDMCreateIssue(ctx context.Context, dm chatDMRequest, action
 		}
 		input.Priority = &priority
 	}
-	if used, err := s.store.ConsumeChatAction(ctx, dm.record.WorkspaceKey, dm.record.ConnectionID, dm.command.ActionID); err != nil || !used {
-		return err
-	}
 	createCtx := store.WithIssueCreationKey(dm.authContext(ctx), "issue_chat_"+chatKey(dm.record.ConnectionID, dm.command.ActionID))
 	var issue domain.Issue
 	if err := s.chatAuthorizedMutation(createCtx, dm.target.Workspace, dm.identity.UserID, http.MethodPost, "/api/issue-records", input, &issue); err != nil {
 		return s.chatDMCommandFailure(ctx, dm, err, chatDMText(dm.zh, "Flow could not create the issue.", "Flow 无法创建这个事项。"))
 	}
+	_, _ = s.store.ConsumeChatAction(ctx, dm.record.WorkspaceKey, dm.record.ConnectionID, dm.command.ActionID)
 	card := s.chatDMIssueCard(dm.target.Workspace, issue, dm.zh)
 	card["header"].(map[string]any)["template"] = "green"
 	card["elements"] = append([]map[string]any{chatCardText(chatDMText(dm.zh, "Created ", "已创建 ") + issue.Identifier)}, card["elements"].([]map[string]any)...)

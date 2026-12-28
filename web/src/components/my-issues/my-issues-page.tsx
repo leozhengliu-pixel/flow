@@ -19,7 +19,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { applyExplorerFilters, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { applyExplorerFilters, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -51,7 +51,7 @@ export interface MyIssuesPageProps {
   onPersistDisplay?: (view: MyIssuesView, options: MyIssuesDisplayOptions) => Promise<void>
   onPersistFilters?: (view: MyIssuesView, filters: MyIssuesAppliedFilter[]) => Promise<void>
   onUpdateIssue: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
-  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput) => Promise<Issue[]>
+  onUpdateIssues: (issueIds: string[], input: IssueUpdateInput, rows?: Pick<Issue, 'id' | 'version'>[]) => Promise<Issue[]>
   onConvertIssue?: (issue: Issue, kind: IssueConversionKind) => Promise<void>
 }
 
@@ -100,12 +100,26 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       navigate: href => onNavigateView?.(viewFromHref(href), href),
       persistDisplay: (view, options) => onPersistDisplay?.(view, options) ?? Promise.resolve(),
       persistFilters: onPersistFilters,
-      executeBulk: async (action, ids, value) => (await executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }))?.map(issue => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView))),
+      estimateDrill: async (rows, value) => {
+        const selected = new Map(rows.map(row => [row.id, row]))
+        const changes = teamEstimateChanges(data, [...selected.values()], value)
+        const versions = rows.filter((row): row is MyIssuesRowData & { version: number } => row.version !== undefined)
+          .map(({ id, teamId, version }) => {
+            const latest = issuesById.get(id)
+            return { id, version: latest && latest.team.id === teamId ? Math.max(version, latest.version ?? 0) : version }
+          })
+        const results = await Promise.allSettled(changes.map(({ ids, estimate }) => onUpdateIssues(ids, { estimate }, versions)))
+        for (const result of results) if (result.status === 'fulfilled') for (const issue of result.value) selected.delete(issue.id)
+        if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', () => String(selected.size)))
+        return selected.keys()
+      },
+      executeBulk: async (action, ids, value) => (await executeExplorerBulkAction({ action, ids, value, data, issuesById, onUpdateIssue, onUpdateIssues: bulkUpdate, onDeleteIssues }))?.map(issue => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView))),
     },
   })
   const usesPagedList = data.issueCollectionPaged && !controller.useScopedDisplay && !drillRows
   const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
+  const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
   const rowOptions = useMemo(() => explorerPropertyOptions(data, issueRecords), [data, issueRecords])
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
@@ -311,7 +325,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onCreateIssue={group => onCreateIssue?.(group.createContext)}
         onGroupCollapsedChange={(id, collapsed) => setCollapsedGroups(current => { const next = new Set(current); if (collapsed) next.add(id); else next.delete(id); return next })}
         onPropertyChange={changeProperty}
+        onPruneIssue={controller.pruneIssue}
         onSelectIssue={controller.selectIssue}
+        onSelectIssues={controller.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
       /> : controller.display.layout === 'board' && !controller.scopedDisplay.loading && !controller.scopedDisplay.error ? <IssueBoard
@@ -348,6 +364,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onPropertyChange={changeProperty}
         onRetryMutation={row => { const input = retryUpdates.current.get(row.id); if (input) void updateOne(row, input).catch(() => undefined) }}
         onSelectIssue={controller.selectIssue}
+        onSelectIssues={controller.selectIssues}
         onContextAction={(row, action) => { void contextAction(row, action) }}
         hideGroupHeaders={controller.display.grouping === 'none'}
       />}

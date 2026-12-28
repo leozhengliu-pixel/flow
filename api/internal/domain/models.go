@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -2163,6 +2164,7 @@ type OAuthClient struct {
 	AllowedScopes           []string  `json:"allowed_scopes,omitempty"`
 	HomeWorkspaceKey        string    `json:"-"`
 	PublicEnabled           bool      `json:"-"`
+	Realtime                bool      `json:"-"`
 	ClientURI               string    `json:"client_uri,omitempty"`
 	LogoURI                 string    `json:"logo_uri,omitempty"`
 	RedirectURIs            []string  `json:"redirect_uris"`
@@ -3656,6 +3658,17 @@ type IssueLabelMutationInput struct {
 type BatchIssueUpdateInput struct {
 	IssueIDs []string         `json:"issueIds"`
 	Update   IssueUpdateInput `json:"update"`
+
+	ExpectedVersions IssueVersions `json:"expectedVersions,omitempty"`
+}
+
+type IssueVersions map[string]int64
+
+func (v *IssueVersions) UnmarshalJSON(raw []byte) error {
+	if *v != nil || string(raw) == "null" {
+		return errors.New("expectedVersions must be a single object")
+	}
+	return json.Unmarshal(raw, (*map[string]int64)(v))
 }
 
 // NotificationMutationInput supports one lifecycle transition at a time, or
@@ -3709,6 +3722,8 @@ type RealtimeEvent struct {
 	ClientID    string          `json:"clientId,omitempty"`
 	Payload     json.RawMessage `json:"payload,omitempty"`
 	CreatedAt   time.Time       `json:"createdAt"`
+
+	ResyncRecipientID string `json:"-"` // Local routing for notification recovery.
 }
 
 type Presence struct {

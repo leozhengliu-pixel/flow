@@ -470,7 +470,7 @@ func (s *server) listLoopTemplates(w http.ResponseWriter, r *http.Request) {
 		template.TriggerConfig = template.config(now)
 		templates = append(templates, template)
 	}
-	writeJSON(w, http.StatusOK, templates)
+	s.writeIssueRead(w, r, templates)
 }
 
 // createLoop creates a draft ("Create a new loop"), optionally from a

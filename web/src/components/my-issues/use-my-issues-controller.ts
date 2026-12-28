@@ -1,3 +1,4 @@
+import { ApiError } from '@/lib/api-client'
 import { normalizeStoredFilters } from '@/components/issue-explorer/advanced-filter'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import type { MyIssuesBulkAction } from './my-issues-bulk-action-bar'
@@ -18,6 +19,7 @@ export interface MyIssuesControllerAdapter {
   persistDisplay: (view: MyIssuesView, options: MyIssuesDisplayOptions) => Promise<void>
   persistFilters?: (view: MyIssuesView, filters: MyIssuesAppliedFilter[]) => Promise<void>
   executeBulk: (action: MyIssuesBulkAction, issueIds: string[], value?: string) => Promise<MyIssuesRowData[] | void>
+  estimateDrill?: (rows: MyIssuesRowData[], value: number) => Promise<Iterable<string>>
   optimisticBulk?: (action: MyIssuesBulkAction, issues: MyIssuesRowData[], value?: string) => MyIssuesRowData[]
 }
 
@@ -121,10 +123,14 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     setBulkLoading(true); setBulkError(undefined)
     if (adapter.optimisticBulk) setGroups(replaceIssues(groups, adapter.optimisticBulk(action, issues, value)))
     try {
+      if (drillRows && action === 'estimate' && value && adapter.estimateDrill) {
+        return visibleSelection.finishBulk(await adapter.estimateDrill(issues, Number(value)))
+      }
       const saved = await adapter.executeBulk(action, issues.map(issue => issue.id), value)
       if (saved) setGroups(current => replaceIssues(current, saved))
-      visibleSelection.clearSelection()
+      visibleSelection.finishBulk()
     } catch (error) {
+      if (error instanceof ApiError && error.code === 'VERSION_CONFLICT' && Array.isArray(error.current)) return
       setGroups(snapshot)
       setBulkError(error instanceof Error ? error.message : 'Could not update selected issues')
     } finally { setBulkLoading(false) }
@@ -143,7 +149,7 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
     setFilterTree: (id: string, tree: NonNullable<MyIssuesAppliedFilter['tree']>) => { setFilters(current => { const next = current.map(filter => filter.id === id ? { ...filter, tree } : filter); writeFilters(workspaceSlug, view, next); return next }); setFilterSaveState('idle') },
     removeFilter: (id: string) => { setFilters(current => { const next = current.filter(filter => filter.id !== id); writeFilters(workspaceSlug, view, next); return next }); setFilterSaveState('idle') },
     clearFilters: () => { setFilters([]); writeFilters(workspaceSlug, view, []); setFilterSaveState('idle') }, saveFilters,
-    selectIssue: visibleSelection.selectIssue, clearSelection: visibleSelection.clearSelection,
+    pruneIssue: visibleSelection.pruneIssue, selectIssue: visibleSelection.selectIssue, selectIssues: visibleSelection.selectIssues, clearSelection: visibleSelection.clearSelection,
     openPreview: visibleSelection.openPreview, closePreview: visibleSelection.closePreview,
     executeBulk, clearBulkError: () => setBulkError(undefined),
   }

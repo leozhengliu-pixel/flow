@@ -186,10 +186,22 @@ func (s *server) workerRunGuardOp(r *http.Request, run store.AgentRun, input wor
 	switch input.Op {
 	case "start":
 		task, err := s.store.AgentTask(ctx, run.WorkspaceKey, run.SessionID)
-		if err != nil {
+		if err != nil && ctx.Err() == nil && databaseUnavailable(err) {
+			task, err = s.store.AgentTask(ctx, run.WorkspaceKey, run.SessionID)
+		}
+		if store.IsAgentTaskMissing(err) {
 			return disabled, nil // a chat run: no thread, no guard
 		}
+		if err != nil {
+			return disabled, err
+		}
 		request, data, _, _, err := s.builtinRunRequest(r, task)
+		if err != nil && ctx.Err() == nil && databaseUnavailable(err) {
+			request, data, _, _, err = s.builtinRunRequest(r, task)
+		}
+		if accessReadFailed(err) {
+			return disabled, err
+		}
 		if err != nil {
 			return disabled, nil
 		}

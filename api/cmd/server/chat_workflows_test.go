@@ -50,6 +50,11 @@ func newChatWorkflowFixture(t *testing.T) *chatWorkflowFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { repo.Close() })
+	return chatWorkflowFixtureWithStore(t, repo)
+}
+
+func chatWorkflowFixtureWithStore(t *testing.T, repo *store.SQLiteStore) *chatWorkflowFixture {
+	t.Helper()
 	if err := repo.EnsureChatIntegrationsSchema(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -191,6 +196,11 @@ func chatEncryptedTestBody(t *testing.T, value any, key string) []byte {
 
 func (f *chatWorkflowFixture) callback(t *testing.T, envelope any, timestamp time.Time, signature bool) *httptest.ResponseRecorder {
 	t.Helper()
+	return f.callbackContext(t, t.Context(), envelope, timestamp, signature)
+}
+
+func (f *chatWorkflowFixture) callbackContext(t *testing.T, ctx context.Context, envelope any, timestamp time.Time, signature bool) *httptest.ResponseRecorder {
+	t.Helper()
 	body := chatEncryptedTestBody(t, envelope, f.credentials.EncryptKey)
 	r := httptest.NewRequest(http.MethodPost, "/api/integrations/feishu/"+f.record.ConnectionID+"/chat/webhook", bytes.NewReader(body))
 	r.SetPathValue("provider", f.record.Provider)
@@ -202,7 +212,7 @@ func (f *chatWorkflowFixture) callback(t *testing.T, envelope any, timestamp tim
 		r.Header.Set("X-Lark-Signature", larkevent.Signature(stamp, "nonce_test", f.credentials.EncryptKey, string(body)))
 	}
 	w := httptest.NewRecorder()
-	r, finish := beginRequestResourceReads(r)
+	r, finish := beginRequestResourceReads(r.WithContext(ctx))
 	defer finish()
 	f.s.handleChatWebhook(w, r)
 	return w
@@ -756,5 +766,182 @@ func TestChatOperationFeedbackAvoidsDuplicateGroupCardsWithoutLosingOtherGroups(
 	}
 	if len(f.sent) != 3 || f.sent[2]["receive_id"] != other.ChatID {
 		t.Fatalf("source group suppression lost another group's subscription: %#v", f.sent)
+	}
+}
+
+func TestChatWebhookReadRetry(t *testing.T) {
+	enableConnectorSecrets(t)
+	f := chatWorkflowFixtureWithStore(t, selectedFixtureStore(t))
+	_, message, actions := f.groupIssueCard(t)
+	f.enableRequests(t, &domain.ChatBindingRequests{Enabled: true, Emoji: "DONE"}, nil)
+	if _, err := f.s.store.PutChatThread(t.Context(), f.record.WorkspaceKey, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: f.s.store.Bootstrap().Issues[0].ID, RootMessageID: "om_read_root", BindingID: f.binding.ID, SyncFrom: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	reply := f.groupMessage("om_read_reply", "text", chatTextContent("Confirmed"))
+	reply.Event.Message.RootID = "om_read_root"
+	f.chatInboundJobs(t)
+	for _, tc := range []struct {
+		table, kind string
+		event       any
+	}{
+		{"chat_integrations", "create_form", f.messageEnvelope()},
+		{"chat_threads", chatThreadReplyKind, reply},
+		{"chat_bindings", chatRequestKind, f.reactionEnvelope(f.identity.OpenID, "om_read_reaction", "DONE")},
+		{"chat_actions", "card_action", f.cardTriggerEvent(f.identity.OpenID, f.binding.ChatID, message, actions[chatQuickAssign], "", "evt_read_card", nil)},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			refused := store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, "FROM "+tc.table+" WHERE") {
+					stop()
+				}
+			})
+			w := f.callbackContext(t, refused, tc.event, time.Now(), true)
+			if ctx.Err() == nil || w.Code != http.StatusServiceUnavailable || f.chatInboundJobs(t) != 0 {
+				t.Fatalf("refused read: status=%d err=%v", w.Code, ctx.Err())
+			}
+			for range 2 {
+				if w := f.callback(t, tc.event, time.Now(), true); w.Code != http.StatusOK {
+					t.Fatalf("retry: status=%d", w.Code)
+				}
+			}
+			jobs, err := f.s.store.ClaimChatJobs(t.Context(), f.record.WorkspaceKey, "inbound", 100, time.Now().Add(time.Minute))
+			var command chatInboundCommand
+			if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &command) != nil || command.Kind != tc.kind {
+				t.Fatalf("jobs=%d kind=%q err=%v", len(jobs), command.Kind, err)
+			}
+		})
+	}
+}
+
+func TestChatQueuedActionReadRetry(t *testing.T) {
+	enableConnectorSecrets(t)
+	f := chatWorkflowFixtureWithStore(t, selectedFixtureStore(t))
+	ctx, record, identity := t.Context(), f.record, f.identity
+	f.s.chatDMRememberThread(ctx, record, identity.UserID, "parent", chatDMThread{Kind: "session", OpenID: identity.OpenID, WorkspaceKey: record.WorkspaceKey, SessionID: "existing"})
+	for _, read := range []string{"GetChatAction", "chatDMThreadFor", "chatDMPreference"} {
+		t.Run(read, func(t *testing.T) {
+			values := chatMutationsValues(map[string]string{"messageType": "text", "content": chatTextContent("Continue"), "parentId": "parent"})
+			wantSession := "existing"
+			if read == "chatDMPreference" {
+				delete(values, "parentId")
+				wantSession = ""
+			}
+			pending := chatInboundCommand{Kind: "dm_message", OpenID: identity.OpenID, MessageID: "question_" + read, Values: values}
+			click := chatInboundCommand{Kind: "card_action", OpenID: identity.OpenID, ActionID: "choose_" + read, MessageID: "card_" + read, ChatID: "oc_dm_test"}
+			action := chatDMAction{Kind: "dm_workspace", OpenID: identity.OpenID, WorkspaceKey: record.WorkspaceKey, PersonalMessage: click.MessageID, PersonalChatID: click.ChatID, Pending: &pending}
+			personalCheck(t, f.s.chatDMPutState(ctx, record, identity.UserID, click.ActionID, action))
+			job := domain.ChatJob{DedupKey: chatKey(read), Attempts: 1}
+			run := func(ctx context.Context, command chatInboundCommand) error {
+				ctx, closeReads := beginMetadataOutputReads(ctx)
+				defer closeReads()
+				return f.s.processChatInbound(ctx, record, job, command)
+			}
+			target := click.ActionID
+			switch read {
+			case "chatDMThreadFor":
+				target = chatDMThreadID(record, "parent")
+			case "chatDMPreference":
+				target = chatDMPreferenceID(record, identity.OpenID)
+			}
+			refusal := &webhookInsertRefusal{Context: ctx, read: ".GetChatAction", done: make(chan struct{}), err: context.DeadlineExceeded}
+			close(refusal.done)
+			refused := store.WithSQLStatementArgsObserverForTesting(refusal, func(query string, args []any) {
+				if strings.Contains(query, "FROM chat_actions WHERE") && len(args) > 2 {
+					refusal.active.Store(args[2] == target)
+				}
+			})
+			err := run(refused, click)
+			if !errors.Is(err, context.DeadlineExceeded) || chatJobFinal(err, job) || !chatJobFinal(err, domain.ChatJob{Attempts: 8}) {
+				t.Fatalf("expected bounded retry, got %v", err)
+			}
+			if jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now()); err != nil || len(jobs) != 0 {
+				t.Fatalf("before retry: %d replies, %v", len(jobs), err)
+			}
+			personalCheck(t, run(ctx, click))
+			if read != "GetChatAction" {
+				if jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now()); err != nil || len(jobs) != 0 {
+					t.Fatalf("consumed button replayed: %d replies, %v", len(jobs), err)
+				}
+				// A direct message can still retry its own thread or preference read.
+				job.DedupKey = chatKey(record.ConnectionID, "message", pending.MessageID)
+				if err := run(refused, pending); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("direct message read error=%v", err)
+				}
+				personalCheck(t, run(ctx, pending))
+			}
+			jobs, err := f.s.store.ClaimChatJobs(ctx, record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now())
+			var reply chatDMReplyJob
+			if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &reply) != nil || reply.SessionID != wantSession || reply.Command.MessageID != pending.MessageID {
+				t.Fatalf("after retry: %d replies, session=%q, %v", len(jobs), reply.SessionID, err)
+			}
+			if _, err = f.s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, click.ActionID); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("finished action: %v", err)
+			}
+		})
+	}
+}
+
+func TestChatGroupConversationReadRetry(t *testing.T) {
+	enableConnectorSecrets(t)
+	f := chatWorkflowFixtureWithStore(t, selectedFixtureStore(t))
+	ctx, closeReads := beginMetadataOutputReads(t.Context())
+	defer closeReads()
+	root := "om_group_root"
+	f.s.chatGroupUpdateThread(ctx, f.record, root, true, func(thread *chatGroupThread) {
+		thread.ChatID, thread.Started = f.binding.ChatID, true
+	})
+	envelope := f.groupMessage("om_continue", "text", chatTextContent("Continue"))
+	envelope.Event.Message.RootID = root
+	if _, _, _, err := f.s.chatCommandForEnvelopeReason(refusedHookRead(t, "GetChatAction"), f.record, envelope); !errors.Is(err, store.ErrDatabaseUnavailable) {
+		t.Fatalf("thread read: %v", err)
+	}
+	command, key, reason, err := f.s.chatCommandForEnvelopeReason(ctx, f.record, envelope)
+	if err != nil || command.Kind != chatGroupAgentKind {
+		t.Fatalf("kind=%q reason=%q err=%v", command.Kind, reason, err)
+	}
+	session := chatDMThread{Kind: "session", OpenID: f.identity.OpenID, WorkspaceKey: f.record.WorkspaceKey, SessionID: "session_group"}
+	personalCheck(t, f.s.chatDMPutState(ctx, f.record, f.identity.UserID, chatGroupSessionID(f.record, root, f.identity.OpenID), session))
+	job := domain.ChatJob{DedupKey: key, Attempts: 1}
+	refused, finish := beginMetadataOutputReads(refusedHookRead(t, "GetChatAction"))
+	defer finish()
+	if err := f.s.processChatInbound(refused, f.record, job, command); !errors.Is(err, context.DeadlineExceeded) || chatJobFinal(err, job) {
+		t.Fatalf("session read: %v", err)
+	}
+	personalCheck(t, f.s.processChatInbound(ctx, f.record, job, command))
+	jobs, err := f.s.store.ClaimChatJobs(ctx, f.record.WorkspaceKey, chatDMReplyJobKind, 10, time.Now())
+	var reply chatDMReplyJob
+	if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &reply) != nil || reply.SessionID != session.SessionID {
+		t.Fatalf("got %d replies, session=%q err=%v", len(jobs), reply.SessionID, err)
+	}
+}
+
+func TestChatWebhookStoredRecordDecode(t *testing.T) {
+	f, db, issue := chatFixture(t)
+	f.enableRequests(t, &domain.ChatBindingRequests{Enabled: true, Emoji: "DONE"}, nil)
+	actionID := chatKey(f.record.ConnectionID, "button")
+	personalCheck(t, f.s.chatDMPutState(t.Context(), f.record, f.identity.UserID, actionID, chatDMAction{Kind: "dm_workspace", OpenID: f.identity.OpenID, PersonalChatID: chatDMTestChat, PersonalMessage: "om_choice"}))
+	reply := f.groupMessage("om_reply", "text", chatTextContent("Confirmed"))
+	reply.Event.Message.RootID = "om_root"
+	_, err := db.repo.PutChatThread(t.Context(), db.key, domain.ChatThread{ConnectionID: f.record.ConnectionID, ChatID: f.binding.ChatID, ResourceType: domain.ChatThreadResourceIssue, ResourceID: issue.ID, RootMessageID: "om_root", BindingID: f.binding.ID, SyncFrom: time.Now()})
+	personalCheck(t, err)
+	for _, tc := range []struct {
+		table, reason string
+		event         any
+	}{
+		{"chat_actions", "card_action_unknown", f.cardTriggerEvent(f.identity.OpenID, chatDMTestChat, "om_choice", actionID, "", "evt_choice", nil)},
+		{"chat_bindings", "binding_decode_error", f.reactionEnvelope(f.identity.OpenID, "om_reaction", "DONE")},
+		{"chat_threads", "thread_decode_error", reply},
+	} {
+		t.Run(tc.table, func(t *testing.T) {
+			logs := captureChatLogs(t)
+			_, err := replayLimitDB(t, db).Exec("UPDATE "+tc.table+" SET payload=? WHERE connection_id=?", []byte("{"), f.record.ConnectionID)
+			personalCheck(t, err)
+			w := f.callback(t, tc.event, time.Now(), true)
+			if w.Code != http.StatusOK || f.chatInboundJobs(t) != 0 || !strings.Contains(logs.String(), tc.reason) {
+				t.Fatalf("status=%d expected logged reason %s and no work", w.Code, tc.reason)
+			}
+		})
 	}
 }

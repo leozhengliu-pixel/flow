@@ -1321,7 +1321,7 @@ func (s *server) withStaticFiles(next http.Handler) http.Handler {
 		// old chunk hash must see the failure instead of parsing HTML as JS.
 		// Decided by extension, not prefix, since "assets" can be a URL key.
 		// no-store: no cache may keep the 404 once the file is available.
-		if staticAssetExtensions[strings.ToLower(filepath.Ext(path))] {
+		if staticAssetExtensions[strings.ToLower(filepath.Ext(path))] && !namedPagePath(r.URL.EscapedPath()) {
 			w.Header().Set("Cache-Control", "no-store")
 			http.NotFound(w, r)
 			return
@@ -1329,6 +1329,19 @@ func (s *server) withStaticFiles(next http.Handler) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFile(w, r, filepath.Join(s.staticPath, "index.html"))
 	})
+}
+
+// Profiles and labels carry a user-chosen name in their last segment.
+func namedPagePath(path string) bool {
+	parts := strings.SplitN(strings.Trim(path, "/"), "/", 4)
+	if len(parts) != 3 || parts[2] == "" {
+		return false
+	}
+	switch parts[1] {
+	case "profiles", "issue-label", "project-label", "initiative-label":
+		return true
+	}
+	return false
 }
 
 var staticAssetExtensions = map[string]bool{
@@ -1339,8 +1352,9 @@ var staticAssetExtensions = map[string]bool{
 }
 
 func (s *server) accountBootstrap(w http.ResponseWriter, r *http.Request) {
+	var account domain.AccountBootstrap
+	var err error
 	if s.authDisabled {
-		var account domain.AccountBootstrap
 		if s.store.BoundedMetadataEnabled() {
 			read, err := s.store.BeginAccountRead(r.Context())
 			if err != nil {
@@ -1352,16 +1366,24 @@ func (s *server) accountBootstrap(w http.ResponseWriter, r *http.Request) {
 		} else {
 			account = s.store.Account()
 		}
-		account.WorkspaceRegionSelectorEnabled = s.regionSelectorEnabled()
-		account.WorkspaceDefaultRegion = s.defaultWorkspaceRegion()
-		account.ChatPlatform = chatPlatform()
-		writeJSON(w, http.StatusOK, account)
-		return
+	} else {
+		account, err = s.store.AccountForUser(r.Context(), authUser(r).ID)
 	}
-	account, err := s.store.AccountForUser(r.Context(), authUser(r).ID)
 	account.WorkspaceRegionSelectorEnabled = s.regionSelectorEnabled()
 	account.WorkspaceDefaultRegion = s.defaultWorkspaceRegion()
 	account.ChatPlatform = chatPlatform()
+	if previous := r.URL.Query().Get("previousKey"); previous != "" && err == nil {
+		id := s.store.WorkspaceAtPreviousKey(r.Context(), previous)
+		for _, item := range account.Workspaces {
+			if id != "" && item.Workspace.ID == id && item.Workspace.URLKey != previous {
+				writeJSON(w, http.StatusOK, struct {
+					domain.AccountBootstrap
+					RenamedWorkspaceID string `json:"renamedWorkspaceId"`
+				}{account, id})
+				return
+			}
+		}
+	}
 	respondMutation(w, err, http.StatusOK, account)
 }
 
@@ -3165,7 +3187,7 @@ func (s *server) shareSavedView(w http.ResponseWriter, r *http.Request) {
 		respondMutation(w, err, http.StatusOK, nil)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"view": view, "token": view.ShareToken, "url": "/shared/views/" + url.PathEscape(view.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
+	writeJSON(w, http.StatusOK, map[string]any{"view": view, "token": view.ShareToken, "url": "/api/shared/views/" + url.PathEscape(view.ShareToken) + "?workspace=" + url.QueryEscape(workspaceKey(r))})
 }
 
 func (s *server) unshareSavedView(w http.ResponseWriter, r *http.Request) {
@@ -5446,6 +5468,15 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 	var updated []domain.Issue
 	ctx := r.Context()
+	if input.ExpectedVersions != nil {
+		if !store.UsesIssueRecordMutations(ctx) || len(input.ExpectedVersions) != len(seenIDs) ||
+			slices.ContainsFunc(input.IssueIDs, func(id string) bool { return input.ExpectedVersions[id] < 1 }) {
+			writeError(w, http.StatusBadRequest, "expectedVersions requires one positive version per selected issue")
+			return
+		}
+		ctx = store.WithIssueBatchVersions(ctx, input)
+		input.ExpectedVersions = nil
+	}
 	bounded := s.store.BoundedMetadataEnabled()
 	if input.Update.TeamID != nil {
 		if !s.authDisabled && bounded {
@@ -5509,6 +5540,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	ctx, postCommit := store.WithPostCommitPlan(ctx, "issue.batch_updated")
 	err = s.store.MutateWorkspace(ctx, workspaceKey(r), "issue.batch_updated", idgen.New("issue_batch_"), payload, func(data *domain.Bootstrap) error {
 		postCommit.Reset()
+		postCommit.BatchTargets, postCommit.BatchChanges, postCommit.BatchRemaining = make(map[string]bool), nil, store.MaxBulkTriggerBytes
 		payload.reset()
 		var grantsBefore map[string][]domain.IssuePermission
 		if inherited != nil {
@@ -5571,6 +5603,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		for index := range updated {
 			if current, err := issueByID(data, updated[index].ID); err == nil {
 				updated[index] = *current
+				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
 			}
 		}
 		for _, issue := range data.Issues {
@@ -5584,6 +5617,38 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	var conflict *store.IssueBatchConflict
+	if errors.As(err, &conflict) {
+		metadata := conflict.Access.IssueRolePolicy()
+		policy, _, readErr := s.store.ProjectDirectoryScope(conflict.Access)
+		query := store.IssueRecordQuery{Workspace: workspaceKey(r)}
+		query.Access, query.AllowedTeamIDs = s.issueRecordAccess(r, metadata, policy)
+		if s.authDisabled {
+			metadata, query, readErr = s.issueRecordsQuery(r)
+		}
+		if readErr == nil {
+			if visible, err := s.store.VisibleIssueRecordIDs(ctx, query, conflict.StaleIDs); err != nil {
+				issueRecordsErrorFor(w, r, err)
+				return
+			} else if len(visible) != len(conflict.StaleIDs) {
+				writeError(w, http.StatusForbidden, "Cannot read the selected issues")
+				return
+			}
+			readErr = conflict.ResolveReferences(ctx, s.store, query.Workspace)
+		}
+		if readErr == nil {
+			conflict.Current, readErr = s.projectIssueRecordReferences(r, metadata, query, conflict.Current)
+		}
+		if readErr == nil && !s.authDisabled {
+			readErr = s.validateResourceReadAccess(r, conflict.Access)
+		}
+		if readErr != nil {
+			issueRecordsErrorFor(w, r, readErr)
+			return
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "This item changed in another session", "code": "VERSION_CONFLICT", "current": conflict.Current, "staleIds": conflict.StaleIDs})
+		return
+	}
 	if err == nil {
 		// The response is the list of the batch's issues; the other issues the
 		// batch changed ride on its first one.
@@ -5595,6 +5660,16 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
 	}
 	respondMutation(w, err, http.StatusOK, updated)
+	if postCommit.BatchID != "" {
+		event := domain.DomainEvent{ID: postCommit.BatchID, Type: map[bool]string{true: "issue.updated", false: "issue.batch_updated"}[postCommit.BatchLoops], AggregateID: postCommit.BatchID, ActorID: authUser(r).ID}
+		batch := &routedEvent{workspace: workspaceKey(r), workspaceID: postCommit.BatchWorkspace, event: event, step: 3, bulk: postCommit.BatchChanges, bulkBytes: store.MaxBulkTriggerBytes - postCommit.BatchRemaining}
+		if postCommit.BatchChannel {
+			batch.step, batch.bulkLocale = 2, chatDMLanguage(tutorialLocale("", r.Header.Get("Accept-Language")) == tutorialLocaleChinese)
+		}
+		if postCommit.BatchRemaining < 0 || len(batch.bulk) > 0 && !s.waitForRoom(batch) {
+			log.Printf("Bulk loop dispatch unavailable for event %s at the memory limit", event.ID)
+		}
+	}
 	if err == nil {
 		s.queueNotificationEmails(workspaceKey(r))
 	}
@@ -5976,14 +6051,16 @@ func (s *server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 			}
 			target.Relations = slices.DeleteFunc(target.Relations, func(rel domain.IssueRelation) bool { return rel.ID == relationID })
 			if removed.Type == "parent_of" || removed.Type == "sub_issue_of" {
-				child := issue
+				child, parent := issue, target
 				if removed.Type == "parent_of" {
-					child = target
+					child, parent = target, issue
 				}
 				if !editors.allow(s, *child, data.Issues, "editor") {
 					return issueParentForbidden
 				}
-				setParent(data, child, "")
+				if optionalID(child.ParentID) == parent.ID {
+					setParent(data, child, "")
+				}
 			}
 		}
 		appendRelationActivities(data, removed, "issue.relation_removed")

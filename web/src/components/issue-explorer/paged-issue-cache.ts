@@ -1,3 +1,4 @@
+import { issueIndex } from './issue-index'
 import type { Issue } from '@/types/flow'
 import { boundedIssueSequence } from '@/lib/navigation-context'
 import { nestIssueRows, nestedLinesByIssue } from './issue-grouping'
@@ -22,6 +23,7 @@ function blockBytes(page: IssuePageBlock) {
 // Keep entity payloads bounded; page cursors are small navigation bookmarks.
 export class PagedIssueCache {
   private pages = new Map<string, IssuePageBlock>()
+  private owners = new Map<string, Set<string>>()
   private sizes = new Map<string, number>()
   private bytes = 0
   private starts = new Map<string, number[]>()
@@ -35,8 +37,20 @@ export class PagedIssueCache {
     this.signature = signature
   }
   key(group: string, page: number) { return JSON.stringify([group, page]) }
-  clear() { this.pages.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
-  contains(id: string) { return [...this.pages.values()].some(page => issuePageHierarchy(page).some(issue => issue.id === id)) }
+  clear() { this.pages.clear(); this.owners.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
+  contains(id: string) { return this.owners.has(id) }
+  private drop(key: string) {
+    const block = this.pages.get(key)
+    if (!block) return
+    for (const { id } of issuePageHierarchy(block)) {
+      const owners = this.owners.get(id)
+      owners?.delete(key)
+      if (!owners?.size) this.owners.delete(id)
+    }
+    this.bytes -= this.sizes.get(key) ?? 0
+    this.sizes.delete(key)
+    this.pages.delete(key)
+  }
   start(group: string, page: number) { return this.starts.get(group)?.[page] ?? 0 }
   pageAt(group: string, index: number) {
     const starts = this.starts.get(group) ?? [0]
@@ -51,23 +65,62 @@ export class PagedIssueCache {
   }
   /** A cached page without marking it as recently used. */
   peek(group: string, page: number) { return this.pages.get(this.key(group, page)) }
-  put(group: string, page: number, value: IssuePageBlock, cursor?: string) {
+  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = []) {
+    if (removed?.size) {
+      const keep = (issue: Issue) => !removed.has(issue.id)
+      value = { ...value, items: value.items.filter(keep), related: value.related?.filter(keep) }
+    }
     const key = this.key(group, page)
     const starts = this.starts.get(group) ?? [0]
     starts[page + 1] = starts[page] + value.items.length
     this.starts.set(group, starts)
-    value = { ...value, items: value.items.map(listIssue), related: value.related?.map(listIssue) }
-    this.bytes -= this.sizes.get(key) ?? 0
+    const latest = new Map<string, Issue>()
+    const affected = new Set<string>()
+    const byId = details.length ? issueIndex(details) : undefined
+    for (const issue of issuePageHierarchy(value)) {
+      const id = issue.id
+      const known = latest.get(id) ?? byId?.get(id)
+      latest.set(id, known && (known.version ?? 0) > (issue.version ?? 0) ? known : issue)
+      for (const owner of this.owners.get(id) ?? []) affected.add(owner)
+    }
+    for (const owner of affected) {
+      for (const cached of issuePageHierarchy(this.pages.get(owner)!)) {
+        const incoming = latest.get(cached.id)
+        if (incoming && (cached.version ?? 0) > (incoming.version ?? 0)) latest.set(cached.id, cached)
+      }
+    }
+    const row = (issue: Issue) => listIssue(latest.get(issue.id) ?? issue)
+    const older = (issue: Issue) => (latest.get(issue.id)?.version ?? 0) > (issue.version ?? 0)
+    const refresh = (issue: Issue) => {
+      if (!older(issue)) return issue
+      const next = row(issue)
+      return { ...next, myActivityAt: next.myActivityAt ?? issue.myActivityAt }
+    }
+    for (const id of affected) {
+      const block = this.pages.get(id)!
+      if (id === key || !issuePageHierarchy(block).some(older)) continue
+      block.items = block.items.map(refresh)
+      block.related = block.related?.map(refresh)
+      const size = blockBytes(block)
+      this.bytes += size - (this.sizes.get(id) ?? 0)
+      this.sizes.set(id, size)
+    }
+    value = { ...value, items: value.items.map(row), related: value.related?.map(row) }
     const size = blockBytes(value)
+    this.drop(key)
     this.sizes.set(key, size); this.bytes += size
-    this.pages.delete(key); this.pages.set(key, value)
+    this.pages.set(key, value)
+    for (const id of latest.keys()) {
+      let owners = this.owners.get(id)
+      if (!owners) this.owners.set(id, owners = new Set())
+      owners.add(key)
+    }
     this.cursors.set(key, cursor)
     if (value.hasMore) this.cursors.set(this.key(group, page + 1), value.nextCursor)
     while (this.pages.size > this.capacity || this.bytes > this.maxBytes && this.pages.size > 1) {
-      const oldest = this.pages.keys().next().value!
-      this.bytes -= this.sizes.get(oldest) ?? 0
-      this.sizes.delete(oldest); this.pages.delete(oldest)
+      this.drop(this.pages.keys().next().value!)
     }
+    return value
   }
   pageKeys() { return [...this.pages.keys()] }
   /** Forgets the pages after `page` of a group: once a page changed length their offsets are unknown. The cursor to the next page stays. */
@@ -75,8 +128,7 @@ export class PagedIssueCache {
     for (const key of [...this.pages.keys()]) {
       const [owner, index] = JSON.parse(key) as [string, number]
       if (owner !== group || index <= page) continue
-      this.bytes -= this.sizes.get(key) ?? 0
-      this.sizes.delete(key); this.pages.delete(key)
+      this.drop(key)
     }
     for (const key of [...this.cursors.keys()]) {
       const [owner, index] = JSON.parse(key) as [string, number]
@@ -89,8 +141,7 @@ export class PagedIssueCache {
   retainGroups(groups: ReadonlySet<string>) {
     for (const key of [...this.pages.keys()]) {
       if (groups.has((JSON.parse(key) as [string, number])[0])) continue
-      this.bytes -= this.sizes.get(key) ?? 0
-      this.sizes.delete(key); this.pages.delete(key)
+      this.drop(key)
     }
     for (const key of [...this.cursors.keys()]) if (!groups.has((JSON.parse(key) as [string, number])[0])) this.cursors.delete(key)
     for (const group of [...this.starts.keys()]) if (!groups.has(group)) this.starts.delete(group)
@@ -103,11 +154,11 @@ export class PagedIssueCache {
       const index = page.items.findIndex(item => item.id === issue.id)
       const relativeIndex = page.related?.findIndex(item => item.id === issue.id) ?? -1
       if (index < 0 && relativeIndex < 0) continue
-      if (index >= 0) {
+      if (index >= 0 && (!issue.version || (page.items[index].version ?? 0) <= issue.version)) {
         previous = page.items[index]
         page.items = page.items.map((item, i) => i === index ? { ...issue, myActivityAt: issue.myActivityAt ?? item.myActivityAt } : item)
       }
-      if (relativeIndex >= 0 && page.related) {
+      if (relativeIndex >= 0 && page.related && (!issue.version || (page.related[relativeIndex].version ?? 0) <= issue.version)) {
         previous ??= page.related[relativeIndex]
         page.related = page.related.map((item, i) => i === relativeIndex ? issue : item)
       }
@@ -115,12 +166,12 @@ export class PagedIssueCache {
       const size = blockBytes(page)
       this.sizes.set(key, size); this.bytes += size
     }
-    while (this.bytes > this.maxBytes && this.pages.size > 1) { const key = this.pages.keys().next().value!; this.bytes -= this.sizes.get(key) ?? 0; this.sizes.delete(key); this.pages.delete(key) }
+    while (this.bytes > this.maxBytes && this.pages.size > 1) this.drop(this.pages.keys().next().value!)
     return previous
   }
   get retainedEntities() { return [...this.pages.values()].reduce((sum, page) => sum + page.items.length, 0) }
   get retainedBytes() { return this.bytes }
-  records() { return [...new Map([...this.pages.values()].flatMap(page => page.items).map(issue => [issue.id, issue])).values()] }
+  records(includeRelated = false) { return [...new Map([...this.pages.values()].flatMap(page => includeRelated ? issuePageHierarchy(page) : page.items).map(issue => [issue.id, issue])).values()] }
   sequence(group: string, selected: string) {
     const pages = [...this.pages.entries()].map(([key, block]) => ({ key: JSON.parse(key) as [string, number], block })).filter(page => page.key[0] === group).sort((a, b) => a.key[1] - b.key[1])
     const index = pages.findIndex(page => page.block.items.some(issue => issue.id === selected))

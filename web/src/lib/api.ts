@@ -10,7 +10,7 @@ import { captureLocalStoreBootstrap } from '@/lib/local-store-bootstrap'
 import { beginProjectRead, type beginProjectEdit } from './project-journal'
 import { confirmAuthSession, markSignedOut } from './api-startup'
 import { announceSessionChange, clearLocalStores, localViewer, onLocalStoreSessionEnd, requireLogoutViewerCheck, verifyViewer } from '@/lib/local-store-db'
-import { enqueueDocumentWrite } from '@/lib/serial-save'
+import { createSerialSave, enqueueDocumentWrite } from '@/lib/serial-save'
 import type {
   ThreadSubscription,
   ThreadSubscriptionState,
@@ -188,6 +188,7 @@ export function fetchAuthProviders(): Promise<AuthProviderConfig> {
   return request("/api/auth/providers");
 }
 export function registerAccount(input: {
+  invitationToken?: string;
   name: string;
   email: string;
   password: string;
@@ -203,10 +204,11 @@ export function verifyEmail(token: string): Promise<{ verified: boolean }> {
 }
 export function resendVerification(
   email: string,
+  invitationToken?: string,
 ): Promise<{ sent: boolean; verificationToken?: string }> {
   return request(
     "/api/auth/resend-verification",
-    jsonRequest("POST", { email }),
+    jsonRequest("POST", { email, invitationToken }),
   );
 }
 export function loginAccount(
@@ -1710,14 +1712,21 @@ export function fetchApplicationWebhook(
     `/api/oauth-applications/${encodeURIComponent(applicationId)}/webhook`,
   );
 }
-export function updateApplicationWebhook(
+export async function updateApplicationWebhook(
   applicationId: string,
   input: { enabled?: boolean; url?: string; resourceTypes?: string[] },
-): Promise<ApplicationWebhookSettings> {
-  return request(
+): Promise<ApplicationWebhookSettings & { unconfirmed?: boolean }> {
+  let unconfirmed = false;
+  const settings = await request<ApplicationWebhookSettings>(
     `/api/oauth-applications/${encodeURIComponent(applicationId)}/webhook`,
-    jsonRequest("PUT", input),
+    {
+      ...jsonRequest("PUT", input),
+      onResponse(response) {
+        unconfirmed = Boolean(response.headers.get("Warning")?.includes("199 Flow"));
+      },
+    },
   );
+  return unconfirmed ? { ...settings, unconfirmed } : settings;
 }
 export function rotateApplicationWebhookSecret(
   applicationId: string,
@@ -1889,19 +1898,26 @@ export function createDocument(
     >
   > & { templateId?: string },
   workspace?: string,
+  creationKey?: string,
 ): Promise<FlowDocument> {
-  return workspaceRequest(workspace)("/api/documents", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/documents", creationKey ? { ...jsonRequest("POST", input), headers: { "Content-Type": "application/json", "Idempotency-Key": creationKey } } : jsonRequest("POST", input));
 }
 export function listDocuments(
   filters: {
     q?: string;
     teamId?: string;
+    creatorId?: string;
+    icon?: string;
+    includeMissingCreator?: boolean;
     archived?: "true" | "false" | "all";
   } = {},
 ): Promise<FlowDocument[]> {
   const query = new URLSearchParams();
   if (filters.q) query.set("q", filters.q);
   if (filters.teamId) query.set("teamId", filters.teamId);
+  if (filters.creatorId) query.set("creatorId", filters.creatorId);
+  if (filters.icon) query.set("icon", filters.icon);
+  if (filters.includeMissingCreator) query.set("includeMissingCreator", "true");
   if (filters.archived) query.set("archived", filters.archived);
   return request(`/api/documents${query.size ? `?${query}` : ""}`);
 }
@@ -2390,11 +2406,27 @@ export function deleteDraft(id: string, workspace?: string, updatedAt?: string):
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
 }
-export function listDrafts(workspaceKey?: string, signal?: AbortSignal): Promise<Draft[]> {
-  return request("/api/drafts", {
-    headers: workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined,
-    signal,
-  });
+export async function listDrafts(workspaceKey?: string, signal?: AbortSignal, onPartial: (error: unknown) => void = error => { throw error }): Promise<Draft[]> {
+  const drafts: Draft[] = [];
+  const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const path: string = cursor ? `/api/drafts?cursor=${encodeURIComponent(cursor)}` : "/api/drafts";
+    const page = await request<Draft[]>(path, {
+      headers, signal,
+      onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
+    }).catch(error => {
+      if (!drafts.length || signal?.aborted) throw error;
+      onPartial(error);
+      return null;
+    });
+    if (!page) break;
+    if (cursor && seen.has(cursor)) throw new Error("Repeated draft cursor");
+    if (cursor) seen.add(cursor);
+    drafts.push(...page);
+  } while (cursor);
+  return drafts;
 }
 function favoriteURL(type: string, id: string, tab?: string) {
   return `/api/favorites/${type}/${id}${tab ? `?tab=${encodeURIComponent(tab)}` : ""}`;
@@ -2475,8 +2507,8 @@ export function commitImport(
 export function listImports(): Promise<ImportJob[]> {
   return request("/api/imports");
 }
-export function getImport(id: string): Promise<ImportJob> {
-  return request(`/api/imports/${id}`);
+export function getImport(id: string, signal?: AbortSignal): Promise<ImportJob> {
+  return request(`/api/imports/${id}`, { signal });
 }
 export function cancelImport(id: string): Promise<ImportJob> {
   return request(`/api/imports/${id}/cancel`, { method: "POST" });
@@ -2513,7 +2545,7 @@ export function getAnalyticsOverview(
   );
 }
 export function exportDownloadUrl(id: string) {
-  return `/api/exports/${id}/download`;
+  return `/api/exports/${encodeURIComponent(id)}/download?workspace=${encodeURIComponent(currentWorkspaceKey())}`;
 }
 export function previewMigration(file: File): Promise<MigrationJob> {
   const body = new FormData();
@@ -2848,10 +2880,9 @@ export function sendAgentMessage(input: {
 }): Promise<import("@/types/flow").AgentChatResponse> {
   return request("/api/agent/chat", jsonRequest("POST", input));
 }
-export function listAgentSessions(): Promise<
-  import("@/types/flow").AgentSession[]
-> {
-  return request("/api/agent/sessions");
+type AgentHistory = import("@/types/flow").AgentSession[];
+export function listAgentSessions(cursor = ""): Promise<AgentHistory | { items: AgentHistory; nextCursor: string }> {
+  return request(`/api/agent/sessions?cursor=${encodeURIComponent(cursor)}`);
 }
 export function getAgentSession(
   id: string,
@@ -2970,11 +3001,21 @@ export function deleteAgentSkill(id: string): Promise<void> {
 export function clearSearchHistory(): Promise<void> {
   return request("/api/search/history", { method: "DELETE" });
 }
+const recentVisits = new Map<string, { session: AbortSignal; save: ReturnType<typeof createSerialSave>; pending: Promise<void> }>();
 export function recordRecentResource(
   type: SearchResourceType,
   id: string,
 ): Promise<void> {
-  return request("/api/recent", jsonRequest("POST", { type, id }));
+  const workspace = currentWorkspaceKey();
+  const key = JSON.stringify([workspace, type, id]);
+  const session = currentWriteSession();
+  const current = recentVisits.get(key);
+  const save = current?.session === session ? current.save : createSerialSave();
+  const pending = save(() => workspaceRequest(workspace)<void>("/api/recent", jsonRequest("POST", { type, id })));
+  recentVisits.set(key, { session, save, pending });
+  return pending.finally(() => {
+    if (recentVisits.get(key)?.pending === pending) recentVisits.delete(key);
+  });
 }
 export function updatePresence(
   clientId: string,
@@ -3184,7 +3225,7 @@ export function updateCycleSettings(
 export function deleteIssue(issueId: string, options: { keepSubIssues?: boolean } = {}): Promise<void> {
   const workspaceKey = typeof window === 'undefined' ? '' : decodeURIComponent(window.location.pathname.split('/').filter(Boolean)[0] ?? '');
   return request<void>(`/api/issues/${issueId}${options.keepSubIssues ? '?subIssues=keep' : ''}`, { method: "DELETE" }).then(()=>{
-    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey,issueId}}));
+    window.dispatchEvent(new CustomEvent('flow-issue-query-invalidated',{detail:{workspaceKey,issueId,removedIssueIds:[issueId]}}));
   });
 }
 export function toggleIssueReaction(
@@ -3361,9 +3402,10 @@ export function batchUpdateIssues(
   issueIds: string[],
   update: IssueUpdateInput,
   workspace?: string,
+  versions?: Record<string, number>,
 ): Promise<Issue[]> {
   const send = workspaceRequest(workspace);
-  return queueIssuesWrite(issueIds, () => send("/api/issues/batch", jsonRequest("POST", { issueIds, update })), workspace);
+  return queueIssuesWrite(issueIds, update, expectedVersions => send("/api/issues/batch", jsonRequest("POST", { issueIds, update, expectedVersions })), workspace, versions);
 }
 
 export async function createComment(
@@ -3869,15 +3911,10 @@ export function deleteWorkflowState(
     body: JSON.stringify({ replacementStateId }),
   });
 }
-export function reorderWorkflowStates(
-  teamId: string,
-  stateIds: string[],
-): Promise<WorkflowState[]> {
-  return request(
+export const reorderWorkflowStates = (teamId: string, stateIds: string[], workspace: string) => workspaceRequest(workspace)<WorkflowState[]>(
     `/api/teams/${teamId}/states/reorder`,
     jsonRequest("POST", { stateIds }),
   );
-}
 export function fetchTeamSettings(teamId: string): Promise<TeamSettings> {
   return request(`/api/teams/${teamId}/settings`);
 }
@@ -4056,11 +4093,8 @@ export function reorderProjectMilestones(
   projectId: string,
   ids: string[],
 ): Promise<ProjectMilestone[]> {
-  return request(`/api/projects/${projectId}/milestones/reorder`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ids }),
-  });
+  const workspace = currentWorkspaceKey(), key = JSON.stringify(["milestones", workspace, projectId]);
+  return enqueueDocumentWrite(key, () => workspaceRequest(workspace)<ProjectMilestone[]>(`/api/projects/${projectId}/milestones/reorder`, jsonRequest("POST", { ids })));
 }
 export function updateProjectMilestone(
   projectId: string,
@@ -4602,7 +4636,7 @@ export function shareDashboard(
   });
 }
 export function dashboardExportURL(id: string): string {
-  return `/api/dashboards/${encodeURIComponent(id)}/export`;
+  return `/api/dashboards/${encodeURIComponent(id)}/export?workspace=${encodeURIComponent(currentWorkspaceKey())}`;
 }
 export function fetchPosts(cursor = ""): Promise<CursorPage<WorkspacePost>> {
   return request(

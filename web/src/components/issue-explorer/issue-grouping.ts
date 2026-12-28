@@ -1,4 +1,4 @@
-import type { BootstrapData, IssueUpdateInput, LabelGroup, LabelResourceType } from '@/types/flow'
+import type { BootstrapData, IssueUpdateInput, LabelGroup, LabelResourceType, ProjectMilestone } from '@/types/flow'
 import type { MyIssuesGroupData, MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import type { MyIssuesDisplayOptions, MyIssuesGrouping, MyIssuesOrdering } from '@/components/my-issues/my-issues-surface'
 import { teamEquivalentState } from '@/lib/team-workflow'
@@ -55,6 +55,11 @@ export function defaultOrderDirection(ordering: MyIssuesOrdering): 'asc' | 'desc
 
 export function isCompleted(row: Pick<MyIssuesRowData, 'state'>) { return COMPLETED_TYPES.has(row.state.type) }
 
+export function milestoneDescriptor(projectId?: string, milestone?: ProjectMilestone, index = 0): GroupDescriptor {
+  if (!milestone) return { id: 'milestone-none', label: 'No milestone', rank: 'z', createContext: { projectMilestoneId: '' } }
+  return { id: `milestone-${milestone.id}`, label: milestone.name, rank: `${milestone.targetDate ?? '9999'}${String(index).padStart(4, '0')}`, createContext: { projectId, projectMilestoneId: milestone.id } }
+}
+
 /** Every group an issue belongs to. Label, customer and release groupings are multi-membership. */
 export function groupDescriptors(row: MyIssuesRowData, grouping: MyIssuesGrouping, context: IssueGroupingContext = {}): GroupDescriptor[] {
   const data = context.data
@@ -77,9 +82,7 @@ export function groupDescriptors(row: MyIssuesRowData, grouping: MyIssuesGroupin
       const project = row.project ? data?.projects.find(item => item.id === row.project!.id) : undefined
       const milestones = project?.milestones ?? []
       const index = milestones.findIndex(item => item.id === row.projectMilestoneId)
-      if (index < 0) return [{ id: 'milestone-none', label: 'No milestone', rank: 'z', createContext: { projectMilestoneId: '' } }]
-      const milestone = milestones[index]
-      return [{ id: `milestone-${milestone.id}`, label: milestone.name, rank: `${milestone.targetDate ?? '9999'}${String(index).padStart(4, '0')}`, createContext: { projectId: row.project?.id, projectMilestoneId: milestone.id } }]
+      return [milestoneDescriptor(row.project?.id, milestones[index], index)]
     }
     case 'cycle': {
       const cycle = row.cycleId ? data?.cycles.find(item => item.id === row.cycleId) : undefined

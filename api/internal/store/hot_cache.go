@@ -151,7 +151,7 @@ func (s *SQLiteStore) cacheGeneration(ctx context.Context, key string) int64 {
 
 // issueQueryScope is what identifies an issue query in a cache key: the query
 // without its access, which is named by user, role and visible teams.
-func issueQueryScope(query IssueRecordQuery, gen, revision int64) []byte {
+func issueQueryScope(query IssueRecordQuery, gen int64, stamp copyStamp) []byte {
 	scope := query
 	scope.Access = nil
 	raw, _ := json.Marshal(struct {
@@ -159,22 +159,23 @@ func issueQueryScope(query IssueRecordQuery, gen, revision int64) []byte {
 		User     string           `json:"u,omitempty"`
 		Admin    bool             `json:"a,omitempty"`
 		Teams    []string         `json:"t,omitempty"`
+		Owner    string           `json:"w"`
 		Gen      int64            `json:"g"`
 		Revision int64            `json:"r"`
-	}{Query: scope, User: accessUser(query.Access), Admin: accessAdmin(query.Access), Teams: accessTeams(query.Access), Gen: gen, Revision: revision})
+	}{Query: scope, User: accessUser(query.Access), Admin: accessAdmin(query.Access), Teams: accessTeams(query.Access), Owner: stamp.workspaceID, Gen: gen, Revision: stamp.revision})
 	return raw
 }
 
 // issueQueryCacheKey is the page cache key of query at the workspace's issue
 // revision; "" when there is no shared cache.
-func (s *SQLiteStore) issueQueryCacheKey(ctx context.Context, query IssueRecordQuery, revision int64) string {
+func (s *SQLiteStore) issueQueryCacheKey(ctx context.Context, query IssueRecordQuery, stamp copyStamp) string {
 	cache := s.hotCache()
 	if cache == nil {
 		return ""
 	}
 	gen := s.cacheGeneration(ctx, s.issueQueryGenKey(query.Workspace))
-	sum := sha256.Sum256(issueQueryScope(query, gen, revision))
-	return cache.CacheKey(query.Workspace, "iq", fmt.Sprintf("%d:%d:%x", gen, revision, sum[:16]))
+	sum := sha256.Sum256(issueQueryScope(query, gen, stamp))
+	return cache.CacheKey(query.Workspace, "iq2", fmt.Sprintf("%d:%d:%x", gen, stamp.revision, sum[:16]))
 }
 
 func accessUser(access *IssueRecordAccess) string {
@@ -202,11 +203,11 @@ func (s *SQLiteStore) cacheGetIssueQuery(ctx context.Context, query IssueRecordQ
 	if cache == nil {
 		return IssueRecordPage{}, "", false
 	}
-	revision, err := s.issueCountRevision(ctx, query.Workspace)
+	stamp, err := s.issueProjectionStamp(ctx, query.Workspace)
 	if err != nil {
 		return IssueRecordPage{}, "", false
 	}
-	key := s.issueQueryCacheKey(ctx, query, revision)
+	key := s.issueQueryCacheKey(ctx, query, stamp)
 	if key == "" {
 		return IssueRecordPage{}, "", false
 	}
@@ -226,22 +227,21 @@ func (s *SQLiteStore) cacheGetIssueQuery(ctx context.Context, query IssueRecordQ
 
 // issueGroupCacheKey is the group count cache key of query at the
 // workspace's issue revision; "" when there is no shared cache.
-func (s *SQLiteStore) issueGroupCacheKey(ctx context.Context, query IssueRecordQuery, revision int64) string {
+func (s *SQLiteStore) issueGroupCacheKey(ctx context.Context, query IssueRecordQuery, revision int64, sum [32]byte) string {
 	cache := s.hotCache()
 	if cache == nil {
 		return ""
 	}
 	gen := s.cacheGeneration(ctx, s.issueQueryGenKey(query.Workspace))
-	sum := sha256.Sum256(issueQueryScope(query, gen, revision))
 	return cache.CacheKey(query.Workspace, "ig", fmt.Sprintf("%d:%d:%x", gen, revision, sum[:16]))
 }
 
 // cacheGetIssueGroups returns cached counts of query at the workspace's issue
 // revision, or on a miss the key to store the counts read next under
 // (cacheSetIssueGroups).
-func (s *SQLiteStore) cacheGetIssueGroups(ctx context.Context, query IssueRecordQuery, revision int64) ([]IssueRecordGroup, string, bool) {
+func (s *SQLiteStore) cacheGetIssueGroups(ctx context.Context, query IssueRecordQuery, revision int64, sum [32]byte) ([]IssueRecordGroup, string, bool) {
 	cache := s.hotCache()
-	key := s.issueGroupCacheKey(ctx, query, revision)
+	key := s.issueGroupCacheKey(ctx, query, revision, sum)
 	if cache == nil || key == "" {
 		return nil, "", false
 	}

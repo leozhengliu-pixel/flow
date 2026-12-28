@@ -20,6 +20,7 @@ imagePullSecrets: []
 replicaCount: 1
 
 # For this upgrade and rollback, stop all writers and use Recreate.
+# Drain agent workers before stopping the API. Restart with matching versions.
 # Follow docs/bounded-metadata-activation.md for backup and restore.
 # Start with --set updateStrategy.type=Recreate,replicaCount=1,autoscaling.enabled=false
 # and verify /api/health and the data before starting more replicas.
@@ -324,6 +325,8 @@ secrets:
   existingSecret: ""
   # Secret FLOW_* values the chart stores in its own Secret.
   env: {}
+  # Use the same key on every replica for project, initiative and resource
+  # page cursors. Keep it available to maintenance commands during upgrades.
   # base64 32-byte AES key for connector and coding secrets
   # (openssl rand -base64 32). Required when coding sessions are enabled
   # unless coding.secretKey or an existing secret provides it, and to save

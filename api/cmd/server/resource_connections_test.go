@@ -232,6 +232,11 @@ func TestScaleResourceConnectionsHTTPTable(t *testing.T) {
 				case "labels":
 					queries = append(queries, "resourceType=all&includeArchived=true", "resourceType=project&teamId="+f.public+"&includeWorkspace=false", "resourceType=project&filter="+url.QueryEscape(`{"name":{"contains":"Last"}}`))
 				case "documents":
+					args, err := parsePageArgs(httptest.NewRequest(http.MethodGet, "/api/documents?first=1&query=searchword", nil))
+					if err != nil {
+						t.Fatal(err)
+					}
+					cursor = args.cursor(pageKey{At: at, ID: cursorID})
 					queries = append(queries, "query=searchword", "query=searchword&first=1", "query=searchword&first=1&after="+cursor, "query=searchword&last=1&before="+cursor, "query=searchword&includeArchived=true&teamId="+f.public, "query="+url.QueryEscape("\u51c6\u51fa\u6807\u51c6\u662f\u4ec0\u4e48"), "query=state-only", "query=searchword&filter="+url.QueryEscape(`{"title":{"eq":"Last document"},"searchSnippet":{"contains":"final"}}`), "filter="+url.QueryEscape(`{"creator":{"name":{"eq":"Stored Actor"}}}`), "includeArchived=true&teamId="+f.public)
 				}
 				for _, principal := range f.principals {

@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
-import { InitiativeLabelsPicker } from './initiative-shared'
+import { viewer } from '@/test/fixtures'
+import { InitiativeLabelsPicker, InitiativeProperties } from './initiative-shared'
 
 const initiative = {
   id: 'initiative-1',
@@ -124,4 +125,27 @@ describe('New initiative property pills', () => {
     expect(pill).not.toHaveClass('is-placeholder')
     expect(pill?.querySelector('.create-pill__label-dot')).toHaveStyle({ backgroundColor: '#5e6ad2' })
   })
+})
+
+const owner = (users: typeof viewer[]) => <I18nProvider><InitiativeProperties only="owner" initiative={{ ...initiative, status: "active" }} users={users} onUpdate={vi.fn()}/></I18nProvider>
+it('skips closed initiative owner options', () => {
+  const users = [viewer], scans = vi.spyOn(users, 'map')
+  render(owner(users))
+  expect(scans).not.toHaveBeenCalled()
+})
+it('shows the renamed owner on opening', async () => {
+  const view = render(owner([viewer]))
+  view.rerender(owner([{ ...viewer, displayName: 'Renamed' }]))
+  await userEvent.click(screen.getByRole('button', { name: 'Owner' }))
+  expect(await screen.findByText('Renamed')).toBeVisible()
+})
+
+it('shows the assigned owner profile before opening the initiative menu', async () => {
+  const person = { ...viewer, userId: 'EMP-1001' }
+  const users = [person]
+  const scans = vi.spyOn(users, 'map')
+  render(<I18nProvider><InitiativeProperties only="owner" initiative={{ ...initiative, status: 'active', owner: person }} users={users} onUpdate={vi.fn()}/></I18nProvider>)
+  await userEvent.hover(screen.getByRole('button', { name: person.displayName }))
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('EMP-1001')
+  expect(scans).not.toHaveBeenCalled()
 })

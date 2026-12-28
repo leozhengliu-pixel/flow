@@ -5,8 +5,8 @@
     "projectDirectoryPageAt": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Uses only an exact legacy copy or an immutable generation certified at the page's SQL stamp. Otherwise reads the project records or the inline project collection in that transaction. The page owns its selected outputs and admission through delivery.",
-      "accessors": ["resident-state", "retainMetadataLogicalSource", "recoverDirectorySource"],
+      "reason": "Uses an exact installed copy or derives the project directory at the pinned SQL revision from a covered generation. A missing delta or a capacity refusal resolves status IDs in the same transaction as project records or the inline collection. Work contention returns to request admission. Releases the source after the display overlay and retains only owned output through delivery.",
+      "accessors": ["resident-state", "retainInstalledSourceAt", "recoverDirectoryFields", "recoverDirectorySource"],
       "temperature": "hot",
       "temperatureReason": "Authenticated project directory page.",
       "callers": ["store/SQLiteStore.BeginProjectDirectoryQueryWithAccess"]

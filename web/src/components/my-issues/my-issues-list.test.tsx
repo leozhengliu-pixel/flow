@@ -11,7 +11,60 @@ import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
-import { MyIssuesList, type MyIssuesGroupData } from './my-issues-list'
+import { IssueRowActionsProvider } from './issue-row-actions'
+import { MyIssuesList, MyIssuesRow, type MyIssuesGroupData } from './my-issues-list'
+
+it('renders only the changed row while using the latest list actions', async () => {
+  const user = userEvent.setup()
+  const data = makeBootstrap()
+  const onUpdateIssue = vi.fn()
+  let reads = 0
+  const first = { ...issueToExplorerRow(makeIssue(), 'flow'), get title() { reads++; return 'Unchanged' } }
+  const second = issueToExplorerRow(makeIssue({ id: 'other', title: 'Other' }), 'flow')
+  const list = (selected: boolean, open: () => void, select: () => void) =>
+    <I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue }}>
+      <MyIssuesRow issue={first} onOpen={open} onSelect={select}/>
+      <MyIssuesRow issue={second} selected={selected} onOpen={open} onSelect={select}/>
+    </IssueRowActionsProvider></I18nProvider>
+  const initial = vi.fn()
+  const view = render(list(false, initial, initial))
+  expect(reads).toBeGreaterThan(0)
+  reads = 0
+  const open = vi.fn(), select = vi.fn()
+  view.rerender(list(true, open, select))
+  expect(reads).toBe(0)
+  expect(screen.getByText('Other').closest('a')).toHaveAttribute('data-selected', 'true')
+  await user.click(screen.getByText('Unchanged'))
+  expect(open).toHaveBeenCalledWith(first)
+  await user.click(screen.getAllByRole('checkbox')[0])
+  expect(select).toHaveBeenCalledWith(first.id, true, false)
+  expect(initial).not.toHaveBeenCalled()
+})
+
+it('builds no project options for 30 closed issue badges', async () => {
+  const user = userEvent.setup()
+  let built = 0
+  const projects = Array.from({ length: 2500 }, (_, index) => ({
+    id: String(index), label: `Project ${index}`, get description() { built++; return 'Description' },
+  }))
+  const project = { id: '1', name: 'Project 1', color: '#444444' }
+  const issues = Array.from({ length: 30 }, (_, index) => issueToExplorerRow(makeIssue({ id: String(index), project }), 'flow'))
+  const options = explorerPropertyOptions(makeBootstrap())
+  const change = vi.fn()
+  const list = (count: number) => <I18nProvider><MyIssuesList groups={[{ id: 'all', label: 'All', issues }]} displayProperties={new Set(['project'])} propertyOptions={{ ...options, project: projects.slice(0, count) }} onPropertyChange={change}/></I18nProvider>
+  const view = render(list(projects.length))
+  const badges = screen.getAllByRole('combobox', { name: 'Change project. Current project is Project 1' })
+  expect(badges).toHaveLength(30)
+  expect.soft(built).toBe(0)
+  view.rerender(list(3))
+  await user.click(badges[0])
+  const search = await screen.findByRole('textbox', { name: 'Set project...' })
+  await waitFor(() => expect(search).toHaveFocus())
+  expect(screen.getAllByRole('option').map(row => row.textContent)).toEqual(['Project 1', 'Project 0', 'Project 2'])
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(change).toHaveBeenCalledWith(issues[0], 'project', '2')
+  await waitFor(() => expect(badges[0]).toHaveFocus())
+})
 
 describe('MyIssuesList label preview', () => {
   it('follows the directory count by ID while the issue stays the same', async () => {
@@ -45,6 +98,7 @@ describe('MyIssuesList virtualization', () => {
       const { container } = render(<I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}><MyIssuesList groups={Array.from({ length: 50 }, (_, index) => ({ id: `group-${index}`, label: `Group ${index}`, issues: [row] }))} displayProperties={new Set(['id'])}/></VirtuosoMockContext.Provider></I18nProvider>)
       await waitFor(() => expect(container.querySelectorAll('a').length).toBeGreaterThan(1))
       expect(errors.mock.calls.flat().join(' ')).not.toContain('same key')
+      expect(errors.mock.calls.flat().join(' ')).not.toContain('paddingBottom')
     } finally { errors.mockRestore() }
   })
   it('nests sub-issues under their parent when nested sub-issues are on', async () => {

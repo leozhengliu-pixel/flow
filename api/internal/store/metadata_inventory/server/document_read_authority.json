@@ -5,7 +5,7 @@
     "documentDirectoryAuthorization": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "The plain bounded GET /api/documents authorization opens the directory read its handler serves and projects its viewer once. Stale sources recover the document collection after a live journal check and load only the candidate teams and their ancestors. The credential and live epoch/stamp validation fence delivery. Errors are returned at the authorization boundary. The request owns and hands off the read at most once for the same workspace and viewer. The middleware receives policy with Documents cleared. Differential, SQL budget and mid-response revocation tests cover owner, admin, member, guest and private sub-team viewers with sessions, unrestricted and team-restricted keys.",
+      "reason": "The plain bounded GET /api/documents authorization opens the directory read its handler serves and projects its viewer once. For an icon query the pinned directory selects matching occurrences before projection. Stale sources recover the document collection after a live journal check and load only the candidate teams and their ancestors. The credential and live epoch/stamp validation fence delivery. Errors are returned at the authorization boundary. The request owns and hands off the read at most once for the same workspace and viewer. The middleware receives policy with Documents cleared. Differential, SQL budget and mid-response revocation tests cover owner, admin, member, guest and private sub-team viewers with sessions, unrestricted and team-restricted keys.",
       "accessors": ["BeginDocumentDirectoryRead"],
       "temperature": "hot",
       "temperatureReason": "Authorization of every plain GET /api/documents list.",
@@ -14,7 +14,7 @@
     "documentHistoryAuthorization": {
       "owner": "P17",
       "status": "reviewed",
-      "reason": "Plain history authorizes from the document's identity, links and grants. The handler uses the retained installed source to decode and hydrate only the requested revision page, checks the live stamp and epoch before writing, and retries authorization once when they change. The request owns the read until encoding ends.",
+      "reason": "Plain history authorizes from the document's identity, links and grants. A checkpoint fold retires the earlier header so the auxiliary history read selects the page and validates access again. The handler uses the retained installed or pinned browser source to decode and hydrate only the requested revision page. It rechecks credentials and live policy at delivery and retries on a policy change. The request owns the read until encoding ends.",
       "accessors": ["BeginDocumentRead"],
       "temperature": "hot",
       "temperatureReason": "Plain document history authorization.",

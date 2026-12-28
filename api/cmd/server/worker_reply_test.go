@@ -128,6 +128,11 @@ func TestWorkerReplyGolden(t *testing.T) {
 					if spec.operation == "update" {
 						message.WorkerCursor = nil
 					}
+					if spec.name == "update-draft" {
+						// The draft callback runs only with complete bodies. Keep the
+						// native fields and remove their synthetic storage references.
+						message = store.WithoutReplacedAgentBodyRefs(message)
+					}
 					if spec.name == "update-writer" {
 						message.Parts = []domain.AgentMessagePart{{ID: "text", Type: "text", Text: "writer boundary", Status: "running"}}
 						message.Offloaded = nil
@@ -270,7 +275,7 @@ func TestWorkerReplyGolden(t *testing.T) {
 					info := workerChatRunInfo{MessageID: mid, MaxCalls: 10, MaxTurns: 5}
 					switch spec.operation {
 					case "read":
-						result.Message, result.Streaming = service.workerChatStoredReply(ownedCtx, key, id, userID, mid)
+						result.Message, result.Streaming, _ = service.workerChatStoredReply(ownedCtx, key, id, userID, mid)
 					case "of":
 						if spec.name == "of-invalid-principal" {
 							run.Principal = json.RawMessage(`{"mode":"invalid"}`)

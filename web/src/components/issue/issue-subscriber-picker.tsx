@@ -43,9 +43,9 @@ export function IssueSubscriberPicker({ issue, users, onToggle }: { issue: Issue
       <Popover.Portal><Popover.Content data-flow-motion="floating" className="issue-subscriber-menu" role="dialog" aria-label={t('Change subscribers')} align="end" side="bottom" sideOffset={4} collisionPadding={8} onOpenAutoFocus={event => event.preventDefault()} onKeyDown={onKeyDown}>
         <label className="issue-subscriber-search"><input ref={searchInputRef}role="searchbox" aria-label={t('Change subscribers…')} aria-activedescendant={command.activeId ? `subscriber-${command.activeId}` : undefined} placeholder={t('Change subscribers…')} value={command.query} onChange={event => command.onQueryChange(event.target.value)}/><kbd>⌘ ⇧ S</kbd></label>
         <div className="issue-subscriber-options" role="listbox" aria-label={t('Subscribers')} aria-multiselectable="true">
-          {selected.map(option => <SubscriberOption active={option.id === command.activeId} assignee={issue.assignee?.id === option.id} checked key={option.id} option={option} user={users.find(user => user.id === option.id)!} onActive={() => command.setActiveId(option.id)} onChoose={() => command.choose(option)}/>)}
+          {selected.map(option => <SubscriberOption active={option.id === command.activeId} assignee={issue.assignee?.id === option.id} checked key={option.id} option={option} user={option.person} onActive={() => command.setActiveId(option.id)} onChoose={() => command.choose(option)}/>)}
           {selected.length > 0 && available.length > 0 && <div className="issue-subscriber-separator" role="separator"/>}
-          {available.map(option => <SubscriberOption active={option.id === command.activeId} assignee={issue.assignee?.id === option.id} checked={false} key={option.id} option={option} user={users.find(user => user.id === option.id)!} onActive={() => command.setActiveId(option.id)} onChoose={() => command.choose(option)}/>)}
+          {available.map(option => <SubscriberOption active={option.id === command.activeId} assignee={issue.assignee?.id === option.id} checked={false} key={option.id} option={option} user={option.person} onActive={() => command.setActiveId(option.id)} onChoose={() => command.choose(option)}/>)}
           {!command.filteredOptions.length && <p>{t('No results')}</p>}
         </div>
       </Popover.Content></Popover.Portal>

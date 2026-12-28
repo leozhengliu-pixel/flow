@@ -71,10 +71,9 @@ Lists are Relay-style connections:
 | `includeArchived` | Include archived resources (default `false`) |
 | `filter` | Filter object, see below |
 
-Cursors are opaque, encode the sort key and the id, and stay valid when new
-resources are created: continuing from a cursor never repeats or skips a node
-that existed when the cursor was issued. A cursor only works with the
-`orderBy` it was issued for.
+Treat cursors as opaque. Keep the same filters and ordering between pages.
+New records can appear as you page. If a record’s sort key or membership in
+the result changes, it can move across the cursor.
 
 | Endpoint | Nodes | Extra parameters |
 | --- | --- | --- |
@@ -86,7 +85,7 @@ that existed when the cursor was issued. A cursor only works with the
 | `GET /api/projects` ¹ | Project | `teamId` |
 | `GET /api/project-milestones` | ProjectMilestone | `projectId` |
 | `GET /api/initiatives` | Initiative | |
-| `GET /api/documents` ¹ | Document | `teamId` |
+| `GET /api/documents` ¹ | Document | `teamId`, `creatorId`, `icon`, `q`, `query` |
 | `GET /api/comments` | Comment | exactly one of `issueId`, `documentId`, `projectId`, `initiativeId` |
 | `GET /api/attachments` | Attachment | `issueId` and/or `url` |
 | `GET /api/customers` | Customer | |
@@ -100,23 +99,48 @@ directory page) unless a pagination argument (`first`, `last`, `after`,
 `before` or `orderBy`) or `connection=1` is present. The OpenAPI document
 describes both shapes (`oneOf`, and `x-flow-response-shapes` for generators).
 
+Document pages and the array form match `creatorId` and `icon` exactly after
+trimming the supplied value, and ignore blanks. In pages, `q` matches a
+case-insensitive substring of the title. In the array it searches title and
+content. Use `query` for indexed keyword search across titles and content in
+pages. To page with `limit` and `cursor`, also set `connection=1`. Keep the same
+filters, including the order of team IDs and the exact `filter` JSON. If you
+get `400 INVALID_INPUT` for a filter mismatch, restart without the cursor.
+
+The array accepts one `teamId`, `archived` (`false`, `true` or `all`), `q`,
+`creatorId` and `icon`. With `creatorId`, set `includeMissingCreator=true` to
+also return visible documents with no creator ID. For example,
+`GET /api/documents?archived=false&creatorId=u1&icon=Diary&includeMissingCreator=true`
+returns active Diary entries by `u1` and those with no creator ID.
+
 With a team-restricted key, both forms of `GET /api/releases` list and count
 only issues the key can read. Labels embedded in issues omit `issueCount`.
 Use `GET /api/issue-labels` for counts. When creating or editing an initiative,
 `projectIds` keeps the first occurrence of each ID in the supplied order.
 
-Issues are queried with `GET /api/issue-records`, an indexed keyset query of at
-most 100 issues per page. With `first`/`after`, `last`/`before`, `orderBy`
+`GET /api/issue-records` returns a connection (default 50, maximum 100)
+with `first`/`after`, `last`/`before`, `orderBy`
 (`createdAt` default, `updatedAt`, `priority`, `title`, `sortOrder`),
-`orderDirection` or `connection=1` it answers with a connection that pages in
-both directions (`totalCount` with `includeTotal=true`); `last` without
-`before` returns the final page. Without them it returns the original page,
-`{items, hasMore, nextCursor, total}`, paged forward with `limit` and `cursor`
-(`sort`, `direction`). `archived` is `false` (default), `true` (only archived)
-or `all`; `includeArchived=true` means `all`. `filter` takes the view filter
-tree used by saved views (`IssueFilter` in the OpenAPI document). A cursor is
-bound to the filter and ordering it was issued for. `GET /api/issue-records/{id}`
-accepts an id or an identifier such as `ENG-123`. For `creator` or `creatorId`,
+or `connection=1`.
+Use `orderDirection=asc` or `desc` to change direction. This parameter alone
+does not select a connection. Use `last` without `before` for the final page.
+Add `includeTotal=true` for `totalCount`.
+
+Otherwise the response is `{items, hasMore, nextCursor, total}`. Page forward
+with `limit` (default 100, capped at 500) and `cursor`. The default order is
+`sort=sortOrder&direction=asc`. Without `includeTotal=true`, `total` is -1.
+With `nested=true`, the page size applies to top-level items. Up to 1,000 matching
+sub-issues appear separately in `descendants`. Check `descendantsTruncated` for
+additional matches.
+
+Both forms accept `archived=false` (default), `true` (only archived) or `all`.
+On connections, `includeArchived=true` selects `all` if you omit `archived`.
+`filter` takes the filter tree used by saved views (`IssueFilter` in the
+OpenAPI document). For issue lists and group counts, pass a comma-separated
+list of release IDs or slugs in `releaseId`. If the set of issues in a selected
+release changes, the next page can return HTTP 400. Restart at the first page.
+
+`GET /api/issue-records/{id}` accepts an ID or an identifier such as `ENG-123`. For `creator` or `creatorId`,
 `is`, `isNot`, `in` and `notIn` compare the creator ID. The empty and
 nonempty checks also use the ID, even when a display name remains.
 
@@ -241,6 +265,11 @@ many seconds before retrying. HTTP 503 with `code: "write_unconfirmed"` and
 no `Retry-After` means the change may have committed. Read the resource before
 repeating the change.
 
+`POST /api/teams/{id}/states/reorder` returns `409 VERSION_CONFLICT` with the
+current ordered statuses in `current` when the submitted IDs are out of date.
+A status or team settings change that exceeds the transaction limit returns
+`413 INVALID_INPUT` and saves nothing.
+
 On create routes that accept `Idempotency-Key`, use a unique key of up to
 160 bytes for each submission. Reuse it for retries of that same request.
 A 503 with `Retry-After` can also mean the original create is still running
@@ -259,7 +288,7 @@ milestones, resources, relations and updates, initiatives, labels, teams and
 team settings, workflow and project statuses, cycles (settings and capacity),
 views, customers (including `PUT /api/customers` on a match), customer
 requests, releases, release pipelines and release notes, templates, webhooks,
-OAuth applications (and their webhook and manifest), API keys, SLA rules,
+OAuth applications (except [signing secret creation](#oauth-applications)), API keys, SLA rules,
 favorites, subscriptions, notifications and notification preferences, account
 and workspace settings, members and team memberships, and link attachments.
 Setting a state that is already set (favoriting a favorite, muting a muted
@@ -277,11 +306,34 @@ Optimistic locking is checked first. For issues, a stale `expectedVersion`
 is accepted only when stored change history proves none of the patched fields
 changed since that version. A child write that auto-closes a parent therefore
 does not block a stale priority or title edit on the parent. Editing a field
-that changed (even if changed back), a future version, or a version without
-sufficient history returns `409 VERSION_CONFLICT` with the current issue.
+that changed (even if changed back) returns `409 VERSION_CONFLICT` with
+the current issue. A future version or insufficient history gives the same response.
 Without `expectedVersion`, the given fields apply to the current issue.
 Other versioned resources still refuse every stale version, even when values
 match. The collaborative description's `expectedDocumentVersion` remains strict.
+
+For [bulk issue edits](domain-model.md#6-implemented-issue-aggregate), send up
+to 1,000 IDs. To check versions, include one positive integer per distinct ID
+in `expectedVersions`. Missing or extra IDs and versions below one return HTTP
+400. The same field history rules apply to each issue.
+
+On `409 VERSION_CONFLICT`, nothing in that request was saved. `staleIds` lists
+only the conflicting IDs in request order. `current` is an array of the
+corresponding issues in the same order. Review those rows before retrying.
+If you lose read access, you can get `403` instead of conflict details.
+Other requests may have succeeded. Each committed batch has its own
+[loop trigger limit](verification/loops-api-contract.md#bulk-issue-edits).
+
+After a bulk edit commits, Flow queues enabled status notifications for team
+channels. Group chats are excluded.
+Up to 10 messages per channel go out individually. Above 10, the channel receives one summary with
+the number of distinct issues, their new status when shared, and links to the first three issues.
+The summary follows the request’s `Accept-Language` header and defaults to English.
+Only changed, selected issues count. Messages use the status and title from the edit. Before posting,
+the sender omits issues that are missing, in the trash, or now on a different team. A retry keeps
+the original choice of individual messages or a summary. Channel messages and
+loop starts share a 2 MiB snapshot limit. A larger snapshot, a full queue or a
+server restart can prevent delivery even though the edit was saved.
 
 ## People who left the workspace
 
@@ -337,6 +389,12 @@ including those using shared links or API clients, can still read those names
 until someone edits them out. Names can remain in saved history, copies and
 downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
+## Workspace migrations
+
+When you POST to `/api/migrations/{id}/invite-users`, `…/execute` or `…/rollback`,
+check `errors` on `207`. Keep the returned `mappings` if Flow cannot confirm the save.
+Check invitations and destination records before repeating any changes.
+
 ## Personal data
 
 These routes need a signed-in session (`/api/account` refuses API keys and
@@ -349,8 +407,8 @@ export and erase.
 - `GET /api/account/data-exports` lists your exports, newest first; a
   `completed` one carries `downloadUrl` and `expiresAt` (7 days).
 - `GET /api/account/data-exports/{id}/download` streams the zip of JSON files
-  to its owner only (`404` for anyone else, `409` while preparing, `410` once
-  expired).
+  to its owner only (`404` for anyone else). On `409`, check the export status.
+  Wait if preparing. Request another export if it failed or you get `410`.
 - `DELETE /api/account` with `{"confirmation": "<your email>"}` deletes your
   account (`204`). `409` with `code` `LAST_ADMIN` and the `workspaces` lists
   the workspaces you are the only owner or admin of.
@@ -361,6 +419,31 @@ export and erase.
   deleted) and `workspace` otherwise (only this workspace's data). An account
   erased from a workspace cannot join it again (`409`).
 
+### Private issue drafts
+
+The web app stores custom form answers in the optional `metadata.formValues`
+object on `POST /api/drafts` and `PATCH /api/drafts/{id}`. Keys are field IDs
+from `metadata.templateId`'s form. Values are strings or, for checkboxes,
+arrays of selected strings. When saving the same issue template, omitting
+`formValues` keeps the previous answers. Send `"formValues": null` to clear
+them. The existing 2 MiB request limit includes metadata.
+`GET /api/drafts` returns a page of the owner's drafts. Pass the
+`X-Next-Cursor` response header as `cursor` until the header is absent.
+A page holds up to 1,000 drafts and 4 MiB. A single draft above 4 MiB
+stops the list with HTTP 400.
+The owner's personal export includes saved form answers. Reload older browser
+tabs before editing or submitting a draft. Older editors cannot show saved
+answers or include them in a new issue.
+
+### Agent chat history
+
+The web app starts with `GET /api/agent/sessions?cursor=` and follows
+`nextCursor` until it is empty. Each page contains up to 200 active chats
+for the viewer, most recently updated first. If an item has
+`messagesOmitted: true`, fetch `GET /api/agent/sessions/{id}` to read it.
+Omitting the `cursor` parameter returns an array of all active chats in
+stored order. See the [history response](verification/loops-api-contract.md#agent-loop-builder).
+
 ## Rate limits
 
 Flow uses a leaky-bucket model: each budget refills continuously at
@@ -370,17 +453,21 @@ limit ÷ hour.
 | --- | --- | --- | --- |
 | API key | 2,500 | 3,000,000 | user |
 | OAuth token | 5,000 | 2,000,000 | user (or app user) per application |
-| Unauthenticated (`/oauth/*`, `/mcp` without a valid token, upload and signed-file links, failed credentials) | 600 | 100,000 | client IP |
+| Unauthenticated (OAuth, MCP, upload links, signed-file links) | 600 | 100,000 | client IP, separate budget for each of the four groups |
+| Failed API credentials (401) | 600 | — | client IP |
 | Browser session | unlimited | unlimited | user |
 
-Complexity is the REST equivalent of GraphQL query cost: 1 point per request
-plus 1 per node a list may return (its `first`/`last`/`limit`, or 50).
-Workspace snapshots (`/api/bootstrap`, export downloads) cost 5,000 points; a
-single request may cost at most 10,000. Some endpoints also have their own
-budget: `fileUpload` (POST /api/files, 1,000/h), `attachmentFromUrl` (250/h),
+Most requests cost 1 point. Reads add the requested page size, up to 250.
+Without a size, issue queries and lists that always return connections add 50.
+Search, semantic search and issue batch writes cost 100 points each.
+`/api/bootstrap`, `/api/issue-records/bootstrap` and export downloads cost
+5,000 points each. The default per-request maximum is 10,000. Exceeding it
+returns 400 without `Retry-After`. Separate hourly limits also apply to
+`fileUpload` (POST /api/files, 1,000/h), `attachmentFromUrl` (250/h) and
 `exportCreate` (30/h).
 
-Every limited response carries:
+Headers reflect the budgets checked. If the request budget runs out, Flow
+returns 429 before checking complexity or endpoint limits.
 
 | Header | Value |
 | --- | --- |
@@ -389,9 +476,12 @@ Every limited response carries:
 | `X-RateLimit-Complexity-Limit` / `-Remaining` / `-Reset` | complexity budget |
 | `X-RateLimit-Endpoint-Name` / `-Requests-Limit` / `-Remaining` / `-Reset` | endpoint budget, where one applies |
 
-An exhausted budget returns HTTP 429 with `Retry-After` (seconds) and
+An exhausted hourly budget returns HTTP 429 with `Retry-After` (seconds) and
 `{"type":"RATELIMITED"}`. Back off until then, reduce page sizes, and prefer
 webhooks to polling.
+
+An internal read retry counts once with the original request for the same
+caller and API key. A new request from the client counts separately.
 
 Buckets live in process memory on a single instance and in Redis when
 `FLOW_REDIS_MODE` is enabled, so limits hold across API instances. Operators
@@ -404,7 +494,7 @@ the asset URL.
 
 ```bash
 # 1. Prepare (write scope). size must be exact; at most the upload limit
-#    (server.storage.uploadMaxBytes in the config file, 100 MB by default).
+#    (server.storage.uploadMaxBytes in the config file, 100 MiB by default).
 curl -s "$FLOW_BASE_URL/api/files" -H "Authorization: Bearer $FLOW_TOKEN" \
   -H 'Content-Type: application/json' \
   --data '{"filename":"screenshot.png","contentType":"image/png","size":48213}'
@@ -418,6 +508,12 @@ curl -X PUT --data-binary @screenshot.png -H 'Content-Type: image/png' "$UPLOAD_
 # 3. Reference assetUrl in Markdown (issue descriptions, comments, documents)
 #    or attach it to an issue (see Attachments).
 ```
+
+Preparation counts unexpired pending and in-progress uploads. Each user can
+have 32 per workspace. Their combined size across all users in a workspace
+can reach 256 MiB or four times the upload limit, whichever is larger
+(400 MiB by default). If a request would exceed either limit, `POST /api/files`
+returns 429 without `Retry-After`. Finish an upload or wait for one to expire.
 
 Pending uploads are stored in the database, so the prepare call, the PUT and
 later downloads may reach different API instances. Workspace upload policies
@@ -456,7 +552,8 @@ For clients that cannot send headers (an `<img>` tag, a chat unfurl), request
 short-lived signed URLs, valid for 1 second to 7 days:
 
 - `GET /api/files/sign?url=<file URL>&url=…&expiresIn=3600` returns
-  `{"files":[{"url","signedUrl","expiresAt"}]}` for files you can read.
+  `{"files":[{"url":"…","signedUrl":"…","expiresAt":"…"}]}` for files you can read.
+  Pass 1 to 100 `url` parameters. The default lifetime is 3,600 seconds.
 - Or send `X-Flow-File-Urls-Expire-In: <seconds>` (alias
   `Public-File-Urls-Expire-In`) on any API request: every `/uploads/…` URL in
   the JSON response, including Markdown, is replaced by a signed URL. Only
@@ -513,6 +610,10 @@ curl -X PUT "$FLOW_BASE_URL/api/customers" -H "Authorization: Bearer $FLOW_TOKEN
   -H 'Content-Type: application/json' \
   --data '{"externalId":"crm-1042","name":"Acme","domains":["acme.com"],"tier":"Enterprise","size":250}'
 ```
+
+Send `targetCustomerId` to `POST /api/customers/{id}/merge`. You can combine up to 50 distinct
+domains and 50 distinct external IDs. Exceeding either limit returns `400` without a merge.
+If you restore a deleted request from the source customer, it belongs to the target.
 
 Customer requests are created with
 `POST /api/customer-requests`. Select the customer with `customerId` or
@@ -638,11 +739,10 @@ and now also:
 | `result` | `success`, `failure` for a refused attempt, or `unconfirmed` when Flow cannot confirm a deletion in an agent batch. In that case `metadata.status` is also `unconfirmed`. Check the item before retrying. |
 | `seq`, `hash` | The entry's number in the workspace's log and its chain hash |
 
-The log is an append-only table: entries are never edited, and only retention
-removes the oldest ones (`FLOW_AUDIT_LOG_RETENTION_DAYS`, 180 days by default;
-see the configuration guide). Each entry's `hash` covers the previous entry's
-hash and every stored field, so `GET /api/workspace/audit-log/verify` (admins)
-can tell whether any retained entry was changed, removed or inserted:
+Retention removes the oldest entries after `FLOW_AUDIT_LOG_RETENTION_DAYS`
+(180 days by default). [Personal data erasure](operations.md#audit-log)
+rewrites personal details and records the affected entries. Administrators
+can check the retained chain with `GET /api/workspace/audit-log/verify`.
 
 ```json
 {"valid": true, "entries": 1824, "firstSeq": 1, "lastSeq": 1824, "prunedThrough": 0, "headHash": "9f2c…"}
@@ -690,6 +790,14 @@ manifest format and consent flow are in [oauth.md](oauth.md)):
 | `GET /api/oauth-applications/{id}/failures` | Webhook delivery failures. |
 | `GET`/`PUT /api/oauth-applications/{id}/webhook`, `POST …/webhook/rotate-secret`, `GET …/webhook/secret` | The application webhook and its signing secret. |
 | `GET …/client-secret`, `POST …/rotate-secret`, `GET`/`POST …/developer-token` | Credentials (below). |
+
+Check for `Warning: 199 Flow` even on success. Repeating a PUT can create a missing signing secret.
+
+- Webhook PUT (`200`) can return `secret` even if `installations` is unknown.
+  On a warning, repeat the PUT to confirm signing or the installation count.
+- Manifest POST (`201`) returns `clientSecret`. Save any `webhookSecret` from POST or PUT (`200`).
+  On a warning, PUT the full manifest to the returned app ID to confirm signing.
+  Omitted optional blocks are cleared. Invalid manifests return `400` with `issues`.
 
 ```bash
 curl --fail-with-body "$FLOW_BASE_URL/api/oauth-applications/$APP_ID/client-secret" \
@@ -760,6 +868,10 @@ The read/write inventory contains 98 tools, including `list_comment_actions`
 `status`: `accepted` or `dismissed`). Both enforce issue permissions and personal
 suggestion settings; resolution applies an accepted proposal at most once.
 See [suggested actions on comments](comment-actions.md) for lifecycle details.
+
+To start a thread with `save_comment`, send `body` and one target, such as `documentId`,
+`initiativeId` or `statusUpdateId` for a project or initiative update. To reply, send
+`body` and `parentId`. To edit, send `body` and `id`. Any target must match the thread.
 
 Check `isError` in each tool result, even on HTTP 200. Delete tools that take
 `id` also accept `ids` for a batch of up to 50 items. A partial success returns

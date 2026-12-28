@@ -148,7 +148,7 @@ func TestHTTPAgentSessionRetryAfterCommit(t *testing.T) {
 			sessionIDs := func() []string {
 				t.Helper()
 				var ids []string
-				if err := f.repository.ReadAgentHistory(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, func(sessions []domain.AgentSession) {
+				if err := f.repository.ReadAgentHistory(t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID, nil, func(sessions []domain.AgentSession, _ bool, _ func()) {
 					for _, session := range sessions {
 						ids = append(ids, session.ID)
 					}
@@ -179,6 +179,29 @@ func TestHTTPAgentSessionRetryAfterCommit(t *testing.T) {
 				t.Fatal("retry created another session or ran the model again")
 			}
 		})
+	}
+}
+
+func TestHTTPCreateManifestWarningReplay(t *testing.T) {
+	s := &server{store: selectedFixtureStore(t), authDisabled: true}
+	const path = "/api/oauth-applications/manifest"
+	const warning = `199 Flow "Manifest saved. Retry the update to confirm webhook signing."`
+	mux := http.NewServeMux()
+	calls := 0
+	mux.HandleFunc("POST "+path, func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Warning", warning)
+		writeJSON(w, http.StatusCreated, map[string]string{"id": "app"})
+	})
+	handler := s.withHTTPCreateReceipts(mux, mux)
+	for attempt := 1; attempt <= 2; attempt++ {
+		r := oauthClientLookupRequest(s, http.MethodPost, path, strings.NewReader("{}"), "test-workspace", s.store.DefaultViewer())
+		r.Header.Set("Idempotency-Key", "manifest-warning")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != http.StatusCreated || w.Header().Get("Warning") != warning || calls != 1 {
+			t.Fatalf("attempt %d: status %d, warning %q, calls %d", attempt, w.Code, w.Header().Get("Warning"), calls)
+		}
 	}
 }
 

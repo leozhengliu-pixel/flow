@@ -75,9 +75,11 @@ check current team privacy.
 
 ## Events
 
+This table describes the current webhook format.
+
 | Resource type (`resourceTypes`) | Payload `type` | Sent when |
 | --- | --- | --- |
-| `issues` | `Issue` | An issue is created, updated (including archive), or deleted |
+| `issues` | `Issue` | An issue is created, updated (including archive), or deleted. The [batch update routes](domain-model.md#6-implemented-issue-aggregate) can trigger loops and team channel messages but do not send individual issue webhooks. |
 | `attachments` | `Attachment` | A file or link attachment is added to or removed from an issue |
 | `comments` | `Comment` | A comment on an issue, project, project update, initiative, initiative update or document is created, edited, resolved or deleted |
 | `labels` | `IssueLabel` | A label is created, updated, merged or deleted |
@@ -89,7 +91,7 @@ check current team privacy.
 | `documents` | `Document` | A document is created, updated or deleted |
 | `initiatives` | `Initiative` | An initiative is created, updated or deleted |
 | `initiative_updates` | `InitiativeUpdate` | An initiative update is posted, edited or deleted |
-| `cycles` | `Cycle` | A cycle is created, started, completed, updated or deleted |
+| `cycles` | `Cycle` | A cycle is created, started, completed, updated or deleted. Flow doesn't send a cycle webhook when it completes a cycle or moves its issues automatically. |
 | `customers` | `Customer` | A customer is created, updated, merged or deleted |
 | `customer_requests` | `CustomerNeed` | A customer request is created, updated or deleted |
 | `users` | `User` | A workspace member changes, including suspension, removal and resumption |
@@ -278,6 +280,10 @@ application's user. `action` is one of `issueMention`, `issueCommentMention`,
 }
 ```
 
+If an issue or comment lookup keeps failing, Flow can send a recent inbox
+notification with the available details after five minutes. This fallback
+excludes assignments. Handle missing `issue` and `comment` objects.
+
 `WebhookTest` is sent by **Send test event** (and `POST /api/webhooks/{id}/test`):
 `{"action":"test","type":"WebhookTest","data":{"webhookId":"...","message":"This is a test event from Flow."}, ...}`.
 
@@ -307,8 +313,9 @@ Verify every request before acting on it:
 2. Reject the request when `webhookTimestamp` (from the verified body) is more
    than 60 seconds away from your clock, to prevent replays. Prefer the body
    field over the `Flow-Timestamp` header: only the body is signed.
-3. Deduplicate on `Flow-Delivery` (one delivery retried) or `eventId` (one
-   change delivered to several webhooks or redelivered).
+3. Expect repeats, even after you send a 2xx response. When present, use the
+   signed `eventId` to record the change once per workspace. Use `Flow-Delivery`
+   to trace attempts in the log.
 
 Node.js (Express):
 
@@ -404,10 +411,12 @@ loopback and link-local addresses, and does not follow redirects to them.
 ## Retries, delivery log and disabling
 
 A delivery fails when the endpoint cannot be reached, does not answer within
-5 seconds, or answers with a non-`2xx` status. A failed delivery is retried
-**after 1 minute, after 1 hour and after 6 hours** (4 attempts in total). Each
+5 seconds, or answers with a non-`2xx` status. For queued data changes, Flow
+schedules retries **after 1 minute, after 1 hour and after 6 hours**. Each
 attempt has a fresh `Flow-Timestamp`, `webhookTimestamp` and signature, and the
-same `Flow-Delivery`. A retry can reflect changes since the original event.
+same `Flow-Delivery` for that queued change. [Agent session events](application-agents.md#receive-work)
+can arrive with a different delivery ID for the same `eventId`.
+A retry can reflect changes since the original event.
 Issue labels omit `issueCount` and deleted labels are removed, including
 in issues embedded in comment actions. For `IssueSLA`, erased creators and
 assignees appear as “Deleted user”.
@@ -448,11 +457,11 @@ ones:
 | `permission_changes` | `PermissionChange` | The teams the application can access changed |
 | `oauth_app` | `OAuthApp` | `revoked`: always sent when a workspace uninstalls or revokes the application |
 
-Saving the first time creates the application's signing secret, shown once;
-**Rotate** issues a new one. The same configuration can come from an
+Keep any signing secret you receive. If Settings asks you to confirm, repeat
+your choice. **Rotate** issues a new secret. You can also configure it with an
 [application manifest](oauth.md) (`webhook.enabled`, `webhook.url`,
 `webhook.resourceTypes`), or over the API with
-`PUT /api/oauth-applications/{id}/webhook`.
+[`PUT /api/oauth-applications/{id}/webhook`](api.md#oauth-applications).
 
 When a workspace installs the application (`actor=app`) or a person authorizes
 it (`actor=user`), Flow creates a managed webhook in that workspace. It delivers
@@ -502,7 +511,6 @@ the work asynchronously.
     { "body": "Always open draft pull requests.", "origin": "workspace" },
     { "body": "Use the payments repository.", "origin": "team", "teamId": "team_eng", "teamKey": "ENG", "teamName": "Engineering" }
   ],
-  "agentActivity": { "type": "prompt", "body": "Use the staging database" },
   "promptContext": "<issue identifier=\"ENG-42\">\n<title>Retry failed payments</title>\n...\n</issue>\n<primary-directive-thread comment-id=\"comment_root\">\n<comment author=\"Ada Lovelace\" created-at=\"...\">\n<user id=\"usr_7f2c\"/>\n@Deploy bot can you take this?\n</comment>\n</primary-directive-thread>\n<guidance>\n<guidance-rule origin=\"workspace\">Always open draft pull requests.</guidance-rule>\n<guidance-rule origin=\"team\" team-name=\"Engineering\">Use the payments repository.</guidance-rule>\n</guidance>\n",
   "webhookTimestamp": 1791822652000
 }
@@ -528,10 +536,11 @@ the work asynchronously.
   each rule is at most 8,000 characters.
 - `agentActivity` is the person's prompt, on `prompted` events only.
 
-The delivery is signed like every other webhook (`Flow-Signature`,
-`Flow-Timestamp`, `webhookTimestamp`); `Flow-Delivery` and `eventId` are
-`<session id>:<version>`. Through the application webhook, the delivery also
-appears in the managed webhook's delivery log.
+After verification, use `eventId` (`<session id>:<version>`) to enqueue work
+once. A direct installation webhook uses that value for `Flow-Delivery`.
+An application webhook can log a new delivery ID for the same event on
+each attempt. Return 2xx for work you already accepted. A new prompt has
+a new version. See [session retries](application-agents.md#receive-work).
 
 ### Session timing
 
@@ -567,9 +576,12 @@ Webhook management requires a workspace administrator (or the `admin` scope).
 | `POST /api/webhooks/{id}/revoke-secret` | Remove the signing secret |
 | `GET /api/webhooks/{id}/deliveries?status=&cursor=&limit=` | Delivery log, newest first: `{items, hasMore, nextCursor}` |
 | `GET /api/webhooks/{id}/deliveries/{deliveryId}` | One delivery with its request `payload` |
-| `POST /api/webhooks/{id}/deliveries/{deliveryId}/redeliver` | Send again; returns the new delivery after its first attempt |
+| `POST /api/webhooks/{id}/deliveries/{deliveryId}/redeliver` | Send again and return the new delivery |
 | `POST /api/webhooks/{id}/test` | Send a `WebhookTest` event; returns the delivery |
 | `GET /api/webhooks/{id}/failures` | Failed attempts (compatibility view of the delivery log) |
 | `GET /api/oauth-applications/{id}/webhook` | Application webhook settings |
 | `PUT /api/oauth-applications/{id}/webhook` | Set `enabled`, `url`, `resourceTypes`; returns `secret` when it is created |
 | `POST /api/oauth-applications/{id}/webhook/rotate-secret` | New application signing secret, returned once |
+
+Both `redeliver` and `test` can return `503 write_unconfirmed` after Flow
+queues the delivery. Check the delivery log before sending again.

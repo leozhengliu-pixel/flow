@@ -187,10 +187,10 @@ func loopEventCandidate(event domain.DomainEvent) bool {
 	return false
 }
 
-func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) (loopEvent, bool) {
+func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data domain.Bootstrap, event domain.DomainEvent) (loopEvent, bool, error) {
 	entityType, action, found := strings.Cut(event.Type, ".")
 	if !found || event.AggregateID == "" || !loopEventCandidate(event) {
-		return loopEvent{}, false
+		return loopEvent{}, false, nil
 	}
 	previous := map[string]json.RawMessage{}
 	if len(event.PreviousValues) > 0 {
@@ -208,35 +208,25 @@ func (s *server) resolveLoopEvent(ctx context.Context, workspace string, data do
 			}
 		}
 		if request == nil || request.IssueID == "" {
-			return loopEvent{}, false
+			return loopEvent{}, false, nil
 		}
 		if event.Type == "customer_request.updated" {
 			if _, moved := previous["issueId"]; !moved {
-				return loopEvent{}, false
+				return loopEvent{}, false, nil
 			}
 		}
 		result = loopEvent{EntityType: "issue", EntityID: request.IssueID, Kind: "customerRequest"}
 	case (entityType == "project" || entityType == "initiative") && action == "update_created":
 		result.Kind = "update"
-	case entityType == "issue" || entityType == "project" || entityType == "initiative" || entityType == "release" || entityType == "team":
-		if action != "created" && action != "updated" {
-			return loopEvent{}, false
-		}
-	case entityType == "cycle":
-		if action != "created" && action != "updated" && action != "started" && action != "completed" {
-			return loopEvent{}, false
-		}
-	default:
-		return loopEvent{}, false
 	}
 	if result.EntityType == "issue" {
 		record, err := s.store.IssueRecord(ctx, workspace, result.EntityID)
 		if err != nil {
-			return loopEvent{}, false
+			return loopEvent{}, false, err
 		}
 		result.Issue = &record
 	}
-	return result, true
+	return result, true, nil
 }
 
 // loopTriggerReason says why an event started a run: a stable code the web
@@ -592,6 +582,14 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 	if !loopEventCandidate(event) {
 		return nil
 	}
+	if pending := e.bulkRetry; len(e.bulk) > 0 && pending != nil {
+		var refused error
+		e.bulkRetry = pending[:0]
+		for _, start := range pending {
+			refused = errors.Join(refused, s.startLoopMatches(ctx, e, domain.Loop{ID: start.loopID}, []loopTrigger{start.trigger}))
+		}
+		return refused
+	}
 	probe, ok, err := s.store.BeginLoopScheduleRead(ctx, workspace, "event-probe")
 	if err != nil {
 		return fmt.Errorf("loops: %w", err)
@@ -621,7 +619,13 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		}
 		return fmt.Errorf("entity: %w", err)
 	}
-	resolved, ok := s.resolveLoopEvent(ctx, workspace, read.Data, event)
+	resolved := loopEvent{EntityType: "issue", Kind: "updated"}
+	if len(e.bulk) == 0 {
+		resolved, ok, err = s.resolveLoopEvent(ctx, workspace, read.Data, event)
+	}
+	if err != nil && !isNoRows(err) {
+		return errors.Join(store.ErrEventReceiversUnavailable, err)
+	}
 	if !ok {
 		return nil
 	}
@@ -639,37 +643,89 @@ func (s *server) dispatchLoopTriggers(ctx context.Context, e *routedEvent) error
 		return nil
 	}
 	var refused error
+	owners := map[string]store.AccessContext{}
+	for _, loop := range data.Loops {
+		if len(e.bulk) == 0 || s.authDisabled || !loopLive(loop) || loop.TriggerType != resolved.EntityType {
+			continue
+		}
+		if _, seen := owners[loop.OwnerID]; seen {
+			continue
+		}
+		owner, err := s.store.ResolveAccess(ctx, workspace, loop.OwnerID, nil)
+		err = loopStartReadError(err)
+		if store.MetadataWorkContended(err) || errors.Is(err, store.ErrEventReceiversUnavailable) {
+			return err // Nothing is decided yet, so the next attempt matches again.
+		}
+		owners[loop.OwnerID], refused = owner, errors.Join(refused, err)
+	}
+	changes := make([]loopEvent, max(1, len(e.bulk)))
+	changes[0] = resolved
+	for i, change := range e.bulk {
+		var issue domain.Issue
+		changes[i] = resolved
+		changes[i].Issue = nil // Unreadable changes match nothing.
+		if json.Unmarshal(change.Snapshot, &issue) == nil && json.Unmarshal(change.PreviousValues, &changes[i].Previous) == nil {
+			changes[i].Issue, changes[i].EntityID = &issue, issue.ID
+		}
+	}
+	e.bulkRetry = []waitingLoopStart{} // After matching, only unfinished starts may be retried.
 	for _, loop := range data.Loops {
 		if !loopLive(loop) || loop.TriggerType != resolved.EntityType {
 			continue
 		}
-		matched, reason := matchLoopEvent(data, loop, resolved)
-		if !matched {
+		owner := owners[loop.OwnerID]
+		var matches []loopTrigger
+		runID, count := "", 0
+		for _, resolved := range changes {
+			if len(e.bulk) > 0 {
+				if resolved.Issue == nil || !s.authDisabled && (!owner.ViewerActive() || owner.WorkspaceID != e.workspaceID || !owner.TeamContentVisible(resolved.Issue.Team.ID)) {
+					continue
+				}
+				runID = "loop_run_" + chatKey(event.ID, resolved.EntityID, loop.ID)
+			}
+			matched, reason := matchLoopEvent(data, loop, resolved)
+			if !matched || !loopScopeMatches(data, loop, loopEntityTeams(data, resolved.EntityType, resolved.EntityID, resolved.Issue)) || sourceKey != "" && !loopSourceTrusted(data.WorkspaceSettings, loop, sourceKey) {
+				continue
+			}
+			count++
+			if count <= 25 {
+				matches = append(matches, loopTrigger{bulkRunID: runID, Kind: "event", EventType: event.Type, ActorID: event.ActorID, EntityType: resolved.EntityType, EntityID: resolved.EntityID, SourceKey: sourceKey, Label: reason.label(loopEventEntityName(data, resolved)), Reason: reason})
+			}
+		}
+		if count > 25 {
+			now := time.Now().UTC()
+			run := domain.LoopRun{ID: "loop_skip_" + chatKey(event.ID, loop.ID), LoopID: loop.ID, Trigger: "event", EventType: event.Type, Status: "completed", StartedAt: now, FinishedAt: &now, TriggerReason: "bulk_limit", TriggerValue: strconv.Itoa(count), Summary: &domain.LoopRunSummary{Status: "skipped"}}
+			s.publishFinishedLoopRun(ctx, workspace, run, s.store.CreateLoopRun(ctx, workspace, run, store.LoopRunLease{}))
 			continue
 		}
-		teamIDs := loopEntityTeams(data, resolved.EntityType, resolved.EntityID, resolved.Issue)
-		if !loopScopeMatches(data, loop, teamIDs) {
-			continue
-		}
-		if sourceKey != "" && !loopSourceTrusted(data.WorkspaceSettings, loop, sourceKey) {
-			continue
-		}
-		trigger := loopTrigger{Kind: "event", EventType: event.Type, ActorID: event.ActorID, EntityType: resolved.EntityType, EntityID: resolved.EntityID, SourceKey: sourceKey, Label: reason.label(loopEventEntityName(data, resolved)), Reason: reason}
-		if e.loops[loop.ID] {
+		refused = errors.Join(refused, s.startLoopMatches(ctx, e, loop, matches))
+	}
+	return refused
+}
+
+func (s *server) startLoopMatches(ctx context.Context, e *routedEvent, loop domain.Loop, matches []loopTrigger) error {
+	workspace, event := e.workspace, e.event
+	var refused error
+	for _, trigger := range matches {
+		key := firstNonEmpty(trigger.bulkRunID, loop.ID)
+		if e.loops[key] {
 			continue
 		}
 		_, err := s.startLoopRun(ctx, workspace, loop.ID, trigger, "")
 		if store.MetadataWorkContended(err) {
+			if trigger.bulkRunID != "" {
+				e.bulkRetry = append(e.bulkRetry, waitingLoopStart{loopID: loop.ID, trigger: trigger})
+			}
 			refused = err
 			continue
 		}
 		if e.loops == nil {
 			e.loops = map[string]bool{}
 		}
-		e.loops[loop.ID] = true
+		e.loops[key] = true
 		// The loop was matched in SQL. The installed copy a run starts from can
 		// still lack it, or have it paused: another server just changed it.
-		if errors.Is(err, store.ErrLoopStartChanged) || errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {
+		if errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, store.ErrLoopStartChanged) || errors.Is(err, errNotFound) || errors.Is(err, errLoopUnavailable) && s.agent.Enabled {
 			s.startLoopRunAfterRefresh(ctx, workspace, event.ID, loop.ID, trigger)
 			continue
 		}
@@ -734,10 +790,13 @@ func (s *server) routeLoopStart(ctx context.Context, e *routedEvent, last bool) 
 		err = refresh.Err()
 	}
 	cancel()
+	if ctx.Err() == nil {
+		err = loopStartReadError(err)
+	}
 	if err == nil {
 		_, err = s.startLoopRun(ctx, e.workspace, e.start.loopID, e.start.trigger, "")
 	}
-	if !last && store.MetadataWorkContended(err) {
+	if !last && !store.MayHaveCommitted(err) && (store.MetadataWorkContended(err) || !e.finalRead() && errors.Is(err, store.ErrEventReceiversUnavailable)) {
 		return err
 	}
 	if err != nil && !errors.Is(err, errConflict) {

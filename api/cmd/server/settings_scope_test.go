@@ -218,7 +218,7 @@ func TestSettingsScopeUnavailable(t *testing.T) {
 		assertRetryableOutage(t, w)
 	})
 	t.Run("membership", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		w := serveAtWriterRead(t, ctx, handler, req, "settingsFields", outageRoleRead, func() { <-ctx.Done() })
 		assertDatabaseOutage(t, w)
@@ -246,7 +246,7 @@ func TestSettingsWebhookReadReleasedBeforeDelivery(t *testing.T) {
 		t.Fatal("webhook fixture failed")
 	}
 	before := repo.MetadataWorkUsedForTesting()
-	probe, err := repo.BeginWebhookSettingsRead(t.Context(), ws.URLKey, ws.ID, id, false)
+	probe, err := repo.BeginWebhookSettingsRead(t.Context(), ws.URLKey, ws.ID, f.data.Viewer.ID, id, false)
 	if err != nil {
 		t.Fatal("webhook read failed")
 	}

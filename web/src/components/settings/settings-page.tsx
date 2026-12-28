@@ -1321,7 +1321,7 @@ function SettingsBodyContent(
   if (page === "usage")
     return <UsageSettings data={props.data} view={props.usageView} onReload={props.onReload} onOpenView={(view) => props.onOpenUsageView?.(view)} />;
   if (page === "import-export")
-    return <ImportExportSettings data={props.data} onReload={props.onReload} />;
+    return <ImportExportSettings key={`${props.data.workspace.id}:${props.data.viewer.id}`} data={props.data} onReload={props.onReload} />;
   if (page === "workflows")
     return <WorkflowAutomationSettings data={props.data} />;
   if (page === "releases" && props.releasePipelineMode) {

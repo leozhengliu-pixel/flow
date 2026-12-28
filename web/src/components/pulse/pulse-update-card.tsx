@@ -37,6 +37,7 @@ export type PulseCardHandlers = {
 }
 
 type Props = PulseCardHandlers & {
+  setHeld: React.Dispatch<React.SetStateAction<Map<string, boolean>>>
   item: PulseItem
   view: 'following' | 'popular' | 'all'
   viewer: User
@@ -62,7 +63,7 @@ function commentsLabel(open: boolean, count: number) {
 }
 
 export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
-  const { item, viewer } = props
+  const { item, viewer, setHeld } = props
   const { t, formatDate } = useI18n()
   const phone = usePhoneLayout()
   const update = item.update
@@ -71,6 +72,12 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
   const [commentsOpen, setCommentsOpen] = useState(false)
   const [comment, setComment] = useState<DescriptionSnapshot>()
   const [composerKey, setComposerKey] = useState(0)
+  const unsent = Boolean(comment?.markdown), held = commentsOpen || unsent
+  useEffect(() => {
+    if (!held) return
+    setHeld(ids => new Map(ids).set(item.id, unsent))
+    return () => setHeld(ids => { const next = new Map(ids); next.delete(item.id); return next })
+  }, [held, unsent, item.id, setHeld])
   const [posting, setPosting] = useState(false)
   const [whyOpen, setWhyOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)

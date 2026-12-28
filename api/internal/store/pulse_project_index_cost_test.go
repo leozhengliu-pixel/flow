@@ -122,3 +122,72 @@ func TestPulseProjectIndexRootReads(t *testing.T) {
 		t.Errorf("project lookup scanned unrelated rows: hits %d -> %d, miss %d -> %d", smallHits, largeHits, smallMiss, largeMiss)
 	}
 }
+
+func TestPulseCommentFirstMatch(t *testing.T) {
+	first := domain.Comment{ID: "match", User: domain.User{ID: "first"}}
+	last := domain.Comment{ID: "match", User: domain.User{ID: "last"}}
+	for _, byUpdate := range []bool{false, true} {
+		data := domain.Bootstrap{ProjectUpdates: map[string][]domain.ProjectUpdate{"project": {
+			{ID: "update", Comments: []domain.Comment{first, last}},
+			{ID: "other", Comments: []domain.Comment{last}},
+		}}}
+		update, comment := "", first.ID
+		if byUpdate {
+			update, comment = "update", ""
+			data.ProjectUpdates["project"][1].ID = update
+		}
+		source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{workspaceID: "pulse-comments", revision: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: &SQLiteStore{}}
+		t.Cleanup(r.Close)
+		if err := r.LoadCommentTargets(t.Context(), update, comment); err != nil {
+			t.Fatal(err)
+		}
+		got := r.Snapshot.ProjectUpdates["project"]
+		if len(got) != 1 || got[0].ID != "update" {
+			t.Fatalf("by update %t: expected the first update only", byUpdate)
+		}
+		// Selecting an update reserves its parent key and its ID once each.
+		if byUpdate && len(r.releases) != 2 {
+			t.Fatalf("update lookup reserved %d values, want 2", len(r.releases))
+		}
+		if !byUpdate && (len(got[0].Comments) != 1 || got[0].Comments[0].User.ID != first.User.ID) {
+			t.Fatal("expected only the first matching comment")
+		}
+	}
+}
+
+func TestPulseCommentReleasesOtherInitiatives(t *testing.T) {
+	var held, heldBytes [2]int
+	for i, others := range []int{0, 20} {
+		data := domain.Bootstrap{}
+		for n := range others {
+			data.Initiatives = append(data.Initiatives, domain.Initiative{ID: fmt.Sprint("other-", n), Name: "Other", Comments: []domain.Comment{{ID: fmt.Sprint("comment-", n)}}})
+		}
+		data.Initiatives = append(data.Initiatives, domain.Initiative{ID: "target", Name: "Target", Comments: []domain.Comment{{ID: "match"}}})
+		source, err := captureMetadataLogicalSource(t.Context(), data, copyStamp{workspaceID: "pulse-comments", revision: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := &SQLiteStore{metadataResidency: newMetadataResidency()}
+		r := &PulseRead{Snapshot: &PulseFeedSnapshot{}, source: source, store: repo}
+		t.Cleanup(r.Close)
+		if err := r.LoadCommentTargets(t.Context(), "", "match"); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Snapshot.Initiatives) != 1 || r.Snapshot.Initiatives[0].ID != "target" {
+			t.Fatalf("selected %d initiatives", len(r.Snapshot.Initiatives))
+		}
+		held[i] = len(r.releases)
+		heldBytes[i] = repo.MetadataWorkUsedForTesting()
+		r.Close()
+		if remaining := repo.MetadataWorkUsedForTesting(); remaining != 0 {
+			t.Fatalf("comment lookup retained %d bytes after close", remaining)
+		}
+	}
+	if held[0] != held[1] || heldBytes[0] == 0 || heldBytes[0] != heldBytes[1] {
+		t.Fatalf("reservations and bytes with other initiatives=%d/%d, without=%d/%d", held[1], heldBytes[1], held[0], heldBytes[0])
+	}
+}

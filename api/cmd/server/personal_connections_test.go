@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -619,8 +620,9 @@ func TestNotionConnectionEnablesLinkPreviewsForTheMember(t *testing.T) {
 		t.Fatalf("no issue to preview: %d %s", issueList.Code, issueList.Body.String())
 	}
 	link := "https://flow.example/test-workspace/issue/" + match[1] + "/some-title"
+	endpoint := func(link string) string { return linkPreviewPath + "?url=" + url.QueryEscape(link) }
 	preview := func(link string) *httptest.ResponseRecorder {
-		return f.do(http.MethodGet, "/api/notion/link-preview?url="+url.QueryEscape(link), nil)
+		return f.do(http.MethodGet, endpoint(link), nil)
 	}
 
 	if !f.connections().Notion.Available || f.connections().Notion.Connection != nil {
@@ -642,6 +644,42 @@ func TestNotionConnectionEnablesLinkPreviewsForTheMember(t *testing.T) {
 	if rec.Code != http.StatusOK || result.Kind != "issue" || result.Identifier != match[1] || result.Title == "" || result.URL != "https://flow.example/test-workspace/issue/"+match[1] {
 		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
 	}
+	address := notificationIssueURL("https://flow.example/test-workspace", match[1], domain.Notification{CommentID: "comment_1"})
+	rec = preview(address)
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.URL != address {
+		t.Errorf("preview of a comment returned %d %q", rec.Code, result.URL)
+	}
+	t.Run("configured path", func(t *testing.T) {
+		t.Setenv("FLOW_APP_URL", "https://flow.example/tools/")
+		address := notificationIssueURL(appBaseURL()+"/test-workspace", match[1], domain.Notification{ActivityID: "activity_1"})
+		rec := preview(address)
+		var result linkPreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != http.StatusOK || result.URL != address {
+			t.Errorf("preview with configured path returned %d %q", rec.Code, result.URL)
+		}
+		other, err := f.repo.CreateWorkspace(store.ContextWithActor(t.Context(), f.viewer), "Another workspace", "another-space", "us")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodGet, endpoint(address), nil)
+		req.Header.Set("X-Workspace-Key", other.Workspace.URLKey)
+		rec = httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		var linked linkPreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &linked); err != nil || rec.Code != http.StatusOK || linked != result {
+			t.Errorf("preview with another workspace selected returned %d %q", rec.Code, linked.URL)
+		}
+		foreign := notificationIssueURL(appBaseURL()+"/"+other.Workspace.URLKey, match[1], domain.Notification{})
+		req = httptest.NewRequest(http.MethodGet, endpoint(foreign), nil)
+		ctx := context.WithValue(req.Context(), authUserContextKey{}, f.viewer)
+		ctx = context.WithValue(ctx, workspaceKeyContextKey{}, "test-workspace")
+		ctx = context.WithValue(ctx, apiKeyContextKey{}, domain.APIKey{})
+		rec = httptest.NewRecorder()
+		f.server.getLinkPreview(rec, req.WithContext(ctx))
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("preview bound to another workspace returned %d", rec.Code)
+		}
+	})
 	for name, bad := range map[string]string{
 		"foreign host":   "https://evil.example/test-workspace/issue/" + match[1],
 		"private target": "http://127.0.0.1/test-workspace/issue/" + match[1],

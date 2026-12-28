@@ -10,6 +10,7 @@ import { triageOptionAvailable } from './label-page-model'
 import './label-page-toolbar.css'
 
 export type LabelPageToolbarProps = {
+  group?: boolean
   data: BootstrapData
   label: IssueLabel
   resourceType: 'issue' | 'project' | 'initiative'
@@ -27,6 +28,7 @@ export type LabelPageToolbarProps = {
  * issue-type enableTriageOption, progressive inline search.
  */
 export function LabelPageToolbar({
+  group,
   data,
   label,
   resourceType,
@@ -88,7 +90,7 @@ export function LabelPageToolbar({
             {t('Triage')}
           </button>
         )}
-        <LabelActions data={data} label={label} onReload={onReload} onArchived={onArchived} />
+        {!group && <LabelActions data={data} label={label} onReload={onReload} onArchived={onArchived} />}
       </div>
     </div>
   )

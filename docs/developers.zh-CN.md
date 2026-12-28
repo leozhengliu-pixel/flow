@@ -258,7 +258,9 @@ node docs/examples/application-agent.mjs
 
 `AgentSessionEvent` 包含 `agentSession` 及事项、项目或文档上下文。
 `action=created` 表示新任务，`action=prompted` 表示用户继续输入。
-用 `eventId` 和 `X-Flow-Delivery` 识别重复投递。
+只有 `prompted` 事件包含 `agentActivity`。
+用 `eventId` 去重，用 `X-Flow-Delivery` 追踪每次投递。
+同一事件再次投递时，投递 ID 可能会变。
 
 收到请求后，在解析 JSON 和入队前验证签名：
 
@@ -272,7 +274,7 @@ const valid = /^[a-f0-9]{64}$/i.test(signature) &&
 ```
 
 签名使用原始请求体计算，不要用重新序列化后的 JSON。
-生产环境把投递 ID、任务版本和业务执行结果保存在持久化存储中，
+在生产环境中，持久保存验签后的 `eventId`、任务版本和业务执行结果，
 避免 webhook 重试或进程重启造成重复业务操作。
 成功响应只是确认收到投递，任务完成要通过活动报告；失败投递会重试。
 

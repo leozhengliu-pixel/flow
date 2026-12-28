@@ -74,6 +74,9 @@ func (s *SQLiteStore) MarkAgentSessionRead(ctx context.Context, workspace, ref s
 		if err != nil {
 			return err
 		}
+		if layout := a.source.fields[field].sessionLayout(); layout != nil {
+			candidate.fields[field].keepSessionLayout(ctx, layout)
+		}
 		// The callback changes only the read stamp. Keep the event keyed by
 		// the route reference, including the empty entity for a slug.
 		resolve := func(prior bool) (metadataAggregateNode, error) {

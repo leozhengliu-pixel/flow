@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
+
+	"flow/api/internal/idgen"
 )
 
 func TestIssueFinalPointReads(t *testing.T) {
@@ -131,5 +135,66 @@ func TestIssueFinalPointReads(t *testing.T) {
 	}
 	if err := checkEpoch(ctx); !errors.Is(err, ErrResourceAccessChanged) {
 		t.Fatalf("missed epoch change: %v", err)
+	}
+}
+
+func TestIssueReadersDuringWorkspaceCreation(t *testing.T) {
+	for _, size := range []int{1, 20} {
+		t.Run(strconv.Itoa(size), func(t *testing.T) {
+			f := journalScaleDatabase(t)
+			// Resize after opening so SQLite also shares the main pool.
+			defer f.db.SetMaxOpenConns(f.db.Stats().MaxOpenConnections)
+			f.db.SetMaxOpenConns(size)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			ready, resume := make(chan struct{}, size), make(chan struct{})
+			results := make(chan error, size)
+			for range size {
+				go func() {
+					pause := sync.OnceFunc(func() {
+						ready <- struct{}{}
+						select {
+						case <-resume:
+						case <-ctx.Done():
+						}
+					})
+					reader := WithSQLStatementObserver(ctx, func(string) { pause() })
+					read, err := f.BeginIssueReadSnapshot(reader, f.data.Workspace.URLKey)
+					if err == nil {
+						read.Close()
+					}
+					results <- err
+				}()
+			}
+			for range size {
+				select {
+				case <-ready:
+				case err := <-results:
+					t.Fatalf("reader ended before its first statement: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			if n := f.db.Stats().InUse; n != size {
+				t.Fatalf("readers hold %d of %d connections", n, size)
+			}
+			key := idgen.New("reader-pool-")
+			// Let all readers check their policies as creation requests a connection.
+			start := sync.OnceFunc(func() { close(resume) })
+			writer := WithSQLStatementObserver(ctx, func(string) { start() })
+			_, err := f.CreateWorkspace(ContextWithActor(writer, f.data.Viewer), "Reader pool", key, "us")
+			start()
+			for range size {
+				if err := <-results; err != nil {
+					t.Error(err)
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.DeleteWorkspace(t.Context(), key); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

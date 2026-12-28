@@ -186,7 +186,7 @@ func (s *SQLiteStore) OAuthApplicationClient(clientID string) (domain.OAuthClien
 				if app.ClientSecret != "" {
 					method = "client_secret_basic"
 				}
-				return domain.OAuthClient{ClientID: app.ClientID, ClientName: app.Name, ClientURI: app.DeveloperURL, LogoURI: app.LogoURL, AllowedScopes: slices.Clone(app.Scopes), HomeWorkspaceKey: workspace, PublicEnabled: app.PublicEnabled, RedirectURIs: app.RedirectURIs, GrantTypes: grants, ResponseTypes: []string{"code"}, TokenEndpointAuthMethod: method, CreatedAt: app.CreatedAt}, true
+				return domain.OAuthClient{ClientID: app.ClientID, ClientName: app.Name, ClientURI: app.DeveloperURL, LogoURI: app.LogoURL, AllowedScopes: slices.Clone(app.Scopes), HomeWorkspaceKey: workspace, PublicEnabled: app.PublicEnabled, Realtime: app.WebhookEnabled && app.WebhookURL != "", RedirectURIs: app.RedirectURIs, GrantTypes: grants, ResponseTypes: []string{"code"}, TokenEndpointAuthMethod: method, CreatedAt: app.CreatedAt}, true
 			}
 		}
 	}
@@ -231,6 +231,7 @@ func (s *SQLiteStore) boundedOAuthApplicationClient(clientID string) (domain.OAu
 		query += ",CASE WHEN " + sizeSQL + "<=? THEN " + column + " ELSE NULL END"
 	}
 	query += "," + boolColumn("supportsClientCredentials") + "," + boolColumn("publicEnabled") +
+		",CASE WHEN " + boolColumn("webhookEnabled") + "=1 AND " + stringColumn("webhookUrl") + "<>'' THEN 1 ELSE 0 END" +
 		",CASE WHEN " + stringColumn("clientSecret") + "<>'' THEN 1 ELSE 0 END" +
 		" FROM workspace_metadata_records WHERE field='oauthApplications' AND " + s.metadataRecordKeyEquals("("+stringColumn("clientId")+")", "?")
 	lastWorkspace, lastID, cursor := "", "", false
@@ -248,14 +249,14 @@ func (s *SQLiteStore) boundedOAuthApplicationClient(clientID string) (domain.OAu
 			values := make([]sql.NullString, len(columns))
 			var workspace, id string
 			var order int64
-			var size, credentials, public, confidential int
+			var size, credentials, public, realtime, confidential int
 			scan := []any{&workspace, &id, &order, &size}
 			args := []any{}
 			for index := range values {
 				scan = append(scan, &values[index])
 				args = append(args, limit)
 			}
-			scan = append(scan, &credentials, &public, &confidential)
+			scan = append(scan, &credentials, &public, &realtime, &confidential)
 			args = append(args, clientID)
 			candidateQuery := query
 			if cursor {
@@ -281,7 +282,7 @@ func (s *SQLiteStore) boundedOAuthApplicationClient(clientID string) (domain.OAu
 			}
 			client := domain.OAuthClient{
 				ClientID: values[0].String, ClientName: values[1].String, ClientURI: values[2].String, LogoURI: values[3].String,
-				HomeWorkspaceKey: workspace, PublicEnabled: public == 1, GrantTypes: []string{"authorization_code", "refresh_token"},
+				HomeWorkspaceKey: workspace, PublicEnabled: public == 1, Realtime: realtime == 1, GrantTypes: []string{"authorization_code", "refresh_token"},
 				ResponseTypes: []string{"code"}, TokenEndpointAuthMethod: "none",
 			}
 			if credentials == 1 {

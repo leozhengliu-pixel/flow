@@ -221,7 +221,8 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	diagnostic := chatCallbackLog{RequestID: requestIDFrom(r.Context()), Provider: r.PathValue("provider"), ConnectionID: r.PathValue("id"), Format: chatCallbackFormatUnknown}
 	record, err := s.store.ChatIntegrationByID(ctx, r.PathValue("provider"), r.PathValue("id"))
-	if writeReceiverConflict(w, err) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrStoredValueInvalid) {
+		writeReceiverFailure(w, errors.Join(store.ErrDatabaseUnavailable, err), "chat integration unavailable")
 		return
 	}
 	if err != nil {
@@ -280,7 +281,7 @@ func (s *server) handleChatWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	command, dedup, ignored, err := s.chatCommandForEnvelopeReason(ctx, record, envelope)
-	if writeReceiverConflict(w, err) {
+	if writeReceiverConflict(w, err) || writeStoreReadUnavailable(w, err) {
 		return
 	}
 	var toast chatToastError
@@ -367,14 +368,19 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 			return chatInboundCommand{}, "", "chat_type_unsupported", nil
 		}
 		command, dedup, threadReason := s.chatThreadReplyCommandReason(ctx, record, envelope)
-		if threadReason == "" {
-			return command, dedup, "", nil
+		if threadReason == chatThreadLookupFailure {
+			return chatInboundCommand{}, "", threadReason, store.ErrDatabaseUnavailable
+		}
+		if threadReason == "" || threadReason == "thread_decode_error" {
+			return command, dedup, threadReason, nil
 		}
 		text, mentioned, ok := chatThreadReplyText(record, envelope)
 		// A reply in a thread the bot started continues its conversation,
 		// with or without a mention (chat_group_agent.go).
 		if ok && !mentioned && threadReason != chatThreadNotThread {
-			if thread, found := s.chatGroupThreadFor(ctx, record, event.Message.RootID); found && thread.Started && thread.ChatID == event.Message.ChatID {
+			if thread, err := s.chatGroupThreadFor(ctx, record, event.Message.RootID); err != nil && !isNoRows(err) && !errors.Is(err, store.ErrStoredValueInvalid) {
+				return chatInboundCommand{}, "", chatThreadLookupFailure, errors.Join(store.ErrDatabaseUnavailable, err)
+			} else if thread.Started && thread.ChatID == event.Message.ChatID {
 				if command, dedup, accepted := chatGroupAgentCommand(record, envelope, text, false); accepted {
 					return command, dedup, "", nil
 				}
@@ -414,11 +420,7 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 		}
 		return chatInboundCommand{}, "", "content_too_large", nil
 	case "im.message.reaction.created_v1":
-		command, dedup, ok := s.chatRequestReactionCommand(ctx, record, envelope)
-		if !ok {
-			return command, dedup, "reaction_not_request", nil
-		}
-		return command, dedup, "", nil
+		return s.chatRequestReactionCommand(ctx, record, envelope)
 	case "card.action.trigger":
 		// A legacy card request may not name the chat: the stored action
 		// does, and the message ID alone identifies the card.
@@ -430,6 +432,9 @@ func (s *server) chatCommandForEnvelopeReason(ctx context.Context, record domain
 			return chatInboundCommand{}, "", "card_action_invalid", chatInvalid("invalid card action")
 		}
 		stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, actionID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrStoredValueInvalid) {
+			return chatInboundCommand{}, "", "card_lookup_error", errors.Join(store.ErrDatabaseUnavailable, err)
+		}
 		var action chatCardAction
 		if err != nil || json.Unmarshal(stored.Payload, &action) != nil {
 			return chatInboundCommand{}, "", "card_action_unknown", chatInvalid("card action expired")
@@ -741,6 +746,9 @@ func (s *server) processChatInbound(ctx context.Context, record domain.ChatInteg
 		return s.chatSendCreateForm(ctx, record, binding, identity, metadata, job, command)
 	}
 	stored, err := s.store.GetChatAction(ctx, record.WorkspaceKey, record.ConnectionID, command.ActionID)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
 	var action chatCardAction
 	if err != nil || time.Now().After(stored.ExpiresAt) || json.Unmarshal(stored.Payload, &action) != nil || !chatActionMatches(stored, action, command.OpenID, command.ChatID, command.MessageID) || stored.UserID != "" && stored.UserID != identity.UserID {
 		return s.chatSendCommandError(ctx, record, job, command.OpenID, "This action has expired. Open a current issue card and try again.")

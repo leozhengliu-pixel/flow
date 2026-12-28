@@ -77,7 +77,7 @@ export type SessionGit = Pick<
 >
 
 export interface HarnessStateStore {
-  restore(): Promise<void>
+  restore(): Promise<void | false>
   save(): Promise<void>
 }
 
@@ -361,7 +361,7 @@ export class Session {
       await prepareRepository(setupDeps)
       await this.git.configureIdentity(this.bootstrap.git)
       if (!this.bootstrap.restored) await runSetup(setupDeps)
-      if (this.resumeId) await this.harnessState.restore().catch((error) => this.logger.warn('restoring harness state failed', { error: errorMessage(error) }))
+      if (this.resumeId && (await this.harnessState.restore()) === false) this.resumeId = undefined
       if (this.deps.cliEnv !== false) {
         this.cliRefresher = new CliEnvRefresher({
           credentials: (request) => this.api.credentials(request),
@@ -699,7 +699,13 @@ export function defaultHarnessState(api: SessionApi, home: string, harness: Harn
     async restore() {
       const archive = await api.getHarnessState()
       if (!archive) return
-      await extractTarZst(archive, home)
+      try {
+        if (archive.length > HARNESS_STATE_MAX_BYTES) throw new Error('Harness state too large')
+        await extractTarZst(archive, home)
+      } catch {
+        logger.warn('Cannot unpack saved harness state, starting a fresh conversation')
+        return false as const
+      }
       logger.info('harness state restored', { bytes: archive.length })
     },
     async save() {

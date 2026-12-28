@@ -124,7 +124,7 @@ export type ModelCallRecord = {
   error?: string
 }
 
-export type ModelObserver = (record: ModelCallRecord) => void
+export type ModelObserver = (record: ModelCallRecord, output?: AgentOutputItem[]) => void
 
 /**
  * Wraps a Model so the host sees every model call as it completes, before the runner evaluates the tool calls
@@ -221,7 +221,7 @@ export class ObservedModel implements Model {
       cachedTokens: cachedTokens(usage),
       outputTokens: Number(usage?.outputTokens ?? usage?.output_tokens ?? 0),
       functionCalls,
-    })
+    }, output)
   }
 }
 

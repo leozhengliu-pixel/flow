@@ -108,7 +108,7 @@ export interface PageOption {
 
 export interface ContextCommandHandlers {
   onUpdateIssue?: (issueId: string, input: IssueUpdateInput) => Promise<Issue>
-  onUpdateIssues?: (issueIds: string[], input: IssueUpdateInput) => Promise<Issue[]>
+  onUpdateIssues?: (issueIds: string[], input: IssueUpdateInput, rows?: Pick<Issue, 'id' | 'version'>[]) => Promise<Issue[]>
   onDeleteIssues?: (issueIds: string[]) => Promise<void>
   onCreateRelation?: (issueId: string, type: IssueRelationType, relatedIssueId: string) => Promise<void>
   onCreateIssueWith?: (context: MyIssuesCreateContext) => void
@@ -178,6 +178,8 @@ export function useContextCommands({ context, data, page, query, handlers, close
   // Document pages and selections are served by document-commands.tsx.
   if (context.kind === 'document') return { heading: 'Document', actions: [], options: [] }
   if (context.kind === 'release') return { heading: '', actions: [], options: [] }
+  const batch = handlers.onUpdateIssues
+  if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
   return issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate })
 }
 

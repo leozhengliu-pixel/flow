@@ -206,6 +206,16 @@ func TestAgentRunTokenActsLikeTheInProcessChatAgent(t *testing.T) {
 		t.Fatalf("retried write created a second issue: %v %v", first["id"], second["id"])
 	}
 
+	document := requestJSON[domain.Document](t, f.handler, "POST", "/api/documents", map[string]any{"title": "Retry", "teamIds": []string{team}}, http.StatusCreated)
+	commentKey := map[string]string{"Idempotency-Key": run.ID + ":comment"}
+	args := map[string]any{"documentId": document.ID, "body": "Written once"}
+	saved := call("save_comment", args, commentKey)
+	replayed := call("save_comment", args, commentKey)
+	comments, err := f.s.store.ResourceComments(t.Context(), f.data.Workspace.URLKey, document.ID)
+	if err != nil || len(comments) != 1 || comments[0].ID != saved["id"] || saved["id"] != replayed["id"] {
+		t.Fatalf("retried comment: %d stored, first %v, second %v, err %v", len(comments), saved["id"], replayed["id"], err)
+	}
+
 	// Batch deletes record one undoable change per item.
 	one := call("save_issue", map[string]any{"team": team, "title": "Batch run one"}, nil)
 	two := call("save_issue", map[string]any{"team": team, "title": "Batch run two"}, nil)

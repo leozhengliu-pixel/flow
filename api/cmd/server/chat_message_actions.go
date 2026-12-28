@@ -753,7 +753,7 @@ func (s *server) processChatMessageResult(ctx context.Context, record domain.Cha
 		defer close()
 	}
 	identity, err := s.store.ChatIdentityForOpenID(ctx, record.WorkspaceKey, record.ConnectionID, payload.PersonalOpenID)
-	if s.store.BoundedMetadataEnabled() && chatMessagePointReadTransient(err) {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if err != nil || identity.TenantKey != record.TenantKey {
@@ -764,7 +764,8 @@ func (s *server) processChatMessageResult(ctx context.Context, record domain.Cha
 		if s.store.BoundedMetadataEnabled() && ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if s.store.BoundedMetadataEnabled() && chatMessagePointReadTransient(err) {
+		var failure *chatMutationError
+		if chatMessagePointReadTransient(err) || databaseUnavailable(err) || errors.As(err, &failure) && failure.Status >= 500 {
 			return err
 		}
 		return chatInvalid("result recipient access revoked")

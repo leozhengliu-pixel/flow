@@ -354,7 +354,7 @@ func TestSyncChangesSnapshotCheckpoint(t *testing.T) {
 	dispatched := 0
 	mux.HandleFunc("GET /api/sync/changes", func(w http.ResponseWriter, r *http.Request) {
 		dispatched++
-		if _, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !ok || r.Context().Value(checkpointReadAttemptKey{}) == nil {
+		if _, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !ok || r.Context().Value(checkpointReadAttemptKey{}) != f.db.workspaceID {
 			t.Fatal("missing reauthorized snapshot")
 		}
 		peer.syncChanges(w, r)

@@ -504,6 +504,7 @@ func TestChatIMTextsAreTranslated(t *testing.T) {
 // chatIMBuilders are the functions that draw group cards, summaries, thread
 // messages and comment sync. Their fixed texts come from chatIMTexts.
 var chatIMBuilders = map[string][]string{
+	"team_slack_notifications.go": {"bulkChannelSummary"},
 	"chat_cards.go":               {"chatAssigneeOptions", "chatSendCreateForm", "chatSendUpdateForm", "chatSendPersonalForm", "chatIssueCard"},
 	"chat_card_actions.go":        {"chatPriorityOptions", "chatQuickElements", "chatIssueSummaryLine", "chatGroupQuickControls", "chatPersonalIssueCard", "chatPersonalNotificationCard"},
 	"chat_notifications.go":       {"chatNotificationLabel", "chatSendIssueCardFrom", "chatSendInitiativeUpdate", "chatRefreshIssueCards"},

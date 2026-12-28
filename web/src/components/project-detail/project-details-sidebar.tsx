@@ -1,3 +1,4 @@
+import { firstWeekday, useUserPreferences } from '@/lib/runtime-preferences'
 import { unestimatedPageIds } from '@/components/issue-explorer/paged-issue-list-cache'
 import { AppLink } from '@/components/ui/app-link'
 import { matchesSearch } from '@/lib/search-match'
@@ -571,19 +572,22 @@ function MilestoneDateDialog({ milestone, onOpenChange, onSubmit, open }: { mile
 
 function MilestoneCalendarMonth({ month, onSelect, selected }: { month: Date; onSelect: (date: Date) => void; selected: Date }) {
   const today = useCurrentTime()
-  const days = milestoneMonthDays(month)
+  const { locale } = useI18n()
+  const weekStart = firstWeekday(useUserPreferences().firstDay, locale)
+  const weekdays = ['Su','Mo','Tu','We','Th','Fr','Sa']
+  const days = milestoneMonthDays(month, weekStart)
   const monthLabel = format(month, 'MMMM yyyy')
   return <section className="project-milestone-date-dialog__month"><h3>{monthLabel}</h3><div aria-label={monthLabel} className="project-milestone-date-dialog__grid" role="grid">
-    <div className="project-milestone-date-dialog__weekdays" role="row">{['Mo','Tu','We','Th','Fr','Sa','Su'].map(day => <span key={day} role="columnheader">{day}</span>)}</div>
+    <div className="project-milestone-date-dialog__weekdays" role="row">{weekdays.slice(weekStart).concat(weekdays.slice(0, weekStart)).map(day => <span key={day} role="columnheader">{day}</span>)}</div>
     <div className="project-milestone-date-dialog__days">{days.map((date, index) => date ? <button aria-label={format(date, 'EEEE, MMMM do, yyyy')} aria-selected={sameMilestoneDay(date, selected)} className={sameMilestoneDay(date, selected) ? 'is-selected' : sameMilestoneDay(date, today) ? 'is-today' : ''} key={format(date, 'yyyy-MM-dd')} onClick={() => onSelect(date)} role="gridcell" type="button">{date.getDate()}</button> : <span aria-hidden="true" key={`empty-${index}`} role="gridcell"/>)}</div>
   </div></section>
 }
 
 function parseMilestoneDate(value?: string) { if (!value) return undefined; const date = new Date(`${value}T00:00:00`); return Number.isNaN(date.getTime()) ? undefined : date }
 function sameMilestoneDay(left: Date, right: Date) { return left.getFullYear() === right.getFullYear() && left.getMonth() === right.getMonth() && left.getDate() === right.getDate() }
-function milestoneMonthDays(month: Date) {
+function milestoneMonthDays(month: Date, weekStart: number) {
   const first = new Date(month.getFullYear(), month.getMonth(), 1)
-  const offset = (first.getDay() + 6) % 7
+  const offset = (first.getDay() - weekStart + 7) % 7
   const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
   return Array.from({ length: 42 }, (_, index) => {
     const day = index - offset + 1

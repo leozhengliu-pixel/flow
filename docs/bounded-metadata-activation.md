@@ -68,8 +68,11 @@ with the same migration numbers.
 The new page keeps a separate [coding message queue](coding-sessions-operations.md#upgrades)
 for each viewer. It cannot send messages from a queue that viewers shared in
 the same browser, so copy that waiting text before reloading or signing out.
-Versions with a separate queue keep sending waiting messages when the agent
-is idle. Going back has the same limit. The old page cannot send messages
+Per-viewer queues retry temporary failures when the agent is idle. After a
+permanent refusal, the message and files wait for you to press **Send**.
+Reload older tabs before editing issue drafts so they keep saved form answers.
+
+Going back has the same queue limit. The old page cannot send messages
 queued by the new one, and signing out on the old page deletes them. Before
 going back, copy waiting text and keep the original
 files. Afterwards, check both the conversation and the waiting queue. Resend
@@ -396,7 +399,9 @@ Use structured log counts by message and status. Exclude workspace and
 record identifiers, keys and bodies from exported reports.
 
 Run `/app/flow-api record-journal-capture status`. Require `status.enabled`
-to be true and `status.uncoveredWorkspaces` to be zero. The counts below miss
+to be true and `status.uncoveredWorkspaces` to be zero. This inspection leaves
+`status.capture` empty. On MySQL, check `status.persisted` for the last
+capture mode saved in the database. The counts below miss
 pending events and journal entries that have neither a sequence number nor
 a job to assign one.
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -839,6 +840,13 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// Account deletion may already have left the browser's workspace.
 		return true
 	}
+	if r.URL.Path == linkPreviewPath && r.Context().Value(apiKeyContextKey{}) == nil {
+		workspace, _, _, _ := previewAddress(w, r)
+		if workspace == "" {
+			return false
+		}
+		*r = *r.WithContext(context.WithValue(r.Context(), workspaceKeyContextKey{}, workspace))
+	}
 	key := workspaceKey(r)
 	if key == "" && s.authDisabled && r.URL.Path == "/api/workspace/preferences" {
 		if metadata, ok := s.store.WorkspaceSettingsMetadata(""); ok {
@@ -988,11 +996,12 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			limiter := s.apiRateLimits()
 			if subject, ok := subjectForAuthenticatedRequest(r); ok && !limiter.exempt(subject) {
 				retry, _ := r.Context().Value(issueReadRetryKey{}).(issueReadRetry)
-				if !retry.charge(w, r, limiter, subject) {
+				state := cmp.Or(installed, &retry)
+				if !state.charge(w, r, limiter, subject) {
 					return false
 				}
 				if outer, _ := r.Context().Value(authorizationRetryKey{}).(*authorizationRetry); outer != nil {
-					outer.read.rate = retry.rate
+					outer.read.rate = state.rate
 				}
 			}
 			*r = *r.WithContext(context.WithValue(r.Context(), readRateChargedKey{}, true))
@@ -1008,6 +1017,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	} else if !editorSave {
 		if projectDetailRequest(r) {
 			*r = *r.WithContext(context.WithValue(r.Context(), authorizationRetryKey{}, nil))
+			if installed == nil {
+				installed = &issueReadRetry{}
+				*r = *r.WithContext(context.WithValue(r.Context(), installedReadKey{}, installed))
+			}
 		}
 		// Authorization and handlers that depend on installed metadata must
 		// wait for the committed state. Without authentication the key may be
@@ -1274,6 +1287,52 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		// slugs. Installed saves have also passed the workspace wait above.
 		return true
 	}
+	if _, _, tail, _ := issuePathReference(r.URL.Path); snapshot && tail == "/suggestions" && !s.endRealtimeSessionRead(w, r, data, streamAccess) {
+		return false
+	}
+	historySnapshot := false
+	if snapshot && rule.cookie {
+		_, pattern := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux).Handler(r)
+		switch pattern {
+		case "GET /api/documents/{id}/comments", "GET /api/documents/{id}/permissions",
+			"GET /api/documents/{id}/history", "GET /api/documents/{id}/history/{revisionId}",
+			"GET /api/initiatives/{id}", "GET /api/initiatives/{id}/history", "GET /api/initiatives/{id}/updates", "GET /api/resource-windows/trash",
+			"GET /api/teams/{id}/settings", "GET /api/integrations", "GET /api/push-subscriptions",
+			"GET /api/webhooks", "GET /api/webhooks/{id}/deliveries":
+			attempt := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+			historySnapshot = strings.HasPrefix(pattern, "GET /api/documents/{id}/history")
+			err := attempt.PrepareBrowserSource(key)
+			if err == nil && historySnapshot && s.store.DocumentCheckpointRecoveryEnabled() {
+				// Folding writes the base. Leave the policy transaction before the installed barrier.
+				ref := strings.Split(r.URL.Path, "/")[3]
+				var head store.DocumentCheckpoint
+				head, err = s.store.DocumentCheckpointForRef(r.Context(), key, ref)
+				if err == nil && head.Receipt != "" {
+					err = store.ErrPeerSnapshotRequired
+				}
+			}
+			if ok := err == nil && s.authorizeResourceRequest(w, r, key, user.ID, &err); err == nil {
+				return ok
+			}
+			if err != nil {
+				anchor := strings.HasPrefix(pattern, "GET /api/documents/") || strings.HasPrefix(pattern, "GET /api/initiatives/")
+				if !errors.Is(err, store.ErrPeerSnapshotRequired) || !anchor && r.Context().Value(issueReadRetryKey{}) != nil {
+					issueRecordsErrorFor(w, r, err)
+					return false
+				}
+				id, _ := attempt.Authority()
+				attempt.Close()
+				live := attempt.request.Context()
+				if anchor {
+					live = context.WithValue(live, installedAnchorKey{}, attempt.IssueReadSnapshot)
+				} else if !s.requireCurrentWorkspace(w, &attempt.request, key) {
+					return false
+				}
+				*r = *attempt.request.WithContext(context.WithValue(live, issueReadRetryKey{}, issueReadRetry{workspaceID: id, anchorRetry: anchor}))
+				return s.authorizeWorkspaceRequest(w, r, user)
+			}
+		}
+	}
 	if !s.authorizeResourceRequest(w, r, key, user.ID) {
 		return false
 	}
@@ -1296,7 +1355,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string) bool {
+func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string, sourceErr ...*error) bool {
 	if writeRequestCanceled(w, r.Context().Err()) {
 		return false
 	}
@@ -1337,7 +1396,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if allowed {
 		return true
 	}
-	if !writeResourceAuthorizationFailure(w, r) {
+	if !writeResourceAuthorizationFailure(w, r, sourceErr...) {
 		writeError(w, http.StatusForbidden, "This resource is outside your teams")
 	}
 	return false
@@ -1705,8 +1764,15 @@ func (s *server) resourceAllowed(r *http.Request, workspace string, userID strin
 }
 
 func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID string) bool {
-	if r.URL.Path == "/api/workspace/preferences" && r.Context().Value(issueReadSnapshotKey{}) != nil {
-		return true // The snapshot already checked active membership for these settings.
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/similar") && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		if parts, ok := scaleEscapedRouteParts(r, "/api/issue-records/{id}/similar"); ok {
+			visible, err := s.readPagedIssueVisibility(r, parts[2])
+			noteAuthorizationError(r, err)
+			return err == nil && visible
+		}
+	}
+	if (r.URL.Path == "/api/workspace/preferences" || r.URL.Path == "/api/reviews") && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		return true // The snapshot already checked active membership for these reads.
 	}
 	if syncReadRequest(r) || scaleReadRequest(r) || s.notificationStateReadRequest(r) || draftRecordReadRequest(r) && r.Context().Value(issueReadSnapshotKey{}) != nil {
 		return true // Sync handlers resolve and validate AccessContext per batch.
@@ -2695,7 +2761,7 @@ func authUser(r *http.Request) domain.User {
 }
 
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
-	var input struct{ Name, Email, Password string }
+	var input struct{ Name, Email, Password, InvitationToken string }
 	if !decodeJSON(w, r, &input) {
 		return
 	}
@@ -2710,7 +2776,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	}
 	response := map[string]any{"user": user, "verificationRequired": true}
 	if s.mailer != nil {
-		if err := s.mailer.sendVerification(requestMailContext(r), user.Email, token); err != nil {
+		if err := s.sendVerification(requestMailContext(r), user.Email, token, input.InvitationToken); err != nil {
 			writeError(w, http.StatusBadGateway, "Account created, but the verification email could not be sent")
 			return
 		}
@@ -2723,7 +2789,8 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Email string `json:"email"`
+		Email           string `json:"email"`
+		InvitationToken string `json:"invitationToken"`
 	}
 	if !decodeJSON(w, r, &input) {
 		return
@@ -2734,7 +2801,7 @@ func (s *server) resendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if token != "" && s.mailer != nil {
-		if err := s.mailer.sendVerification(requestMailContext(r), input.Email, token); err != nil {
+		if err := s.sendVerification(requestMailContext(r), input.Email, token, input.InvitationToken); err != nil {
 			writeError(w, http.StatusBadGateway, "Could not send verification email")
 			return
 		}

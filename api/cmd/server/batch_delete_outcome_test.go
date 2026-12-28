@@ -408,7 +408,10 @@ func TestAgentRunBatchDeleteUnconfirmed(t *testing.T) {
 	if item.Status != "unconfirmed" || !strings.Contains(strings.ToLower(item.Reason), "check") {
 		t.Errorf("unexpected ledger entry: %+v", item)
 	}
-	answer := s.workerChatCheckedAnswer(t.Context(), grant.run, workerChatRunInfo{}, "All deletions failed.")
+	answer, _, err := s.workerChatCheckedAnswer(t.Context(), grant.run, workerChatRunInfo{}, "All deletions failed.", true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(answer, "failed.") || strings.Contains(answer, "Failed:") || !strings.Contains(answer, "Not confirmed") ||
 		!strings.Contains(answer, ids[0].(string)) || !strings.Contains(strings.ToLower(answer), "check") {
 		t.Errorf("final answer: %s", answer)

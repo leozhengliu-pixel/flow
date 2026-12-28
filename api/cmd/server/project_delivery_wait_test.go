@@ -22,7 +22,7 @@ func TestProjectDeliveryWaiters(t *testing.T) {
 			if tc.name == "joined-late" {
 				h.publish(ws, event)
 			}
-			second, stopSecond := h.subscribeLockedMode(ws, "", "", true, tc.name == "handshaking", h.budget.acquire)
+			second, stopSecond := h.subscribeLockedMode(ws, "", "", "", true, tc.name == "handshaking", h.budget.acquire)
 			if tc.name == "closed" {
 				stopSecond()
 			} else {

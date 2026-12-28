@@ -81,6 +81,15 @@ func (s issueQueryReader) issueRecordsQuery(r *http.Request) (domain.Bootstrap, 
 	query.ProjectIDs = splitQueryValues(r.URL.Query().Get("projectId"))
 	query.StateIDs = splitQueryValues(r.URL.Query().Get("stateId"))
 	query.ReleaseIDs = splitQueryValues(r.URL.Query().Get("releaseId"))
+	if len(query.ReleaseIDs) != 0 && (r.URL.Path == "/api/issue-records" || r.URL.Path == "/api/issue-records/groups") {
+		if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && r.Method == http.MethodGet {
+			ctx, err := read.WithIssueReleases(r.Context(), query)
+			if err != nil {
+				return data, query, err
+			}
+			*r = *r.WithContext(ctx)
+		}
+	}
 	if value, ok := r.URL.Query()["groupValue"]; ok {
 		v := ""
 		if len(value) > 0 {
@@ -206,7 +215,7 @@ func (s *server) listIssueRecords(w http.ResponseWriter, r *http.Request) {
 			issueRecordsErrorFor(w, r, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, struct {
+		s.writeIssueRead(w, r, struct {
 			store.IssueRecordPage
 			StatusIntervals map[string][]store.IssueStatusInterval `json:"statusIntervals"`
 		}{page, intervals})

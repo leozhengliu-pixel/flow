@@ -66,7 +66,7 @@
     "listDocumentsConnection": {
       "owner": "P17",
       "status": "reviewed",
-      "reason": "Bounded mode streams the exact installed/caller/handoff document headers and loads complete Content/Attachments only for admitted page winners; ContentState, ContentData, Revisions and Permissions stay absent from output. Viewer/key/direct-team/archive predicates remain literal. Search preserves the global SQL cap before authorized last-duplicate intersection, exact term/ranking/snippet helpers and search-before-pagination-error precedence, with one admitted body/scratch lifetime at a time. Shared 4670-case five-family HTTP table verifies warm/reloaded/unknown sources, principal/key/app matrix, duplicate titles, filters/cursors/search, development and handoff cases. Store primitive and encoder lifetime pass persistent SQLite twice and race without full metadata decodes or retained work.",
+      "reason": "Bounded mode streams the exact installed/caller/handoff document headers and loads complete Content/Attachments only for admitted page winners; ContentState, ContentData, Revisions and Permissions stay absent from output. Viewer/key/direct-team/archive predicates remain literal. Both paths check creator ID, icon and title on visible headers before selecting the page and bind cursors to the document filters. Search preserves the global SQL cap before authorized last-duplicate intersection, exact term/ranking/snippet helpers and search-before-pagination-error precedence, with one admitted body/scratch lifetime at a time. Shared 4670-case five-family HTTP table verifies warm/reloaded/unknown sources, principal/key/app matrix, duplicate titles, filters/cursors/search, development and handoff cases. Store primitive and encoder lifetime pass persistent SQLite twice and race without full metadata decodes or retained work.",
       "accessors": [
         "publicMetadata"
       ],
@@ -236,7 +236,7 @@
       "temperature": "hot",
       "temperatureReason": "Shared HOT read helper; bounded HOT callers now use owned early branches or the matching one-shot team-member handoff. Remaining full fallbacks belong to independently classified COLD callers.",
       "callers": [
-        "server/link_previews.go:getLinkPreview:35",
+        "server/link_previews.go:writeLinkPreview:88",
         "server/main.go:listNotifications:2601",
         "server/project_directory_api.go:listProjectRecords:18",
         "server/public_api_records.go:getTeamRecord:27",

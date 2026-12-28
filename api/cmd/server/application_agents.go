@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -20,11 +21,17 @@ import (
 )
 
 func (s *server) listApplicationInstallations(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
-	if !ok {
-		return
+	workspace := workspaceKey(r)
+	if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); !pinned {
+		data, ok := s.workspaceDataScoped(w, r, store.MetadataRecordScope{})
+		if !ok {
+			return
+		}
+		workspace = data.Workspace.URLKey
 	}
-	items, err := s.store.ListApplications(r.Context(), data.Workspace.URLKey)
+	ctx, release := beginIndependentMetadataOutputReads(r.Context())
+	defer release()
+	items, err := s.store.ListApplications(ctx, workspace)
 	if err != nil {
 		respondMutation(w, err, 200, nil)
 		return
@@ -36,7 +43,9 @@ func (s *server) listApplicationInstallations(w http.ResponseWriter, r *http.Req
 			items[index].AvatarURL = ""
 		}
 	}
-	writeJSON(w, 200, items)
+	if s.validateIssueRead(w, r, release) {
+		writeJSON(w, http.StatusOK, items)
+	}
 }
 
 func (s *server) configureApplicationInstallation(w http.ResponseWriter, r *http.Request) {
@@ -283,12 +292,37 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 	}
 	var data domain.Bootstrap
 	var role string
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned {
-		read.anchorRetry = store.ErrResourceAccessChanged
-		return data, store.ErrPeerSnapshotRequired
+	read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt)
+	if pinned {
+		// Session reads need only the anchor decision and the viewer for
+		// the guest check. Keep rendering and edits on the full context.
+		sessionRead := r.Pattern == "GET /api/coding/sessions" || r.Pattern == "GET /api/coding/sessions/{id}" ||
+			r.Pattern == "GET /api/coding/sessions/{id}/artifacts"
+		if !read.browser || editing || !sessionRead ||
+			task.ResourceType != "project" && task.ResourceType != codingEnvironmentAnchorResource {
+			read.anchorRetry = store.ErrResourceAccessChanged
+			return data, store.ErrPeerSnapshotRequired
+		}
 	}
-	var resourceRead *store.ApplicationTaskContextRead
-	if s.store.BoundedMetadataEnabled() {
+	// The stream's issue policy has no project headers. Check the same
+	// project and viewer as a session read, without retaining its output.
+	if task.ResourceType == "project" && (pinned || !editing && r.URL.Path == "/api/realtime/events" && s.store.BoundedMetadataEnabled()) {
+		viewer, allowed, err := s.agentTaskListResource(r, task.ResourceType, task.ResourceID)
+		if !allowed {
+			return data, cmp.Or(err, store.ErrAuthForbidden)
+		}
+		data.Viewer, data.ViewerRole = viewer.user, viewer.role
+		return data, nil
+	}
+	if pinned {
+		var err error
+		data, _, err = s.requestIssueQueryAccess(r)
+		if err != nil {
+			read.anchorRetry = err
+			return data, err
+		}
+	} else if s.store.BoundedMetadataEnabled() {
+		var resourceRead *store.ApplicationTaskContextRead
 		var supplied bool
 		filterCredential := !s.authDisabled
 		if metadataReadRequest(r) {
@@ -321,6 +355,7 @@ func (s *server) applicationTaskContext(r *http.Request, task domain.AgentTask, 
 			var err error
 			resourceRead, err = s.store.BeginApplicationTaskContextRead(ctx, workspaceKey(r), userID, documentRecordCredential(r), store.ApplicationTaskContextRequest{
 				ResourceType: task.ResourceType, ResourceID: task.ResourceID, TeamID: task.TeamID, MetadataOnly: metadataReadRequest(r),
+				ActorIDs:              []string{task.CreatorID, task.AppUserID},
 				NeedProjectIssueCount: options.webhook && task.ResourceType == "project",
 			})
 			if errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) {
@@ -406,11 +441,6 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
-	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && task.ResourceType != "" && task.ResourceType != "issue" {
-		read.anchorRetry = store.ErrResourceAccessChanged
-		s.validateIssueRead(w, r, nil)
-		return
-	}
 	viewer, allowed := agentTaskListViewer(policy), false
 	if codingAnchorResource(task) {
 		err = s.codingTaskAccess(r, policy, task, false)
@@ -424,7 +454,11 @@ func (s *server) getApplicationAgentTask(w http.ResponseWriter, r *http.Request)
 		if kind == "issue" {
 			ref = task.IssueID
 		}
-		viewer, allowed = s.agentTaskListResource(r, kind, ref)
+		viewer, allowed, _ = s.agentTaskListResource(r, kind, ref)
+	}
+	if read, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && read.anchorRetry != nil {
+		s.validateIssueRead(w, r, nil)
+		return
 	}
 	if !allowed || !agentTaskVisibleToViewer(task, viewer.user, viewer.role) {
 		respondMutation(w, errNotFound, 200, nil)
@@ -623,7 +657,10 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 		defer closeOutputs()
 	}
 	// coding sessions (track B): a coding anchor is driven by its session, never by the application worker.
-	if s.codingAnchorTask(ctx, task) {
+	if anchor, err := s.store.CodingAnchorExists(ctx, task.WorkspaceKey, task.ID); err != nil {
+		s.deferApplicationTask(ctx, task, time.Minute)
+		return
+	} else if anchor {
 		s.deferApplicationTask(ctx, task, 24*time.Hour+time.Minute)
 		return
 	}

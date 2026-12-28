@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"net/http"
-	"slices"
 
 	"flow/api/internal/coding"
 	"flow/api/internal/domain"
@@ -120,13 +119,13 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 	policy := loopAccessForKey(r, data)
 	readable := s.loopReadableFilter(&policy)
 	access := codingLoopAccess{visible: map[string]string{}}
-	for batch := range slices.Chunk(keys, store.MetadataRecordBatchMaxKeys) {
+	err = store.VisitMetadataBatches(keys, 1, func(batch []store.RecordKey) error {
 		loops, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspace, store.MetadataRecordScope{Read: batch}, "loops")
 		if err != nil {
-			return codingLoopAccess{}, err
+			return err
 		}
 		if !ok {
-			return codingLoopAccess{}, store.ErrBoundedMetadataCoverage
+			return store.ErrBoundedMetadataCoverage
 		}
 		for _, loop := range loops.Loops {
 			tasks := byLoop[loop.ID]
@@ -137,6 +136,10 @@ func (s *server) visibleCodingLoopAnchors(r *http.Request, workspace string, ids
 				}
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return codingLoopAccess{}, err
 	}
 	// Only deleted loops remain after every batch was read successfully.
 	// Their team is unknown. Preserve history for the creator and workspace

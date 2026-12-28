@@ -10,7 +10,7 @@ import { showsSelectionToolbar } from '@/components/issue/editor/selection-toolb
 import { handleSelectionShortcut } from '@/components/issue/editor/selection-shortcuts'
 import { structuredBlocks } from '@/components/issue/editor/structured-blocks'
 import { isMathInput, MathBlock } from '@/components/issue/editor/math-extension'
-import { Markdown } from '@tiptap/markdown'
+import { editorMarkdown } from '@/components/editor/editor-markdown'
 import { MarkdownPaste } from './markdown-paste'
 import { useComposerSelectionActions } from './selection-issue'
 import { Button } from '@/components/ui/button'
@@ -79,7 +79,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const editor = useEditor({
     immediatelyRender: false,
     // Headings, collapsible sections and checklists back the selection toolbar's text-style, collapse and list menus.
-    extensions: [FlowStarterKit.configure({ heading: { levels: [1, 2, 3, 4] }, link: { openOnClick: false, autolink: true, linkOnPaste: true } }), LinkBehavior, ClipboardOrigin, MathBlock, Markdown, MarkdownPaste, ...structuredBlocks, EmbedPasteNode, MentionChipNode, MentionLinksExtension.configure({ getData: getEntityData }), DescriptionImage, DescriptionFile, DescriptionVideo, Placeholder.configure({ placeholder: t(placeholder) })],
+    extensions: [FlowStarterKit.configure({ heading: { levels: [1, 2, 3, 4] }, link: { openOnClick: false, autolink: true, linkOnPaste: true } }), LinkBehavior, ClipboardOrigin, MathBlock, editorMarkdown(), MarkdownPaste, ...structuredBlocks, EmbedPasteNode, MentionChipNode, MentionLinksExtension.configure({ getData: getEntityData }), DescriptionImage, DescriptionFile, DescriptionVideo, Placeholder.configure({ placeholder: t(placeholder) })],
     content: initialDocument?.type === 'doc' ? initialDocument : initialBody,
     contentType: initialDocument?.type === 'doc' ? 'json' : 'markdown',
     editorProps: { handleTextInput: handleEmoticonInput, attributes: { class: 'comment-prosemirror', role: 'textbox', 'aria-label': t(placeholder), 'aria-multiline': 'true' }, handleKeyDown: (_view, event) => { const current=mentionRef.current;if(current&&!event.isComposing){const options=optionsRef.current;if(event.key==='Escape'){setMention(undefined);mentionRef.current=undefined;return true}if(options.length&&(event.key==='ArrowDown'||event.key==='ArrowUp')){const next={...current,index:(current.index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length};mentionRef.current=next;setMention(next);event.preventDefault();return true}if(options.length&&(event.key==='Enter'||event.key==='Tab')&&editor){event.preventDefault();insertMention(editor,options[current.index]??options[0]);return true}} if (!event.isComposing && !isMathInput(_view.state) && commentShortcutMatches(event)) { event.preventDefault(); void submit(); return true } if (handleSelectionShortcut(event, _view.state.selection, _view.state.doc, selectionActionsRef.current, editorRef.current)) return true; if (event.key === 'Escape' && onCancel) { event.preventDefault(); onCancel(); return true } return false } },

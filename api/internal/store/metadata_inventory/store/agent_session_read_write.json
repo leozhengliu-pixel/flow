@@ -5,7 +5,7 @@
     "MarkAgentSessionRead": {
       "owner": "P18",
       "status": "reviewed",
-      "reason": "Updates the read stamp of the selected owned session. Retains the legacy writer for the rollback setting and inline records.",
+      "reason": "Updates the read stamp of the selected owned session. TestAgentSessionReadPointEvent checks that the read marker keeps the session layout. Retains the legacy writer for the rollback setting and inline records.",
       "accessors": ["MutateWorkspace"],
       "temperature": "hot",
       "temperatureReason": "Runs when a user opens a conversation.",

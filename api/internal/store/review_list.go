@@ -37,7 +37,7 @@ func (s *SQLiteStore) ReviewListPage(ctx context.Context, workspace, principal s
 	for {
 		attempt, demand := withMetadataWorkDemand(ctx)
 		page, err := s.readReviewListPage(attempt, workspace, principal, key, false, limit, cursor != "", order, skip)
-		if !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
+		if issueRecordSQLSnapshot(ctx) || !MetadataWorkContended(err) || !s.awaitMetadataWork(ctx, demand, deadline) {
 			return page, err
 		}
 	}
@@ -53,12 +53,18 @@ func (s *SQLiteStore) readReviewListPage(ctx context.Context, workspace, princip
 		defer release()
 		ctx = work
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return ReviewPage{}, err
+	var err error
+	snapshot := ctx
+	tx, pinned := heldWorkspaceReader(ctx, s, workspace)
+	pinned = pinned && issueRecordSQLSnapshot(ctx)
+	if !pinned {
+		tx, err = s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+		if err != nil {
+			return ReviewPage{}, err
+		}
+		defer tx.Rollback()
+		snapshot = context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 	}
-	defer tx.Rollback()
-	snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: s.db, workspace: workspace, reader: tx})
 
 	var access AccessContext
 	if !authDisabled {
@@ -82,6 +88,10 @@ func (s *SQLiteStore) readReviewListPage(ctx context.Context, workspace, princip
 		if err := s.projectReviewListPage(snapshot, access.policy, &page); err != nil {
 			return ReviewPage{}, err
 		}
+	}
+	if pinned {
+		// The browser ends its authorization snapshot and verifies delivery.
+		return page, nil
 	}
 	if err := tx.Rollback(); err != nil {
 		return ReviewPage{}, err

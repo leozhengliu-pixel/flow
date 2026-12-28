@@ -122,7 +122,7 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 	registry := s.loopRunRegistry()
 	reserve := func() error {
 		if s.loopRunsOnWorker() {
-			return s.reserveWorkerLoopRun(r.Context(), workspace, limits)
+			return s.reserveWorkerLoopRun(r.Context(), workspace, limits, nil)
 		}
 		return registry.reserve(workspace, limits)
 	}
@@ -131,7 +131,10 @@ func (s *server) replyLoopRun(w http.ResponseWriter, r *http.Request) {
 			registry.unreserve(workspace)
 		}
 	}
-	if err := reserve(); err != nil {
+	if err := reserve(); errors.Is(err, store.ErrEventReceiversUnavailable) {
+		writeStoreFailure(w, err, "Could not check running loops")
+		return
+	} else if err != nil {
 		writeError(w, http.StatusTooManyRequests, err.Error())
 		return
 	}

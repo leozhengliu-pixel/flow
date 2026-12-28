@@ -68,7 +68,7 @@ type scopedEventField struct {
 // A registered event can deliberately have no type, for example when an
 // imported integration ID also identifies a nested object.
 func storedAggregateField(ctx context.Context, row domainEventRow) any {
-	if ref := eventAggregateRef(row.Type, row.AggregateID); ref.Kind != "" {
+	if ref := storedEventAggregateRef(row.Type, row.AggregateID); ref.Kind != "" {
 		return ref.Kind
 	}
 	if selected, ok := ctx.Value(scopedEventFieldKey{}).(scopedEventField); ok && selected.eventID == row.ID {
@@ -91,6 +91,21 @@ func insertDomainEvent(ctx context.Context, db domainEventExecer, row domainEven
 
 // A SQLite batch reserves its consecutive cursors in the same transaction.
 func domainEventArgs(ctx context.Context, db domainEventExecer, row domainEventRow, reserved int64) ([]any, error) {
+	// Store draft references only. The author's live payload is built separately.
+	switch row.Type {
+	case "draft.created", "draft.updated":
+		var ref struct {
+			Type       string `json:"type,omitempty"`
+			ResourceID string `json:"resourceId,omitempty"`
+		}
+		if err := json.Unmarshal(row.Payload, &ref); err != nil {
+			return nil, err
+		}
+		row.Payload, _ = json.Marshal(ref)
+		row.PreviousValues = nil
+	case "draft.deleted", "drafts.deleted":
+		row.PreviousValues = nil
+	}
 	if tx, ok := db.(*sqlTx); ok {
 		if err := tx.queueEventCacheRevisions(ctx, row); err != nil {
 			return nil, err

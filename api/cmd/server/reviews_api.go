@@ -46,7 +46,11 @@ func (s *server) listReviews(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
-	if err == nil {
+	if err == nil && r.Context().Value(issueReadSnapshotKey{}) != nil {
+		if !s.validateIssueRead(w, r, nil) {
+			return
+		}
+	} else if err == nil {
 		err = s.validateReadCredential(r)
 	}
 	if err != nil {
@@ -390,6 +394,9 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	// else the workspace integration).
 	postedAs, remoteRef, err := s.postReviewDecision(r.Context(), data, current, actor, input.Decision, input.Body)
 	if err != nil {
+		if input.Decision == "comment" && errors.As(err, new(unreadAccess)) {
+			markCreateReceiptRefused(w)
+		}
 		// The code host refusing the decision (for example approving your
 		// own pull request) is not an outage.
 		reviewActionFailed(w, r, err)

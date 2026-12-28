@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -85,7 +86,9 @@ func (s *SQLiteStore) backfillContentActivityCycles(ctx context.Context) error {
 			}
 			var lastID string
 			var complete int
-			if err := s.db.QueryRowContext(ctx, `SELECT last_id,complete FROM issue_activity_cycles_migrations WHERE workspace_key=?`, workspace).Scan(&lastID, &complete); err != nil {
+			if err := s.db.QueryRowContext(ctx, `SELECT last_id,complete FROM issue_activity_cycles_migrations WHERE workspace_key=?`, workspace).Scan(&lastID, &complete); errors.Is(err, sql.ErrNoRows) {
+				break
+			} else if err != nil {
 				return err
 			}
 			if complete != 0 {

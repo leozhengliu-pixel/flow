@@ -79,7 +79,7 @@ func (s *server) listPersonalDataExports(w http.ResponseWriter, r *http.Request)
 	for _, item := range items {
 		result = append(result, personalDataExportView(item, now))
 	}
-	writeJSON(w, http.StatusOK, result)
+	s.writeIssueRead(w, r, result)
 }
 
 func (s *server) createPersonalDataExport(w http.ResponseWriter, r *http.Request) {
@@ -341,7 +341,10 @@ func (s *server) writePersonalData(ctx context.Context, userID string, archive *
 	if err != nil {
 		return err
 	}
-	created, _ := s.store.AccountCreatedAt(ctx, userID)
+	created, err := s.store.AccountCreatedAt(ctx, userID)
+	if err != nil {
+		return err
+	}
 	workspaces := []map[string]any{}
 	for _, membership := range account.Workspaces {
 		workspaces = append(workspaces, map[string]any{"urlKey": membership.Workspace.URLKey, "name": membership.Workspace.Name, "role": membership.Role, "joinedAt": membership.JoinedAt})
@@ -430,8 +433,9 @@ func (s *server) writeWorkspacePersonalData(ctx context.Context, out *personalDa
 		if session.UserID != userID {
 			continue
 		}
-		if loaded, err := s.store.LoadAgentSessionBodies(readCtx, key, session); err == nil {
-			session = loaded
+		// A body that no longer exists stays a reference. It must not withhold the rest.
+		if session, err = s.store.LoadAgentSessionBodies(readCtx, key, session); err != nil {
+			return err
 		}
 		sessions = append(sessions, session)
 	}

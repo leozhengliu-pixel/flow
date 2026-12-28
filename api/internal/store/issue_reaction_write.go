@@ -718,6 +718,8 @@ func validateScopedIssueReaction(before, after domain.Bootstrap) error {
 }
 
 type scopedIssueReactionProgress struct {
+	persistFamily   func(*metadataLogicalSource) error
+	deleteKeys      *coldPublishState // Only this attempt's removal keys, checked against viewerStamp before planning.
 	store           *SQLiteStore
 	inputs          *issueHotInputs
 	before, after   []domain.Issue
@@ -872,6 +874,14 @@ func (p *scopedIssueReactionProgress) Rebuild(ctx context.Context, tx *sqlTx, wo
 		return inputs.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
 	}
 	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
+	// Synchronous progress reads the remaining issues from SQL. Consume
+	// the deletion here instead of at the first metadata write.
+	if p.persistFamily != nil {
+		if err := p.persistFamily(nil); err != nil {
+			return nil, err
+		}
+		p.persistFamily = nil
+	}
 	if _, err := refreshIssueProjectProgress(ctx, tx, workspace, &data, p.before, p.after, now); err != nil {
 		return nil, err
 	}

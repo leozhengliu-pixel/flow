@@ -314,17 +314,29 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		result.ConfirmLoopFinish = func(raw []byte) (bool, error) {
 			var state workerLoopState
 			err := json.Unmarshal(raw, &state)
-			return state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "", err
+			return err == nil && state.Finished && state.FinishRound == input.UnconfirmedRound && state.FailReason == "", nil
 		}
 	}
 	chat, isChat := workerChatInfo(run)
 	if from, ok := strings.CutPrefix(run.IdempotencyKey, store.AgentChatResumePrefix); ok && isChat && chat.Resume != nil {
 		result.ConsumeState = &store.AgentSessionState{WorkspaceKey: run.WorkspaceKey, SessionID: run.SessionID, RunID: from}
 	}
+	// Check the reply while the worker can still repeat completion under this lease.
+	var reply *workerChatReply
+	if isChat {
+		var err error
+		reply, err = s.workerChatReplyForResult(r.Context(), run, chat, &result)
+		if err != nil && writeWorkerChatUnavailable(w, err) {
+			return
+		}
+	}
 	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())
 	if err == nil && isChat {
 		_ = s.store.DeleteCanceledChatState(r.Context(), run)
-		s.settleWorkerChatRun(r.Context(), run, chat, run.Status, input.Error)
+		if reply != nil {
+			reply.run = run
+			reply.settle(r.Context(), run.Status, input.Error)
+		}
 	}
 	if info, loop := workerLoopInfo(run); err == nil && loop && run.Status != store.AgentRunAwaiting {
 		// The loop run ends with its run (agent_worker_loop.go).
@@ -334,10 +346,10 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		agentRunElicitationLogs.Delete(run.ID)
 		if isChat && run.Status == store.AgentRunAwaiting {
 			// Decisions given before the run suspended resume it now.
-			s.resumeWorkerChat(r.Context(), run, chat)
+			s.checkAwaitingChat(r.Context(), &run, chat)
 		}
 	}
-	if err == nil && (input.Status == "done" || input.Status == "failed") {
+	if err == nil && (run.Status == "done" || run.Status == "failed") {
 		// A finished run that should have entered Coding and did not is moved into it (or reports the blocker).
 		s.ensureWorkerRunCoding(r, run)
 	}
@@ -421,6 +433,17 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		return
 	}
 	response := map[string]any{"run": run, "principal": map[string]any{"mode": principal.Mode, "userId": principal.UserID, "appUserId": principal.AppUserID, "tools": principal.Tools}}
+	if info, ok := workerChatInfo(run); ok && run.Attempts > 1 {
+		if _, err := s.workerChatReplyFor(r.Context(), run, info); err != nil {
+			if errors.Is(err, errAgentLiveSkip) {
+				response["settled"] = true
+				writeJSON(w, http.StatusOK, response)
+			} else if !writeWorkerChatUnavailable(w, err) {
+				writeReceiverFailure(w, err, "the saved reply could not be read")
+			}
+			return
+		}
+	}
 	// Connector tools are discovered for the run here (once per run; /mcp serves them), so what discovery noticed
 	// (a selected connector that was skipped) comes with the payload, as an in-process loop run records it up front.
 	grant := &agentRunGrant{run: run, principal: principal}
@@ -463,6 +486,7 @@ func (s *server) agentRunPayload(w http.ResponseWriter, r *http.Request, _ agent
 		// A chat reply: the prompt was rendered when the message was sent, in the owner's request
 		// (agent_worker_chat.go); a resume continues from the suspended state instead.
 		response["chat"] = info
+		response["settled"] = false // Activity replies distinguish settlement from a temporary read failure.
 		if raw, found, err := s.store.AgentRunKey(r.Context(), run.ID, workerChatContextKey); err != nil {
 			if !writeStoreReadUnavailable(w, err) {
 				writeReceiverFailure(w, err, "the run's prompt could not be read")
@@ -844,11 +868,8 @@ func (s *server) startAgentRunReconciler() {
 // reconcileAgentRuns releases expired leases once and posts an error activity to the sessions of interrupted runs.
 func (s *server) reconcileAgentRuns(ctx context.Context, now time.Time) (requeued, interrupted int) {
 	retried, stopped, err := s.store.ReleaseExpiredAgentRuns(ctx, now, agentRuntimeMaxAttempts)
-	if err != nil {
-		if ctx.Err() == nil {
-			log.Printf("Agent run reconcile: %v", err)
-		}
-		return len(retried), len(stopped)
+	if err != nil && ctx.Err() == nil {
+		log.Printf("Agent run reconcile: %v", err)
 	}
 	for _, run := range retried {
 		// A chat reply (or a loop run) starts over with the new attempt.

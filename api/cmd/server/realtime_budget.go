@@ -216,6 +216,7 @@ func (hold subscriberEventHold) leave() {
 }
 
 type realtimeSubscriber struct {
+	userID      string
 	mu          sync.Mutex
 	channel     chan domain.RealtimeEvent
 	budget      *realtimeBudget
@@ -223,6 +224,7 @@ type realtimeSubscriber struct {
 	retained    int64
 	managed     bool
 	handshaking bool // buffer immediately, join live projection after replay
+	installing  atomic.Bool
 	closed      bool
 	// Only unmanaged callers receive directly without acknowledging a batch.
 	pending  []realtimePendingEvent
@@ -232,7 +234,7 @@ type realtimeSubscriber struct {
 }
 
 func realtimeEventBytes(event domain.RealtimeEvent) int {
-	return cap(event.Payload) + len(event.ID) + len(event.Type) + len(event.AggregateID) + len(event.ActorID) + len(event.ClientID) + 256
+	return cap(event.Payload) + len(event.ID) + len(event.Type) + len(event.AggregateID) + len(event.ActorID) + len(event.ClientID) + len(event.ResyncRecipientID) + 256
 }
 
 func (s *realtimeSubscriber) reconcileLocked() {
@@ -367,7 +369,7 @@ func (h *realtimeHub) subscribeTransport(workspace, workspaceID, since string, d
 	if durable {
 		since = ""
 	}
-	return h.subscribeLockedMode(workspace, workspaceID, since, true, false, acquire)
+	return h.subscribeLockedMode(workspace, workspaceID, since, "", true, false, acquire)
 }
 
 // A lease survives projection, Write and Flush. ResponseController unwraps
@@ -475,6 +477,7 @@ func (s *server) writeRealtimeBatch(w http.ResponseWriter, r *http.Request, subs
 		}
 	}()
 	if state, ok := r.Context().Value(syncV2StreamKey{}).(*syncV2Stream); ok {
+		state.subscriber = subscriber
 		return s.writeSyncV2Batch(w, r, state, batch)
 	}
 	for ; len(batch) != 0; releaseFirst() {
@@ -567,7 +570,9 @@ func (s *server) writeProjectedRealtime(w http.ResponseWriter, r *http.Request, 
 	}
 	var ok bool
 	if sidechannel {
-		ok = writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
+		ok = writeSummaryFrame(r, projected.Type == "workspace.resync_required", func() bool {
+			return writeRealtimeSSE(w, projected, s.realtime.node, true) && flushRealtime(w)
+		})
 	} else {
 		ok = writeSSE(w, projected, s.realtime.node) && flushRealtime(w)
 	}

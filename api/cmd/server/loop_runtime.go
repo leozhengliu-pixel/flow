@@ -41,6 +41,7 @@ type agentBaseURLKey struct{}
 
 // loopTrigger describes why a loop run started.
 type loopTrigger struct {
+	bulkRunID  string
 	Kind       string // manual | schedule | event
 	EventType  string
 	ActorID    string `json:",omitempty"` // actor on an event, when present
@@ -53,6 +54,9 @@ type loopTrigger struct {
 	// ScheduledAt is the occurrence a schedule trigger starts (its scheduled
 	// time, which may be earlier than now).
 	ScheduledAt time.Time
+	// The tick advances NextRunAt before starting this occurrence.
+	scheduleNext   time.Time
+	scheduleConfig string
 	// Occurrence is the run's occurrence (LoopRun.Occurrence).
 	Occurrence string
 }
@@ -115,7 +119,7 @@ func (g *loopRunGuard) releaseRun(key, id string) {
 
 // A start retried for work room or a changed loop keeps no cooldown.
 func (g *loopRunGuard) abandon(key string, err error) {
-	if !store.MetadataWorkContended(err) && !errors.Is(err, store.ErrLoopStartChanged) {
+	if !store.MetadataWorkContended(err) && !errors.Is(err, store.ErrLoopStartChanged) && !errors.Is(err, store.ErrEventReceiversUnavailable) {
 		g.release(key)
 		return
 	}
@@ -425,6 +429,8 @@ type loopRunRecorder struct {
 	lastPublish time.Time
 	dirty       bool
 	events      []store.LoopRunEvent
+	workerState *workerLoopState
+	stateErr    error
 }
 
 // parts is where the agent's steps, tool calls and output are recorded.
@@ -648,6 +654,13 @@ func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspa
 		*current = run
 		return nil
 	})
+	if err == nil {
+		rec.run, run = stored, stored
+	}
+	s.publishFinishedLoopRun(writeCtx, workspace, run, err)
+}
+
+func (s *server) publishFinishedLoopRun(writeCtx context.Context, workspace string, run domain.LoopRun, err error) {
 	if err != nil {
 		if !errors.Is(err, store.ErrLoopRunLeaseLost) {
 			log.Printf("Loop run finish workspace=%s run=%s: %v", workspace, run.ID, err)
@@ -655,7 +668,6 @@ func (s *server) finishLoopRunWithContext(ctx, writeCtx context.Context, workspa
 		// A failed terminal write leaves the lease for reconciliation.
 		return
 	}
-	run = stored
 	if run.Status != "completed" {
 		log.Printf("Loop run finished workspace=%s loop=%s run=%s status=%s reason=%s", workspace, run.LoopID, run.ID, run.Status, run.FailureReason)
 	}
@@ -735,8 +747,12 @@ func (s *server) executeLoopRun(ctx context.Context, workspace string, loop doma
 		return err
 	}
 	request := lc.request
+	prompt, err := lc.systemPrompt(ctx)
+	if err != nil {
+		return err
+	}
 	messages := []agentProviderMessage{
-		{Role: "system", Content: lc.systemPrompt(ctx)},
+		{Role: "system", Content: prompt},
 		{Role: "user", Content: "Run this loop now and follow its instructions."},
 	}
 	messages = append(messages, history...)
@@ -1058,6 +1074,7 @@ func loopToolArgsSummary(args map[string]any) string {
 
 // loopScope enforces a loop's permissions on the tools a run may use.
 type loopScope struct {
+	targets    domain.Bootstrap
 	s          *server
 	workspace  string
 	loop       domain.Loop
@@ -1068,7 +1085,7 @@ type loopScope struct {
 }
 
 func (s *server) newLoopScope(data domain.Bootstrap, loop domain.Loop, trigger loopTrigger) *loopScope {
-	scope := &loopScope{s: s, workspace: data.Workspace.URLKey, loop: loop, trigger: trigger, teams: loopTeams(data, loop), codeAccess: "disabled"}
+	scope := &loopScope{targets: data, s: s, workspace: data.Workspace.URLKey, loop: loop, trigger: trigger, teams: loopTeams(data, loop), codeAccess: "disabled"}
 	if data.WorkspaceSettings.FeatureSettings.RepositoryAccess != nil && data.WorkspaceSettings.FeatureSettings.RepositoryAccess.AllowAutomationAccess {
 		scope.codeAccess = loopCodeAccess(loop)
 	}
@@ -1197,7 +1214,9 @@ func (scope *loopScope) check(ctx context.Context, call domain.AgentToolCall) er
 	if ref := loopStringArg(args, "id"); ref != "" && loopDocumentTool(name) {
 		// A team document is the team's: a loop outside its team access
 		// cannot change it (its tools cannot read it either).
-		if document, found := scope.s.loopFindDocument(scope.workspace, ref); found && len(document.TeamIDs) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return scope.teams[id] }) {
+		if document, found, err := scope.s.loopFindDocument(ctx, scope.workspace, ref); err != nil {
+			return err
+		} else if found && len(document.TeamIDs) > 0 && !slices.ContainsFunc(document.TeamIDs, func(id string) bool { return scope.teams[id] }) {
 			return fmt.Errorf("This loop cannot access that document: it belongs to a team outside the loop's team access")
 		}
 	}
@@ -1212,17 +1231,25 @@ func (scope *loopScope) check(ctx context.Context, call domain.AgentToolCall) er
 		}
 	}
 	target := loopStringArg(args, "issueId", "issue", "id")
+	if name == "save_comment" && (target == "" || loopStringArg(args, "id", "parentId") != "") {
+		normalizeAgentToolArgs(name, args)
+		target = scope.s.loopWriteSubjectOf(ctx, scope.workspace, scope.targets, name, args).parentID
+	}
 	if slices.Contains([]string{"save_issue", "save_comment", "create_attachment", "delete_attachment", "delete_comment", "triage_issue"}, name) && target != "" {
 		issue, err := scope.s.store.IssueRecord(ctx, scope.workspace, target)
-		if err != nil {
+		if isNoRows(err) {
 			issue, err = scope.s.issueByIdentifier(ctx, scope.workspace, target)
 		}
-		if err == nil {
+		if err != nil && !errors.Is(err, errNotFound) {
+			return err
+		} else if err == nil {
 			if !scope.teams[issue.Team.ID] {
 				return fmt.Errorf("This loop cannot access that team")
 			}
 			if !scope.loop.AllowExternalSync {
-				if data, ok := scope.s.store.WorkspaceMetadataFields(scope.workspace, "asks"); ok && issueExternallySynced(data, issue) {
+				if data, _, err := scope.s.store.WorkspaceMetadataFieldsContext(ctx, scope.workspace, "asks"); err != nil {
+					return err
+				} else if issueExternallySynced(data, issue) {
 					return fmt.Errorf("This loop cannot change externally synced issues or comments")
 				}
 			}
@@ -1274,27 +1301,27 @@ func (s *server) issueByIdentifier(ctx context.Context, workspace, identifier st
 		return domain.Issue{}, errNotFound
 	}
 	issue, err := s.store.IssueRecord(ctx, workspace, identifier)
-	if err != nil || !strings.EqualFold(issue.Identifier, identifier) {
+	if isNoRows(err) || err == nil && !strings.EqualFold(issue.Identifier, identifier) {
 		return domain.Issue{}, errNotFound
 	}
-	return issue, nil
+	return issue, err
 }
 
-func (s *server) loopEntityContext(ctx context.Context, workspace string, data domain.Bootstrap, trigger loopTrigger) string {
+func (s *server) loopEntityContext(ctx context.Context, workspace string, data domain.Bootstrap, trigger loopTrigger) (string, error) {
 	if trigger.EntityID == "" {
-		return ""
+		return "", nil
 	}
 	var value any
 	switch trigger.EntityType {
 	case "issue":
 		issue, err := s.store.IssueRecord(ctx, workspace, trigger.EntityID)
 		if err != nil {
-			return ""
+			return "", store.PreWriteDatabaseError(err)
 		}
 		// The model reads what the run's owner may read: an issue of a team
 		// the owner cannot see is not put into the prompt.
 		if !s.authDisabled && !workspaceAdminRole(data.ViewerRole) && !store.TeamContentVisible(data, issue.Team.ID, data.Viewer.ID, data.ViewerRole) {
-			return ""
+			return "", nil
 		}
 		labels := []string{}
 		for _, label := range issue.Labels {
@@ -1337,10 +1364,10 @@ func (s *server) loopEntityContext(ctx context.Context, workspace string, data d
 		}
 	}
 	if value == nil {
-		return ""
+		return "", nil
 	}
 	raw, _ := json.MarshalIndent(value, "", "  ")
-	return string(raw)
+	return string(raw), nil
 }
 
 // loopRunPlan is what the system prompt tells the model about how the run
@@ -1483,6 +1510,17 @@ func loopSystemPrompt(data domain.Bootstrap, loop domain.Loop, trigger loopTrigg
 	return prompt.String()
 }
 
+func loopScheduleKey(loop domain.Loop) string {
+	config := map[string]any{}
+	for _, key := range strings.Fields(store.LoopScheduleConfigFields) {
+		if value, ok := loop.TriggerConfig[key]; ok {
+			config[key] = value
+		}
+	}
+	raw, _ := json.Marshal(normalizeLoopTriggerConfig("schedule", config))
+	return string(raw)
+}
+
 // runDueLoops starts scheduled loops whose next run time has passed.
 func (s *server) runDueLoops(workspace string, now time.Time) {
 	read, ok, err := s.store.BeginLoopScheduleRead(context.Background(), workspace, "schedule")
@@ -1499,10 +1537,16 @@ func (s *server) runDueLoops(workspace string, now time.Time) {
 			continue
 		}
 		next := loop.NextRunAt
-		if !s.setLoopNextRun(workspace, loop.ID, nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now), &loop) || next == nil {
+		advance := nextLoopRun(loop.TriggerConfig, loop.CreatedAt, now)
+		if !s.setLoopNextRun(workspace, loop.ID, advance, &loop) || next == nil {
 			continue
 		}
-		if _, err := s.startLoopRun(context.Background(), workspace, loop.ID, loopTrigger{Kind: "schedule", ScheduledAt: *next}, ""); err != nil && !errors.Is(err, errConflict) {
+		trigger := loopTrigger{Kind: "schedule", ScheduledAt: *next, scheduleNext: advance, scheduleConfig: loopScheduleKey(loop)}
+		_, err = s.startLoopRun(context.Background(), workspace, loop.ID, trigger, "")
+		if !store.MayHaveCommitted(err) && (errors.Is(err, store.ErrMetadataWorkBudget) || errors.Is(err, store.ErrBoundedMetadataCoverage) ||
+			errors.Is(err, store.ErrEventReceiversUnavailable) || errors.Is(err, store.ErrLoopStartChanged)) {
+			s.startLoopRunAfterRefresh(store.WithDeliveryWorkspace(context.Background(), s.store.MustWorkspaceID(workspace)), workspace, "", loop.ID, trigger)
+		} else if err != nil && !errors.Is(err, errConflict) {
 			log.Printf("Scheduled loop workspace=%s loop=%s: %v", workspace, loop.ID, err)
 		}
 	}

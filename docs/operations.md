@@ -7,11 +7,11 @@ Use `GET /api/live` for startup and liveness probes. It returns `200` with
 uses it unless `FLOW_HEALTHCHECK_URL` overrides the URL.
 
 Use `GET /api/health` for readiness and load balancers. During startup it
-returns `503` with `Retry-After`. If configured Redis is unreachable on the
+returns `503` with `Retry-After: 3`. If configured Redis is unreachable on the
 initial connection after database setup, Flow exits when
 `FLOW_REDIS_CONNECT_TIMEOUT` expires (default 15 seconds).
 Once the store and routes are ready, the check returns `200` if Redis is
-unconfigured or answers a ping. A later failed ping gives `503` with `Retry-After`.
+unconfigured or answers a ping within one second. A failed ping gives `503` with `Retry-After: 3`.
 Check [subscription delivery](configuration.md#redis-coordination-and-cluster-mode)
 separately. The first failed ping logs
 `health check degraded: redis coordinator unreachable`. Recovery logs
@@ -120,8 +120,9 @@ images, configuration and encryption keys for recovery.
   transcript parts live under `FLOW_S3_CONTENT_PREFIX` (default `content`), so
   the database backup is incomplete without that prefix.
 
-Never rely on the `domain_events` table as the only backup; workspace state is
-stored in `workspace_states`. Events older than
+Back up the entire database. Flow stores issues, metadata records and
+pending document checkpoints in separate tables outside `workspace_states`
+and `domain_events`. Events older than
 `FLOW_DOMAIN_EVENT_RETENTION_DAYS` are pruned.
 
 Backups keep deleted data until they expire: a workspace purged after its
@@ -220,15 +221,25 @@ or when its trash retention ends) also deletes the attachment files of the
 purged issue, document, project or customer request that no remaining issue
 or trash entry attaches. Deleting a customer does the same for its requests.
 
+## Recently deleted
+
+`GET /api/resource-windows/trash` returns `items`, `revision` and `authzEpoch`.
+Titles show up to 2,000 characters. Use `limit` (1–100) and `maxBytes` (8192–262144).
+While `hasMore` is true, pass `next` as `cursor`. Reload the manifest and restart on `409`.
+An oversized entry can return `404`. On a busy `503`, follow `Retry-After`.
+Restoring an issue keeps a child's new parent and a request's new issue or project.
+Restoring a project that already exists returns HTTP 409. The current project, its updates and the earlier Trash entry stay unchanged.
+
 ## Audit log
 
 The audit log lives in its own append-only tables: `audit_events` (one row per
 entry, per workspace, numbered by `seq`) and `audit_chain_heads` (each
-workspace's last `seq` and hash, and the last entry retention removed). Rows
-are written in the same transaction as the change they describe and are never
-updated, except that erasing a person rewrites their personal details (see
-below). Include both tables in backups and keep backups at least as long as
-`FLOW_AUDIT_LOG_RETENTION_DAYS`.
+workspace's last `seq` and hash, and the last entry retention removed).
+For some changes to members, roles, sign-in and app access, Flow writes the
+audit entry right after the change, in a separate transaction. Flow logs any failure to write the
+entry. Rows are never updated, except that erasing a person rewrites their
+personal details (see below). Include both tables in backups and keep backups
+at least as long as `FLOW_AUDIT_LOG_RETENTION_DAYS`.
 
 - **Retention.** Entries older than `FLOW_AUDIT_LOG_RETENTION_DAYS` (default
   180 days, the six months China's Cybersecurity Law Art. 21 asks for; `0`
@@ -431,7 +442,7 @@ Reproduce the paired comparison on a throwaway MySQL 8.4 database:
 
 ```bash
 cd api
-~/.flow-local/heavy.sh env GOMAXPROCS=2 \
+GOMAXPROCS=2 \
   FLOW_TEST_DATABASE_DRIVER=mysql FLOW_TEST_DATABASE_URL="$SCRATCH_MYSQL_URL" \
   FLOW_NESTED_COUNT_ISSUES=75000 FLOW_NESTED_COUNT_COMPARE=1 \
   go test -p 1 ./internal/store -run '^TestNestedIssueCountTimings$' \
@@ -628,6 +639,8 @@ label with a very long id) are stored as a prefix plus a SHA-256 digest, so
 they never fail the write and filters on them still match.
 
 ### Team tree index on issues
+
+Keep `issue_records_parent_idx` on MySQL. Shared issue queries name it explicitly. Startup creates it if missing.
 
 Servers create the issue indexes they are missing when they start, after the
 schema migrations. This version adds `issue_records_team_tree_idx` (team,

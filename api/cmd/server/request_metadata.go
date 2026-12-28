@@ -38,6 +38,7 @@ func handOffResourceRead(r *http.Request, result *resourceReadHandoff) {
 type pointResourceAuthorityKey struct{}
 
 type pointResourceAuthority struct {
+	id                           string
 	workspace, userID, kind, ref string
 	access                       store.AccessContext
 }
@@ -62,6 +63,14 @@ func requestPointResourceAuthority(r *http.Request, kind, ref string) (store.Acc
 		return store.AccessContext{}, false
 	}
 	return authority.access, true
+}
+
+func authorizedInitiativeID(r *http.Request, access store.AccessContext, ref string) string {
+	authority, _ := r.Context().Value(pointResourceAuthorityKey{}).(*pointResourceAuthority)
+	if authority != nil && authority.kind == "initiatives" && authority.ref == ref && authority.access == access && authority.id != "" {
+		return authority.id
+	}
+	return ref
 }
 
 // A viewer's workspace projection (PagedWorkspaceMetadata) is a deep copy of

@@ -11,7 +11,7 @@ import {
   UserRoundPlus,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
 
 import {
@@ -20,6 +20,7 @@ import {
   createExport,
   executeMigration,
   exportDownloadUrl,
+  getImport,
   inviteMigrationUsers,
   migrationBundleDownloadUrl,
   migrationManifestDownloadUrl,
@@ -91,17 +92,21 @@ export function ImportExportSettings({
   const [includePrivate, setIncludePrivate] = useState(false);
   const admin = data.viewerRole === "admin" || data.viewerRole === "owner";
   const inputRef = useRef<HTMLInputElement>(null);
-  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item);
+  const [answers, setAnswers] = useState<Record<string, ImportJob>>({});
+  const importJobs = data.importJobs.map(item => job?.id === item.id && job.updatedAt >= item.updatedAt ? job : item)
+    .map(item => answers[item.id]?.updatedAt >= item.updatedAt ? answers[item.id] : item);
   const warnings = useMemo(
-    () => (job ? importMappingWarnings(job, mapping, data) : []),
-    [data, job, mapping],
+    () => (job ? importMappingWarnings(job, mapping, data, t) : []),
+    [data, job, mapping, t],
   );
   const queuedExports = data.exportJobs.some(
     (item) => item.status === "queued",
   );
-  const activeImports = data.importJobs.some(
+  const running = importJobs.filter(
     (item) => item.status === "running",
   );
+  const current = useEffectEvent(() => ({ running, onReload }));
+  const activeImports = running.map(item => item.id).join(",");
   useEffect(() => {
     if (!queuedExports) return;
     const timer = window.setTimeout(() => refreshAfterConfirmedWrite(onReload), 700);
@@ -109,9 +114,25 @@ export function ImportExportSettings({
   }, [data.exportJobs, onReload, queuedExports]);
   useEffect(() => {
     if (!activeImports) return;
-    const timer = window.setInterval(() => refreshAfterConfirmedWrite(onReload), 700);
-    return () => window.clearInterval(timer);
-  }, [activeImports, onReload]);
+    const controller = new AbortController(), jobs = activeImports.split(",");
+    let reloadAt = Infinity, timer = window.setTimeout(poll, 700);
+    async function poll() {
+      const id = jobs.shift();
+      const answer = id ? await getImport(id, controller.signal).catch(error => error?.status === 404 ? null : undefined) : undefined;
+      if (controller.signal.aborted) return;
+      if (answer === null) reloadAt = Math.min(reloadAt, Date.now() + 5000);
+      else if (id) jobs.push(id);
+      const fresh = answer && current().running.some(item => item.id === answer.id && answer.updatedAt >= item.updatedAt);
+      if (fresh) setAnswers(old => ({ ...old, [answer.id]: answer }));
+      if (fresh && answer.status !== "running") return refreshAfterConfirmedWrite(current().onReload);
+      if (Date.now() >= reloadAt) {
+        await Promise.resolve().then(current().onReload).catch(() => undefined);
+        reloadAt = Date.now() + 5000;
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, jobs.length ? 700 : reloadAt - Date.now());
+    }
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [activeImports, data.workspace.id, data.viewer.id]);
   const pick = async (file?: File) => {
     if (!file) return;
     setUploading(true);
@@ -149,7 +170,7 @@ export function ImportExportSettings({
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(
-        error instanceof Error ? error.message : "Could not parse import",
+        error instanceof Error ? t(error.message) : t("Could not parse import"),
       );
     } finally {
       setUploading(false);
@@ -168,13 +189,13 @@ export function ImportExportSettings({
     <>
       <header className="settings-page-header">
         <div>
-          <h1>Import &amp; export</h1>
+          <h1>{t("Import & export")}</h1>
         </div>
       </header>
       <section className="settings-section">
-        <h3>Import assistant</h3>
+        <h3>{t("Import assistant")}</h3>
         <p className="settings-section-description">
-          If you use another service to track issues, this tool will create a copy of them in Flow.
+          {t("If you use another service to track issues, this tool will create a copy of them in Flow.")}
         </p>
         <div className="settings-card">
           {IMPORT_SOURCES.map((source) => (
@@ -187,7 +208,7 @@ export function ImportExportSettings({
             >
               <span className="settings-link-row-icon">{source.icon}</span>
               <strong data-i18n-ignore={source.id !== "file" || undefined}>
-                {source.id === "file" && uploading ? t("Parsing…") : source.name}
+                {source.id === "file" ? t(uploading ? "Parsing…" : source.name) : source.name}
               </strong>
               <ChevronRight size={14} />
             </button>
@@ -207,40 +228,38 @@ export function ImportExportSettings({
               <div>
                 <strong>{job.filename}</strong>
                 <small>
-                  {job.rows?.length ?? 0} rows · {job.format.toUpperCase()}
+                  {t(`${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "row" : "rows"}`)} · {job.format.toUpperCase()}
                 </small>
               </div>
               {(
                 [
-                  "sourceId",
-                  "title",
-                  "description",
-                  "priority",
-                  "status",
-                  "estimate",
-                  "assignee",
-                  "labels",
-                  "project",
-                  "dueDate",
-                  "createdAt",
-                  "updatedAt",
-                  "startedAt",
-                  "triagedAt",
-                  "completedAt",
-                  "canceledAt",
-                  "archivedAt",
-                  "parentId",
+                  ["sourceId", t("Source ID")],
+                  ["title", t("Title")],
+                  ["description", t("Description")],
+                  ["priority", t("Priority")],
+                  ["status", t("Status")],
+                  ["estimate", t("Estimate")],
+                  ["assignee", t("Assignee")],
+                  ["labels", t("Labels")],
+                  ["project", t("Project")],
+                  ["dueDate", t("Due date")],
+                  ["createdAt", t("Created date")],
+                  ["updatedAt", t("Updated date")],
+                  ["startedAt", t("Started date")],
+                  ["triagedAt", t("Triaged date")],
+                  ["completedAt", t("Completed date")],
+                  ["canceledAt", t("Canceled date")],
+                  ["archivedAt", t("Archived date")],
+                  ["parentId", t("Parent issue")],
                 ] as const
-              ).map((field) => (
+              ).map(([field, label]) => (
                 <label key={field}>
                   <span>
-                    {field === "dueDate"
-                      ? "Due date"
-                      : field[0].toUpperCase() + field.slice(1)}
+                    {label}
                     {field === "title" && " *"}
                   </span>
                   <SettingsSelect
-                    label={`${field} mapping`}
+                    label={t("{field} mapping").replace("{field}", () => label)}
                     value={mapping[field] ?? ""}
                     onChange={(value) =>
                       setMapping((current) => ({
@@ -249,7 +268,7 @@ export function ImportExportSettings({
                       }))
                     }
                     options={[
-                      { value: "", label: "Do not import" },
+                      { value: "", label: t("Do not import") },
                       ...job.headers.map((header) => ({
                         value: header,
                         label: header,
@@ -261,12 +280,12 @@ export function ImportExportSettings({
               ))}
               {warnings.length > 0 && (
                 <div className="advanced-import-warnings" role="status">
-                  <strong>{warnings.length} unmatched values</strong>
+                  <strong>{t(warnings.length === 1 ? "{count} unmatched value" : "{count} unmatched values").replace("{count}", () => String(warnings.length))}</strong>
                   {warnings.slice(0, 8).map((value) => (
                     <span key={value}>{value}</span>
                   ))}
                   {warnings.length > 8 && (
-                    <small>and {warnings.length - 8} more</small>
+                    <small>{t(`and ${warnings.length - 8} more`)}</small>
                   )}
                 </div>
               )}
@@ -281,7 +300,7 @@ export function ImportExportSettings({
                     },
                   )
                 }
-              >{`Import ${job.rows?.length ?? 0} issues`}</button>
+              >{t(`Import ${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "issue" : "issues"}`)}</button>
             </div>
           )}
           {importJobs.slice(0, 5).map((item) => (
@@ -296,11 +315,13 @@ export function ImportExportSettings({
               <span>
                 <strong>{item.filename}</strong>
                 <small>
+                  {item.status === "failed" && `${t("Failed")} · `}
+                  {item.status === "cancelled" && `${t("Canceled")} · `}
                   {item.status === "running"
-                    ? `Importing ${item.progress ?? 0}%`
+                    ? t("Importing {progress}%").replace("{progress}", () => String(item.progress ?? 0))
                     : item.status === "mapping"
-                      ? "Waiting for mapping"
-                      : `${item.imported} imported${item.errors.length ? ` · ${item.errors.length} warnings` : ""}`}
+                      ? t("Waiting for mapping")
+                      : t(`${item.imported} imported${item.errors.length ? ` · ${item.errors.length} ${item.errors.length === 1 ? "warning" : "warnings"}` : ""}`)}
                 </small>
               </span>
               {(item.status === "running" || item.status === "mapping") && (
@@ -309,10 +330,10 @@ export function ImportExportSettings({
                   onClick={() => void cancelImport(item.id).then(value => {
                     setJob(value);
                     refreshAfterConfirmedWrite(onReload);
-                  }).catch(error => toast.error(error.message))}
+                  }).catch(error => toast.error(t(error.message)))}
                 >
                   <XCircle size={14} />
-                  Cancel
+                  {t("Cancel")}
                 </button>
               )}
               {(item.status === "failed" || item.status === "cancelled") && (
@@ -324,7 +345,7 @@ export function ImportExportSettings({
                         setJob(value);
                         setMapping(value.mapping ?? {});
                         refreshAfterConfirmedWrite(onReload);
-                      }).catch(error => toast.error(error.message))
+                      }).catch(error => toast.error(t(error.message)))
                     }
                   >
                     <RotateCcw size={14} />
@@ -337,7 +358,7 @@ export function ImportExportSettings({
                         setJob(value);
                         setMapping(value.mapping ?? {});
                         refreshAfterConfirmedWrite(onReload);
-                      }).catch(error => toast.error(error.message))
+                      }).catch(error => toast.error(t(error.message)))
                     }
                   >
                     <RotateCcw size={14} />
@@ -803,6 +824,7 @@ function importMappingWarnings(
   job: ImportJob,
   mapping: Record<string, string>,
   data: BootstrapData,
+  t: (source: string) => string,
 ) {
   const warnings = new Set<string>();
   const rows = job.rows ?? [];
@@ -832,24 +854,24 @@ function importMappingWarnings(
     );
   for (const value of values("priority"))
     if (!/^(0|1|2|3|4|none|no priority|urgent|high|medium|low)$/i.test(value))
-      warnings.add(`Priority: ${value}`);
+      warnings.add(`${t("Priority")}: ${value}`);
   for (const value of values("status"))
-    if (!known(value, data.states)) warnings.add(`Status: ${value}`);
+    if (!known(value, data.states)) warnings.add(`${t("Status")}: ${value}`);
   for (const value of values("assignee"))
-    if (!known(value, data.users)) warnings.add(`Assignee: ${value}`);
+    if (!known(value, data.users)) warnings.add(`${t("Assignee")}: ${value}`);
   for (const value of values("project"))
-    if (!known(value, data.projects)) warnings.add(`Project: ${value}`);
+    if (!known(value, data.projects)) warnings.add(`${t("Project")}: ${value}`);
   for (const source of values("labels"))
     for (const value of source
       .split(/[,;]/)
       .map((part) => part.trim())
       .filter(Boolean))
-      if (!known(value, data.labels)) warnings.add(`Label: ${value}`);
+      if (!known(value, data.labels)) warnings.add(`${t("Label")}: ${value}`);
   for (const value of values("dueDate"))
     if (
       !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
       Number.isNaN(Date.parse(`${value}T00:00:00Z`))
     )
-      warnings.add(`Due date: ${value}`);
+      warnings.add(`${t("Due date")}: ${value}`);
   return [...warnings];
 }

@@ -131,7 +131,7 @@ func newRealtimeHub() *realtimeHub {
 const realtimeSubscriberQueueBytes = 1 << 20
 
 func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, "", "", false, false, h.budget.acquire)
+	subscriber, stop := h.subscribeLockedMode(workspace, "", "", "", false, false, h.budget.acquire)
 	return subscriber.channel, stop
 }
 
@@ -141,11 +141,11 @@ func (h *realtimeHub) subscribe(workspace string) (<-chan domain.RealtimeEvent, 
 // event. A missing cursor means the replay window has rolled over, so callers
 // can safely fall back to a full bootstrap.
 func (h *realtimeHub) subscribeSince(workspace, sinceID string) (<-chan domain.RealtimeEvent, func()) {
-	subscriber, stop := h.subscribeLockedMode(workspace, "", sinceID, false, false, h.budget.acquire)
+	subscriber, stop := h.subscribeLockedMode(workspace, "", sinceID, "", false, false, h.budget.acquire)
 	return subscriber.channel, stop
 }
 
-func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string, managed, handshaking bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
+func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID, userID string, managed, handshaking bool, acquire func(int64) bool) (*realtimeSubscriber, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	previous := h.workspaceIDs[workspace]
@@ -186,7 +186,7 @@ func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string
 		h.workspaceIDs[workspace] = workspaceID
 	}
 	channel := make(chan domain.RealtimeEvent, capacity)
-	subscriber := &realtimeSubscriber{channel: channel, budget: h.budget, base: base, managed: managed, handshaking: handshaking}
+	subscriber := &realtimeSubscriber{channel: channel, userID: userID, budget: h.budget, base: base, managed: managed, handshaking: handshaking}
 	if h.subscribers[workspace] == nil {
 		h.subscribers[workspace] = map[uint64]*realtimeSubscriber{}
 	}
@@ -198,7 +198,7 @@ func (h *realtimeHub) subscribeLockedMode(workspace, workspaceID, sinceID string
 		}
 	}
 	for _, event := range replay {
-		if !domain.RoutineCredentialEvent(event.Type) {
+		if !domain.RoutineCredentialEvent(event.Type) && !foreignNotification(event)(userID) {
 			if !subscriber.pushFrom(event, acquire) {
 				subscriber.collapseFrom(event, acquire)
 				break
@@ -470,6 +470,26 @@ func (h *realtimeHub) resyncAll() {
 	}
 }
 
+func notificationSignalRecipient(event domain.RealtimeEvent) string {
+	var hint struct{ ID, RecipientID string }
+	if event.Type == "notification.created" && len(event.Payload) <= domain.MaxRealtimeLivePayloadBytes &&
+		json.Unmarshal(event.Payload, &hint) == nil && strings.TrimSpace(hint.RecipientID) != "" &&
+		(hint.ID == "" || event.AggregateID == "" || hint.ID == event.AggregateID) {
+		return hint.RecipientID
+	}
+	return ""
+}
+
+func foreignNotification(event domain.RealtimeEvent) func(string) bool {
+	pending, recipient := event.Type == "notification.created", event.ResyncRecipientID
+	return func(userID string) bool {
+		if pending && userID != "" {
+			pending, recipient = false, notificationSignalRecipient(event)
+		}
+		return recipient != "" && userID != "" && userID != recipient
+	}
+}
+
 // deliverLocked appends an event to the replay window and fans it out.
 func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent) {
 	if len(event.Payload) > domain.MaxRealtimeLivePayloadBytes {
@@ -509,9 +529,10 @@ func (h *realtimeHub) deliverLocked(workspace string, event domain.RealtimeEvent
 			delete(h.workspaceIDs, oldest)
 		}
 	}
+	foreign := foreignNotification(event)
 	for _, subscriber := range h.subscribers[workspace] {
 		// A stream behind by more than its byte budget (or by a full queue) skips the backlog and resyncs.
-		if subscriber.push(event) {
+		if foreign(subscriber.userID) || subscriber.push(event) {
 			continue
 		}
 		diagnoseRealtimeResync("subscriber-overflow")
@@ -664,11 +685,11 @@ func (h *realtimeHub) presenceCleanupDue(workspace string, interval time.Duratio
 // Register before sampling the head. A commit published after the read
 // must wake even the first connection, which has no cursor to replay.
 // subscribeLockedMode releases the hub mutex before we enter SQL.
-func (h *realtimeHub) subscribeWithHead(workspace, workspaceID, since string, durable, summary bool, acquire func(int64) bool, readHead func() (int64, error)) (*realtimeSubscriber, func(), int64, error) {
+func (h *realtimeHub) subscribeWithHead(workspace, workspaceID, since, userID string, durable, summary bool, acquire func(int64) bool, readHead func() (int64, error)) (*realtimeSubscriber, func(), int64, error) {
 	if durable {
 		since = ""
 	}
-	subscriber, unsubscribe := h.subscribeLockedMode(workspace, workspaceID, since, true, true, acquire)
+	subscriber, unsubscribe := h.subscribeLockedMode(workspace, workspaceID, since, userID, true, true, acquire)
 	if summary {
 		subscriber.setSyncV2QueueLimit()
 	}
@@ -814,7 +835,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 		return stopped()
 	})
 	var window store.RealtimeReplayWindow
-	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, metadata.Workspace.ID, since, durable, negotiated, boundedWriter.acquire, func() (int64, error) {
+	admitted, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	subscriber, unsubscribe, head, err := s.realtime.subscribeWithHead(workspace, metadata.Workspace.ID, since, admitted.userID, durable, negotiated, boundedWriter.acquire, func() (int64, error) {
 		if !negotiated {
 			if session != nil && durable {
 				// Sample the replay boundary after registration and before the
@@ -909,7 +931,8 @@ func (s *server) realtimeEvents(w http.ResponseWriter, r *http.Request) {
 	boundedWriter.releaseShare()
 	if negotiated && since != "" && !durable {
 		// The opening flush may have blocked before this cursor refusal.
-		if id, err := s.store.WorkspaceIDForKey(r.Context(), workspace); err != nil || id != metadata.Workspace.ID {
+		if id, err := s.store.WorkspaceIDForKey(r.Context(), workspace); err != nil || id != metadata.Workspace.ID ||
+			r.Context().Err() != nil || s.freshStreamCredentialError(r.Context()) != nil {
 			return
 		}
 		writeSSE(w, domain.RealtimeEvent{ID: idgen.New("resync_"), Type: "workspace.resync_required", CreatedAt: time.Now().UTC()}, s.realtime.node)

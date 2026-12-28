@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Copy, MoreHorizontal, RefreshCw, ToggleLeft, ToggleRight } from "lucide-react";
 
@@ -25,6 +26,8 @@ const EVENT_ORDER = APPLICATION_WEBHOOK_EVENT_GROUPS.flatMap((group) => group.ev
  */
 export function ApplicationWebhookSection({ app, failures, onReload }: { app: OAuthApplication; failures: WebhookFailureEvent[]; onReload: () => Promise<void> }) {
   const { t } = useI18n();
+  const [warningFor, setWarningFor] = useState<string>();
+  const unconfirmed = warningFor === app.id;
   const copy = async (value: string | (() => Promise<string>)) => {
     try {
       await navigator.clipboard.writeText(typeof value === "string" ? value : await value());
@@ -50,7 +53,8 @@ export function ApplicationWebhookSection({ app, failures, onReload }: { app: OA
   };
   const setEnabled = async (enabled: boolean) => {
     try {
-      await updateApplicationWebhook(app.id, { enabled });
+      const settings = await updateApplicationWebhook(app.id, { enabled });
+      setWarningFor(settings.unconfirmed ? app.id : undefined);
       refreshAfterConfirmedWrite(onReload);
     } catch (error) {
       toast.error(error instanceof Error && error.message ? error.message : t("Could not update webhook"));
@@ -64,9 +68,9 @@ export function ApplicationWebhookSection({ app, failures, onReload }: { app: OA
         <Row
           title={t("Delivery status")}
           description={
-            <span className="oauth-app-webhook-status" data-enabled={app.webhookEnabled ? "true" : "false"}>
+            <span className="oauth-app-webhook-status" data-enabled={!unconfirmed && app.webhookEnabled ? "true" : "false"}>
               <i aria-hidden="true" />
-              {t(app.webhookEnabled ? "Enabled" : "Disabled")}
+              {unconfirmed ? t("Settings saved. Select the same webhook option again to confirm.") : t(app.webhookEnabled ? "Enabled" : "Disabled")}
             </span>
           }
         >
@@ -75,9 +79,10 @@ export function ApplicationWebhookSection({ app, failures, onReload }: { app: OA
               <MoreHorizontal aria-hidden="true" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" sideOffset={4} className="oauth-app-menu">
-              {app.webhookEnabled ? (
+              {(app.webhookEnabled || unconfirmed) && (
                 <DropdownMenuItem onSelect={() => void setEnabled(false)}><ToggleLeft aria-hidden="true" />{t("Disable webhooks")}</DropdownMenuItem>
-              ) : (
+              )}
+              {(!app.webhookEnabled || unconfirmed) && (
                 <DropdownMenuItem onSelect={() => void setEnabled(true)}><ToggleRight aria-hidden="true" />{t("Enable webhooks")}</DropdownMenuItem>
               )}
             </DropdownMenuContent>

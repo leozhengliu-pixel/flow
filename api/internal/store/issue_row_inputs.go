@@ -74,6 +74,7 @@ func (r *issueRowInputs) retainInstalled(ctx context.Context) (domain.Bootstrap,
 	if err != nil || src == nil {
 		return domain.Bootstrap{}, nil, err
 	}
+	src.prepareIssueRows(ctx, "issueSlas")
 	policy := domain.Bootstrap{
 		Workspace:         data.Workspace,
 		Teams:             data.Teams,
@@ -592,5 +593,5 @@ func (r *issueRowInputs) recipientsConfigured(ctx context.Context) (bool, error)
 }
 
 func connectedChatReceiver(provider, status string) bool {
-	return (provider == "feishu" || provider == "lark") && status == "connected"
+	return (provider == "slack" || provider == "feishu" || provider == "lark") && status == "connected"
 }

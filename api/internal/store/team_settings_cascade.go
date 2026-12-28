@@ -47,6 +47,27 @@ type teamIssueCascade struct {
 	written []string
 }
 
+func (s *SQLiteStore) checkTeamIssueSet(ctx context.Context, tx *sqlTx, workspace string, teams []string, records map[string]storedIssueRecord) error {
+	if _, err := lockIssueCreateSequence(ctx, tx, workspace, s.lockClause()); err != nil {
+		return err
+	}
+	return checkIssueColumnSet(ctx, tx, workspace, IssueColumnScope{Column: "team_id", Values: teams}, records)
+}
+
+func checkIssueColumnSet(ctx context.Context, tx *sqlTx, workspace string, column IssueColumnScope, records map[string]storedIssueRecord) error {
+	for batch := range slices.Chunk(column.Values, 500) {
+		clause, args := bindList(column.Column, batch)
+		ids, err := queryStrings(ctx, tx, "SELECT id FROM issue_records WHERE workspace_key=? AND "+clause, append([]any{workspace}, args...)...)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(ids, func(id string) bool { return records[id].raw == nil }) {
+			return ErrConcurrentWrite
+		}
+	}
+	return nil
+}
+
 // cleanPrivateTeamIssues runs after lockReplacementMetadata has locked the
 // edited team and settings. A key edit changes the team reference on read,
 // leaving existing issue identifiers and versions intact.
@@ -107,11 +128,11 @@ func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, wor
 
 // loadTeamIssueCascade loads the teams' issue records in the write transaction,
 // opening one if needed. It resolves references against data in collection
-// order and returns nil when the teams have no issues. A nil snapshot means
+// order and holds the sequence for settings cascades. A nil snapshot means
 // the caller already holds the metadata locks.
 func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
-	if len(teams) == 0 {
+	if len(teams) == 0 && (snap == nil || len(snap.moveSettings) == 0) {
 		return nil, nil, nil
 	}
 	ownTx := tx == nil
@@ -146,7 +167,7 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 			return nil, nil, err
 		}
 	}
-	if len(ids) == 0 {
+	if len(ids) == 0 && snap == nil {
 		if ownTx {
 			return nil, nil, tx.Rollback()
 		}
@@ -156,6 +177,9 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		// Use the callback snapshot, since a cascade can change metadata
 		// for descendants even when their issues need no edits.
 		keys := []RecordKey{{"teams", snap.hintID}, {"teamSettings", snap.hintID}}
+		for _, id := range snap.moveSettings {
+			keys = append(keys, RecordKey{"teamSettings", id})
+		}
 		for _, id := range snap.scopeIDs {
 			keys = append(keys, RecordKey{"teamSettings", id}, RecordKey{"cycleSettings", id})
 		}
@@ -176,7 +200,13 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 			return nil, nil, err
 		}
 	}
+	if len(teams) == 0 {
+		return nil, nil, nil
+	}
 	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
+	if err == nil && snap != nil {
+		err = s.checkTeamIssueSet(ctx, tx, workspace, teams, records)
+	}
 	if err != nil {
 		_ = tx.Rollback()
 		return nil, nil, err

@@ -1,3 +1,6 @@
+import { reportIssueUpdateError } from '@/lib/issue-update-errors'
+import { isIssueInTriage } from '@/components/triage/triage-model'
+import { viewerCanEditIssue } from '@/lib/issue-edit-access'
 import { renderCodingPrompt, type CodingPromptIssue } from '@/lib/coding-tools'
 import type { BootstrapData,Issue,IssueUpdateInput,WorkflowState } from '@/types/flow'
 import { teamWorkflowStates } from '@/lib/team-workflow'
@@ -29,12 +32,20 @@ export function issueWorkPrompt(issue:Issue,data:BootstrapData|undefined,url:str
  * in coding tool, move issue to started status"), moves an unstarted issue to the team's first started status —
  * unless Option is held (`skipMove`). Resolves with the status it moved the issue to.
  */
-export async function copyIssueForWork(text:string,kind:'branch'|'prompt',issue:Issue,data:BootstrapData|undefined,onUpdate:(input:IssueUpdateInput)=>Promise<unknown>,options:{skipMove?:boolean}={}):Promise<WorkflowState|undefined> {
+export async function copyIssueForWork(text:string,kind:'branch'|'prompt',issue:Issue,data:BootstrapData|undefined,onUpdate:((input:IssueUpdateInput)=>Promise<unknown>)|undefined,options:{skipMove?:boolean;onCopied?:()=>void}={}):Promise<WorkflowState|undefined> {
   await navigator.clipboard.writeText(text)
+  options.onCopied?.()
+  if (onUpdate && !options.skipMove) return startIssueForWork(kind,issue,data,onUpdate)
+}
+
+export async function startIssueForWork(kind:'branch'|'prompt',issue:Issue,data:BootstrapData|undefined,onUpdate:(input:IssueUpdateInput)=>Promise<unknown>):Promise<WorkflowState|undefined> {
   const preferences=data?.userSettings?.[data.viewer.id]
-  if (options.skipMove||!(kind==='branch'?preferences?.gitBranchMoveStarted:preferences?.codingToolMoveStarted)||!data||['started','completed','canceled'].includes(issue.state.type))return undefined
+  if (!(kind==='branch'?preferences?.gitBranchMoveStarted:preferences?.codingToolMoveStarted)||!data||['started','completed','canceled'].includes(issue.state.type))return undefined
+  if (issue.archivedAt || data.trash?.some(item=>item.resourceType==='issue' && item.resourceId===issue.id)) return
+  if (isIssueInTriage(issue,data.teamSettings) || !viewerCanEditIssue(issue,data)) return
   const started=teamWorkflowStates(data,issue.team.id).find(state=>state.type==='started')
   if(!started)return undefined
-  try{await onUpdate({stateId:started.id})}catch{throw new Error('Copied, but the issue status could not be updated')}
+  try { await onUpdate({stateId:started.id}) }
+  catch (error) { reportIssueUpdateError(error,'Could not update issue'); return }
   return started
 }

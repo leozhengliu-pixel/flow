@@ -5,7 +5,7 @@
     "readDirectorySource": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Reads the named fields inside the caller's SQL snapshot when the installed generation cannot be certified. Label directories can supply project and initiative headers from a complete, journal-covered catalog in that snapshot. Callers can keep stored record values or request normalization. The resulting frames own no SQL reader.",
+      "reason": "Browser panel reads adopt the prepared generation only while its transaction, workspace and stamp match. Other directory recovery reads the named fields inside the caller's SQL snapshot when the installed generation cannot be certified. Label directories can supply project and initiative headers from a complete, journal-covered catalog in that snapshot. Callers can keep stored record values or request normalization. The resulting frames own no SQL reader.",
       "accessors": ["readRawMetadataLogicalSourcePart"],
       "temperature": "hot",
       "temperatureReason": "Fallback for authenticated directories and paged bootstrap when an installed generation and their SQL snapshot diverge.",

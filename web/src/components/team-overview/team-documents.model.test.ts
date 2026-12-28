@@ -29,6 +29,20 @@ describe('team documents model', () => {
     expect(groups[1].icon?.kind).toBe('project')
   })
 
+  it('keeps directory order for tied names and multiple parents while preserving document order', () => {
+    const projects = ['a', 'b'].map(id => ({ ...project, id }))
+    const documents = [
+      doc('first', { projectIds: ['b'] }),
+      doc('second', { projectIds: ['missing', 'b', 'a'] }),
+      doc('third', { projectIds: ['b'] }),
+      doc('issue', { issueId: 'i', projectIds: ['b'] }),
+    ]
+    const grouped = (directory: typeof projects) => groupDocuments(documents, 'project', { ...data, projects: directory }, team)
+      .map(group => [group.id, group.items.map(item => item.id)])
+    expect(grouped(projects)).toEqual([['team', ['issue']], ['a', ['second']], ['b', ['first', 'third']]])
+    expect(grouped([...projects].reverse())).toEqual([['team', ['issue']], ['b', ['first', 'second', 'third']]])
+  })
+
   it('treats a document with an explicit permission list and no owner as ownerless', () => {
     const ownerless = doc('a', { permissions: [permission('a', teammate.id, 'editor')] })
     const owned = doc('b', { permissions: [permission('b', teammate.id, 'owner')] })

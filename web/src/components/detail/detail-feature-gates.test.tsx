@@ -1,3 +1,4 @@
+import { toast } from '@/lib/toast'
 import type { ComponentProps } from 'react'
 import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { ApiError } from '@/lib/api-client'
@@ -10,9 +11,11 @@ import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { User } from '@/types/flow'
 import { makeBootstrap } from '@/test/fixtures'
+import { DraftAutosave } from '@/lib/draft-autosave'
+import { Composer } from '@/components/editor/composer'
 import { DetailPane } from './detail-pane'
 vi.mock('@/components/issue/issue-description-editor',()=>({IssueDescriptionEditor:({readOnly}:{readOnly?:boolean})=> <div data-testid="description" data-readonly={Boolean(readOnly)}/>}))
-vi.mock('@/components/editor/composer',()=>({Composer:()=> <div/>}))
+vi.mock('@/components/editor/composer',()=>({Composer:vi.fn(()=> <div/>)}))
 const layout=vi.hoisted(()=>({desktop:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
 vi.mock('./similar-issues',()=>({SimilarIssues:()=> <section aria-label="Similar issues"/>}))
@@ -78,6 +81,43 @@ function titlePane() {
   localStorage.clear()
   return { props, view, key }
 }
+
+it('follows the assignee and project directory while keeping the issue labels', () => {
+  const { props, view } = titlePane()
+  const person = props.data.users[1]
+  const issue = { ...props.issue, assignee: person, project: props.data.projects[0], subscriberIds: [person.id] }
+  const { rerender, container } = render(view(issue))
+  const check = (name: string, project: string) => {
+    const rail = within(container.querySelector<HTMLElement>('aside.issue-properties')!)
+    expect(rail.getByRole('combobox', { name: `Change assignee. ${name} is assigned` })).toHaveTextContent(name)
+    expect(within(screen.getByRole('button', { name: 'Change subscribers' })).getByLabelText(name)).toBeVisible()
+    expect(rail.getByRole('combobox', { name: /^(Change project|Add to project)/ })).toHaveTextContent(project)
+    expect(rail.getByRole('button', { name: 'Change or add labels. Feature selected' })).toHaveTextContent('Feature')
+  }
+  check('Teammate', 'Project one')
+  const renamed = { ...person, name: 'Renamed', displayName: 'Renamed' }
+  props.data = { ...props.data, users: [props.data.viewer, renamed], projects: [] }
+  rerender(view({ ...issue, assignee: renamed }))
+  check('Renamed', 'Add to project')
+})
+
+it('does not repeat the comment draft effect on unchanged detail renders', async () => {
+  const real = await vi.importActual<typeof import('@/components/editor/composer')>('@/components/editor/composer')
+  const { props, view } = titlePane()
+  await vi.mocked(Composer).withImplementation(real.Composer, async () => {
+    const page = render(view())
+    await screen.findByRole('textbox', { name: 'Leave a comment…' })
+    const effects = vi.spyOn(DraftAutosave.prototype, 'pristine', 'get')
+    try {
+      for (let i = 0; i < 3; i++) page.rerender(view())
+      // Three unchanged renders previously ran the draft effect three times. They now run it zero times.
+      expect(effects).toHaveBeenCalledTimes(0)
+      props.data = { ...props.data, drafts: [] }
+      page.rerender(view())
+      expect(effects).toHaveBeenCalledTimes(1)
+    } finally { effects.mockRestore() }
+  })
+})
 
 it('offers the refused title for download and leaves the newer title alone on logout', async () => {
   const { props, view } = titlePane()
@@ -215,4 +255,36 @@ it('protects the pending sub-issue', async () => {
   expect(title).toHaveAttribute('contenteditable', 'true')
   expect(editor.getByTestId('description')).toHaveAttribute('data-readonly', 'false')
   expect(form.querySelector('input[type=file]')).toBeEnabled()
+})
+
+function renderBranchShortcut() {
+    layout.desktop=true
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    const data=makeBootstrap({cycleSettings:{},teamSettings:{},documents:[],members:[],drafts:[],reviews:[],favorites:[],customers:[],teamMembers:[],userSettings:{},projectTemplates:[],agentSkills:[],customerRequests:[],issueSlas:[],slaRules:[]})
+    data.workspaceSettings={...data.workspaceSettings,featureFlags:{releases:false,'customer-requests':false,'triage-intelligence':false}}
+    data.userSettings[data.viewer.id] = { gitBranchMoveStarted: true } as typeof data.userSettings[string]
+    data.issues[0].state = data.states.find(state => state.type === 'backlog')!
+    const props={issue:data.issues[0],data,comments:[],activities:[],onClose:vi.fn(),onUpdate:vi.fn(),onDelete:vi.fn(),onCreateSubIssue:vi.fn(),onReactIssue:vi.fn(),onComment:vi.fn(),onEditComment:vi.fn(),onDeleteComment:vi.fn(),onReactComment:vi.fn(),onRelation:vi.fn(),onDeleteRelation:vi.fn(),onUpload:vi.fn(),onDeleteAttachment:vi.fn()} as ComponentProps<typeof DetailPane>
+    render(<MemoryRouter><I18nProvider><TooltipProvider><DetailPane {...props}/></TooltipProvider></I18nProvider></MemoryRouter>)
+    return { props, writeText, data, press: () => fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true }) }
+}
+
+it('starts work after the detail branch shortcut when enabled', async () => {
+    const { props, writeText, data, press } = renderBranchShortcut()
+    press()
+    expect(writeText).toHaveBeenCalledOnce()
+    await waitFor(() => expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ stateId: data.states.find(state => state.type === 'started')!.id }))
+})
+
+it('keeps copy success and reports one edit error for the detail branch shortcut', async () => {
+  const { props, press } = renderBranchShortcut()
+  const success = vi.spyOn(toast, 'success').mockReturnValue(0)
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  try {
+    vi.mocked(props.onUpdate).mockRejectedValueOnce(new Error('Edit failed'))
+    await act(async () => { press() })
+    expect(success).toHaveBeenCalledExactlyOnceWith('Copied to clipboard')
+    expect(error).toHaveBeenCalledExactlyOnceWith('Could not update issue')
+  } finally { success.mockRestore(); error.mockRestore() }
 })

@@ -45,6 +45,8 @@ type legacyMetadataWriteField struct {
 	// point maps the ordinal of each planned row to its row when only the
 	// changed rows are planned (pointHeaders); nil for a complete plan.
 	point map[int]int
+
+	session *sessionLayout
 	// rebuiltPoints means Rebuild supplied the final image for a point field.
 	rebuiltPoints bool
 	// lockedOrders contains orders already read under the project row locks.
@@ -57,6 +59,7 @@ type legacyMetadataWritePlan struct {
 	workspace              string
 	workspaceID            string
 	baseStamp              copyStamp
+	keyState               *coldPublishState
 	work                   *ResourceRead
 	frames                 *metadataLogicalBuilder
 	requested, actual      *metadataLogicalSource
@@ -156,7 +159,10 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 		}
 	}
-	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	plan := &legacyMetadataWritePlan{store: s, tx: tx, workspace: workspace, workspaceID: stamp.workspaceID, baseStamp: before.Stamp(), keyState: before.fenceState.Load(), work: work, frames: frames, requested: target, progress: progress, progressBackfill: progressBackfill}
+	if p, ok := progress.(*scopedIssueReactionProgress); ok && p != nil && plan.keyState == nil && stamp == plan.baseStamp {
+		plan.keyState = p.deleteKeys
+	}
 	defer func() {
 		if plan.inlineRoot != nil {
 			plan.inlineRoot.Close()
@@ -208,7 +214,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 		planned := false
 		if !progressBackfill && slices.Contains(legacyMetadataPointFields(ctx), field.name) {
 			var err error
-			if progressProjects && field.name == "projects" {
+			if field.name == "agentSessions" {
+				if before.Stamp() == stamp {
+					planned, err = plan.sessionPointHeaders(ctx, f)
+				}
+			} else if progressProjects && field.name == "projects" {
 				if scoped, ok := progress.(*scopedIssueReactionProgress); ok && a == b {
 					planned, err = plan.scopedProjectHeaders(ctx, f, scoped)
 				} else if before.Stamp() == stamp {
@@ -479,6 +489,11 @@ func (s *SQLiteStore) persistLegacyMetadataImagePlan(ctx context.Context, tx *sq
 			}
 		}
 		if err := tx.holdExpectedAuthzEpoch(ctx); err != nil {
+			return nil, err
+		}
+	}
+	if scoped, ok := progress.(*scopedIssueReactionProgress); ok && scoped != nil && scoped.persistFamily != nil {
+		if err := scoped.persistFamily(actual); err != nil {
 			return nil, err
 		}
 	}
@@ -1618,6 +1633,9 @@ func (p *legacyMetadataWritePlan) arrayFastReady(ctx context.Context, f *legacyM
 			lookup = append(lookup, row.id)
 		}
 	}
+	if f.session != nil {
+		lookup[0], lookup[1] = f.session.first, f.session.last
+	}
 	orders, err := p.orders(ctx, f.field.name, lookup)
 	if err != nil {
 		return false, err
@@ -1699,6 +1717,9 @@ func (p *legacyMetadataWritePlan) writeArray(ctx context.Context, f *legacyMetad
 		if row.changed && !row.deleted && row.before.typ != nil && row.next.typ != nil {
 			lookup = append(lookup, row.id)
 		}
+	}
+	if f.session != nil {
+		lookup[0], lookup[1] = f.session.first, f.session.last
 	}
 	orders := f.lockedOrders
 	if orders == nil {

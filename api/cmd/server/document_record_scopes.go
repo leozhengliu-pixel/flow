@@ -124,46 +124,71 @@ func (s *server) documentAuthorizationMetadata(r *http.Request, workspace, userI
 		if request.PointPolicy {
 			request.SkipProjects = len(request.ProjectIDs) == 0
 		}
-		credential := documentRecordCredential(r)
-		for attempt := 0; attempt < 3; attempt++ {
-			read, err := s.store.BeginDocumentRead(r.Context(), workspace, userID, credential, request)
-			if errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden) && attempt < 2 {
-				if request.PointPolicy && credential != nil {
-					// Internal tool calls carry the authenticated key rather than the
-					// bearer header. Recheck it in the retry's own SQL snapshot.
-					if credential.SecretHash == "" {
-						return domain.Bootstrap{}, err, true
-					}
-					request.RecheckCredential = func(ctx context.Context) (*domain.APIKey, error) {
-						live, err := s.store.AuthenticateAPIKeyRecord(ctx, workspace, credential.SecretHash, applicationApproved)
-						if err != nil {
-							return nil, err
-						}
-						if live.User.ID != userID || live.Workspace.URLKey != workspace {
-							return nil, store.ErrAuthForbidden
-						}
-						return &live.Key, nil
-					}
-				}
-				continue
-			}
-			if err != nil {
-				return domain.Bootstrap{}, err, true
-			}
-			if !registerRequestReadClose(r.Context(), read.Close) {
-				read.Close()
-				return domain.Bootstrap{}, store.ErrMetadataRecordQuery, true
-			}
-			if read.Data.Comments == nil {
-				read.Data.Comments = map[string][]domain.Comment{}
-			}
-			if authorityRoute != "" {
-				handOffDocumentReadAuthority(r, workspace, userID, authorityRoute, read)
-			}
-			return read.Data, nil, true
+		mode := documentPolicyDefault
+		if _, pinned := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); pinned && request.ReadOnly && len(parts) == 4 && (parts[3] == "comments" || parts[3] == "permissions") {
+			mode = documentPolicyPanel
 		}
+		read, err := s.beginDocumentPolicyRead(r.Context(), workspace, userID, documentRecordCredential(r), request, mode)
+		if err != nil {
+			return domain.Bootstrap{}, err, true
+		}
+		if !registerRequestReadClose(r.Context(), read.Close) {
+			read.Close()
+			return domain.Bootstrap{}, store.ErrMetadataRecordQuery, true
+		}
+		if read.Data.Comments == nil {
+			read.Data.Comments = map[string][]domain.Comment{}
+		}
+		if authorityRoute != "" {
+			handOffDocumentReadAuthority(r, workspace, userID, authorityRoute, read)
+		}
+		return read.Data, nil, true
 	}
 	return domain.Bootstrap{}, nil, false
+}
+
+type documentPolicyMode int
+
+const (
+	documentPolicyDefault documentPolicyMode = iota
+	documentPolicyPanel
+	documentPolicyCommentTool
+)
+
+func (s *server) beginDocumentPolicyRead(ctx context.Context, workspace, userID string, credential *domain.APIKey, request store.DocumentReadRequest, mode documentPolicyMode) (*store.DocumentRead, error) {
+	begin := s.store.BeginDocumentRead
+	if mode == documentPolicyPanel {
+		// Select the visible header and grants in the policy transaction.
+		begin = s.store.BeginDocumentDetailRead
+		request.AuthorizationOnly, request.Trash = true, false
+	}
+	commentTool := mode == documentPolicyCommentTool
+	for attempt := 1; ; attempt++ {
+		read, err := begin(ctx, workspace, userID, credential, request)
+		stale := errors.Is(err, store.ErrResourceAccessChanged) && errors.Is(err, store.ErrAuthForbidden)
+		if commentTool {
+			stale = errors.Is(err, store.ErrResourceAccessChanged) || errors.Is(err, store.ErrAccessPolicyMoved)
+		}
+		if !stale || attempt == 3 {
+			return read, err
+		}
+		if request.PointPolicy && credential != nil && (!commentTool || credential.ID != "" || credential.SecretHash != "") {
+			// Recheck a stored key in the retry's own SQL snapshot.
+			if credential.SecretHash == "" {
+				return nil, err
+			}
+			request.RecheckCredential = func(ctx context.Context) (*domain.APIKey, error) {
+				live, err := s.store.AuthenticateAPIKeyRecord(ctx, workspace, credential.SecretHash, applicationApproved)
+				if err != nil {
+					return nil, err
+				}
+				if live.User.ID != userID || live.Workspace.URLKey != workspace {
+					return nil, store.ErrAuthForbidden
+				}
+				return &live.Key, nil
+			}
+		}
+	}
 }
 
 func documentPointRead(r *http.Request) bool {

@@ -68,6 +68,9 @@ type DocumentRead struct {
 	workspace   string
 	installed   bool
 	origin      DocumentReadOrigin
+
+	detailOrdinal int // one-based occurrence selected by the detail policy
+	windowPolicy  *resourceAccessPolicy
 }
 
 // DocumentReadOrigin names the metadata source a DocumentRead selected its
@@ -169,6 +172,7 @@ func (r *DocumentRead) Close() {
 		return
 	}
 	r.Data = domain.Bootstrap{}
+	r.windowPolicy = nil
 	r.owner.Close()
 }
 
@@ -387,6 +391,26 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, err
 	}
 	valid := selected && validateMetadataRecordScope(scope) == nil
+	// Validate related keys in pages and project them from one generation.
+	wide := selected && request.Suffix && request.ReadOnly && request.Trash && !request.PointPolicy && len(scope.Write)+len(scope.Read) > MetadataRecordBatchMaxKeys
+	if wide {
+		for page := range slices.Chunk(slices.Concat(scope.Write, scope.Read), MetadataRecordBatchMaxKeys) {
+			if err := validateMetadataRecordScope(MetadataRecordScope{Fields: scope.Fields, Read: page}); err != nil {
+				return nil, err
+			}
+		}
+		if !current && recovered == "" {
+			if epoch == "" || s.documentCanonicalRefused.Load() || source.Stamp().workspaceID != stamp.workspaceID {
+				return nil, ErrResourceAccessChanged
+			}
+			fields := append([]string{"workspace", "viewer", "documents", "projects", "favorites", "trash"}, documentReadPolicyFields...)
+			if err := owner.recoverSnapshotSource(snapshot, tx, workspace, stamp, fields); err != nil {
+				return nil, err
+			}
+			recovered = DocumentReadCanonical
+		}
+		valid = true
+	}
 	fallback := !valid
 	if fallback && !request.ProjectionFallback {
 		return nil, ErrResourceAccessChanged
@@ -486,7 +510,13 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			if err != nil {
 				return nil, err
 			}
-			if !request.SkipProjects {
+			if wide {
+				directory := DocumentDirectoryRead{owner: owner, Data: read.Data}
+				if err = directory.readLinkedProjects(snapshot, true); err != nil {
+					return nil, err
+				}
+				read.Data.Projects = directory.Data.Projects
+			} else if !request.SkipProjects {
 				if err = read.documentProjects(snapshot, request.ProjectIDs, request.ReadOnly); err != nil {
 					return nil, err
 				}
@@ -498,7 +528,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 			}
 		}
 	}
-	if !canonical && request.Trash && (request.Suffix || fallback || len(read.Data.Documents) == 0) {
+	if (!wide || userID == "") && !canonical && request.Trash && (request.Suffix || fallback || len(read.Data.Documents) == 0) {
 		if err = read.documentTrash(snapshot, request); err != nil {
 			return nil, err
 		}
@@ -516,7 +546,12 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 	} else if userID != "" {
 		err = read.documentProjectionWork(snapshot, stamp.workspaceID, userID)
 		if err == nil {
-			read.Data, err = s.projectDocumentRecordMetadata(snapshot, workspace, userID, key, read.Data)
+			var access AccessContext
+			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data)
+			if err == nil && wide {
+				read.windowPolicy = access.policy
+				err = read.documentTrash(snapshot, request)
+			}
 		}
 	} else {
 		stripTrashLinks(&read.Data)
@@ -539,6 +574,22 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		return nil, err
 	}
 	return read, nil
+}
+
+// ProjectWindowLinks runs after document grants have been evaluated on the original links.
+func (r *DocumentRead) ProjectWindowLinks(ctx context.Context, doc *domain.Document) error {
+	if r.windowPolicy == nil {
+		return nil
+	}
+	if doc.DeletedAt != nil && len(doc.ProjectIDs) > 0 {
+		directory := DocumentDirectoryRead{owner: r.owner, Data: domain.Bootstrap{Documents: []domain.Document{*doc}}}
+		if err := directory.readLinkedProjects(ctx, true); err != nil {
+			return err
+		}
+		doc.ProjectIDs = slices.DeleteFunc(doc.ProjectIDs, func(id string) bool { return !r.windowPolicy.projectByID(directory.Data, id, true) })
+	}
+	doc.InheritedTeamIDs = slices.DeleteFunc(slices.Clone(doc.InheritedTeamIDs), func(id string) bool { return !r.windowPolicy.teamAllowed(id) })
+	return nil
 }
 
 func (r *DocumentRead) loadDocumentRecord(ctx context.Context, ordinal int, node metadataLogicalNode, request DocumentReadRequest) (domain.Document, error) {
@@ -647,7 +698,7 @@ func (r *DocumentRead) loadDocumentSummary(ctx context.Context, node metadataLog
 // Preflight the columns actually transferred by the legacy live projector in
 // the same repeatable snapshot. Installation JSON and its derived users have
 // their own reader, registered into this read's output lifetime above.
-func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string) error {
+func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string, actorIDs ...string) error {
 	// ResolveAccess runs before and after projection. Its principal query has
 	// an independent workspace binding and can repeat the user on each grant.
 	if err := r.documentProjectionRows(ctx,
@@ -660,10 +711,10 @@ func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspa
 	if err != nil {
 		return err
 	}
-	return r.documentDirectoryProjectionWork(ctx, userID, role)
+	return r.documentDirectoryProjectionWork(ctx, userID, role, actorIDs...)
 }
 
-func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string) error {
+func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string, actorIDs ...string) error {
 	identity := `COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),'')`
 	memberColumns := []string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "m.joined_at", "m.last_seen_at", identity}
 	var queries []string
@@ -672,10 +723,11 @@ func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, user
 		queries = append(queries, r.documentProjectionQuery(columns, from))
 		bindings = append(bindings, args...)
 	}
-	add(memberColumns, `FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`, r.Data.Workspace.ID)
+	selection, args := taskMemberSelection(r.Data.Workspace.ID, actorIDs)
+	add(memberColumns, `FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`+selection, args...)
 	add(
 		[]string{"team_id", "user_id", "role", "joined_at", "origin"},
-		`FROM team_memberships WHERE workspace_id=?`, r.Data.Workspace.ID)
+		`FROM team_memberships m WHERE workspace_id=?`+selection, args...)
 	add(
 		[]string{"d.id", "d.team_id", "d.resource_type", "d.resource_id", "d.position", "d.created_at", "d.updated_at"},
 		`FROM team_default_favorites d JOIN team_memberships tm ON tm.team_id=d.team_id AND tm.workspace_id=? AND tm.user_id=? JOIN workspace_memberships m ON m.workspace_id=tm.workspace_id AND m.user_id=tm.user_id AND m.status='active' WHERE d.workspace_key=?`,
@@ -683,7 +735,7 @@ func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, user
 	add([]string{"resource_type", "resource_id"},
 		`FROM team_default_favorite_overrides WHERE workspace_key=? AND user_id=? AND hidden=1`,
 		r.Data.Workspace.URLKey, userID)
-	if isWorkspaceAdminRole(role) {
+	if isWorkspaceAdminRole(role) && selection == "" {
 		// team_ids is decoded as []string, including short and empty elements.
 		add([]string{"id", "workspace_id", "email", "role", "team_ids", "inviter_id", "status", "expires_at", "created_at", "accepted_at"},
 			`FROM workspace_invitations WHERE workspace_id=?`, r.Data.Workspace.ID)
@@ -1110,6 +1162,28 @@ func (r *DocumentRead) documentFavorites(ctx context.Context) error {
 }
 
 func (r *DocumentRead) documentTrash(ctx context.Context, request DocumentReadRequest) error {
+	if p := r.windowPolicy; p != nil {
+		window := ResourceWindowRead{owner: r.owner}
+		hidden := p.teams.trashHidden(r.Data, true, nil)
+		fields := directoryOutputFields(reflect.TypeFor[domain.TrashEntry](), "Links")
+		_, err := r.documentNativeTrash(ctx, request, func(_ string, node metadataLogicalNode) error {
+			header, err := window.windowHeader(ctx, node, []string{"ResourceType", "TeamIDs", "DeletedBy"})
+			if err != nil || hidden(header.Interface().(domain.TrashEntry)) {
+				return err
+			}
+			value, err := window.windowHeader(ctx, node, fields)
+			if err != nil {
+				return err
+			}
+			entry := value.Interface().(domain.TrashEntry)
+			if err := window.admitJSON(ctx, entry.Payload, reflect.TypeFor[domain.Document]()); err != nil && !documentAuxiliaryInvalidJSON(err) {
+				return err
+			}
+			r.Data.Trash = append(r.Data.Trash, entry)
+			return nil
+		})
+		return err
+	}
 	_, err := r.documentNativeTrash(ctx, request, func(id string, node metadataLogicalNode) error {
 		value, err := r.owner.node(ctx, node, request.ReadOnly)
 		if err == nil {

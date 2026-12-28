@@ -56,6 +56,15 @@ describe('surface gates and compatibility', () => {
     expect(legacy).not.toHaveBeenCalled()
   })
 
+  it('opens Initiatives from the compatibility bootstrap when the manifest omits windows', async () => {
+    const data = makeBootstrap()
+    api.fetchSyncManifest.mockResolvedValue({ schema: 2, capabilities: [], collections: {} })
+    const legacy = vi.fn().mockResolvedValue(data)
+    await expect(fetchSurfaceBootstrap('workspace', 'initiatives-page', legacy)).resolves.toBe(data)
+    expect(legacy).toHaveBeenCalledTimes(1)
+    expect(api.fetchSyncChanges).not.toHaveBeenCalled()
+  })
+
   it('does not change Initiatives negotiation on 503', async () => {
     api.fetchSyncManifest.mockRejectedValue(new ApiError('Workspace is busy', 503))
     const legacy = vi.fn()

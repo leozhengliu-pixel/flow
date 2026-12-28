@@ -341,6 +341,7 @@ export const agentStepsZhCN: Record<string, string> = {
   "Triggered by {name} updated": "由 {name} 更新触发",
   "Triggered by {name} new comment": "由 {name} 的新评论触发",
   "Triggered by {name} new customer request": "由 {name} 的新客户需求触发",
+  "Run skipped. The bulk edit matched {count} issues, over the limit of 25.": "批量编辑匹配了 {count} 个事项，超过 25 个的上限，已跳过本次运行。",
   "Triggered by {name} entering triage": "由 {name} 进入分流触发",
   "Triggered by {name} status → {value}": "由 {name} 状态变为 {value} 触发",
   "Triggered by {name} status changed": "由 {name} 状态变更触发",

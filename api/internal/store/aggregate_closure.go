@@ -448,6 +448,12 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 			if name != field {
 				return nil
 			}
+			if name == agentSessionField {
+				var err error
+				if found, err = indexedSessionAggregate(ctx, node, id, true); err != nil {
+					return err
+				}
+			}
 			return metadataAggregateSparse(node).nodeChildren(ctx, func(_ reflect.Value, child metadataAggregateNode) error {
 				path, ok := child.nodeType().FieldByName("ID")
 				if !ok || path.Type.Kind() != reflect.String {
@@ -474,8 +480,13 @@ func metadataAggregateResolve(ctx context.Context, image metadataAggregateImage,
 		}
 	}
 	countAggregateImageSearch()
-	err := image.visit(ctx, func(_ string, node metadataAggregateNode) error {
+	err := image.visit(ctx, func(name string, node metadataAggregateNode) error {
 		var err error
+		if name == agentSessionField {
+			if found, err = indexedSessionAggregate(ctx, node, id, false); err != nil {
+				return err
+			}
+		}
 		found, err = metadataAggregateFind(ctx, node, id)
 		if err != nil {
 			return err

@@ -380,3 +380,64 @@ func TestApplicationWebhookRevocationQueue(t *testing.T) {
 		}
 	}
 }
+
+func TestApplicationWebhookMissingHome(t *testing.T) {
+	repo := selectedFixtureStore(t)
+	s := &server{store: repo, authDisabled: true}
+	data := repo.Bootstrap()
+	ws := data.Workspace.URLKey
+	home, err := repo.CreateWorkspace(store.ContextWithActor(t.Context(), data.Viewer), "Hook home", "hook-home", "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	app := domain.OAuthApplication{ID: "app_home", ClientID: "flow_client_home", Name: "Home", WebhookEnabled: true, WebhookURL: "https://example.test/new", WebhookResourceTypes: []string{"Issue"}, CreatedAt: now, UpdatedAt: now}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), home.Workspace.URLKey, "test.app", app.ID, nil, func(next *domain.Bootstrap) error {
+		next.OAuthApplications = append(next.OAuthApplications, app)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hook := domain.Webhook{ID: "original", ManagedBy: "application", ApplicationClientID: app.ClientID, URL: "https://example.test/old", Enabled: true, CreatedAt: now}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.hook", hook.ID, nil, func(next *domain.Bootstrap) error {
+		next.Webhooks = append(next.Webhooks, hook)
+		next.OAuthAuthorizations = append(next.OAuthAuthorizations, domain.OAuthAuthorization{ID: "grant_home", ClientID: app.ClientID, UserID: data.Viewer.ID, CreatedAt: now})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writes int
+	repo.SetWebhookSink(func(_ string, event domain.DomainEvent) {
+		if event.Type == "webhook.updated" {
+			writes++
+		}
+	})
+	for i, index := range []*store.SQLiteStore{view, view, repo, repo} {
+		registry, err := (&server{store: index}).applicationWebhookClients(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := t.Context()
+		if i == 0 {
+			ctx = refusedHookRead(t, "ConfirmWebhookClientRemoval")
+		}
+		err = s.reconcileApplicationWebhooksWith(ctx, ws, registry)
+		registry.close()
+		got, readErr := repo.WebhookForDelivery(t.Context(), ws, hook.ID)
+		if i < 2 {
+			want := store.ErrResourceAccessChanged
+			if i == 0 {
+				want = context.DeadlineExceeded
+			}
+			if !errors.Is(err, want) || readErr != nil || got.URL != hook.URL || writes != 0 {
+				t.Fatalf("incomplete index: reconcile=%v read=%v writes=%d", err, readErr, writes)
+			}
+		} else if err != nil || readErr != nil || got.URL != app.WebhookURL || writes != 1 {
+			t.Fatalf("recovered index: reconcile=%v read=%v writes=%d", err, readErr, writes)
+		}
+	}
+}

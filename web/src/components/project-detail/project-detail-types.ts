@@ -63,6 +63,7 @@ export type ProjectDetailProps = {
   favorite?: Favorite;
   subscription?: Subscription;
   tab: ProjectDetailTab;
+  targetedUpdateId?: string;
   savedView?: SavedView;
   editingSavedView?: boolean;
   onTabChange: (tab: ProjectDetailTab) => void;

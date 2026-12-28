@@ -7,7 +7,7 @@
       "status": "reviewed",
       "reason": "Bounded mode forwards directly to getLoopConfigWithStore, whose scoped workspaceSettings, members and integrationConnections read preserves the literal response without whole-workspace hydration. Flag off keeps the existing withColdMetadataRequest path. draft and settings reads compares both actual GET route bodies over the M principal/key matrix, including native NUL labels and exact status predicates.",
       "accessors": [
-        "WorkspaceMetadataScoped"
+        "BeginSettingsDirectory"
       ],
       "temperature": "hot",
       "temperatureReason": "Loop settings are a bounded settings read used by the active loop workflow.",
@@ -32,8 +32,8 @@
     "getLoopConfigWithStore": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Literal getLoopConfig body with only s.store replaced by the explicitly borrowed repository. Bounded mode reads workspaceSettings, members and integrationConnections through WorkspaceMetadataScoped, preserving the exact GET body while avoiding unrelated workspace records. Its only production caller is the registered cold wrapper, and draft and settings reads compares exact GET outputs with legacy across the M principal/key matrix and native labels/status values.",
-      "accessors": ["WorkspaceMetadataScoped"],
+      "reason": "Literal getLoopConfig body with only s.store replaced by the explicitly borrowed repository. Bounded mode reads workspaceSettings, members and integrationConnections through BeginSettingsDirectory, preserving the exact GET body while avoiding unrelated workspace records. Its only production caller is the registered cold wrapper, and draft and settings reads compares exact GET outputs with legacy across the M principal/key matrix and native labels/status values.",
+      "accessors": ["BeginSettingsDirectory"],
       "temperature": "hot",
       "temperatureReason": "Scoped body of the bounded loop settings GET routes.",
       "callers": ["server/loop_settings.go:getLoopConfig"]

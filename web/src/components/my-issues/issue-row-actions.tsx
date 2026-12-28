@@ -8,7 +8,7 @@ import { createIssue, createIssueLink, createIssueReminder, createRelation, dele
 import { settingsPath } from '@/lib/app-routes'
 import { enabledCodingTools, renderCodingPrompt } from '@/lib/coding-tools'
 import { findFavorite, toggleFavoriteFor } from '@/lib/favorites'
-import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
+import { configuredIssueBranch, issueWorkPrompt, startIssueForWork } from '@/lib/issue-work-actions'
 import { estimateLabel, estimateValues } from '@/lib/estimates'
 import { EstimateIcon, EstimateValueIcon } from '@/components/issue/estimate-icon'
 import { usePropertyCommand } from '@/components/property/use-property-command'
@@ -139,7 +139,15 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
   const tools = enabledCodingTools(settings)
   const branch = issue ? configuredIssueBranch(issue, data) : `${row.identifier.toLowerCase()}-${row.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 50)}`
   const prompt = () => issue ? issueWorkPrompt(issue, data, url) : renderCodingPrompt(settings?.codingPromptTemplate, { identifier: row.identifier, title: row.title, description: row.description, branchName: branch, url }, { omitBranchName: data.workspaceSettings?.featureFlags?.['suggest-branch-name'] === false })
-  const copy = (text: string, message: string) => void navigator.clipboard.writeText(text).then(() => toast.success(message)).catch(() => toast.error('Could not copy'))
+  const startWork = (kind: 'branch' | 'prompt') => {
+    if (issue) void startIssueForWork(kind, issue, data, input => context.onUpdateIssue(row.id, input))
+  }
+  const copy = async (text: string, message?: string, kind?: 'branch' | 'prompt') => {
+    try { await navigator.clipboard.writeText(text) }
+    catch { if (message) toast.error('Could not copy'); return }
+    if (message) toast.success(message)
+    if (kind) startWork(kind)
+  }
   const copyLink = () => {
     const html = `<a href="${url}">${row.identifier} ${row.title.replace(/</g, '&lt;')}</a>`
     const item = typeof ClipboardItem === 'undefined' ? undefined : new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([`${row.identifier} ${row.title}`], { type: 'text/plain' }) })
@@ -211,8 +219,8 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
       <Item label="Copy title" shortcut="⌘ ⇧ '" onSelect={() => copy(row.title, 'Title copied')}/>
       <Item label="Copy title as link" shortcut="⌘ C" onSelect={copyLink}/>
       <Item label="Copy issue as Markdown" disabled={bodyPending} onSelect={() => copy(`# [${row.identifier} ${row.title}](${url})\n\n${issue?.description ?? row.description ?? ''}`.trim(), 'Copied as Markdown')}/>
-      <Item label="Copy git branch name" shortcut="⌘ ⇧ ." onSelect={() => copy(branch, 'Branch name copied')}/>
-      <Item label="Copy as prompt" shortcut="⌘ ⌥ P" disabled={bodyPending} onSelect={() => copy(prompt(), 'Prompt copied')}/>
+      <Item label="Copy git branch name" shortcut="⌘ ⇧ ." onSelect={() => copy(branch, 'Branch name copied', 'branch')}/>
+      <Item label="Copy as prompt" shortcut="⌘ ⌥ P" disabled={bodyPending} onSelect={() => copy(prompt(), 'Prompt copied', 'prompt')}/>
     </Sub>
     {convert && <Sub label="Convert to">
       <Item label="Project…" onSelect={() => convert('project')}/>
@@ -225,7 +233,12 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
       }}/></Sub>
     </Sub>}
     <Sub label="Open in">
-      {tools.map(tool => <Item key={tool.id} label={tool.name} disabled={bodyPending} onSelect={() => { const link = tool.link(prompt(), settings ?? {}); if (link) window.open(link, '_blank', 'noopener'); else toast.error(`${tool.name} is not configured`) }}/>)}
+      {tools.map(tool => <Item key={tool.id} label={tool.name} disabled={bodyPending} onSelect={() => {
+        const text = prompt(), link = tool.link(text, settings ?? {})
+        if (!link) return void toast.error(`${tool.name} is not configured`)
+        window.open(link, /^https?:/i.test(link) ? '_blank' : '_self', 'noopener')
+        void copy(text, undefined, 'prompt')
+      }}/>)}
       <ConfigureCodingToolsItem path={`${settingsPath(data.workspace.urlKey, 'code-and-reviews')}/coding-tools`}/>
     </Sub>
     <Separator/>

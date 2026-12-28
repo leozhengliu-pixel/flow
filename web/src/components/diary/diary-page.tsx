@@ -11,7 +11,7 @@ export function DiaryPage({
   data: BootstrapData
   onReload?: () => Promise<void>
 }) {
-  return <DiaryView data={data} onReload={onReload} />
+  return <DiaryView key={JSON.stringify([data.workspace.id, data.viewer.id])} data={data} onReload={onReload} />
 }
 
 DiaryPage.displayName = 'DiaryPage'
