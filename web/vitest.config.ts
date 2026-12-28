@@ -1,10 +1,11 @@
+import { triggerImports } from './trigger-imports.ts'
 import { positionMigration } from './position-migration.ts'
 import path from 'node:path'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vitest/config'
 
 export default defineConfig({
-  plugins: [positionMigration(), react()],
+  plugins: [triggerImports, positionMigration(), react()],
   resolve: { alias: { '@': path.resolve(import.meta.dirname, './src') } },
   test: {
     server: { deps: { inline: [/@tiptap\/(y-tiptap|extension-collaboration)/] } },

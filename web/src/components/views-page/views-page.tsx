@@ -1,4 +1,3 @@
-import { useDropdownActivation } from '@/components/ui/use-dropdown-activation'
 import { memo, useMemo, useState, type ReactNode } from "react";
 import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
@@ -782,7 +781,6 @@ function OwnerMenu({
   onChange: (ownerId: string) => void;
 }) {
   const { t } = useI18n();
-  const [open, setOpen, onClick] = useDropdownActivation();
   const trigger = (
     <button
       aria-haspopup="menu"
@@ -799,8 +797,8 @@ function OwnerMenu({
     </button>
   );
   return (
-    <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root open={open} onOpenChange={setOpen}>
-      <DropdownMenu.Trigger asChild onClick={onClick}>{slot}</DropdownMenu.Trigger>
+    <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content data-flow-motion="floating"
           align="end"
