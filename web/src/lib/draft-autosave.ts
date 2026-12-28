@@ -237,8 +237,9 @@ export class DraftAutosave {
       trackPost: (sentBody, post) => {
         this.posting.add(generation)
         const cleanup = post.then(sessionWrite(() => this.discardGeneration(generation, sentBody), this.session)).catch(() => false)
-        void cleanup.finally(() => this.posting.delete(generation))
-        void cleanup.finally(registerSessionEditor(() => cleanup, () => {}))
+        const done = () => { this.posting.delete(generation); unregister() }
+        const unregister = registerSessionEditor(() => cleanup, done)
+        void cleanup.finally(done)
         return post
       },
       discard: sentBody => {

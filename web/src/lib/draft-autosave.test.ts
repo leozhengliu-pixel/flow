@@ -317,6 +317,27 @@ describe('draft autosave', () => {
   })
 })
 
+it('releases a pending post when its session ends before the answer', async () => {
+  const draft = draftAutosaveFor('hanging-post')
+  draft.schedule(input('Submitted'))
+  let finish!: () => void
+  const post = draft.detach().trackPost('Submitted', new Promise<void>(resolve => { finish = resolve }))
+  expect(draft.hasPendingPost).toBe(true)
+  clearSessionCaches()
+  const next = beginSessionFlush()
+  try {
+    await vi.advanceTimersByTimeAsync(2000)
+    expect.soft(await next.saved).toBe(true)
+    expect.soft(draft.hasPendingPost).toBe(false)
+  } finally {
+    next.release()
+    finish()
+    await post
+    await flush()
+  }
+  expect(kinds()).toEqual([])
+})
+
 it.each(['lost create', 'deletion retry'])('stops detached cleanup on session end during %s', async kind => {
   const autosave = draftAutosaveFor('team|comment|issue|i1')
   if (kind === 'lost create') {
