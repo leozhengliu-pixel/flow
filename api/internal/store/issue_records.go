@@ -609,7 +609,7 @@ func normalizeIssueRecord(issue *domain.Issue) {
 	}
 }
 
-// ImportIssues writes bounded batches without building a workspace-sized value.
+// ImportIssues is an offline seeding tool. It writes bounded batches without building a workspace-sized value.
 // Existing IDs are updated atomically with their label index entries.
 func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues []domain.Issue) error {
 	if len(issues) > 1000 {
