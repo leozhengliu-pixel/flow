@@ -152,7 +152,7 @@ func captureIssueLinks(data *domain.Bootstrap, id string) domain.TrashLinks {
 // restore re-attaches them). deletedWith names the issue whose deletion
 // cascaded to this sub-issue; children lists its direct sub-issues trashed
 // before it. It returns the issue's collaboration document id.
-func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []string) (string, error) {
+func trashIssue(plan *store.PostCommitPlan, data *domain.Bootstrap, id, deletedWith string, children []string) (string, error) {
 	documentID := "document_content_" + id
 	index := issueIndexByID(data, id)
 	if index < 0 {
@@ -167,7 +167,10 @@ func trashIssue(data *domain.Bootstrap, id, deletedWith string, children []strin
 	if children != nil {
 		links.ChildIssueIDs = normalizedStrings(append(links.ChildIssueIDs, children...))
 	}
-	if err := appendTrashWithLinks(data, "issue", removed.ID, removed.Identifier+" "+removed.Title, deletedIssuePayload{Issue: removed, Comments: data.Comments[id], Activities: data.Activities[id]}, links); err != nil {
+	value := deletedIssuePayload{Issue: removed, Comments: data.Comments[id], Activities: data.Activities[id]}
+	if err := plan.CaptureIssueTrash(data, value, links, func() error {
+		return appendTrashWithLinks(data, "issue", removed.ID, removed.Identifier+" "+removed.Title, value, links)
+	}); err != nil {
 		return documentID, err
 	}
 	data.Issues = slices.Delete(data.Issues, index, index+1)

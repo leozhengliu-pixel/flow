@@ -1732,6 +1732,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       const targetEditable = isEditableTarget(e.target);
+      if (route.kind === "agent" && e.key.length === 1 && document.querySelector("[data-agent-composer]:is(:hover, :focus-within)")) return;
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandOpen((open) => !open);
@@ -1740,7 +1741,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // "Ask Flow" (⌘J, the reference app's "Ask the reference app"): open or close the floating agent chat. The Agent page is the chat already.
       if ((e.metaKey || e.ctrlKey) && !targetEditable && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
         e.preventDefault();
-        if (route.kind !== "agent") setFloatingAgentOpen((open) => !open);
+        if (route.kind !== "agent" && !hasOpenShortcutScope(true)) setFloatingAgentOpen((open) => !open);
         return;
       }
       // The router index excludes visits before the user opened Flow in this tab.
@@ -4198,13 +4199,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       "Could not post initiative update",
     );
     if (owner.aborted) return update;
+    if (page === "inbox" && dataRef.current?.issueCollectionPaged && !dataRef.current.initiativeUpdates[id]) requestEntityUpdates("initiative", [id], "refresh");
     setData((current) =>
       current
         ? {
             ...current,
-            initiativeUpdates: {
+            initiativeUpdates: page === "inbox" && current.issueCollectionPaged && !current.initiativeUpdates[id] ? current.initiativeUpdates : {
               ...current.initiativeUpdates,
-              [id]: [update, ...(current.initiativeUpdates[id] ?? [])],
+              [id]: [update, ...(current.initiativeUpdates[id] ?? []).filter(item => item.id !== update.id)],
             },
             initiatives: current.initiatives.map((item) =>
               item.id === id
@@ -5230,7 +5232,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (ids.length) await batchDeleteIssues(ids, versions, workspaceKey).catch(async error => {
         if (!sameWorkspace(dataRef.current) || session.aborted) throw error;
         const status = error instanceof ApiError ? error.status : 0, uncertain = status >= 500 || isConnectivityError(error);
-        toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved." : status === 409 ? "Issue changed in another session" : status === 413 ? deleteLimitMessage : message));
+        const reason = status === 413 && error instanceof ApiError
+          ? error.missingErrorBody || error.message === "Issue deletion is limited to 1000 records" ? deleteLimitMessage : error.message
+          : message;
+        toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved." : status === 409 ? "Issue changed in another session" : reason));
         if (uncertain || status === 409 || (status === 404 && error instanceof ApiError && !error.missingErrorBody)) await refreshIssuesById(workspaceKey, status === 409 && error.staleIds?.length ? error.staleIds : ids, session);
         throw error;
       });
@@ -7093,6 +7098,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         )}
         {page === "agent" && route.kind === "agent" && (
           <AgentPage
+            key={`${data.workspace.id}:${data.viewer.id}`}
             chatSlug={route.chatSlug}
             data={data}
             onNavigate={navigateTo}
@@ -8763,6 +8769,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <Suspense fallback={null}>
       {toolbarAgentSession && (
         <AgentChatPanel
+          key={`${data.workspace.id}:${data.viewer.id}`}
           data={data}
           initialSession={toolbarAgentSession}
           issues={toolbarAgentIssues}
@@ -8817,7 +8824,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           const issue = floatingAgentRequest?.issueId ? floatingAgentIssue : selectedIssue;
           return issue ? [issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)] : [];
         })()}
-        key={floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}
+        key={`${data.workspace.id}:${data.viewer.id}:${floatingAgentSession ? `session-${floatingAgentSession.id}` : floatingAgentRequest?.id ?? "floating"}`}
         initialSession={floatingAgentSession}
         initialPrompt={floatingAgentRequest?.prompt}
         initialQuote={floatingAgentRequest?.quote}
@@ -9092,8 +9099,9 @@ function isEditableTarget(target: EventTarget | null) {
     (target instanceof HTMLElement && (target.isContentEditable || Boolean(target.closest('select,[contenteditable="true"],[role="textbox"],[role="searchbox"]'))))
   );
 }
-function hasOpenShortcutScope() {
+function hasOpenShortcutScope(ignoreFloatingChat = false) {
   const visible = (element: HTMLElement) => {
+    if (ignoreFloatingChat && element.hasAttribute('data-agent-panel')) return false;
     const style = getComputedStyle(element);
     return style.display !== 'none' && style.visibility !== 'hidden' && element.getBoundingClientRect().width > 0;
   };

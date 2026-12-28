@@ -9,6 +9,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Issue label pickers show pending choices and apply a shared change to selected issues together.
 - Issue edits can add or remove individual labels while keeping concurrent choices, or explicitly clear all labels.
+- Pending comment and update drafts start saving as soon as the tab is hidden or closed.
+- Flow opens with the default language when browser storage is unavailable.
+- Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
+- Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
+- Printing issue activity shows published comments and replies and keeps unsent text private.
+- Project previews keep new comments and reactions visible while earlier updates load.
+- Inbox shows posted project and initiative updates right away and lets you retry loading earlier updates.
+- Start dates in project update previews use the full space beside the label.
+- Printing an issue from its page or Inbox and printing a project overview or activity feed use the full page without the navigation sidebar.
+- The command menu focuses its search field when opened over another dialog and returns focus on dismissal.
+- The chat message field keeps focus and stays read-only while a reply is running.
+- Unsent chat text stays with the person and workspace that wrote it.
+- The command menu opens as soon as its code finishes loading.
+- Moving through the Inbox no longer recalculates the styles of the whole page at every step.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.
@@ -19,6 +33,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Long Diary pages scroll to their last entry.
 - Undo and Restore recognize same-team agent edits made with an issue’s former identifier.
 - Issue lists read related records in fewer database queries and reuse records that already fit on the page.
+- When a bulk deletion exceeds the content limit, the issue list shows the server’s explanation.
+- Bulk issue deletion counts stored comments, trash entries and events toward its memory limit.
+- Issue deletion events include viewers who inherit access through a grandparent issue.
 - Typing in long agent chats and issue comments takes less work, including when a coding session is receiving replies.
 - Initiatives load project update indicators together and fetch the full history when you open a project’s updates.
 - The command menu waits for a direct choice before clearing labels, projects or assignees.

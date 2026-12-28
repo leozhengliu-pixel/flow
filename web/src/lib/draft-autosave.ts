@@ -47,7 +47,7 @@ export interface DraftAutosaveHooks {
   saved?: (draft: Draft, input: DraftSaveInput) => void
   /** The context no longer has a draft (it was sent, discarded or emptied). */
   cleared?: () => void
-  prepareClear?: (id?: string) => () => void
+  prepareClear?: (id?: string, revision?: string) => () => void
   prepareSent?: (id?: string, confirmed?: string) => (body: string) => void
 }
 
@@ -190,6 +190,13 @@ export class DraftAutosave {
     this.debounce = setTimeout(() => this.flush(), DRAFT_AUTOSAVE_DELAY)
   }
 
+  private keepalive = false
+  flushOnLeave() {
+    if (this.pending === undefined || this.generation.inflight || this.generation.retryTimer !== undefined) return
+    this.keepalive = true
+    try { this.flush() } finally { this.keepalive = false }
+  }
+
   /** Sends what is waiting for the autosave delay now (a composer unmounting). */
   flush() {
     this.clearDebounce()
@@ -320,7 +327,8 @@ export class DraftAutosave {
     const creating = !generation.id
     try {
       const body = { ...input, clientKey: generation.clientKey }
-      const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, this.workspace) : createDraft(body, this.workspace),
+      const options: [string, boolean?] = this.keepalive ? [this.workspace, true] : [this.workspace]
+      const write = sessionWrite(() => generation.id ? updateDraft(generation.id, body, ...options) : createDraft(body, ...options),
         this.session, generation.wanted?.admitted)
       const saved = await write()
       generation.id = saved.id
@@ -369,12 +377,13 @@ export class DraftAutosave {
   }
 
   private async discardGeneration(generation: Generation, sentBody?: string) {
-    const clear = sentBody === undefined ? this.hooks.prepareClear?.(generation.id) ?? this.hooks.cleared : undefined
+    const keepalive = this.keepalive
+    const clear = sentBody === undefined ? this.hooks.prepareClear?.(generation.id, keepalive ? generation.serverRevision : undefined) ?? this.hooks.cleared : undefined
     if (sentBody !== undefined && !this.session.aborted) generation.sent?.(sentBody)
     this.close(generation)
     if (generation.id) discardedDraftIds.add(generation.id)
     const recover = sessionWrite(() => createDraft({ ...generation.uncertainCreate, clientKey: generation.clientKey }, this.workspace), this.session)
-    const remove = sessionWrite(() => deleteDraft(id!, this.workspace), this.session)
+    const remove = sessionWrite(() => keepalive ? deleteDraft(id!, this.workspace, undefined, true) : deleteDraft(id!, this.workspace), this.session)
     while (generation.inflight) await generation.inflight
     if (this.session.aborted) return false
     if (!generation.id && generation.uncertainCreate) {
@@ -388,6 +397,8 @@ export class DraftAutosave {
     if (id) {
       discardedDraftIds.add(id)
       if (sentBody !== undefined) ClientStorage.setEphemeralSession(JSON.stringify(['sent-draft', localViewer, this.workspace, id]), true)
+      // The page may close before the delete reply. Retire only the matching local revision.
+      if (keepalive && generation.serverRevision) clear?.()
       try { await retryCleanup(remove) } catch (error) {
         if (failureOf(error) !== 'missing') return false
       }
@@ -400,6 +411,12 @@ export class DraftAutosave {
 
 const autosaves = new Map<string, DraftAutosave>()
 const discardedDraftIds = new Set<string>()
+
+if (typeof window !== 'undefined') {
+  const flush = () => { for (const draft of autosaves.values()) draft.flushOnLeave() }
+  window.addEventListener('pagehide', flush)
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush() })
+}
 
 /** The autosave for an editing context, created on first use and shared by every mount of its composer. */
 export function draftAutosaveFor(key: string, seed?: DraftSeed) {
@@ -437,11 +454,11 @@ export function composerDraftAutosave(type: ComposerDraftType, resourceType: str
       local.retire()
     },
     cleared: () => local && local.clear(),
-    prepareClear: local ? discardedId => {
+    prepareClear: local ? (discardedId, revision) => {
       const key = composerDraftKey(type, resourceId, userId, workspaceId)
       const raw = ClientStorage.getString(key)
       const saved = ClientStorage.get<StoredComposerDraft>(key) ?? local.value
-      return saved?.id === discardedId ? draftCleanup(key, local.retire, raw) : () => {}
+      return saved?.id === discardedId && (!revision || saved?.updatedAt === revision) ? draftCleanup(key, local.retire, raw) : () => {}
     } : undefined,
     prepareSent: local ? (sentId, confirmed) => {
       // The final edit may still be waiting for autosave. Only retire the copy present at submission.

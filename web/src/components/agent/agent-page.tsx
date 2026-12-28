@@ -1,9 +1,8 @@
 import { useLocalDraftSave } from "@/hooks/use-local-draft-save";
-import { useStableCallback } from "@/components/issue/editor/use-stable-callback";
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AlertCircle, Box, Plus, Search, X } from "lucide-react";
-import { useLatestRef } from "@/hooks/use-latest-ref";
+import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import {
   fetchAgentStatus,
@@ -34,7 +33,7 @@ import { parseAgentAnswer, splitAgentSuggestions } from "./agent-answer-content"
 import { AgentWorkGroup } from "./agent-work-group";
 import { AgentQuestionPrompt } from "./agent-approval-question";
 import { formatAgentTime, shouldShowAgentTime } from "./agent-time";
-import { clearAgentDraft, readAgentDraft, writeAgentDraft } from "./agent-drafts";
+import { agentPageDraftKey, clearAgentDraft, readAgentDraft, writeAgentDraft } from "./agent-drafts";
 import styles from "./agent-page.module.css";
 import { AgentMentionInput, type AgentMention, type AgentSkillMention } from "./agent-mention-input";
 import { AttachmentRemoveButton } from '@/components/ui/attachment-remove-button'
@@ -131,7 +130,7 @@ export function AgentPage({
   }, []);
   useLiveAgentSessionsVersion();
   const historyRequested = new URLSearchParams(window.location.search).get("history") === "1";
-  const agentDraftKey = `flow:agent-draft:${data.workspace.id}`;
+  const agentDraftKey = agentPageDraftKey(data);
   const restoredAgentDraft = useRef(readAgentDraft(agentDraftKey));
   const restoreFrame = useRef(0);
   const [seenAgentSessions, setSeenAgentSessions] = useState(data.agentSessions);
@@ -743,10 +742,10 @@ export function AgentPage({
           onMouseDown={(event) => {
             const editor = editorRef.current;
             const target = event.target as HTMLElement;
-            if (event.button !== 0 || !editor || editor.getAttribute("contenteditable") !== "true" || editor.contains(target) || target.closest(composerControlSelector)) return;
+            if (event.button !== 0 || !editor || editor.contains(target) || target.closest(composerControlSelector)) return;
             event.preventDefault();
             editor.focus({ preventScroll: true });
-            placeCaretAtEnd(editor);
+            if (!replyRunning) placeCaretAtEnd(editor);
           }}
         >
           {editingId && (

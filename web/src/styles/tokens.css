@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "../components/workspace/workspace.css";
+@import "./detail-print.css";
 /* Stacking for dialogs opened from another dialog (a picker over the Create issue dialog, whose overlay, panel and menus sit at 980-1000): above those menus and its own nested dialogs, below tooltips (1200). */
 :root{--layer-nested-dialog-overlay:1030;--layer-nested-dialog:1031}
 :root{--menu-option-hover-bg:lch(25.69% 1.975 272);--control-chip-hover-bg:lch(21.206% 1.043 272);--control-button-hover-bg:lch(21.977% 1.525 272)}

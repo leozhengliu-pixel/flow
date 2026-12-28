@@ -101,6 +101,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
       setSaving(false)
     }
   }
+  const replacePosted = (saved: ProjectUpdate) => { if (partial) setPosted(rows => rows.map(row => row.id === saved.id ? saved : row)) }
   const confirmDelete = async () => {
     if (!deleteTarget || !onDelete || deleting) return
     setDeleting(true)
@@ -140,7 +141,7 @@ export function ProjectUpdatesPreview({ onClose, onComment, onCreate, onDelete, 
         {mode === 'list' && window.loading && <div role="status">{t('Loading…')}</div>}
         {mode === 'list' && window.error && <button type="button" onClick={() => { ref.current?.focus(); void window.reload() }}>{t('Retry')}</button>}
         {mode === 'list' && !window.loading && !window.error && updates.length === 0 && <ProjectUpdatesEmptyState onCreate={beginCreate}/>}
-        {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
+        {mode === 'list' && updates.map((update, index) => <ProjectUpdateArticle active={activeIndex === index} dataIndex={index} key={update.id} menuRef={menuRef} onComment={onComment ? async (...args) => { const result = await onComment(...args); replacePosted(result); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} onDelete={() => setDeleteTarget(update)} onEdit={() => beginEdit(update)} onReact={onReact ? async (...args) => { const result = await onReact(...args); replacePosted(result); refreshAfterConfirmedWrite(async () => window.reload()); return result } : undefined} project={project} reactionRef={reactionRef} update={update} viewer={viewer}/>)}
       </div>
       {window.enabled && <ProjectWindowPager label="Project updates" page={window.page} loading={window.loading} onPage={index => { setActiveIndex(0); void window.onPage(index) }}/ >}
       <footer className="lp-project-updates-preview__hint"><kbd>Shift</kbd><kbd>↑</kbd><span>or</span><kbd>↓</kbd><span>to navigate</span></footer>

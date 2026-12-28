@@ -4,6 +4,7 @@ import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import App from './App'
+import { deleteLimitMessage } from '@/components/issue-explorer/issue-explorer-model'
 import { PagedIssueCache } from '@/components/issue-explorer/paged-issue-cache'
 import * as lists from '@/components/issue-explorer/paged-issue-list-cache'
 import type { MyIssuesBulkActionBarProps } from '@/components/my-issues/my-issues-bulk-action-bar'
@@ -929,6 +930,23 @@ it('stops when a project reread still has no version', async () => {
   expect(reads).toEqual(['row-2'])
   expect(deletes).toEqual([])
   expect(error).toHaveBeenCalledExactlyOnceWith('Could not load issue')
+  expect(screen.getByText('2 selected')).toBeVisible()
+})
+
+it.each([
+  'These issues contain too much data to delete at once. Try a smaller selection.',
+  'Try a smaller selection to check inherited issue permissions',
+  'Issue deletion is limited to 1000 records',
+])('shows the reason for a refused deletion and keeps the selection (%s)', async reason => {
+  await openProject()
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+  vi.spyOn(api, 'batchDeleteIssues').mockRejectedValueOnce(new api.ApiError(reason, 413))
+  await selectRow(1)
+  await selectRow(2)
+  fireEvent.click(screen.getByText('Delete selection'))
+  await flush()
+  expect(error).toHaveBeenCalledExactlyOnceWith(reason === 'Issue deletion is limited to 1000 records' ? deleteLimitMessage : reason)
   expect(screen.getByText('2 selected')).toBeVisible()
 })
 

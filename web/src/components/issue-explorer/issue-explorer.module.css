@@ -20,7 +20,14 @@
 :global(:root[data-theme="light"]) .addView,:global(:root[data-theme="light"]) .headerAction{color:var(--theme-text-primary)}
 :global(:root[data-theme="light"]) .iconButton:hover,:global(:root[data-theme="light"]) .iconButton[aria-pressed=true],:global(:root[data-theme="light"]) .addView:hover,:global(:root[data-theme="light"]) .headerAction:hover,:global(:root[data-theme="light"]) .copyUrl:hover{background:var(--ui-pill-hover-bg);color:var(--ui-pill-active-fg)}
 .tab,.savedTab{height:28px;display:inline-flex;align-items:center;padding:0 10px;border:1px solid transparent;border-radius:9999px;background:var(--theme-surface-1);color:var(--muted);font-family:inherit;font-size:12px;font-weight:500;text-decoration:none;white-space:nowrap}.savedTab{gap:6px}.savedTab>svg{width:15px;height:15px}.tab[data-active=true],.savedTab[data-active=true]{background:var(--bg-active);color:var(--text)}.tab:hover:not([data-active=true]),.savedTab:hover:not([data-active=true]){background:var(--theme-surface-hover);color:var(--text)}
-.addView,.iconButton{width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;padding:0 2px;border:1px solid transparent;border-radius:9999px;background:transparent;color:var(--muted);font-size:12px;font-weight:500;line-height:normal;cursor:pointer}.iconButton{background:var(--theme-surface-1)}.addView:hover,.iconButton:hover,.iconButton[aria-pressed=true]{background:var(--theme-surface-hover);color:var(--text)}.addView svg,.iconButton svg{width:14px;height:14px}.body{min-height:0;flex:1;display:flex;overflow:hidden}.body>:first-child{min-width:0;flex:1;overflow:auto;scrollbar-color:var(--theme-border-strong) transparent}.body:has([data-split-view])>:first-child:not([data-split-view]){overflow:hidden;display:flex;flex-direction:column}.body>[data-split-view]{flex:1;min-height:0}
+.addView,.iconButton{width:28px;height:28px;flex:0 0 28px;display:grid;place-items:center;padding:0 2px;border:1px solid transparent;border-radius:9999px;background:transparent;color:var(--muted);font-size:12px;font-weight:500;line-height:normal;cursor:pointer}.iconButton{background:var(--theme-surface-1)}.addView:hover,.iconButton:hover,.iconButton[aria-pressed=true]{background:var(--theme-surface-hover);color:var(--text)}.addView svg,.iconButton svg{width:14px;height:14px}.body{min-height:0;flex:1;display:flex;overflow:hidden}.body>:first-child{min-width:0;flex:1;overflow:auto;scrollbar-color:var(--theme-border-strong) transparent}
+/* A split can be inside the first child or in a later sibling. Keep the check off the list container. */
+.body > :first-child:not([data-split-view]):has([data-split-view], ~ [data-split-view], ~ * [data-split-view]) {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.body>[data-split-view]{flex:1;min-height:0}
 .body[data-saved-panel-open=true]>:first-child:not([data-aside-layout]){margin-right:400px}
 .body[data-insights-open=true]>:first-child{margin-right:440px}
 @media(max-width:800px){.body[data-insights-open=true]>:first-child{margin-right:0}}
@@ -60,7 +67,7 @@
 /* Phone parity for the team issues list: the reference header breadcrumb and
    toolbar metrics, plus the estimate-only group header. */
 @media(--desktop-layout){
-  [data-issue-explorer]:has(section[data-mode="create"]) [data-content-view-breadcrumb] [data-current],.draftPlaceholder{color:var(--text)}
+  main[data-issue-explorer][data-creating-view] [data-content-view-breadcrumb] [data-current],.draftPlaceholder{color:var(--text)}
   [data-issue-explorer] [data-content-view-breadcrumb] [data-current]{color:var(--text)}
   [data-issue-explorer] [data-content-view-breadcrumb] a>span:last-child{color:var(--text)}
   [data-issue-explorer] [data-header-row]:has(.headerViewActions){padding-left:8px}
@@ -74,8 +81,8 @@
   .insightsButton{--toolbar-icon-pill-hover-bg:var(--insight-toolbar-selected-bg);--toolbar-icon-pill-open-bg:var(--insight-toolbar-selected-bg)}
   .filterBar{border:.5px solid var(--issue-filter-band-border);box-shadow:none}
   .filterBar>div:first-child>button{padding-inline:2px}
-  [data-issue-explorer]:has(section[data-mode="create"]) [data-header-row]{padding-left:8px}
-  [data-issue-explorer]:has(section[data-mode="create"]) [data-content-view-breadcrumb]{padding-left:10px}
+  main[data-issue-explorer][data-creating-view] [data-header-row]{padding-left:8px}
+  main[data-issue-explorer][data-creating-view] [data-content-view-breadcrumb]{padding-left:10px}
   [data-issue-explorer] [data-content-view-subheader]{gap:6px}
   .resourceTab{--ui-pill-bg:var(--my-issues-details-tab-bg);--ui-pill-active-bg:var(--my-issues-details-tab-active-bg);--ui-pill-fg:var(--issue-muted);--ui-pill-active-fg:var(--text);padding-inline:10px;font-family:inherit;font-size:12px;font-weight:500;line-height:normal}
   .resourceTab::after{box-shadow:none!important}

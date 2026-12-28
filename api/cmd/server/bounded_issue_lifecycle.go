@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -89,13 +88,13 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			access = deletedIssueAccessEntries(data, append([]string{id}, descendants...))
 		}
 		for index := len(descendants) - 1; index >= 0; index-- {
-			documentID, err := trashIssue(data, descendants[index], id, children[descendants[index]])
+			documentID, err := trashIssue(postCommit, data, descendants[index], id, children[descendants[index]])
 			if err != nil {
 				return err
 			}
 			trashed, documentIDs = append(trashed, descendants[index]), append(documentIDs, documentID)
 		}
-		documentID, err := trashIssue(data, id, "", children[id])
+		documentID, err := trashIssue(postCommit, data, id, "", children[id])
 		if err != nil {
 			return err
 		}
@@ -104,9 +103,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 		postCommit.Add(store.PostCommitJob{Kind: store.PostCommitDiscard, Workspace: workspace, IDs: documentIDs, Before: time.Now().UTC()})
 		stageSuggestionPrune(postCommit, workspace, "issue", trashed)
 		if postCommit.DeleteRoot != "" {
-			raw, err := json.Marshal(map[string]any{"id": id, "issueIds": trashed, "issueAccess": access})
-			postCommit.ExtraDeletes = append(postCommit.ExtraDeletes, &domain.DomainEvent{Type: "issue.deleted", AggregateID: id, Payload: raw})
-			return err
+			return postCommit.AddIssueDelete(id, map[string]any{"id": id, "issueIds": trashed, "issueAccess": access})
 		}
 		postCommit.DeleteRoot = id
 		payload["id"], payload["issueIds"], payload["issueAccess"] = id, trashed, access

@@ -217,6 +217,7 @@ export function CommandMenu({
     select: closeAnd(() => onOpenResult({ type: 'issue', id: issue.id, identifier: issue.identifier, title: issue.title, score: 0 })),
   })) : []
   const labelCommands = context?.kind === 'issues' ? issueCommands.labels : undefined
+  const previousFocus = useRef<HTMLElement | null>(null)
   // Only explicit pointer or keyboard navigation can highlight a clearing action.
   const navigating = useRef(false)
   const navigateRow = () => { navigating.current = true; queueMicrotask(() => { navigating.current = false }) }
@@ -371,7 +372,10 @@ export function CommandMenu({
     </Command.Item>)}
   </Command.Group>
   return <Dialog open={open} onOpenChange={onOpenChange}>
-    <DialogContent className="command-dialog" overlayClassName="command-overlay" onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { if (pastChats) { event.preventDefault(); setPastChats(false); setQuery('') } else if (customerPicker && !initialCustomerPicker) { event.preventDefault(); setCustomerPicker(false); setQuery('') } else if (pages.length) { event.preventDefault(); back() } }}>
+    <DialogContent className="command-dialog" overlayClassName="command-overlay"
+      onOpenAutoFocus={() => { previousFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null }}
+      onCloseAutoFocus={() => { if (document.activeElement === document.body) previousFocus.current?.focus({ preventScroll: true }) }}
+      onEscapeKeyDown={event => { if (pastChats) { event.preventDefault(); setPastChats(false); setQuery('') } else if (customerPicker && !initialCustomerPicker) { event.preventDefault(); setCustomerPicker(false); setQuery('') } else if (pages.length) { event.preventDefault(); back() } }}>
       <DialogTitle className="sr-only">Command menu</DialogTitle>
       <Command shouldFilter loop value={guarded ? cursor.value : undefined} onValueChange={value => setCursor({ value, automatic: !navigating.current })}
         onPointerMoveCapture={() => { navigating.current = true }} onPointerMove={() => { navigating.current = false }}
@@ -395,7 +399,7 @@ export function CommandMenu({
         </div>}
         <div className="command-input">
           <div className="command-input-field">
-            <Command.Input aria-label="Command menu" placeholder={pastChats ? t('Open past agent chat…') : customerPicker ? t('Open customer…') : page ? t(page.label) : t('Type a command or search...')} autoFocus value={query} onValueChange={setQuery} onKeyDown={onInputKeyDown}/>
+            <Command.Input aria-label="Command menu" placeholder={pastChats ? t('Open past agent chat…') : customerPicker ? t('Open customer…') : page ? t(page.label) : t('Type a command or search...')} value={query} onValueChange={setQuery} onKeyDown={onInputKeyDown}/>
           </div>
           {!page && !customerPicker && !pastChats && <button type="button" onClick={askFlow}><span>Ask Flow</span><kbd>Tab</kbd></button>}
         </div>

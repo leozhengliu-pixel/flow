@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import * as dialogs from '@/components/ui/action-dialog-service'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
 import type { AgentSession, Issue, IssueUpdateInput, User } from '@/types/flow'
@@ -15,6 +16,7 @@ import { MyIssuesBulkActionBar } from '@/components/my-issues/my-issues-bulk-act
 import { getCommandContext, resetCommandContext, useRegisterCommandContext, type CommandContext } from './command-context'
 
 const api = vi.hoisted(() => ({
+  fetchIssueRecord: vi.fn(),
   searchWorkspace: vi.fn(),
   listIssueRecords: vi.fn(),
 }))
@@ -65,6 +67,18 @@ describe('context-aware command menu', () => {
     api.listIssueRecords.mockResolvedValue({ items: [] })
   })
   afterEach(() => { resetCommandContext(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+
+  it('takes focus above a dialog and returns it when dismissed', async () => {
+    render(<Dialog open><DialogContent><DialogTitle>Labels</DialogTitle><button>Back to actions</button></DialogContent></Dialog>)
+    const back = screen.getByRole('button', { name: 'Back to actions' })
+    back.focus()
+    const { user } = setup()
+    expect(input()).toHaveFocus()
+    await user.keyboard('zz')
+    expect(input()).toHaveValue('zz')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(back).toHaveFocus())
+  })
 
   it.each([
     ['Add labels…', 'Remove all labels'],
@@ -257,6 +271,45 @@ describe('context-aware command menu', () => {
       expect(onUpdateIssues).toHaveBeenCalledWith([first.id], { stateId: 'state-started' })
       expect(onUpdateIssues).toHaveBeenCalledWith(['issue-c'], { stateId: 'custom-doing' })
     })
+  })
+
+  it.each(['labels', 'subscribers'])('waits for the whole paged selection and retries missing issues for %s', async action => {
+    const a = { ...first, subscriberIds: [] }
+    const b = { ...second, labels: [{ ...first.labels[0], groupId: undefined, id: 'other' }], subscriberIds: [teammate.id] }
+    const refs = [a, b].map(({ id, identifier, title }) => ({ id, identifier, title }))
+    let fail!: (error: Error) => void
+    const pending = new Promise<Issue>((_, reject) => { fail = reject })
+    api.fetchIssueRecord.mockImplementation((id: string) => id === a.id ? Promise.resolve(a) : pending)
+    const { user, onUpdateIssue, onUpdateIssues, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: refs }, {}, { ...data, issueCollectionPaged: true, issues: [] })
+    await waitFor(() => expect(api.fetchIssueRecord).toHaveBeenCalledTimes(2))
+    if (action === 'labels') {
+      await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+      const group = screen.queryByRole('option', { name: /Type/ })
+      if (group) {
+        await user.click(group)
+        await user.click(screen.getByRole('option', { name: /Feature/ }))
+      }
+    } else await user.click(screen.getByRole('option', { name: /Subscribe/ }))
+    expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onUpdateIssues).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    expect(screen.getByText('Loading…')).toBeVisible()
+    await act(async () => fail(new Error('Unavailable')))
+    api.fetchIssueRecord.mockImplementation(async (id: string) => id === a.id ? a : b)
+    await user.click(await screen.findByText('Retry'))
+    if (action === 'labels') {
+      await user.click(await screen.findByRole('option', { name: /Type/ }))
+      await user.click(screen.getByRole('option', { name: /Feature/ }))
+      expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([a.id, b.id], { addedLabelIds: ['label-1'] })
+      expect(onUpdateIssue).not.toHaveBeenCalled()
+    } else {
+      await user.click(await screen.findByRole('option', { name: /Subscribe/ }))
+      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { subscriberIds: [viewer.id] })
+      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { subscriberIds: [teammate.id, viewer.id] })
+      expect(onUpdateIssue).toHaveBeenCalledTimes(2)
+      expect(onUpdateIssues).not.toHaveBeenCalled()
+    }
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('lists a label group as one row (mixed, naming its label) whose step sets the label on every selected issue', async () => {

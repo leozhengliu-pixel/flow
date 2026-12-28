@@ -260,7 +260,7 @@ export function ActivityTimeline({
                         />
                       </div>
                     </header>
-                    {editing === item.id ? (
+                    {editing === item.id && (
                       <Composer
                         compact
                         initialValue={item.body}
@@ -276,7 +276,8 @@ export function ActivityTimeline({
                           setEditing(null)
                         }}
                       />
-                    ) : (
+                    )}
+                    {(printing || editing !== item.id) && (
                       <div className="comment-body">
                         <ActivityComment body={item.body} data={item.bodyData} version={item.version} />
                       </div>
@@ -313,7 +314,7 @@ export function ActivityTimeline({
                           />
                         </div>
                       </header>
-                      {editing === reply.id ? (
+                      {editing === reply.id && (
                         <Composer
                           compact
                           initialValue={reply.body}
@@ -323,7 +324,8 @@ export function ActivityTimeline({
                           onCancel={() => setEditing(null)}
                           onSubmit={async (body, data) => { await onEdit(reply.id, body, data); setEditing(null) }}
                         />
-                      ) : (
+                      )}
+                      {(printing || editing !== reply.id) && (
                         <div className="comment-body reply-body">
                           <ActivityComment body={reply.body} data={reply.bodyData} version={reply.version} />
                         </div>

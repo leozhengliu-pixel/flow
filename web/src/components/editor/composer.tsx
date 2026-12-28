@@ -1,3 +1,4 @@
+import { useEditorPrinting } from './editor-viewport'
 import { ArrowUp, Paperclip } from 'lucide-react'
 import { AttachmentIcon, CommentSendIcon } from '@/components/issue/issue-icons'
 import Placeholder from '@tiptap/extension-placeholder'
@@ -164,7 +165,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     } finally { if (!immediate) { sending.current = false; setSaving(false) } }
   }
   const toolbar = useMemo(() => editor && <SelectionToolbar editor={editor} actions={selectionActions}/>, [editor, selectionActions])
-  return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative'}}>
+  return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative', display: useEditorPrinting() ? 'none' : undefined}}>
     <EditorContent editor={editor}/>
     {editor && toolbarHost && <BubbleMenu editor={editor} appendTo={toolbarHost === 'body' ? () => document.body : undefined} style={{ zIndex: 690 }} options={{ strategy: toolbarHost === 'body' ? 'fixed' : 'absolute', placement: 'top', offset: 6, shift: { padding: 12 }, flip: true }} shouldShow={showsSelectionToolbar}>{toolbar}</BubbleMenu>}
     {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit(Boolean(failedSend.current))}>Retry</button></div>}

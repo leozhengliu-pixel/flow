@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap } from '@/test/fixtures'
+import { PeopleProvider } from '@/components/property/people-provider'
 import type { AgentSession } from '@/types/flow'
 import { OPEN_FLOATING_AGENT_EVENT, quoteAgentMessage, requestFloatingAgent, splitAgentQuote } from './agent-floating-request'
 import fs from 'node:fs'
@@ -206,8 +207,30 @@ describe('floating agent chat (the reference app toolbar chat)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
       expect(composer).not.toBeInTheDocument()
       await vi.advanceTimersByTimeAsync(250)
-      expect(localStorage.getItem('flow:agent-draft:toolbar:new:default')).toBeNull()
+      expect(localStorage.getItem('flow:agent-draft:::toolbar:new:default')).toBeNull()
     } finally { vi.useRealTimers() }
+  })
+
+  it('keeps unsent chat text with the person and workspace that wrote it', async () => {
+    const chat = (viewerId: string, workspaceKey: string) => render(<I18nProvider><PeopleProvider users={[]} viewerId={viewerId} workspaceKey={workspaceKey}>
+      <AgentChatPanel data={makeBootstrap()} issues={[]} onClose={vi.fn()} open/>
+    </PeopleProvider></I18nProvider>)
+    const composer = () => screen.getByRole('textbox', { name: 'Send a message to Flow Agent' })
+    const first = chat('ada', 'one')
+    await waitFor(() => expect(composer()).toHaveAttribute('contenteditable', 'true'))
+    composer().append(document.createTextNode('Only mine'))
+    fireEvent.input(composer())
+    await waitFor(() => expect(Object.keys(localStorage).some(key => key.startsWith('flow:agent-draft:'))).toBe(true))
+    first.unmount()
+    for (const [viewer, workspace] of [['ben', 'one'], ['ada', 'two']]) {
+      const other = chat(viewer, workspace)
+      await waitFor(() => expect(composer()).toHaveAttribute('contenteditable', 'true'))
+      expect(composer()).toHaveTextContent('')
+      expect(composer()).not.toHaveTextContent('Only mine')
+      other.unmount()
+    }
+    chat('ada', 'one')
+    await waitFor(() => expect(composer()).toHaveTextContent('Only mine'))
   })
 
   it('asks "Discard draft?" before closing a chat with a draft; Cancel keeps it, Discard closes', async () => {
