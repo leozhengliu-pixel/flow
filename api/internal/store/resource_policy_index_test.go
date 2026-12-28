@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -125,5 +127,106 @@ func TestScaleResourceDirectoryPolicyIndexShared(t *testing.T) {
 	t.Logf("a label write rebuilt %d policy indexes for the next project read", after-builds)
 	if after-builds >= 4 {
 		t.Fatalf("a label write rebuilt %d of the project read's policy indexes", after-builds)
+	}
+}
+
+func TestScaleResourceDirectoryPolicyWork(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	const count = 160
+	if err := f.MutateWorkspace(WithColdWork(ctx, "workspace fixture"), workspace, "directory.policy_work", "", nil, func(d *domain.Bootstrap) error {
+		team := d.Teams[0].ID
+		d.LabelGroups = []domain.LabelGroup{{ID: "group", Name: "Group", Scope: "Workspace"}}
+		d.Labels = []domain.IssueLabel{{ID: "label", Name: "Label", Scope: "Workspace", GroupID: "group"}}
+		d.Projects = []domain.Project{{ID: "project", Name: "Project", TeamIDs: []string{team}, LabelIDs: []string{"label"}}}
+		d.Initiatives = []domain.Initiative{{ID: "initiative", Name: "Initiative", ProjectIDs: []string{"project"}}}
+		d.Documents = nil
+		for i := range count {
+			id := fmt.Sprintf("policy-%03d", i)
+			d.Documents = append(d.Documents, domain.Document{ID: id, SlugID: id, Title: id, Creator: d.Viewer, TeamIDs: []string{team}})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	defer FillDirectoryIndexForTesting(t)()
+	defer view.SetMetadataWorkLimitForTesting(8 << 20)()
+	start := view.MetadataWorkUsedForTesting()
+	begin := func(ctx context.Context) (*ResourceDirectoryRead, error) {
+		return view.BeginResourceDirectoryRead(ctx, workspace, "", nil, "documents", nil)
+	}
+	type admission struct{ held, size int }
+	var work []admission
+	var rows []int
+	stop := view.ObserveMetadataWorkForTesting(func(held, size int, _ bool) {
+		if size == 512 {
+			rows = append(rows, len(work))
+		}
+		work = append(work, admission{held, size})
+	})
+	read, err := begin(ctx)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer read.Close()
+	if len(read.Data.Documents) != count {
+		t.Fatalf("got %d documents, want %d", len(read.Data.Documents), count)
+	}
+
+	// Compare each kind with a standalone decode of the same fields. The
+	// estimate must still be held when charging the value, and only the
+	// value should remain when reserving the node.
+	var retention admission
+	for _, kind := range []string{"projects", "initiatives", "labels", "labelGroups", "documents"} {
+		nodes := read.nodes[kind]
+		if len(nodes) == 0 {
+			t.Fatalf("no %s in policy", kind)
+		}
+		index := len(nodes) / 2
+		scratch := &ResourceRead{store: view}
+		before := view.MetadataWorkUsedForTesting()
+		value, err := (&DocumentDirectoryRead{owner: scratch}).header(ctx, nodes[index], resourceDirectoryPolicy[kind])
+		estimate := view.MetadataWorkUsedForTesting() - before
+		scratch.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := int(documentDirectoryHeaderBytes(value))
+		if len(rows) < len(nodes) || rows[index] < 2 {
+			t.Fatalf("%s: missing policy node admissions", kind)
+		}
+		i := rows[index]
+		rows = rows[len(nodes):]
+		decode, retain, node := work[i-2], work[i-1], work[i]
+		if decode.size != estimate || retain != (admission{decode.held + estimate, kept}) || node.held != decode.held+kept {
+			t.Fatalf("%s: estimate %d, retained %d, admissions %+v", kind, estimate, kept, work[i-2:i+1])
+		}
+		if kind == "documents" {
+			retention = retain
+		}
+	}
+	read.Close()
+	if held := view.MetadataWorkUsedForTesting(); held != start {
+		t.Fatalf("successful read left %d bytes", held-start)
+	}
+
+	// Allow the middle decode, but leave no room to retain its result.
+	defer view.SetMetadataWorkLimitForTesting(retention.held)()
+	var refused admission
+	stop = view.ObserveMetadataWorkForTesting(func(held, size int, denied bool) {
+		if denied {
+			refused = admission{held, size}
+		}
+	})
+	failed, err := begin(ctx)
+	stop()
+	if failed != nil || !errors.Is(err, ErrMetadataWorkBudget) || refused != retention || view.MetadataWorkUsedForTesting() != start {
+		t.Fatalf("middle refusal %+v: %v, held %d", refused, err, view.MetadataWorkUsedForTesting())
 	}
 }
