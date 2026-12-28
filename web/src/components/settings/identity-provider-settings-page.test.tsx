@@ -166,3 +166,48 @@ it.each(['padded', 'partial', 'untouched'])('reconciles only the matching team g
   await act(async () => { submit() })
   expect(save).toHaveBeenNthCalledWith(2, { scimTeamGroupMapping: { [first.id]: 'Again' } })
 })
+
+for (const kind of ['team', 'role']) {
+  it.each(['together', 'alone', 'separately', 'refused'])(`saves a restored ${kind} name while the first save is pending (%s)`, async mode => {
+    vi.mocked(listSCIMTokens).mockResolvedValue([])
+    const data = makeBootstrap({ identityProviders: [provider] })
+    const teams = [data.teams[0], { ...data.teams[0], id: 'second', name: 'Second' }]
+    const field = kind === 'team' ? 'scimTeamGroupMapping' : 'scimRoleGroups'
+    const [first, second] = kind === 'team' ? teams.map(team => team.id) : ['admin', 'member']
+    let stored = { [first]: 'A', [second]: 'B' }
+    const snapshot = () => ({ ...data.workspaceSettings, [field]: stored })
+    const page = () => <I18nProvider><IdentityProviderSettingsPage data={{ ...data, teams, workspaceSettings: snapshot() }}
+      providerId={provider.id} onReload={vi.fn()} onBack={vi.fn()}/></I18nProvider>
+    const { rerender } = render(page())
+    const input = (index: number) => kind === 'team' ? screen.getByLabelText('IdP group for ' + teams[index].name)
+      : screen.getByPlaceholderText(index ? 'member-group' : 'admin-group')
+    const edit = (index: number, value: string) => fireEvent.change(input(index), { target: { value } })
+    const submit = () => fireEvent.click(screen.getByText('Save ' + kind + ' groups'))
+    let finish!: () => void
+    const save = vi.mocked(updateWorkspacePreferences).mockImplementation(patch => {
+      stored = { ...stored, ...patch[field] }
+      const reply = snapshot()
+      return stored[first] === 'New' && !finish ? new Promise(resolve => { finish = () => resolve(reply) }) : Promise.resolve(reply)
+    })
+    edit(0, 'New')
+    submit()
+    expect(save).toHaveBeenCalledExactlyOnceWith({ [field]: { [first]: 'New' } })
+    const separate = mode === 'separately' || mode === 'refused'
+    if (separate) {
+      if (mode === 'refused') save.mockRejectedValueOnce(new Error('Refused'))
+      edit(1, 'C')
+      await act(async () => { submit() })
+      expect(save).toHaveBeenNthCalledWith(2, { [field]: { [second]: 'C' } })
+    }
+    edit(0, 'A')
+    if (mode === 'together') edit(1, 'C')
+    await act(async () => { submit() })
+    expect.soft(save).toHaveBeenCalledTimes(separate ? 3 : 2)
+    expect.soft(save).toHaveBeenLastCalledWith({ [field]: mode === 'together' || mode === 'refused' ? { [first]: 'A', [second]: 'C' } : { [first]: 'A' } })
+    await act(async () => finish())
+    rerender(page())
+    expect.soft(stored).toEqual({ [first]: 'A', [second]: mode === 'alone' ? 'B' : 'C' })
+    expect(input(0)).toHaveValue('A')
+    expect(input(1)).toHaveValue(mode === 'alone' ? 'B' : 'C')
+  })
+}

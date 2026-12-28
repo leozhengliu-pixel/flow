@@ -149,15 +149,19 @@ export function IdentityProviderSettingsPage({
     if (!await runChange(() => updateWorkspacePreferences(next), message)) setSettings(data.workspaceSettings)
   }
   const saveGroups = async (field: Mapping, draft: Groups, message: string) => {
-    const edits = Object.entries(draft).filter(([key, value]) => value !== (settings[field]?.[key] ?? ''))
+    const edits = Object.entries(draft).filter(([key, value]) => value !== (sent[field]?.[key]?.value ?? settings[field]?.[key] ?? ''))
     if (!edits.length) return
     const submitted = Object.fromEntries(edits.map(([key, value]) => [key, { value }]))
-    setSent(current => ({ ...current, [field]: submitted }))
+    setSent(current => ({ ...current, [field]: { ...current[field], ...submitted } }))
     const changes = Object.fromEntries(edits.map(([key, value]) => [key, value.trim()]))
     const saved = await runChange(() => updateWorkspacePreferences({ [field]: changes }), message)
     const pending = edits.filter(([key]) => latest.current[field]?.[key] === submitted[key])
     if (!pending.length) return
-    if (!saved) return setSent(current => ({ ...current, [field]: undefined }))
+    if (!saved) return setSent(current => {
+      const remaining = { ...current[field] }
+      for (const [key] of pending) if (remaining[key] === submitted[key]) delete remaining[key]
+      return { ...current, [field]: remaining }
+    })
     const patch = Object.fromEntries(pending.map(([key]) => [key, saved[field]?.[key]]))
     setSettings(current => ({ ...current, [field]: { ...current[field], ...patch } }))
   }

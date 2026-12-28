@@ -2383,6 +2383,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Restoring a team or role group name while a save is pending now sends the restored name and leaves unchanged groups alone.
 - Leaving a settings page sends the last blurred edit before you reopen the field and save another change.
 - Saving a team status refreshes workspace data even when a newer read supplies the status list.
 - A second blur after saving a channel or project prompt now follows the next update, including a cleared channel.
