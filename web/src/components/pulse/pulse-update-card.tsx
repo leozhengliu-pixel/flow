@@ -7,7 +7,7 @@ import { ArrowUp, BellOff, BellRing, Copy, FileText, HelpCircle, Link2, MessageC
 import { memo, use, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
-import { liveActorUser } from '@/lib/actor-attribution'
+import { useBylineUsers } from '@/hooks/use-byline-users'
 import { ActivityComment } from '@/components/activity/rich-comment'
 import { IssueDescriptionEditor } from '@/components/issue/issue-description-editor'
 import { insertPickedFiles } from '@/components/issue/editor/insert-picked-files'
@@ -40,6 +40,7 @@ export type PulseCardHandlers = {
 type Props = PulseCardHandlers & {
   setHeld: React.Dispatch<React.SetStateAction<Map<string, boolean>>>
   item: PulseItem
+  author: PulseItem['update']['user']
   view: 'following' | 'popular' | 'all'
   viewerId: string
   /** The feed's minute tick refreshes relative timestamps even on unchanged cards. */
@@ -64,13 +65,10 @@ function commentsLabel(open: boolean, count: number) {
 }
 
 export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
-  const { item, viewerId, setHeld } = props
+  const { item, author, viewerId, setHeld } = props
   const { t, formatDate } = useI18n()
   const phone = usePhoneLayout()
   const update = item.update
-  // Application names and avatars follow the current workspace directory.
-  if (update.user?.app) use(PulseDirectory)
-  const author = liveActorUser(update.user)
   const type = item.kind === 'project' ? t('project') : t('initiative')
   const [commentsOpen, setCommentsOpen] = useState(Boolean(props.replyRequest))
   const [comment, setComment] = useState<DescriptionSnapshot>()
@@ -199,7 +197,7 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
       </div>
     </footer>
     {commentsOpen && <section aria-label={t('Comments')} className="pulse-post-comments">
-      {comments.map(entry => <PulseComment comment={entry} key={entry.id}/>)}
+      <PulseComments comments={comments}/>
       <div className="pulse-post-comment-box">
         <div className="pulse-post-comment-editor">
           <IssueDescriptionEditor ariaLabel={t('Leave a comment…')} className="pulse-post-comment-rich-editor" editorRef={editor => { editorRef.current = editor }} key={composerKey} onChange={setComment} onInsertImage={uploadMedia} onSubmit={() => void submitComment()} placeholder={t('Leave a comment…')} state={comment?.documentJSON} users={use(PulseDirectory).users} value={comment?.markdown ?? ''}/>
@@ -217,10 +215,14 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
   </article>
 })
 
-function PulseComment({ comment }: { comment: Comment }) {
+function PulseComments({ comments }: { comments: Comment[] }) {
+  const author = useBylineUsers(comments, use(PulseDirectory).users, entry => entry.user)
+  return comments.map(entry => <PulseComment comment={entry} author={author(entry)} key={entry.id}/>)
+}
+
+function PulseComment({ comment, author }: { comment: Comment; author: Comment['user'] }) {
   const { formatDate, t } = useI18n()
   const created = new Date(comment.createdAt)
-  const author = liveActorUser(comment.user)
   return <article className="pulse-post-comment">
     <UserAvatar avatarUrl={author.avatarUrl} className="avatar pulse-byline-avatar" name={userName(author)} userId={author.id}/>
     <div>

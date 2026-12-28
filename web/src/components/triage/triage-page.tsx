@@ -1,3 +1,4 @@
+import { useBylineUsers } from '@/hooks/use-byline-users'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { useStableCallback } from '@/hooks/use-latest-ref'
@@ -86,6 +87,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const predicate = useCallback((issue: Issue) => isTriageCandidate(issue, team.id), [team.id])
   const query = useMemo(() => ({ teamId: team.id, archived: 'false' as const, filter: triageIssueFilter() }), [team.id])
   const { issues, loading, error, retry } = useScopedIssueRecords(data, query, predicate, enabled)
+  const creator = useBylineUsers(issues, data.users, issue => issue.creator)
   const options = useMemo(() => explorerPropertyOptions(data, issues), [data, issues])
   const { active } = useTriageSummary(issues, data.teamSettings, team.id, Boolean(data.issueCollectionPaged), true)
   const visible = useMemo(() => sortTriageIssues(applyExplorerFilters(display.showSnoozed ? issues : active, filters, data), display), [active, data, display, filters, issues])
@@ -215,10 +217,10 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     title={issue.title}
     identifier={showId ? issue.identifier : undefined}
     dueDate={showDue ? issue.dueDate : undefined}
-    creator={attributedActorName(issue.creator, issue.botActor) || t('Unknown')}
-    avatar={attributedActorAvatar(issue.creator, issue.botActor)}
+    creator={attributedActorName(creator(issue), issue.botActor) || t('Unknown')}
+    avatar={attributedActorAvatar(creator(issue), issue.botActor)}
     creatorId={issue.creator?.id}
-    via={viaAppName(issue.creator, issue.botActor)}
+    via={viaAppName(creator(issue), issue.botActor)}
     added={addedToTriageAt(issue)}
     age={relativeAgo(addedToTriageAt(issue), t, now)}
     snoozed={isSnoozed(issue) ? formatSnoozeDate(new Date(issue.snoozedUntil!)) : undefined}
@@ -295,7 +297,7 @@ const TriageRow = memo(function TriageRow({ id, href, title, identifier, dueDate
       {identifier ? <span className="flow-triage-row__id" data-i18n-ignore><span>{identifier}</span></span> : null}
     </span>
     <span className="flow-triage-row__line is-meta">
-      <span className="flow-triage-row__avatar-slot"><UserAvatar className="flow-triage-row__avatar" name={creator} avatarUrl={avatar} userId={creatorId}/></span>
+      <span className="flow-triage-row__avatar-slot"><UserAvatar key={avatar} className="flow-triage-row__avatar" name={creator} avatarUrl={avatar} userId={creatorId}/></span>
       <span className="flow-triage-row__creator" data-i18n-ignore>{creator}<ViaApp app={via}/></span>
       {dueDate ? <span className="flow-triage-row__due"><CalendarIcon/>{formatDate(dueDate.length === 10 ? `${dueDate}T00:00:00` : dueDate, { month: 'short', day: 'numeric' })}</span> : null}
       {snoozed ? <span className="flow-triage-row__snoozed"><Clock3 size={12}/>{snoozed}</span> : null}

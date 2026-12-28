@@ -41,6 +41,37 @@ it('renders only the arriving card and the changed reaction across history refre
   }
 })
 
+it('redraws only the renamed viewer’s own thread out of 300', () => {
+  const cards = vi.spyOn(reactions, 'ReactionPills')
+  try {
+    const comments = Array.from({ length: 300 }, (_, i) => ({ ...root, id: String(i), user: i ? teammate : viewer }))
+    const data = makeBootstrap()
+    const timeline = (user: typeof viewer) => <I18nProvider><ActivityTimeline {...props} events={[]} comments={comments}
+      context={{ ...data, users: [user, teammate] }} onReaction={vi.fn()}/></I18nProvider>
+    const { rerender, container } = render(timeline(viewer))
+    expect(cards).toHaveBeenCalledTimes(300)
+    cards.mockClear()
+    rerender(timeline({ ...viewer, displayName: 'Fresh name', avatarUrl: '/fresh.png' }))
+    expect.soft(cards).toHaveBeenCalledTimes(1)
+    expect.soft(container.querySelector('#comment-0 strong')).toHaveTextContent('Fresh name')
+    expect(container.querySelector('#comment-0 img')).toHaveAttribute('src', '/fresh.png')
+  } finally { cards.mockRestore() }
+})
+
+it('keeps deleted authors anonymous with either a newer directory or a newer comment', () => {
+  const deleted = { ...teammate, deleted: true, displayName: 'Deleted user', avatarUrl: undefined }
+  const person = { ...teammate, avatarUrl: '/old.png' }
+  const timeline = (user: typeof teammate, member?: typeof teammate) => <I18nProvider><ActivityTimeline {...props} events={[]}
+    comments={[{ ...root, user }]} context={makeBootstrap({ users: member ? [member] : [] })} onReaction={vi.fn()}/></I18nProvider>
+  const view = render(timeline(deleted, person))
+  expect(view.container.querySelector('strong')).toHaveTextContent('Deleted user')
+  view.rerender(timeline(person, deleted))
+  expect(view.container.querySelector('strong')).toHaveTextContent('Deleted user')
+  expect(view.container.querySelector('header img')).toBeNull()
+  view.rerender(timeline(person))
+  expect(view.container.querySelector('strong')).toHaveTextContent('Deleted user')
+})
+
 it('shows a remote reply and author update, then uses current rights and handler on first menu use', async () => {
   const old = vi.fn(), latest = vi.fn()
   const timeline = (comments: Comment[], canModerate: boolean, onThreadSubscription: typeof old) =>
