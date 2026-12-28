@@ -52,11 +52,11 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
   const localItems = useMemo(() => summaryItems(rows, tab, inline), [rows, tab, inline])
   const queryKey = summaryQuery ? JSON.stringify({ ...summaryQuery, groupBy: tab, groupCases: undefined, labelGroupId: undefined }) : undefined
   const workspaceKey = workspace.urlKey
-  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey))
   const [retry, setRetry] = useState(0)
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey)) + retry
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
-  const [generation, readController] = useIssueReadGeneration(workspaceKey)
-  const scope = JSON.stringify([viewerId, workspace.id, workspaceKey, authzEpoch, generation, queryKey])
+  const [generation, readController] = useIssueReadGeneration(workspaceKey, true, viewerId && authzEpoch ? () => setRetry(value => value + 1) : undefined)
+  const scope = JSON.stringify([viewerId, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
   useEffect(() => {
     if (!queryKey) return
     const abort = readController()
@@ -66,7 +66,7 @@ export function SavedViewDetailsPanel({ viewerId, authzEpoch, belowFilterBar = f
       if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
     return () => abort.abort()
-  }, [readController, queryKey, scope, retry, summaryRevision, refresh, workspaceKey])
+  }, [readController, queryKey, scope, summaryRevision, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
   const failed = Boolean(queryKey && remote.key === scope && remote.error)
   const items = (queryKey ? (remote.key === scope ? remote.groups ?? [] : []).map(group => {

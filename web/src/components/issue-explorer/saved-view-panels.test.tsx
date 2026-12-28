@@ -153,6 +153,50 @@ it('keeps saved counts through three busy refresh attempts and clears them on re
   } finally { vi.useRealTimers() }
 })
 
+it('retains the saved summary on reconnect only for the same authorized view', async () => {
+  const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: '', count: 4 }] })
+  const page = (epoch: string, viewerId = data.viewer.id, id = view.id, workspace = data.workspace) =>
+    <I18nProvider><SavedViewDetailsPanel inline viewerId={viewerId} authzEpoch={epoch} favorite={false} menu={null}
+      onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users}
+      view={{ ...view, id }} workspace={workspace} summaryQuery={{}}/></I18nProvider>
+  const force = (reconnect: boolean) => act(() => {
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true, reconnect } }))
+  })
+  vi.useFakeTimers()
+  const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+  try {
+    const { rerender } = render(page('1'))
+    await advance()
+    const frame = screen.getByRole('tabpanel')
+    const button = screen.getByRole('button', { name: 'No assignee 4' })
+    button.focus()
+    read.mockResolvedValue({ groups: [{ value: '', count: 7 }] })
+    force(true)
+    expect(button).toHaveFocus()
+    await advance()
+    expect(screen.getByRole('button', { name: 'No assignee 7' })).toBe(button)
+    expect(read).toHaveBeenCalledTimes(2)
+    const fresh = () => screen.queryByRole('button', { name: 'No assignee 7' })
+    for (const next of [page('2'), page('2', 'other'), page('2', 'other', 'v2'), page('2', 'other', 'v2', { ...data.workspace, id: 'different' })]) {
+      rerender(next)
+      expect(screen.getByRole('tabpanel')).toBe(frame)
+      expect(fresh()).toBeNull()
+      await advance()
+      expect(fresh()).toBeVisible()
+    }
+    force(false)
+    expect(fresh()).toBeNull()
+    await advance()
+    read.mockRejectedValueOnce(new ApiError('Denied', 403))
+    force(true)
+    expect(fresh()).toBeVisible()
+    await advance()
+    expect(fresh()).toBeNull()
+    expect(screen.getByText('Could not load view summary')).toBeVisible()
+    expect(read).toHaveBeenCalledTimes(8)
+  } finally { vi.useRealTimers() }
+})
+
 it('clears saved counts on a forced reset', async () => {
   const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: '', count: 4 }] })
   render(<I18nProvider><SavedViewDetailsPanel inline favorite={false} menu={null} onClose={vi.fn()} onSummaryItemSelect={vi.fn()} onToggleFavorite={vi.fn()} rows={[]} users={data.users} view={view} workspace={data.workspace} summaryQuery={{}}/></I18nProvider>)

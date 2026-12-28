@@ -101,7 +101,8 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     ...(typeof query === 'function' ? query(now) : query),
     archived: config.showArchived ? 'all' as const : 'false' as const, includeStatusHistory: config.measure === 'timeInStatus',
   })), [query, config.showArchived, config.measure])
-  const remote = useInsightSource(data, selection, refreshKey, countsOnly, countsOnly ? config : undefined, Boolean(target))
+  const refresh = () => setRefreshKey(value => value + 1)
+  const remote = useInsightSource(data, selection, refreshKey, countsOnly, countsOnly ? config : undefined, Boolean(target), view.id, refresh)
   const source = query ? remote.rows : config.showArchived ? allRows : rows
   const insight = useMemo(() => { void refreshKey; return remote.insight ?? buildInsightData(source, config, data) }, [config, data, refreshKey, source, remote.insight])
   const personal = insightsConfigKey(config) !== sharedKey
@@ -119,7 +120,6 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   const sliceLabel = dimensionLabel(config.slice, data)
   const copyMarkdown = () => void navigator.clipboard.writeText(insightsMarkdown(insight, config, t(sliceLabel), t)).then(() => toast.success(t('Insights copied as Markdown')))
   const exportCsv = () => exportInsightsCsv(insight, config, view.name)
-  const refresh = () => setRefreshKey(value => value + 1)
   // The reference app: picking another measure clears the "Time in status" statuses; ticking a status switches to that measure.
   const selectMeasure = (measure: SavedViewInsightMeasure) => setConfig(current => current.measure === measure ? current : { ...current, measure, timeInStatusIds: [] })
   const toggleStatuses = (values: string[]) => setConfig(current => {

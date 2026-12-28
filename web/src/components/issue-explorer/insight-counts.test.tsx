@@ -110,6 +110,42 @@ it('uses encounter order from pages when the workflow comparator ties', async ()
   expect(cells()[0]).toBe(states[1].name)
 })
 
+it.each(['counts', 'pages'])('retains the %s chart on reconnect only for the same authorized view', async source => {
+  const snapshot = { ...data, sync: { ...data.sync, authzEpoch: '1' } } as BootstrapData
+  const query = source === 'pages' ? { filter: { field: 'createdAt' } } : {}
+  const read = source === 'pages' ? pages : counts
+  const { rerender } = render(panel(snapshot, query))
+  await advance()
+  const table = screen.getByRole('table')
+  const frame = screen.getByLabelText('View insights')
+  expect(cells()).toContain('1')
+  read.mockResolvedValue(source === 'pages' ? { items: [item, { ...item, id: 'second' }] } : reply(2))
+  act(() => invalidate({ force: true, reconnect: true }))
+  expect(screen.queryByRole('table')).toBe(table)
+  expect(cells()).toContain('1')
+  await advance(2100)
+  expect(cells()).toContain('2')
+  expect(read).toHaveBeenCalledTimes(2)
+  const changed = { ...snapshot, sync: { ...snapshot.sync!, authzEpoch: '2' } }
+  for (const next of [changed, { ...changed, viewer: teammate }, { ...changed, viewer: teammate, workspace: { ...data.workspace, id: 'different' } }]) {
+    rerender(panel(next, query))
+    expect(screen.getByLabelText('View insights')).toBe(frame)
+    expect(screen.queryByRole('table')).toBeNull()
+    await advance()
+    expect(cells()).toContain('2')
+  }
+  act(() => invalidate({ force: true }))
+  expect(screen.queryByRole('table')).toBeNull()
+  await advance()
+  read.mockRejectedValueOnce(new ApiError('Denied', 403))
+  act(() => invalidate({ force: true, reconnect: true }))
+  expect(cells()).toContain('2')
+  await advance(2100)
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(screen.getByRole('alert')).toBeVisible()
+  expect(read).toHaveBeenCalledTimes(7)
+})
+
 it('clears on access reset, ignores a late reply and clears again on refusal', async () => {
   let finish!: (result: unknown) => void
   counts.mockResolvedValueOnce(reply()).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))

@@ -71,10 +71,10 @@ async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfi
   }
 }
 
-export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false) {
+export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false, viewId?: string, onReconnect?: () => void) {
   const [state, setState] = useState<InsightRead & { key: string; error?: string }>()
   const [cutoff, setCutoff] = useState<string>()
-  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
+  const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey, true, data.sync?.authzEpoch ? onReconnect : undefined)
   const [scope, moving] = useMemo(() => {
     if (typeof query !== 'function') return [JSON.stringify(query), false] as const
     // Freeze the identity independently of each read’s clock. A changed day also detects calendar filters.
@@ -82,7 +82,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     return [stable, stable !== JSON.stringify(query(86400001))] as const
   }, [query])
   const axes = config && [config.slice, config.segment, config.hideEmptySlice, config.hideEmptySegment]
-  const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, scope, moving, axes])
+  const key = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.viewerRole, data.sync?.authzEpoch, viewId, scope, moving, axes])
   // A completed walk also answers the chart. Only drill from counts when pages are absent.
   const opening = Boolean(drilled && state?.key === key && state.answer)
   useResetOnChange([key], () => setState(undefined))

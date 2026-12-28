@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLatestRef } from './use-latest-ref'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { spreadReconnectRead } from '@/lib/read-retry'
@@ -14,7 +15,8 @@ registerSessionCacheClearer((_, workspace) => {
 
 // Access resets invalidate the displayed result independently of ordinary refreshes.
 // Scope keys include this counter alongside the viewer, workspace, epoch and query.
-export function useIssueReadGeneration(workspaceKey: string, listenForForce = true) {
+export function useIssueReadGeneration(workspaceKey: string, listenForForce = true, onReconnect?: () => void) {
+  const reconnect = useLatestRef(onReconnect)
   const reconnectUntil = useRef(0)
   const controller = useCallback(() => {
     const attempt = new AbortController()
@@ -36,6 +38,7 @@ export function useIssueReadGeneration(workspaceKey: string, listenForForce = tr
       if (!detail?.force || detail.workspaceKey !== workspaceKey || detail.eventId && lastEvent === detail.eventId) return
       lastEvent = detail.eventId
       reconnectUntil.current = detail.reconnect ? Date.now() + 2000 : 0
+      if (detail.reconnect && reconnect.current) return reconnect.current()
       if (listenForForce) reset(workspaceKey)
     }
     listeners.add(reset)
@@ -44,7 +47,7 @@ export function useIssueReadGeneration(workspaceKey: string, listenForForce = tr
       listeners.delete(reset)
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     }
-  }, [workspaceKey, listenForForce])
+  }, [workspaceKey, listenForForce, reconnect])
   // Paged reads share the cache lifetime across mounts. Other reads also reset on local force events.
   const shared = useMemo(() => {
     if (listenForForce) return generation
