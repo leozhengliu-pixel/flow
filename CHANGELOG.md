@@ -7,6 +7,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
+- Issue lists keep subscriber changes from newer summaries. Flow checks the saved issue when a label or subscriber reply times out or arrives incomplete.
+- Issue menus and bulk edits can add or remove subscribers while keeping teammates’ concurrent choices.
 - When a label edit reports a missing issue, Flow checks which issues are still available and keeps those selected for retry.
 - Direct label requests, retries and separate edits share a 30-second deadline. Flow refreshes affected issues when it expires. Queued edits can keep waiting for a connection.
 - Bulk label changes wait for earlier edits to the selected issues and keep the selection if they cannot start.

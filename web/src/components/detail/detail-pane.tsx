@@ -1,4 +1,4 @@
-import { useLabelPreview } from '@/lib/issue-label-choices'
+import { useLabelPreview, useSubscriberPreview } from '@/lib/issue-label-choices'
 import { Check, ChevronDown, ExternalLink, GitPullRequest, Link2, Plus, Repeat2, RotateCw, X } from 'lucide-react'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { issueCustomerRowData } from '@/components/issue-explorer/customer-filter'
@@ -68,7 +68,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import type { IssueOptionsActions } from '@/components/issue/issue-options-menu'
 import { IssueResources } from './issue-resources'
 import { viewerCanEditIssue } from '@/lib/issue-edit-access'
-import { labelTeamScopeIds, labelsForResource, labelChoice } from '@/lib/labels'
+import { labelTeamScopeIds, labelsForResource, labelChoice, subscriberChoice } from '@/lib/labels'
 import { useI18n } from '@/i18n/i18n'
 import { Toggle } from '@/components/ui/toggle'
 import { DisplayIcon, PlusIcon } from '@/components/ui/view-action-icons'
@@ -198,7 +198,8 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
   const shownLabels=useLabelPreview(issue.id)(issue)
   const toggleLabel=async(id:string)=>{await onUpdate(labelChoice(id,!shownLabels.some(label=>label.id===id))).catch(()=>{})}
   const createLabel=onCreateLabel?async(name:string,groupId?:string)=>{const label=await onCreateLabel(name,groupId);await onUpdate(labelChoice(label.id,true))}:undefined
-  const toggleSubscriber=async(id:string)=>onUpdate({subscriberIds:issue.subscriberIds.includes(id)?issue.subscriberIds.filter(x=>x!==id):[...issue.subscriberIds,id]})
+  const subscriberIds=useSubscriberPreview(issue.id)(issue)
+  const toggleSubscriber=async(id:string)=>onUpdate(subscriberChoice(id,!subscriberIds.includes(id))).catch(()=>{})
   // Inbox owns 1/2/3/H there, so the embedded pane shows the buttons without registering shortcuts.
   const triageActions=inTriage?<TriageHeaderActions key={issue.id} issue={issue} data={data} shortcuts={!embedded} onDone={updated=>onIssueUpdated?.(updated)}/>:undefined
   const descriptionEditor=useRef<Editor|null>(null)
@@ -278,7 +279,7 @@ export function DetailPane({issue,data,titlePending,comments,activities,historyL
         <IssueAttachments attachments={[]} upload={uploadState} onRetry={upload} onDelete={onDeleteAttachment}/>
         {descriptionSelection.panels}
         {embedded&&phoneLayout&&subIssues.length===0?<div className="flow-inbox-detail__divider" aria-hidden="true" />:null}
-        <div className="activity-heading"><span>Activity</span><div><Button className="issue-subscribe-toggle" variant="ghost" size="sm" disabled={Boolean(issue.archivedAt)||issue.assignee?.id===data.viewer.id} title={issue.assignee?.id===data.viewer.id?t('Assignees are subscribed automatically'):undefined} onClick={()=>toggleSubscriber(data.viewer.id)}>{issue.subscriberIds.includes(data.viewer.id)?'Unsubscribe':'Subscribe'}</Button><IssueSubscriberPicker issue={issue} users={data.users} onToggle={toggleSubscriber}/></div></div>
+        <div className="activity-heading"><span>Activity</span><div><Button className="issue-subscribe-toggle" variant="ghost" size="sm" disabled={Boolean(issue.archivedAt)||issue.assignee?.id===data.viewer.id} title={issue.assignee?.id===data.viewer.id?t('Assignees are subscribed automatically'):undefined} onClick={()=>toggleSubscriber(data.viewer.id)}>{subscriberIds.includes(data.viewer.id)?'Unsubscribe':'Subscribe'}</Button><IssueSubscriberPicker issue={{...issue,subscriberIds}} users={data.users} onToggle={toggleSubscriber}/></div></div>
         {historyLoading&&<div className="sr-only" role="status">{t('Loading activity...')}</div>}
         {historyError&&!historyLoading&&<div className="issue-history-state" role="alert"><span>{t('Could not load activity')}: {historyError}</span>{onRetryHistory&&<Button variant="ghost" size="sm" onClick={onRetryHistory}><RotateCw size={14}/>{t('Retry')}</Button>}</div>}
         {/* An issue made from a comment's selection is a sub-issue of this one, in its team and project. */}

@@ -111,13 +111,23 @@ export function groupsForResource(groups: LabelGroup[], resourceType: LabelResou
 /** A bulk "Remove all labels" choice, passed where a label id is expected. */
 export const REMOVE_ALL_LABELS = '__remove-all-labels__'
 
-export const isLabelChoice = (input: IssueUpdateInput) => Boolean(input.addedLabelIds || input.removedLabelIds || input.clearLabels)
+const choiceKeys = ['addedLabelIds', 'removedLabelIds', 'clearLabels', 'addedSubscriberIds', 'removedSubscriberIds', 'clearSubscribers'] as const
+export const isIssueChoice = (input: IssueUpdateInput) => choiceKeys.some(key => input[key] !== undefined)
+
+export function subscriberChoice(id: string, selected: boolean): IssueUpdateInput {
+  return selected ? { addedSubscriberIds: [id] } : { removedSubscriberIds: [id] }
+}
+
+export function bulkSubscriberChoice(action: string, value?: string): IssueUpdateInput | undefined {
+  if (action === 'removeSubscribers') return { clearSubscribers: true }
+  if (action === 'subscribers' && value) return subscriberChoice(value, true)
+}
 
 export function labelChoice(id: string, selected: boolean): IssueUpdateInput {
   return id === REMOVE_ALL_LABELS ? { clearLabels: true } : selected ? { addedLabelIds: [id] } : { removedLabelIds: [id] }
 }
 
 export function unsupportedChoice(error: { status: number; message: string }, input: IssueUpdateInput) {
-  return error.status === 400 && ['addedLabelIds', 'removedLabelIds', 'clearLabels'].some(key =>
+  return error.status === 400 && choiceKeys.some(key =>
     Object.hasOwn(input, key) && error.message === `Unsupported field "${key}"`)
 }

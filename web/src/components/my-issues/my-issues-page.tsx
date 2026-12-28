@@ -1,5 +1,5 @@
-import { useBulkLabels } from '@/lib/issue-label-choices'
-import { isLabelChoice } from '@/lib/labels'
+import { useBulkChoices } from '@/lib/issue-label-choices'
+import { isIssueChoice } from '@/lib/labels'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from './issue-row-actions'
@@ -145,9 +145,9 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     if (!fieldLabel || !option) return
     controller.addFilter({ id: `${field}-${option.id}-${Date.now()}`, field, fieldLabel, operator: 'is', value: option.id, valueLabel: option.label, color: option.color })
   }
-  const bulkLabels = useBulkLabels()
+  const bulkChoices = useBulkChoices()
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
-    if (isLabelChoice(input)) return onUpdateIssue(row.id, input)
+    if (isIssueChoice(input)) return onUpdateIssue(row.id, input)
     const sequence = (mutationSequence.current.get(row.id) ?? 0) + 1
     mutationSequence.current.set(row.id, sequence)
     retryUpdates.current.set(row.id, input)
@@ -204,7 +204,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     const groupUpdate = sourceGroupId === targetGroupId ? {} : explorerBoardGroupUpdate(row, grouping, targetGroupId, data, controller.display.labelGroupId)
     if (!Object.keys(groupUpdate).length && sourceGroupId !== targetGroupId) return
     const update: IssueUpdateInput = { ...groupUpdate, sortOrder }
-    if (isLabelChoice(update)) return void onUpdateIssue(row.id, update).catch(() => {})
+    if (isIssueChoice(update)) return void onUpdateIssue(row.id, update).catch(() => {})
     const snapshot = controller.groups
     const optimistic = optimisticRow(row, update, data)
     controller.replaceGroups(current => reorderMyIssuesGroups(current, optimistic, grouping, targetGroupId, targetIndex))
@@ -421,7 +421,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         }}
       />}
     </MyIssuesSurface>
-    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'labels' ? explorerBulkOptions(action, rowOptions(), { data, teamIds: controller.selectedIssues.map(row => row.teamId) }) : action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { if (action === 'labels' && value && bulkLabels) return bulkLabels(rows, value, controller.finishBulk); void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
+    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'labels' ? explorerBulkOptions(action, rowOptions(), { data, teamIds: controller.selectedIssues.map(row => row.teamId) }) : action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { if (bulkChoices(action, rows, value, controller.finishBulk)) return; void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
   </IssueRowActionsProvider>
 }
 

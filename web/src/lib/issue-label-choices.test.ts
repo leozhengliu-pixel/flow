@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { createLabelChoices, sendLabelChoices } from './issue-label-choices'
+import { createIssueChoices, sendIssueChoices } from './issue-label-choices'
 import { queueIssueUpdate, resetIssueMutationQueue } from './issue-mutation-queue'
 import { makeBootstrap, makeIssue, label } from '@/test/fixtures'
 import { labelChoice } from './labels'
@@ -11,7 +11,7 @@ afterEach(() => {
 })
 
 it('settles just the matching choice over live group membership without changing the row', () => {
-  const store = createLabelChoices()
+  const store = createIssueChoices()
   const other = { ...label, id: 'other' }
   const peer = { ...label, id: 'peer', groupId: undefined }
   const data = makeBootstrap({ labels: [label, other, peer] })
@@ -34,7 +34,7 @@ it('settles just the matching choice over live group membership without changing
 })
 
 it('retains the failed issue when two durable receipts settle together', () => {
-  const store = createLabelChoices()
+  const store = createIssueChoices()
   const ids = ['issue']
   const first = store.begin(ids, { addedLabelIds: ['one'] })
   const second = store.begin(ids, { removedLabelIds: ['one'] })
@@ -58,7 +58,7 @@ it('releases a queued status change when a separate label retry stops answering'
       held.addEventListener('abort', () => reject(held.reason))
     }))
   vi.stubGlobal('fetch', fetch)
-  const edit = sendLabelChoices([issue.id, 'second'], { clearLabels: true }, 'workspace', undefined,
+  const edit = sendIssueChoices([issue.id, 'second'], { clearLabels: true }, 'workspace', undefined,
     new AbortController().signal, saved, failed)
   const status = vi.fn(async () => issue)
   const next = queueIssueUpdate(issue.id, 'issue', { stateId: 'todo' }, status, 'workspace')
@@ -94,7 +94,7 @@ it('bounds separate edits, settles failures immediately and reserves overlapping
     active--
     return Response.json(makeIssue({ id }))
   })
-  const write = (targets: string[]) => sendLabelChoices(targets, labelChoice(label.id, true), 'workspace', undefined,
+  const write = (targets: string[]) => sendIssueChoices(targets, labelChoice(label.id, true), 'workspace', undefined,
     new AbortController().signal, saved, failed)
   const first = write(ids), second = write(['1', '13'])
   await vi.waitFor(() => expect(failed).toHaveBeenCalledOnce())
@@ -109,7 +109,7 @@ it('bounds separate edits, settles failures immediately and reserves overlapping
 })
 
 it('uses disk order once when a live choice also appears before another tab’s removal', () => {
-  const store = createLabelChoices(), row = makeIssue({ labels: [] })
+  const store = createIssueChoices(), row = makeIssue({ labels: [] })
   const input = labelChoice(label.id, true)
   const live = store.begin([row.id], input, 'local')
   const edit = { issueId: row.id, editor: 'tab', createdAt: 0, bytes: 300 }
@@ -120,4 +120,24 @@ it('uses disk order once when a live choice also appears before another tab’s 
   live.finish()
   store.restore()
   expect(store.snapshot(row.id)).toBeUndefined()
+})
+
+it('previews queued subscriber choices over the current row without changing labels or saved subscribers', () => {
+  const store = createIssueChoices()
+  const row = makeIssue({ labels: [label], subscriberIds: ['peer'] })
+  const add = store.begin([row.id], { addedSubscriberIds: ['me'] }, 'pending')
+  const saved = { id: 'pending', issueId: row.id, input: { addedSubscriberIds: ['me'] }, order: 1, bytes: 300, editor: 'tab', createdAt: 0 }
+  store.restore([saved, { ...saved, id: 'next', order: 2, input: { removedSubscriberIds: ['me'] } }])
+  expect(store.subscribers(row)).toEqual(['peer'])
+  store.restore([saved])
+  expect(store.subscribers(row)).toEqual(['peer', 'me'])
+  const clear = store.begin([row.id], { clearSubscribers: true })
+  expect(store.subscribers(row)).toEqual([])
+  clear.settle([row.id], true)
+  clear.finish()
+  expect(store.subscribers({ ...row, subscriberIds: ['peer', 'other'] })).toEqual(['peer', 'other', 'me'])
+  add.settle([row.id])
+  expect(add.finish()).toEqual(new Set([row.id]))
+  expect(store.preview(row, makeBootstrap())).toEqual([label])
+  expect(row.subscriberIds).toEqual(['peer'])
 })

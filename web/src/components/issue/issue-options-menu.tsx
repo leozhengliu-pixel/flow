@@ -1,3 +1,5 @@
+import { subscriberChoice } from '@/lib/labels'
+import { useSubscriberPreview } from '@/lib/issue-label-choices'
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
@@ -218,16 +220,16 @@ export function IssueOptionsMenu({
       setBusy(false)
     }
   }, [busy, closeMenu])
-  const subscribed = Boolean(data?.viewer.id && issue.subscriberIds.includes(data.viewer.id))
+  const subscriberIds = useSubscriberPreview(issue.id)(issue)
+  const subscribed = Boolean(data?.viewer.id && subscriberIds.includes(data.viewer.id))
   const hasReleaseSurface = Boolean(data && (data.releases.length > 0 || data.releasePipelines.length > 0))
   const nowMs = useCurrentTimeMs()
   const cycleDates = cycleDueDateOptions(data?.cycles ?? [], issue.team.id, nowMs, t)
   const viewerId = data?.viewer.id
   const toggleSubscription = useCallback(() => {
     if (!viewerId) return
-    const next = subscribed ? issue.subscriberIds.filter(id => id !== viewerId) : [...issue.subscriberIds, viewerId]
-    void perform(() => onUpdate({ subscriberIds: next }), subscribed ? 'Unsubscribed from issue' : 'Subscribed to issue')
-  }, [viewerId, issue.subscriberIds, onUpdate, perform, subscribed])
+    void perform(() => onUpdate(subscriberChoice(viewerId, !subscribed)), subscribed ? 'Unsubscribed from issue' : 'Subscribed to issue')
+  }, [viewerId, onUpdate, perform, subscribed])
 
   const relationTargets = useIssuesById(data && !mobile ? [issue.parentId, ...issue.relations.map(relation => relation.relatedIssueId)] : [], data ?? { issues: [], workspace: { urlKey: '' } })
   const removableMenuLinks = useMemo(() => {

@@ -73,10 +73,10 @@ func TestIssueLabelIntentOldPeer(t *testing.T) {
 	var old struct {
 		LabelIDs *[]string `json:"labelIds"`
 	}
-	for _, field := range []string{"addedLabelIds", "removedLabelIds", "clearLabels"} {
+	for _, field := range []string{"addedLabelIds", "removedLabelIds", "clearLabels", "addedSubscriberIds", "removedSubscriberIds", "clearSubscribers"} {
 		w := httptest.NewRecorder()
 		var value any = []string{"a"}
-		if field == "clearLabels" {
+		if field == "clearLabels" || field == "clearSubscribers" {
 			value = true
 		}
 		raw := string(mustJSON(t, map[string]any{field: value}))
@@ -87,7 +87,7 @@ func TestIssueLabelIntentOldPeer(t *testing.T) {
 		var current domain.IssueUpdateInput
 		w = httptest.NewRecorder()
 		r = httptest.NewRequest(http.MethodPatch, "/api/issues/a", strings.NewReader(raw))
-		if !peekStrictRequestJSON(r, &current) || !checkLabelEdit(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
+		if !peekStrictRequestJSON(r, &current) || !checkIssueSetEdit(w, r, &current) || issueUpdateIsNoop(domain.Issue{}, current) {
 			t.Fatalf("current decoder skipped %s: %s", field, w.Body)
 		}
 	}
@@ -192,6 +192,10 @@ func TestIssueLabelIntentAdmissionRace(t *testing.T) {
 
 // Receipts for both changes and no-ops must survive an opposite choice.
 func TestIssueLabelIntentReplay(t *testing.T) {
+	checkIssueChoiceReplay(t, false)
+}
+
+func checkIssueChoiceReplay(t *testing.T, subscribers bool) {
 	enableLocalStoreShadowTest(t)
 	f := scaleIssueUpdateSetup(t)
 	id := scaleIssueBatchBulk(t, f, 3)[2]
@@ -202,8 +206,12 @@ func TestIssueLabelIntentReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	body, clear := `{"addedLabelIds":["triage-l-public"]}`, "clearLabels"
+	if subscribers {
+		body, clear = string(mustJSON(t, map[string]any{"addedSubscriberIds": []string{f.data.Viewer.ID}})), "clearSubscribers"
+	}
 	send := func(key string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(`{"addedLabelIds":["triage-l-public"]}`))
+		r := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
 		r.Header = scaleSmallReadRequest(f.scalePlatformFixture, path).Header
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set(localStoreHeader, f.data.Viewer.ID)
@@ -215,11 +223,19 @@ func TestIssueLabelIntentReplay(t *testing.T) {
 	}
 	keys := []string{"667e3c46-1d81-4fc8-a556-776cdb6a906b", "667e3c46-1d81-4fc8-a556-776cdb6a906c"}
 	for _, key := range keys {
-		checkIntentIssue(t, send(key), 2, "triage-l-public")
+		if subscribers {
+			if got := checkIntentIssue(t, send(key), 2); !slices.Equal(got.SubscriberIDs, []string{f.principals[2].user.ID, f.data.Viewer.ID}) {
+				t.Fatalf("added subscribers %v", got.SubscriberIDs)
+			}
+		} else {
+			checkIntentIssue(t, send(key), 2, "triage-l-public")
+		}
 	}
-	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+path, map[string]any{"clearLabels": true}, ws, 200)
+	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+path, map[string]any{clear: true}, ws, 200)
 	for _, key := range keys {
-		checkIntentIssue(t, send(key), 3)
+		if got := checkIntentIssue(t, send(key), 3); subscribers && len(got.SubscriberIDs) != 0 {
+			t.Fatal("replay changed subscribers")
+		}
 	}
 }
 
@@ -320,9 +336,10 @@ func TestBatchLabelIntentAtomic(t *testing.T) {
 			settings := data.TeamSettings[issue.Team.ID]
 			settings.ParentTeamID = "tm-parent"
 			data.TeamSettings[issue.Team.ID] = settings
-			if i == 0 {
+			if i == 0 || archived {
 				issue.Labels = []domain.IssueLabel{*labelByID(data, "inherited")}
-			} else if archived {
+			}
+			if i == 1 && archived {
 				issue.ArchivedAt = &now
 			}
 		}
@@ -532,6 +549,11 @@ func TestIssueLabelIntentStatements(t *testing.T) {
 			}
 			count := func(field string) (int, int) {
 				s := f.reset(t, "installed")
+				table, value, reads := "issue_label_records", "triage-l-public", 2
+				subscribers := field == "subscriberIds" || field == "addedSubscriberIds"
+				if subscribers {
+					table, value, reads = "issue_subscriber_records", f.data.Viewer.ID, 1
+				}
 				var mu sync.Mutex
 				var total, selected int
 				groups := map[string]int{}
@@ -546,14 +568,14 @@ func TestIssueLabelIntentStatements(t *testing.T) {
 						groups["history"]++
 					case strings.HasPrefix(q, "INSERT INTO issue_records("):
 						groups["issue writes"]++
-					case strings.HasPrefix(q, "INSERT INTO issue_label_records("):
+					case strings.HasPrefix(q, "INSERT INTO "+table+"("):
 						groups["membership writes"]++
 					default:
 						return
 					}
 					selected++
 				})
-				update := map[string]any{field: []string{"triage-l-public"}}
+				update := map[string]any{field: []string{value}}
 				if n == 1 {
 					path := "/api/issues/" + ids[0]
 					r := httptest.NewRequestWithContext(ctx, http.MethodPatch, path, strings.NewReader(string(mustJSON(t, update))))
@@ -561,7 +583,13 @@ func TestIssueLabelIntentStatements(t *testing.T) {
 					r.Header.Set("Content-Type", "application/json")
 					w := httptest.NewRecorder()
 					f.host.Config.Handler.ServeHTTP(w, r)
-					checkIntentIssue(t, w, 2, "triage-l-public")
+					if subscribers {
+						if got := checkIntentIssue(t, w, 2); !slices.Equal(got.SubscriberIDs, []string{value}) {
+							t.Fatalf("subscribers %v", got.SubscriberIDs)
+						}
+					} else {
+						checkIntentIssue(t, w, 2, "triage-l-public")
+					}
 				} else {
 					want := map[string][]string{}
 					for _, id := range ids {
@@ -572,13 +600,18 @@ func TestIssueLabelIntentStatements(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				t.Logf("%s selected=%d total=%d groups=%v", field, selected, total, groups)
-				if len(groups) != 4 || groups["history"] < 2 || groups["issue reads"] < 2 {
+				if len(groups) != 4 || groups["history"] < 2 || groups["issue reads"] < reads {
 					t.Fatalf("incomplete count %v", groups)
 				}
 				return selected, total
 			}
 			if n == 1 {
-				base, total := count("labelIds")
+				// A subscriber uses the same direct issue lock as a replacement.
+				base, total := count("subscriberIds")
+				if actual, all := count("addedSubscriberIds"); actual > base || all > total {
+					t.Fatalf("subscriber choice %d/%d, replacement %d/%d", actual, all, base, total)
+				}
+				base, total = count("labelIds")
 				if actual, all := count("addedLabelIds"); actual > base || all > total {
 					t.Fatalf("one choice %d/%d, replacement %d/%d", actual, all, base, total)
 				}
@@ -644,6 +677,7 @@ func TestBatchLabelIntentReceivers(t *testing.T) {
 					requireSeparateLabelEdits(t, f, s, ids, body)
 					requireSeparateLabelEdits(t, f, s, ids, map[string]any{"removedLabelIds": sets[ids[0]]})
 					requireSeparateLabelEdits(t, f, s, ids, map[string]any{"clearLabels": true})
+					requireSeparateLabelEdits(t, f, s, ids, map[string]any{"clearSubscribers": true})
 					if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 2}, false); w.Code != 200 {
 						t.Fatalf("priority status %d", w.Code)
 					}

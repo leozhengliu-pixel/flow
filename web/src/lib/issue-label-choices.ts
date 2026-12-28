@@ -3,11 +3,11 @@ import type { Issue, IssueLabel, IssueUpdateInput, LabelGroup } from '@/types/fl
 import { abortableDelay, ApiError, isConnectivityError, jsonRequest, request } from './api-client'
 import { queueIssuesWrite } from './issue-mutation-queue'
 import type { OutboxEdit } from './local-store-outbox-model'
-import { isLabelChoice, labelChoice, unsupportedChoice } from './labels'
+import { bulkSubscriberChoice, isIssueChoice, labelChoice, unsupportedChoice } from './labels'
 import { drainIssueEdits, queueDurableIssueEdit } from './local-store-outbox'
 import type { LocalStoreScope } from './local-store-notice'
 
-export const confirmedLabelEdits = new WeakSet<Issue>()
+export const confirmedIssueChoices = new WeakSet<Issue>()
 
 type Row = { id: string; labels?: IssueLabel[] }
 type Directory = { labels: IssueLabel[]; labelGroups: LabelGroup[] }
@@ -16,6 +16,7 @@ type Write = (ids: string[], input: IssueUpdateInput, finish?: Finish) => Promis
 
 function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory) {
   if (input.clearLabels) return []
+  if (!input.addedLabelIds && !input.removedLabelIds) return labels
   const add = data.labels.find(label => input.addedLabelIds?.includes(label.id))
   const single = add?.groupId && data.labelGroups.find(group => group.id === add.groupId && !group.multiSelect && !group.archivedAt)
   const kept = labels.filter(label => !input.removedLabelIds?.includes(label.id) &&
@@ -24,32 +25,41 @@ function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory)
 }
 
 // One instance per viewer and workspace. Only chips and menu checks subscribe.
-export function createLabelChoices() {
+export function createIssueChoices() {
   const restored = new Map<string, Map<string, IssueUpdateInput>>()
   const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string }[]; failed: boolean; inFlight: number }>()
   const listeners = new Set<() => void>()
   let revision = 0
   const notify = () => { revision++; listeners.forEach(listener => listener()) }
+  function projectChoices<T>(id: string, value: T, apply: (previous: T, input: IssueUpdateInput) => T) {
+    const disk = restored.get(id)
+    for (const edit of disk?.values() ?? []) value = apply(value, edit)
+    for (const edit of pending.get(id)?.choices ?? []) {
+      if (!edit.mutationId || !disk?.has(edit.mutationId)) value = apply(value, edit.input)
+    }
+    return value
+  }
   return {
     session: new AbortController().signal,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     snapshot: (id?: string) => id && !restored.has(id) ? pending.get(id)?.choices : revision,
     restore(edits: OutboxEdit[] = []) {
       restored.clear()
-      for (const { id, issueId, input } of edits) if (isLabelChoice(input)) {
+      for (const { id, issueId, input } of edits) if (isIssueChoice(input)) {
         const choices = restored.get(issueId) ?? new Map<string, IssueUpdateInput>()
         restored.set(issueId, choices.set(id, input))
       }
       notify()
     },
     preview(row: Row, data: Directory) {
-      const disk = restored.get(row.id)
-      let labels = row.labels ?? []
-      for (const edit of disk?.values() ?? []) labels = project(labels, edit, data)
-      for (const edit of pending.get(row.id)?.choices ?? []) {
-        if (!edit.mutationId || !disk?.has(edit.mutationId)) labels = project(labels, edit.input, data)
-      }
-      return labels
+      return projectChoices(row.id, row.labels ?? [], (labels, input) => project(labels, input, data))
+    },
+    subscribers(row: Pick<Issue, 'id' | 'subscriberIds'>) {
+      return projectChoices(row.id, row.subscriberIds, (ids, { clearSubscribers, removedSubscriberIds, addedSubscriberIds }) => {
+        if (clearSubscribers) return []
+        const kept = removedSubscriberIds ? ids.filter(id => !removedSubscriberIds.includes(id)) : ids
+        return addedSubscriberIds ? [...new Set([...kept, ...addedSubscriberIds])] : kept
+      })
     },
     begin(ids: string[], input: IssueUpdateInput, mutationId?: string) {
       const token = { input, mutationId }
@@ -84,24 +94,38 @@ export function createLabelChoices() {
   }
 }
 
-export const LabelChoices = createContext<{ store: ReturnType<typeof createLabelChoices>; directory: Directory; write: Write } | undefined>(undefined)
+export const IssueChoices = createContext<{ store: ReturnType<typeof createIssueChoices>; directory: Directory; write: Write } | undefined>(undefined)
 const idle = () => () => {}
-export function useLabelPreview(id?: string, enabled = true) {
-  const context = useContext(LabelChoices)
+function useChoicePreview(id?: string, enabled = true) {
+  const context = useContext(IssueChoices)
   useSyncExternalStore(enabled && context ? context.store.subscribe : idle, () => enabled && context?.store.snapshot(id))
+  return context
+}
+
+export function useSubscriberPreview(id?: string) {
+  const context = useChoicePreview(id)
+  return (row: Pick<Issue, 'id' | 'subscriberIds'>) => context ? context.store.subscribers(row) : row.subscriberIds
+}
+
+export function useLabelPreview(id?: string, enabled = true) {
+  const context = useChoicePreview(id, enabled)
   return (row: Row) => context ? context.store.preview(row, context.directory) : row.labels ?? []
 }
 
-export function useBulkLabels() {
-  const context = useContext(LabelChoices)
-  if (!context) return
-  return (rows: Row[], value: string, finish: Finish) => {
-    const selected = rows.every(row => context.store.preview(row, context.directory).some(label => label.id === value))
-    void context.write(rows.map(row => row.id), labelChoice(value, !selected), finish).catch(() => {})
+export function useBulkChoices() {
+  const context = useContext(IssueChoices)
+  return (action: string, rows: Row[], value: string | undefined, finish: Finish) => {
+    if (!context) return false
+    const input = action === 'labels' && value
+      ? labelChoice(value, !rows.every(row => context.store.preview(row, context.directory).some(label => label.id === value)))
+      : bulkSubscriberChoice(action, value)
+    if (!input) return false
+    void context.write(rows.map(row => row.id), input, finish).catch(() => {})
+    return true
   }
 }
 
-export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspace: string, scope: LocalStoreScope | undefined,
+export function sendIssueChoices(ids: string[], input: IssueUpdateInput, workspace: string, scope: LocalStoreScope | undefined,
   signal: AbortSignal, saved: (issues: Issue[]) => void, failed: (ids: string[], error: unknown) => void, mutationId?: string) {
   // Start one deadline at dispatch, shared by the batch, separate edits and retry delays.
   const timeout = new AbortController()
@@ -173,4 +197,4 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
   }, workspace).finally(() => timeout.abort()).then(rows => receipt ?? rows)
 }
 
-export const uncertainLabelWrite = (error: unknown) => isConnectivityError(error) || error instanceof ApiError && error.status >= 500
+export const uncertainIssueWrite = (error: unknown) => isConnectivityError(error) || error instanceof SyntaxError || error instanceof ApiError && error.status >= 500

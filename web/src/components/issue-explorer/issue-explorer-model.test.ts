@@ -330,7 +330,10 @@ describe('issue explorer workflow model', () => {
     await executeExplorerBulkAction({ action: 'labels', ids: [issue.id], value: label.id, data, issuesById, onUpdateIssue, onUpdateIssues })
     expect(onUpdateIssues).toHaveBeenCalledWith([issue.id], { removedLabelIds: [label.id] })
     await executeExplorerBulkAction({ action: 'subscribers', ids: [issue.id], value: teammate.id, data, issuesById, onUpdateIssue, onUpdateIssues })
-    expect(onUpdateIssue).toHaveBeenLastCalledWith(issue.id, { subscriberIds: [viewer.id, teammate.id] })
+    expect(onUpdateIssues).toHaveBeenLastCalledWith([issue.id], { addedSubscriberIds: [teammate.id] })
+    await executeExplorerBulkAction({ action: 'removeSubscribers', ids: [issue.id], data, issuesById, onUpdateIssue, onUpdateIssues })
+    expect(onUpdateIssues).toHaveBeenLastCalledWith([issue.id], { clearSubscribers: true })
+    expect(onUpdateIssue).not.toHaveBeenCalled()
     await executeExplorerBulkAction({ action: 'unassignMe', ids: [issue.id], data, issuesById, onUpdateIssue, onUpdateIssues })
     expect(onUpdateIssues).toHaveBeenCalledWith([issue.id], { assigneeId: '' })
 

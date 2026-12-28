@@ -303,6 +303,7 @@ dialect	./cmd/server	TestBatchLabelIntentReceiversOnPeer
 dialect	./cmd/server	TestBatchLabelIntentReplyAccess
 dialect	./cmd/server	TestBatchLabelIntentRevoked
 dialect	./cmd/server	TestBatchReparentRejectsDeepCycle
+dialect	./cmd/server	TestBatchSubscriberIntentAtomic
 dialect	./cmd/server	TestBatchVersionsAtomic
 dialect	./cmd/server	TestBatchVersionsProjection
 dialect	./cmd/server	TestBatchVersionsRenamedLabel
@@ -1067,6 +1068,11 @@ dialect	./cmd/server	TestIssueSimilarDuringPeerLag
 dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
+dialect	./cmd/server	TestIssueSubscriberIntentAccess
+dialect	./cmd/server	TestIssueSubscriberIntentAdmissionRace
+dialect	./cmd/server	TestIssueSubscriberIntentArchived
+dialect	./cmd/server	TestIssueSubscriberIntentEffects
+dialect	./cmd/server	TestIssueSubscriberIntentReplay
 dialect	./cmd/server	TestIssueTaskDetailDuringPeerLag
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP

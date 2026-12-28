@@ -1,7 +1,7 @@
 import { keepTitleRecovery, titleRecoveryKey } from './issue-title-recovery'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
 import { ApiError, isConnectivityError, jsonRequest, realtimeClientId, request, sessionWrite } from './api-client'
-import { isLabelChoice, unsupportedChoice } from './labels'
+import { isIssueChoice, unsupportedChoice } from './labels'
 import { issueQueueKey } from './issue-mutation-queue'
 import { readAuthSession, signedOut } from './api-startup'
 import { clearLocalStores, LocalStoreDB, localStoreGeneration, retainedLocalAuthority, retainedLocalStores } from './local-store-db'
@@ -26,7 +26,7 @@ export const hasPendingIssueEdit = (scope: LocalStoreScope, ids: Set<string>) =>
 export function queueDurableIssueEdit(scope: LocalStoreScope, issueId: string, input: IssueUpdateInput, mutationId?: string) {
   // A team move can retire the outbox's own grant. Its caller also needs the
   // server's new issue identifier, which the cross-tab receipt doesn't carry.
-  if (input.teamId !== undefined || (input.expectedVersion === undefined && !isLabelChoice(input)) || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
+  if (input.teamId !== undefined || (input.expectedVersion === undefined && !isIssueChoice(input)) || forbiddenFields.some(field => Object.hasOwn(input, field))) return undefined
   const tab = tabs.get(localStoreOwnerName(scope))
   if (!tab) return undefined
   const staged = sessionWrite(() => tab.enqueue(issueId, input, mutationId))()
@@ -233,7 +233,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
           if (!(error instanceof ApiError) || isConnectivityError(error) || error.status === 429 || error.status >= 500) {
             const refused = error instanceof ApiError && (error.status === 429 || error.status === 503 &&
               (error.code === 'access_changed' || error.code === 'authorization_busy'))
-            if (isLabelChoice(edit.input)) retries.set(id, { count: retry?.count ?? 0, after: 0, uncertain: uncertain || !refused })
+            if (isIssueChoice(edit.input)) retries.set(id, { count: retry?.count ?? 0, after: 0, uncertain: uncertain || !refused })
             throw error
           }
           saved = false

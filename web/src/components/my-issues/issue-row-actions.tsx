@@ -1,3 +1,5 @@
+import { subscriberChoice } from '@/lib/labels'
+import { useSubscriberPreview } from '@/lib/issue-label-choices'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { useNavigate } from 'react-router-dom'
@@ -132,7 +134,8 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
   const issue = useLinkedIssue(needsIssueRecord ? row.id : undefined, data, true) ?? cached
   const { t } = useI18n()
   const viewerId = data.viewer.id
-  const subscribed = Boolean(issue?.subscriberIds.includes(viewerId))
+  const subscribers = useSubscriberPreview(row.id)
+  const subscribed = Boolean(issue && subscribers(issue).includes(viewerId))
   const favorite = Boolean(findFavorite(data.favorites, viewerId, 'issue', row.id))
   const url = `${location.origin}${row.href ?? `/${data.workspace.urlKey}/issue/${row.identifier}`}`
   const settings = data.userSettings?.[viewerId]
@@ -243,7 +246,7 @@ function ActionGroups({ row, onDelete }: { row: MyIssuesRowData; onDelete?: () =
     </Sub>
     <Separator/>
     <Item top label={favorite ? 'Unfavorite' : 'Favorite'} shortcut="⌥ F" onSelect={() => void toggleFavoriteFor(data, 'issue', row.id, !favorite, favorite)}/>
-    <Item top label={subscribed ? 'Unsubscribe' : 'Subscribe'} shortcut="⇧ S" onSelect={() => issue && void update({ subscriberIds: subscribed ? issue.subscriberIds.filter(id => id !== viewerId) : [...issue.subscriberIds, viewerId] }, subscribed ? 'Unsubscribed' : 'Subscribed')}/>
+    <Item top label={subscribed ? 'Unsubscribe' : 'Subscribe'} shortcut="⇧ S" onSelect={() => issue && void update(subscriberChoice(viewerId, !subscribed), subscribed ? 'Unsubscribed' : 'Subscribed')}/>
     <Sub label="Remind me" shortcut="⇧ H">
       <Item label="An hour from now" onSelect={() => remind(new Date(Date.now() + 3600_000))}/>
       <Item label="Tomorrow" onSelect={() => remind(at(1))}/>

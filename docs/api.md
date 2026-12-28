@@ -379,6 +379,31 @@ edits. A failed check returns 503. Only retry as individual edits on the
 specific separate-edits response. Individual requests can succeed separately
 and can start more loop runs. Label-only webhooks do not require this fallback.
 
+## Editing issue subscribers
+
+Use `PATCH /api/issues/{id}` with
+`{"addedSubscriberIds":["u1"],"removedSubscriberIds":["u2"]}` to change
+individual subscriptions. Either array can be omitted. To clear every
+subscriber, including people added since you opened the issue, send
+`{"clearSubscribers":true}`. Sending `subscriberIds` still replaces the list.
+
+Use only subscriber choices and optional version checks. Clear excludes both
+arrays. IDs must be known, nonblank and distinct across both arrays. A former
+member may stay or be removed, but cannot be newly subscribed. The same
+permissions and notification rules apply as for a replacement.
+
+Each change applies to the locked issue. Existing subscribers keep their
+order and new subscribers follow in request order. Opposite choices follow
+commit order. An unchanged list preserves the version and creates no history,
+event or notification. A changed PATCH reports the resulting `subscriberIds`
+in the issue event. An optional `expectedVersion` checks that field’s history.
+
+For the internal batch route, send one choice for all selected issues, such as
+`{"issueIds":["a","b"],"update":{"addedSubscriberIds":["u1"]}}`.
+The version, atomicity, separate-edit and replay rules for labels apply.
+On older servers the browser retries an unsupported choice with the same
+fields. It never turns the choice into a replacement.
+
 ## Deleting a selection
 
 The web app sends one request to the internal route

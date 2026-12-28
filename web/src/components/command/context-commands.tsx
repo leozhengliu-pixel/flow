@@ -1,4 +1,4 @@
-import { useLabelPreview } from '@/lib/issue-label-choices'
+import { useLabelPreview, useSubscriberPreview } from '@/lib/issue-label-choices'
 /**
  * Context actions for ⌘K: with an issue open or issues selected
  * the menu leads with issue actions, and "…" actions open a nested page of
@@ -33,7 +33,7 @@ import { changePulseSubscription, projectPulseSubscribed, sessionPulseChoice } f
 import { estimatePickerOptions } from '@/lib/estimates'
 import { EstimateIcon, EstimateValueIcon } from '@/components/issue/estimate-icon'
 import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-actions'
-import { commonIssueLabels, labelsForResource, labelChoice, isLabelChoice } from '@/lib/labels'
+import { commonIssueLabels, labelsForResource, labelChoice, isIssueChoice, subscriberChoice } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
 import { statesForTeams, teamStateChanges } from '@/lib/team-workflow'
@@ -172,6 +172,7 @@ export function useContextCommands({ context, data, page, query, handlers, close
   close: () => void
   t: (value: string) => string
 }): { heading: string; actions: ContextAction[]; options: PageOption[]; labels?: LabelCommands } {
+  const subscribers = useSubscriberPreview()
   const preview = useLabelPreview(undefined, page?.id === 'labels' || page?.id === 'labelGroup')
   const { refs, issues, remember, retry } = useContextIssues(context, data)
   const { formatDate } = useI18n()
@@ -183,15 +184,15 @@ export function useContextCommands({ context, data, page, query, handlers, close
   if (context.kind === 'document') return { heading: 'Document', actions: [], options: [] }
   if (context.kind === 'release') return { heading: '', actions: [], options: [] }
   const batch = handlers.onUpdateIssues
-  if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => isLabelChoice(input) ? batch(ids, input) : batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
-  const commands = issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate, preview })
+  if (batch && data.issueCollectionPaged && context.source === 'selection') handlers = { ...handlers, onUpdateIssues: (ids, input) => isIssueChoice(input) ? batch(ids, input) : batch(ids, input, refs.filter((row): row is CommandIssueRef & { version: number } => row.version !== undefined)) }
+  const commands = issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate, preview, subscribers })
   if (issues.length === refs.length) return commands
   const status = retry ? 'Retry' : 'Loading…'
   const actions = commands.actions.map(action => action.id === 'ctx-subscribe' ? { ...action, label: 'Subscribe', detail: t(status), run: retry } : action)
   return { ...commands, actions, labels: undefined, options: commands.labels ? [{ id: 'selection', label: status, select: retry, forceMount: true }] : commands.options }
 }
 
-function issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate, preview }: {
+function issueCommands({ context, data, page, query, handlers, close, t, refs, issues, remember, candidates, formatDate, preview, subscribers }: {
   context: IssueCommandContext
   data: BootstrapData
   page: CommandPage | undefined
@@ -202,6 +203,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
   refs: CommandIssueRef[]
   issues: Issue[]
   preview: ReturnType<typeof useLabelPreview>
+  subscribers: ReturnType<typeof useSubscriberPreview>
   remember: (updated: unknown) => void
   candidates: Issue[]
   formatDate: (value: string, options?: Intl.DateTimeFormatOptions) => string
@@ -227,13 +229,6 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     const teamOf = new Map(issues.map(issue => [issue.id, issue.team.id]))
     return Promise.all(teamStateChanges(data, ids.map(id => ({ id, teamId: teamOf.get(id) })), stateId).map(change => guard(onUpdateIssues(change.ids, { stateId: change.stateId }))))
   }
-  /** Per-issue changes that depend on each issue's current value. */
-  const applyEach = (build: (issue: Issue) => IssueUpdateInput | undefined) => Promise.all(issues.map(issue => {
-    const input = build(issue)
-    if (!input) return undefined
-    if (single && context.onUpdate) return guard(context.onUpdate(input))
-    return handlers.onUpdateIssue ? guard(handlers.onUpdateIssue(issue.id, input)) : undefined
-  }))
   const same = <T,>(read: (issue: Issue) => T) => issues.length === ids.length && issues.length > 0 && issues.every(issue => read(issue) === read(issues[0])) ? read(issues[0]) : undefined
   const choose = (work: () => Promise<unknown>) => () => { close(); return work() }
 
@@ -241,7 +236,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
   const teamSettings = oneTeam ? resolvedTeamSettings(data.teamSettings ?? {}, oneTeam) : undefined
   const estimatesUsed = Boolean(teamSettings && teamSettings.estimateType && teamSettings.estimateType !== 'notUsed')
   const allMine = issues.length > 0 && issues.every(issue => issue.assignee?.id === viewerId)
-  const subscribed = issues.length > 0 && issues.every(issue => issue.subscriberIds.includes(viewerId))
+  const subscribed = issues.length > 0 && issues.every(issue => subscribers(issue).includes(viewerId))
   const url = (issue: Pick<Issue, 'identifier' | 'title'>) => `${location.origin}${issuePath(data.workspace.urlKey, issue)}`
   const copyIssues = (text: (issue: CommandIssueRef) => string, message: string) => copyText(refs.map(ref => text(issues.find(issue => issue.id === ref.id) ?? ref)).join('\n'), t(message))
   const copyBranch = async () => {
@@ -279,8 +274,8 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     ...(single && context.source === 'detail' && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, 'customer-requests') ? [{ id: 'ctx-customer-request', label: 'Add customer request to issue…', icon: <IssueActionGlyph label="Add customer request…" fallback={<UserRound/>}/>, shortcut: isMacPlatform() ? ['Ctrl', 'R'] : ['Ctrl', 'Alt', 'R'], keywords: 'new customer request need', run: () => { close(); requestIssueCustomerRequest(ids[0]) } }] : []),
     ...releaseActions,
     subscribed
-      ? { id: 'ctx-subscribe', label: 'Unsubscribe', icon: <BellOff/>, keywords: 'notifications', run: choose(() => applyEach(issue => ({ subscriberIds: issue.subscriberIds.filter(id => id !== viewerId) }))) }
-      : { id: 'ctx-subscribe', label: 'Subscribe', icon: <Bell/>, keywords: 'notifications', run: choose(() => applyEach(issue => issue.subscriberIds.includes(viewerId) ? undefined : ({ subscriberIds: [...issue.subscriberIds, viewerId] }))) },
+      ? { id: 'ctx-subscribe', label: 'Unsubscribe', icon: <BellOff/>, keywords: 'notifications', run: choose(() => apply(subscriberChoice(viewerId, false))) }
+      : { id: 'ctx-subscribe', label: 'Subscribe', icon: <Bell/>, keywords: 'notifications', run: choose(() => apply(subscriberChoice(viewerId, true))) },
     { id: 'ctx-copy-id', label: 'Copy issue ID', icon: <Clipboard/>, shortcut: ['⌘', '.'], keywords: 'identifier', run: choose(() => copyIssues(issue => issue.identifier, 'Copied issue ID')) },
     { id: 'ctx-copy-url', label: 'Copy issue URL', icon: <Link2/>, shortcut: ['⌘', '⇧', ','], keywords: 'link', run: choose(() => copyIssues(url, 'Copied issue URL')) },
     { id: 'ctx-copy-branch', label: 'Copy git branch name', icon: <GitBranch/>, shortcut: ['⌘', '⇧', '.'], keywords: 'git', run: choose(copyBranch) },

@@ -1826,9 +1826,11 @@ export interface IssueSLAWebhookEvent {
 
 export interface IssueUpdateInput {
   addedLabelIds?: string[]
+  addedSubscriberIds?: string[]
   archived?: boolean | null
   assigneeId?: string | null
   clearLabels?: true
+  clearSubscribers?: true
   contentState?: string | null
   cycleId?: string | null
   delegateId?: string | null
@@ -1851,6 +1853,7 @@ export interface IssueUpdateInput {
   /** "" stops; DueDate is the current due date */
   recurrence?: string | null
   removedLabelIds?: string[]
+  removedSubscriberIds?: string[]
   slaBreachesAt?: string | null
   slaType?: string | null
   /** SnoozedUntil hides a triage issue until the time passes; "" clears it. */

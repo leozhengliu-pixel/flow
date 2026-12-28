@@ -3500,14 +3500,43 @@ type IssueUpdateInput struct {
 	RemovedLabelsRaw json.RawMessage `json:"removedLabelIds,omitempty"`
 	RemovedLabelIDs  []string        `json:"-"`
 	ClearLabels      json.RawMessage `json:"clearLabels,omitempty"`
+
+	AddedSubscribersRaw   json.RawMessage `json:"addedSubscriberIds,omitempty"`
+	AddedSubscriberIDs    []string        `json:"-"`
+	RemovedSubscribersRaw json.RawMessage `json:"removedSubscriberIds,omitempty"`
+	RemovedSubscriberIDs  []string        `json:"-"`
+	ClearSubscribers      json.RawMessage `json:"clearSubscribers,omitempty"`
 }
 
 func (u IssueUpdateInput) EditsLabels() bool {
 	return u.AddedLabelsRaw != nil || u.RemovedLabelsRaw != nil || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil || u.ClearLabels != nil
 }
 
-// LabelReferences supplies the metadata keys for locks and reads, never the replacement list.
-func (u IssueUpdateInput) LabelReferences() IssueUpdateInput {
+func (u IssueUpdateInput) EditsSubscribers() bool {
+	return u.AddedSubscribersRaw != nil || u.RemovedSubscribersRaw != nil || u.AddedSubscriberIDs != nil || u.RemovedSubscriberIDs != nil || u.ClearSubscribers != nil
+}
+
+func (u IssueUpdateInput) EditsSet() bool {
+	return u.EditsLabels() || u.EditsSubscribers()
+}
+
+// WithoutSetEdits leaves the fields an edit combines with label or subscriber choices.
+func (u IssueUpdateInput) WithoutSetEdits() IssueUpdateInput {
+	u.AddedLabelsRaw, u.RemovedLabelsRaw, u.AddedLabelIDs, u.RemovedLabelIDs, u.ClearLabels = nil, nil, nil, nil, nil
+	u.AddedSubscribersRaw, u.RemovedSubscribersRaw, u.AddedSubscriberIDs, u.RemovedSubscriberIDs, u.ClearSubscribers = nil, nil, nil, nil, nil
+	return u
+}
+
+// ResolvedSubscribers preserves the replacement payload for committed edits.
+func (u IssueUpdateInput) ResolvedSubscribers(issue Issue) IssueUpdateInput {
+	return IssueUpdateInput{SubscriberIDs: &issue.SubscriberIDs, ExpectedVersion: u.ExpectedVersion}
+}
+
+// SetReferences supplies the metadata keys for reads, locks and field history.
+func (u IssueUpdateInput) SetReferences() IssueUpdateInput {
+	if u.EditsSubscribers() {
+		return IssueUpdateInput{SubscriberIDs: new(slices.Concat(u.AddedSubscriberIDs, u.RemovedSubscriberIDs)), ExpectedVersion: u.ExpectedVersion}
+	}
 	if u.EditsLabels() {
 		u.LabelIDs = new(slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs))
 		u.AddedLabelIDs, u.RemovedLabelIDs, u.AddedLabelsRaw, u.RemovedLabelsRaw, u.ClearLabels = nil, nil, nil, nil, nil

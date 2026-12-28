@@ -61,7 +61,7 @@ func (s *SQLiteStore) newIssueRowWrite(ctx context.Context, workspace, id string
 	if !typed || scope.archive != nil || !s.BoundedMetadataEnabled() || !s.RecordJournalReady() {
 		return nil, ErrIssueWriteShape
 	}
-	w := &issueRowWrite{store: s, authority: authority, workspace: workspace, id: id, expected: expected, scope: scope, input: input.LabelReferences(),
+	w := &issueRowWrite{store: s, authority: authority, workspace: workspace, id: id, expected: expected, scope: scope, input: input.SetReferences(),
 		actor: mutationInputActor(actor), mutate: mutate, mutationKey: ChatMutationKey(ctx), extraRefs: map[RecordKey]bool{}, extraIssues: map[string]bool{}}
 	// Read these before the transaction: it may own the only connection.
 	role, status, err := s.WorkspaceRole(ctx, authority.workspaceID, actor.ID)
@@ -327,6 +327,7 @@ func issueUpdateReadsStates(input domain.IssueUpdateInput, assigneeIsApp bool) b
 		input.CycleID = nil
 	}
 	input.AddedLabelIDs, input.RemovedLabelIDs, input.AddedLabelsRaw, input.RemovedLabelsRaw, input.ClearLabels = nil, nil, nil, nil, nil
+	input.AddedSubscriberIDs, input.RemovedSubscriberIDs, input.AddedSubscribersRaw, input.RemovedSubscribersRaw, input.ClearSubscribers = nil, nil, nil, nil, nil
 	input.ExpectedVersion, input.ExpectedDocumentVersion = nil, nil
 	input.Title, input.Icon, input.Priority, input.Estimate, input.SortOrder = nil, nil, nil, nil, nil
 	input.Description, input.DescriptionState, input.DescriptionData, input.ContentState, input.DocumentUpdateIDs = nil, nil, nil, nil, nil

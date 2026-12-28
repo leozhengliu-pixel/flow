@@ -2,7 +2,7 @@ import { completeActionDialog, currentActionDialog } from '@/components/ui/actio
 import { act, renderHook } from '@testing-library/react'
 import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
 import { queueIssueWrite } from './issue-mutation-queue'
-import { sendLabelChoices, uncertainLabelWrite } from './issue-label-choices'
+import { sendIssueChoices, uncertainIssueWrite } from './issue-label-choices'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { viewer } from '@/test/fixtures'
 import { confirmAuthSession } from './api-startup'
@@ -676,12 +676,11 @@ it('finishes a queued title at sign-out and waits for Cancel before sending late
   } finally { unmount(); tab.close() }
 })
 
-it('retains the same mutation ID for a versionless label choice after a lost reply', async () => {
+it.each([{ addedLabelIds: ['a'] }, { addedSubscriberIds: ['a'] }])('retains the mutation ID for a versionless choice after a lost reply %j', async change => {
   const { tab, patch, pending } = fixture()
   try {
     patch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     tab.owner(true)
-    const change = { addedLabelIds: ['a'] }
     const queued = await queueDurableIssueEdit(scope, 'issue', change)
     expect(queued).toBeDefined()
     await vi.advanceTimersByTimeAsync(50)
@@ -707,6 +706,29 @@ it('drains an overlapping retained issue edit before a batch', async () => {
   } finally { tab.close() }
 })
 
+it('replays a label, subscription and its undo in click order after going offline and reopening', async () => {
+  const { tab, patch, pending } = fixture()
+  const inputs = [{ addedLabelIds: ['a'] }, { addedSubscriberIds: ['viewer'] }, { removedSubscriberIds: ['viewer'] }]
+  const signal = new AbortController().signal
+  patch.mockRejectedValue(new TypeError('Failed to fetch'))
+  tab.owner(true)
+  const writes = Promise.allSettled(inputs.map(input => sendIssueChoices(['issue'], input, scope.workspaceKey, scope, signal, vi.fn(), vi.fn())))
+  try {
+    await vi.advanceTimersByTimeAsync(500)
+    expect(pending.map(edit => edit.input)).toEqual(inputs)
+  } finally { tab.close() }
+  await writes
+  const ids = pending.map(edit => edit.id)
+  patch.mockReset().mockImplementation(async () => Response.json({ id: 'issue' }))
+  const reopened = connectLocalOutbox(scope, () => {}, () => {}, () => {})
+  try {
+    reopened.owner(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual(ids)
+    expect(pending).toEqual([])
+  } finally { reopened.close() }
+})
+
 it.each(['retry', 'offline'])('orders an overlapping label batch after the durable receipt (%s)', async mode => {
   const { tab, patch, events } = fixture()
   try {
@@ -717,7 +739,7 @@ it.each(['retry', 'offline'])('orders an overlapping label batch after the durab
     void queued!.acknowledged.catch(() => undefined)
     await vi.advanceTimersByTimeAsync(500)
     const saved = vi.fn(), failed = vi.fn()
-    const batch = sendLabelChoices(['issue', 'second'], { addedLabelIds: ['a'] }, scope.workspaceKey, scope,
+    const batch = sendIssueChoices(['issue', 'second'], { addedLabelIds: ['a'] }, scope.workspaceKey, scope,
       new AbortController().signal, saved, failed).catch(error => failed(['issue', 'second'], error))
     await vi.advanceTimersByTimeAsync(500)
     expect(events).toEqual(['patch team'])
@@ -733,20 +755,21 @@ it.each(['retry', 'offline'])('orders an overlapping label batch after the durab
       expect(events).not.toContain('batch')
       expect(saved).not.toHaveBeenCalled()
       expect(failed).toHaveBeenCalledOnce()
-      expect(uncertainLabelWrite(failed.mock.calls[0][1])).toBe(false)
+      expect(uncertainIssueWrite(failed.mock.calls[0][1])).toBe(false)
     }
   } finally { tab.close() }
 })
 
-it('retries a durable choice on an unsupported peer and keeps the original ID', async () => {
+it.each(['clearLabels', 'clearSubscribers'] as const)('retries %s on an unsupported peer with the original ID', async field => {
+  const input = field === 'clearLabels' ? { clearLabels: true } as const : { clearSubscribers: true } as const
   const { tab, patch, pending } = fixture()
   try {
-    patch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "clearLabels"' }, { status: 400 }))
+    patch.mockResolvedValueOnce(Response.json({ error: `Unsupported field "${field}"` }, { status: 400 }))
     tab.owner(true)
-    const queued = await queueDurableIssueEdit(scope, 'issue', { clearLabels: true })
+    const queued = await queueDurableIssueEdit(scope, 'issue', input)
     await vi.advanceTimersByTimeAsync(1000)
     expect(patch).toHaveBeenCalledOnce()
-    expect(pending[0].input).toEqual({ clearLabels: true })
+    expect(pending[0].input).toEqual(input)
     const id = pending[0].id
     await vi.advanceTimersByTimeAsync(2000)
     await expect(queued!.acknowledged).resolves.toHaveProperty('issue')

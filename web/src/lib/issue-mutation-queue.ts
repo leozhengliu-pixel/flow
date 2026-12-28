@@ -1,5 +1,5 @@
 import { ApiError, currentWorkspaceKey, deferNewWrite, sessionWrite } from './api-client'
-import { isLabelChoice } from './labels'
+import { isIssueChoice } from './labels'
 import { signedOut } from './api-startup'
 import { drainSessionWrites, endsSession, issueWriteHolds, registerSessionCacheClearer, registerSessionFlusher } from '@/lib/session-cache-registry'
 import type { Issue, IssueUpdateInput } from '@/types/flow'
@@ -95,7 +95,7 @@ function recordAffected(workspace: string, result: unknown) {
 
 /** Records the version a successful write of this tab produced. */
 function recordWrite(workspace: string, id: string, sent: number | undefined, result: unknown, input: IssueUpdateInput = {}, batch = false) {
-  if (isLabelChoice(input)) return
+  if (isIssueChoice(input)) return
   recordAffected(workspace, result)
   const version = versionOf(result)
   if (version === undefined) return
@@ -139,7 +139,7 @@ export function queueIssueWrite<T>(issueId: string, write: () => Promise<T>, wor
 
 /** A field write that can merge with the next one queued behind it. */
 function mergeable(input: IssueUpdateInput) {
-  return !isLabelChoice(input) && input.documentUpdateIds === undefined && input.expectedDocumentVersion === undefined
+  return !isIssueChoice(input) && input.documentUpdateIds === undefined && input.expectedDocumentVersion === undefined
 }
 
 /**

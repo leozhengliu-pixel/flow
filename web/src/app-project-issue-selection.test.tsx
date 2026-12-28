@@ -126,6 +126,11 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
     change.removedLabelIds?.forEach(id => ids.delete(id))
     change.addedLabelIds?.forEach(id => ids.add(id))
     issue.labels = data.labels.filter(item => ids.has(item.id))
+    const subscribers = new Set(change.subscriberIds ?? issue.subscriberIds)
+    if (change.clearSubscribers) subscribers.clear()
+    change.removedSubscriberIds?.forEach(id => subscribers.delete(id))
+    change.addedSubscriberIds?.forEach(id => subscribers.add(id))
+    issue.subscriberIds = [...subscribers]
     issue.version++
     return issue
   }
@@ -178,7 +183,7 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
       await holdPatch
       const refusal = await reply(issue.id, change)
       if (refusal) return refusal
-      if (change.clearLabels || change.addedLabelIds || change.removedLabelIds || change.labelIds && change.expectedVersion === issue.version) return Response.json(apply(issues.find(row => row.id === issue.id)!, change))
+      if (change.clearSubscribers || change.addedSubscriberIds || change.removedSubscriberIds || change.clearLabels || change.addedLabelIds || change.removedLabelIds || change.labelIds && change.expectedVersion === issue.version) return Response.json(apply(issues.find(row => row.id === issue.id)!, change))
       if (change.estimate) points = 7
       if (change.expectedVersion !== issue.version) return Response.json({ code: 'VERSION_CONFLICT', error: 'Conflict', current: issue }, { status: 409 })
       return Response.json({ ...issue, ...change, version: issue.version + 1 })
@@ -227,16 +232,31 @@ it('patches three individual project selections across three pages after evictio
     ({ id: `row-${number}`, change: { priority: 1, expectedVersion: number } }))))
 })
 
-it('adds a subscriber without replacing the existing subscribers of a cached row', async () => {
-  const { patches } = await openProject()
+it('keeps both simultaneous subscriber additions when a teammate commits first', async () => {
+  const gate = deferred()
+  const { issues, patches } = await openProject(false, undefined, gate.promise)
   await selectRow(1)
   fireEvent.click(screen.getByText('Subscribe'))
   await flush()
-  expect(patches).toEqual([{ id: 'row-1', change: { subscriberIds: [viewer.id, teammate.id], expectedVersion: 1 } }])
+  issues[0] = { ...issues[0], subscriberIds: [viewer.id, 'third'], version: 2 }
+  gate.release()
+  await flush()
+  expect(issues[0].subscriberIds).toEqual([viewer.id, 'third', teammate.id])
+  expect(patches).toEqual([{ id: 'row-1', change: { addedSubscriberIds: [teammate.id] } }])
+})
+
+it('adds a subscriber without replacing the existing subscribers of a cached row', async () => {
+  const { patches, issues } = await openProject()
+  issues[0] = { ...issues[0], subscriberIds: [viewer.id, 'unseen'] }
+  await selectRow(1)
+  fireEvent.click(screen.getByText('Subscribe'))
+  await flush()
+  expect(patches).toEqual([{ id: 'row-1', change: { addedSubscriberIds: [teammate.id] } }])
+  expect(issues[0].subscriberIds).toEqual([viewer.id, 'unseen', teammate.id])
 })
 
 it.each([
-  ['Subscribe', { subscriberIds: [viewer.id, teammate.id] }],
+  ['Subscribe', { addedSubscriberIds: [teammate.id] }],
   ['Label', { addedLabelIds: ['extra'] }],
 ] as const)('keeps existing values when applying %s from a project summary', async (action, change) => {
   const { patches, batches, issues, reads } = await openProject()
@@ -244,30 +264,27 @@ it.each([
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  if (action === 'Label') {
-    expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], update: change }])
-    expect(reads).toEqual([])
-    expect(issues.slice(0, 2).map(row => row.labels.map(item => item.id))).toEqual([[label.id, 'extra'], [label.id, 'extra']])
-    return
-  }
-  expect(patches).toHaveLength(2)
-  expect(patches).toEqual(expect.arrayContaining([1, 2].map(number =>
-    ({ id: `row-${number}`, change: { ...change, expectedVersion: number } }))))
+  expect(batches).toEqual([{ issueIds: ['row-1', 'row-2'], update: change }])
+  expect(reads).toEqual([])
+  expect(patches).toEqual([])
+  if (action === 'Label') expect(issues.slice(0, 2).map(row => row.labels.map(item => item.id))).toEqual([[label.id, 'extra'], [label.id, 'extra']])
+  else expect(issues.slice(0, 2).map(row => row.subscriberIds)).toEqual(Array(2).fill([viewer.id, teammate.id]))
 })
 
+const unsupportedSubscriber = () => Response.json({ error: 'Unsupported field "addedSubscriberIds"' }, { status: 400 })
 const unsupportedLabel = () => Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
 
 it.each(['Subscribe', 'Label'])('keeps the selection after a refused %s when full records are unavailable', async action => {
   const { patches, reply, reads } = await openProject(true)
-  if (action === 'Label') reply.mockImplementation(async () => unsupportedLabel())
+  reply.mockImplementation(async () => action === 'Label' ? unsupportedLabel() : unsupportedSubscriber())
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  if (action === 'Label') await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
-  expect(reads).toEqual(action === 'Label' ? [] : ['row-2'])
-  expect(error.mock.calls.map(([message]) => message)).toContain(action === 'Label' ? 'Could not update selected issue labels' : 'Could not load issue')
-  expect(patches.map(item => item.change)).toEqual(action === 'Label' ? Array(4).fill({ addedLabelIds: ['extra'] }) : [])
+  await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+  expect(reads).toEqual([])
+  expect(error.mock.calls.map(([message]) => message)).toContain(action === 'Label' ? 'Could not update selected issue labels' : 'Could not update selected issues')
+  expect(patches.map(item => item.change)).toEqual(Array(4).fill(action === 'Label' ? add('extra') : { addedSubscriberIds: [teammate.id] }))
   expect(screen.getByText(action)).toBeVisible()
 })
 
@@ -303,6 +320,7 @@ function deferred() {
 }
 
 it.each(['read', 'write'])('respects the new selection during a pending %s', async stage => {
+  filterHighPriority()
   const gate = deferred()
   const { patches, reads } = await openProject(false, stage === 'read' ? gate.promise : undefined, stage === 'write' ? gate.promise : undefined)
   await selectRow(2)
@@ -324,32 +342,31 @@ it.each(['read', 'write'])('respects the new selection during a pending %s', asy
 it.each(['Label', 'Subscribe'])('keeps concurrent changes when %s meets a version conflict', async action => {
   const gate = deferred()
   const { issues, stream, patches, reads, reply } = await openProject(false, gate.promise)
-  if (action === 'Label') reply.mockResolvedValueOnce(unsupportedLabel()).mockImplementationOnce(async () =>
+  reply.mockResolvedValueOnce(action === 'Label' ? unsupportedLabel() : unsupportedSubscriber()).mockImplementationOnce(async () =>
     Response.json({ code: 'VERSION_CONFLICT', current: issues[1] }, { status: 409 }))
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText(action))
   await flush()
-  expect(reads).toEqual(action === 'Label' ? [] : ['row-2'])
+  expect(reads).toEqual([])
   const entity = issues[1] = { ...issues[1], version: 3, labels: [], subscriberIds: [] }
   const event = { id: '41', type: 'issue.updated', aggregateId: entity.id, actorId: teammate.id, createdAt: new Date().toISOString(), payload: { entity } }
   act(() => stream.onMessage({ data: JSON.stringify(event), lastEventId: event.id }, vi.fn<realtime.RealtimeAcknowledge>()))
   await act(async () => { await vi.advanceTimersByTimeAsync(100) })
   gate.release()
   await flush()
-  if (action === 'Label') {
-    await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
-    expect(patches.map(item => item.change)).toEqual([add('extra'), add('extra')])
-    expect(issues[1].labels).toEqual([])
-  } else expect(patches.at(-1)?.change.expectedVersion).toBe(2)
+  await act(async () => { await vi.advanceTimersByTimeAsync(11000) })
+  expect(patches.map(item => item.change)).toEqual(Array(2).fill(action === 'Label' ? add('extra') : { addedSubscriberIds: [teammate.id] }))
+  expect(issues[1].labels).toEqual([])
+  expect(issues[1].subscriberIds).toEqual([])
   expect(error.mock.calls.map(([message]) => message)).toContain('Issue changed in another session')
   expect(screen.getByText('1 selected')).toBeVisible()
 })
 
 it.each([
-  ['Subscribe', 1, { subscriberIds: [viewer.id, teammate.id] }],
+  ['Subscribe', 1, { addedSubscriberIds: [teammate.id] }],
   ['Label', 1, { addedLabelIds: ['extra'] }],
-  ['Remove all subscribers', 2, { subscriberIds: [] }],
+  ['Remove all subscribers', 2, { clearSubscribers: true }],
   ['Remove all labels', 2, { clearLabels: true }],
 ] as const)('needs no detail read for %s on row %i', async (action, number, change) => {
   const { patches, reads } = await openProject(true)
@@ -357,7 +374,7 @@ it.each([
   fireEvent.click(screen.getByText(action))
   await flush()
   expect(reads).toEqual([])
-  expect(patches).toEqual([{ id: 'row-' + number, change: action === 'Label' || action === 'Remove all labels' ? change : { ...change, expectedVersion: number } }])
+  expect(patches).toEqual([{ id: 'row-' + number, change }])
 })
 
 it('uses the labels already present on a page without a detail read', async () => {
@@ -385,6 +402,7 @@ it('removes a moved issue even after its page was evicted', async () => {
 })
 
 it('cancels pending subscriber reads on a session change', async () => {
+  filterHighPriority()
   const gate = deferred()
   const { reads, patches } = await openProject(false, gate.promise)
   await selectRow(2)
@@ -406,19 +424,18 @@ it('keeps the displayed add-label intent when the same label arrives before the 
   expect(patches).toEqual([{ id: 'row-2', change: { addedLabelIds: ['extra'] } }])
 })
 
-it('accepts just one subscriber edit until the first patch settles', async () => {
-  const read = deferred(), write = deferred()
-  const { reads, patches } = await openProject(false, read.promise, write.promise)
+it('serializes subscriber changes and clears the live set in click order', async () => {
+  const write = deferred()
+  const { reads, patches, issues } = await openProject(false, undefined, write.promise)
   await selectRow(2)
-  fireEvent.click(screen.getByText('Subscribe'))
-  fireEvent.click(screen.getByText('Add third'))
-  read.release()
+  for (const action of ['Subscribe', 'Remove all subscribers', 'Add third']) fireEvent.click(screen.getByText(action))
   await flush()
-  fireEvent.click(screen.getByText('Add third'))
+  expect(patches).toHaveLength(1)
   write.release()
   await flush()
-  expect(reads).toEqual(['row-2'])
-  expect(patches).toHaveLength(1)
+  expect(reads).toEqual([])
+  expect(patches.map(item => item.change)).toEqual([{ addedSubscriberIds: [teammate.id] }, { clearSubscribers: true }, { addedSubscriberIds: ['third'] }])
+  expect(issues[1].subscriberIds).toEqual(['third'])
 })
 
 it('drops the nested child when its displayed root group is hidden', async () => {
@@ -433,8 +450,9 @@ it('drops the nested child when its displayed root group is hidden', async () =>
 })
 
 it('starts at most six detail reads for a large subscriber selection', async () => {
+  filterHighPriority()
   const gate = deferred()
-  const { reads, patches } = await openProject(false, gate.promise, undefined, 'many')
+  const { reads, patches, batches } = await openProject(false, gate.promise, undefined, 'many')
   for (let n = 2; n <= 10; n++) await selectRow(n)
   fireEvent.click(screen.getByText('Subscribe'))
   await flush()
@@ -442,7 +460,9 @@ it('starts at most six detail reads for a large subscriber selection', async () 
   gate.release()
   await flush()
   expect(active).toBeLessThanOrEqual(6)
-  expect(patches).toHaveLength(9)
+  expect(reads).toHaveLength(9)
+  expect(patches).toHaveLength(0)
+  expect(batches).toEqual([{ issueIds: Array.from({ length: 9 }, (_, i) => 'row-' + (i + 2)), update: { addedSubscriberIds: [teammate.id] } }])
 })
 
 it.each(['points', 'cycle'])('refreshes %s after a delayed estimate confirmation', async mode => {
@@ -463,6 +483,7 @@ it.each(['points', 'cycle'])('refreshes %s after a delayed estimate confirmation
 })
 
 it('aborts a pending list edit on leaving the issues tab', async () => {
+  filterHighPriority()
   const gate = deferred()
   const { signals, patches } = await openProject(false, gate.promise)
   await selectRow(2)
@@ -514,6 +535,7 @@ it('drops an evicted child when a newer record changes its parent', async () => 
 })
 
 it('ends stalled detail reads after thirty seconds and allows another action', async () => {
+  filterHighPriority()
   const gate = deferred()
   const { signals, patches } = await openProject(false, gate.promise)
   const error = vi.spyOn(toast, 'error')
@@ -759,18 +781,21 @@ it('keeps subscribers on a paged team issue', async () => {
   const read = vi.spyOn(api, 'fetchIssueRecord')
   fireEvent.click(screen.getByText('Subscribe'))
   await flush()
-  expect(patches).toEqual([{ id: 'row-2', change: { subscriberIds: [viewer.id, teammate.id], expectedVersion: 4 } }])
-  expect(read).toHaveBeenCalledOnce()
+  expect(patches).toEqual([{ id: 'row-2', change: { addedSubscriberIds: [teammate.id] } }])
+  expect(issues[1].subscriberIds).toEqual([viewer.id, teammate.id])
+  expect(read).not.toHaveBeenCalled()
 })
 
-it('keeps the team selection on a failed subscriber read', async () => {
-  const { patches } = await openProject(true, undefined, undefined, 'team')
+it('keeps the team selection on a refused subscriber change', async () => {
+  const { patches, reply, reads } = await openProject(true, undefined, undefined, 'team')
+  reply.mockResolvedValueOnce(Response.json({ error: 'Unavailable' }, { status: 403 }))
   const error = vi.spyOn(toast, 'error')
   await selectRow(2)
   fireEvent.click(screen.getByText('Subscribe'))
   await flush()
-  expect(error).toHaveBeenCalledWith('Could not load issue')
-  expect(patches).toEqual([])
+  expect(error).toHaveBeenCalledWith('Could not update selected issues')
+  expect(reads).toEqual([])
+  expect(patches).toEqual([{ id: 'row-2', change: { addedSubscriberIds: [teammate.id] } }])
   expect(screen.getByText('1 selected')).toBeVisible()
 })
 
