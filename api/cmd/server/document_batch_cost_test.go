@@ -75,13 +75,22 @@ type resourceCounts struct {
 	tx         int64
 }
 
-func (f referenceFixture) readResources(t *testing.T, rec *telemetry.Recorder, r *http.Request, observe bool) (*httptest.ResponseRecorder, resourceCounts, [3]time.Duration) {
+func (f referenceFixture) readResources(t *testing.T, rec *telemetry.Recorder, r *http.Request, observe bool) (*httptest.ResponseRecorder, resourceCounts, time.Duration) {
 	t.Helper()
-	ctx := rec.BeginRequest(t.Context(), r.URL.Path, r.Method)
+	ctx := r.Context()
 	if r.Method == "GET" {
 		// Exercise SQL address resolution even with a current point index.
 		ctx = context.WithValue(ctx, legacyPointRouteKey{}, true)
 	}
+	// Only the diagnostic request uses tracing, which affects admission.
+	w := httptest.NewRecorder()
+	if !observe {
+		r = r.WithContext(ctx)
+		start := time.Now()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		return w, resourceCounts{}, time.Since(start)
+	}
+	ctx = rec.BeginRequest(ctx, r.URL.Path, r.Method)
 	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
 	elapsed := func(stage telemetry.Stage) time.Duration {
 		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
@@ -98,39 +107,36 @@ func (f referenceFixture) readResources(t *testing.T, rec *telemetry.Recorder, r
 		driver[group] += next - last
 		last = next
 	}
-	if observe {
-		ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
-		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-			mu.Lock()
-			defer mu.Unlock()
-			split()
-			group = resourceSQLGroup(q)
-			count.statements[group]++
-			if group == "candidateTeams" {
-				// One bound physical key per row, following the workspace.
-				count.candidates += strings.Count(q, "?") - 1
-			}
-		})
-	}
-	w := httptest.NewRecorder()
+	ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
+	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		mu.Lock()
+		defer mu.Unlock()
+		split()
+		group = resourceSQLGroup(q)
+		count.statements[group]++
+		if group == "candidateTeams" {
+			// One bound physical key per row, following the workspace.
+			count.candidates += strings.Count(q, "?") - 1
+		}
+	})
 	start := time.Now()
 	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
 	wall := time.Since(start)
 	rec.EndRequest(ctx, w.Code, false, 0)
-	if observe {
-		mu.Lock()
-		defer mu.Unlock()
-		split()
-		count.tx = tx.Load()
-		var teams int
-		if err := f.db.QueryRow("SELECT COUNT(*) FROM team_memberships WHERE workspace_id=?", f.data.Workspace.ID).Scan(&teams); err != nil {
-			t.Fatal(err)
-		}
-		rows := map[string]int{"directory": len(f.people) * count.statements["directory"], "memberships": teams * count.statements["memberships"], "candidateTeams": count.candidates, "teamSizes": count.statements["teamSizes"], "projectionSizes": count.statements["projectionSizes"]}
-		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
-		t.Logf("%s tx=%d statements=%v rows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s wall=%s", r.URL.Path, count.tx, count.statements, rows, driver, wait, wall-last-wait, wall)
+	mu.Lock()
+	defer mu.Unlock()
+	split()
+	count.tx = tx.Load()
+	var teams int
+	if err := f.db.QueryRow("SELECT COUNT(*) FROM team_memberships WHERE workspace_id=?", f.data.Workspace.ID).Scan(&teams); err != nil {
+		t.Fatal(err)
 	}
-	return w, count, [3]time.Duration{wall, time.Duration(trace.FieldByName("lockHeld").Int()), elapsed(telemetry.SQLWriteLockHold)}
+	rows := map[string]int{"directory": len(f.people) * count.statements["directory"], "memberships": teams * count.statements["memberships"], "candidateTeams": count.candidates, "teamSizes": count.statements["teamSizes"], "projectionSizes": count.statements["projectionSizes"]}
+	wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
+	t.Logf("diagnostic %s tx=%d statements=%v inferredRows=%v driverSQL=%v admissionWait=%s serverIncludingRowScans=%s wall=%s workspaceLockHeld=%s sqlLockHeld=%s",
+		r.URL.Path, count.tx, count.statements, rows, driver, wait, wall-last-wait, wall,
+		time.Duration(trace.FieldByName("lockHeld").Int()), elapsed(telemetry.SQLWriteLockHold))
+	return w, count, wall
 }
 
 func resourceRecorder(t *testing.T) *telemetry.Recorder {
@@ -162,7 +168,7 @@ func TestDocumentBatchCost(t *testing.T) {
 		{"", 1, ""}, {"", 50, ""}, {"single-address", 1, "reference-project-0101"}, {"shared-address", 101, "reference-project-0000"},
 	} {
 		t.Logf("address=%q size=%d", tc.ref, tc.size)
-		var samples [3][]time.Duration
+		var samples []time.Duration
 		keys := make([]store.RecordKey, tc.size)
 		for i := range keys {
 			keys[i] = batchDocumentKey(tc.size - 1 - i)
@@ -174,7 +180,7 @@ func TestDocumentBatchCost(t *testing.T) {
 			} else {
 				r = scaleSmallReadRequest(f.scalePlatformFixture, "/api/projects/"+tc.ref)
 			}
-			w, count, times := f.readResources(t, rec, r, i == 0)
+			w, count, wall := f.readResources(t, rec, r, i == 0)
 			if w.Code != 200 {
 				t.Fatalf("HTTP %d", w.Code)
 			}
@@ -196,16 +202,12 @@ func TestDocumentBatchCost(t *testing.T) {
 				}
 			}
 			if i > 0 {
-				for j, v := range times {
-					samples[j] = append(samples[j], v)
-				}
+				samples = append(samples, wall)
 			}
 		}
 		if runs != 0 {
-			for _, values := range samples {
-				slices.Sort(values)
-			}
-			t.Logf("%s size=%d n=%d request p50=%s workspace lock held p50=%s SQL lock held p50=%s", tc.ref, tc.size, runs, samples[0][runs/2], samples[1][runs/2], samples[2][runs/2])
+			slices.Sort(samples)
+			t.Logf("address=%q size=%d n=%d request p50=%s", tc.ref, tc.size, runs, samples[runs/2])
 		}
 	}
 }
