@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists keep subscriber changes from newer summaries. Flow checks the saved issue when a label or subscriber reply times out or arrives incomplete.
 - Issue menus and bulk edits can add or remove subscribers while keeping teammates’ concurrent choices.
 - When a label edit reports a missing issue, Flow checks which issues are still available and keeps those selected for retry.
 - Direct label requests, retries and separate edits share a 30-second deadline. Flow refreshes affected issues when it expires. Queued edits can keep waiting for a connection.

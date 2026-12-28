@@ -3387,8 +3387,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       failure = error;
       const unconfirmed = uncertainIssueWrite(error);
       uncertain ||= unconfirmed;
-      if (unconfirmed || (error instanceof DOMException && error.name === "TimeoutError") ||
-        (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
+      if (unconfirmed || (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };
     const workspace = data.workspace.urlKey;

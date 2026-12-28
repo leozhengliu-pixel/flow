@@ -1180,6 +1180,27 @@ it('shows pending subscribers in the issue picker and queues the opposite choice
   expect(option()).toHaveAttribute('aria-checked', 'false')
 })
 
+it.each(['timeout', 'truncated'])('checks the saved subscribers after an uncertain reply (%s)', async mode => {
+  let row!: Issue
+  const probe: Probe = {
+    setupLabels(issues) { row = issues[0] },
+    async edit(_id, change) {
+      row.subscriberIds = [...row.subscriberIds, ...change.addedSubscriberIds!]
+      row.version++
+      return mode === 'timeout' ? new Promise<Response>(() => {}) : new Response('{')
+    },
+  }
+  await openPage({ page: 'issue', local: false, inbox: 'none' }, probe)
+  const error = vi.spyOn(toast, 'error')
+  fireEvent.click(screen.getByRole('button', { name: 'Change subscribers' }))
+  const option = () => screen.getByRole('option', { name: /Teammate/ })
+  fireEvent.click(option())
+  await advance(31_000)
+  expect(error).toHaveBeenCalledWith('The server could not confirm this change. It may have been saved.')
+  expect(probe.refreshSignal).toBeDefined()
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+})
+
 it('shows pending detail chips across menu close and reopen, then settles each choice', async () => {
   let release!: () => void
   const labelGate = new Promise<void>(resolve => { release = resolve })

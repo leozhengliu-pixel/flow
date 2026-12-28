@@ -197,4 +197,5 @@ export function sendIssueChoices(ids: string[], input: IssueUpdateInput, workspa
   }, workspace).finally(() => timeout.abort()).then(rows => receipt ?? rows)
 }
 
-export const uncertainIssueWrite = (error: unknown) => isConnectivityError(error) || error instanceof ApiError && error.status >= 500
+export const uncertainIssueWrite = (error: unknown) => isConnectivityError(error) || error instanceof ApiError && error.status >= 500 ||
+  error instanceof SyntaxError || error instanceof DOMException && error.name === 'TimeoutError'
