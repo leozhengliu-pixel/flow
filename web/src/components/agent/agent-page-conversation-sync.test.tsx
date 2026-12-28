@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { controlAnimationFrames } from '@/test/animation-frames'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -53,6 +54,74 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers())
 
 describe('a chat read whole and a refreshed list', () => {
+  async function reading(saved: AgentSession) {
+    const frame = controlAnimationFrames()
+    api.getAgentSession.mockResolvedValue(saved)
+    const data = makeBootstrap({ agentSessions: [saved] })
+    const { rerender } = render(page(data))
+    await act(async () => {})
+    const viewport = screen.getByRole('group', { name: 'Agent conversation' })
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 300 }, scrollHeight: { value: 1500 },
+      scrollTo: { value: () => { viewport.scrollTop = 1200 } },
+    })
+    frame()
+    const scroll = (top: number) => fireEvent.scroll(viewport, { target: { scrollTop: top } })
+    scroll(35)
+    return { viewport, frame, scroll, update: (next: AgentSession) => {
+      rerender(page({ ...data, agentSessions: [next] }))
+      frame()
+    } }
+  }
+
+  it('stays at the reading position until a new user message arrives', async () => {
+    // Older unanswered questions have no pending reply placeholder.
+    const saved = chat({ messages: [message('q1', 'user', 'Plan the release', -900)] })
+    const { viewport, update, scroll } = await reading(saved)
+    update({ ...saved, title: 'Renamed', updatedAt: at(4) })
+    expect(viewport.scrollTop).toBe(35)
+    update(chat({ messages: [...saved.messages, message('a1', 'assistant', 'Plan', -800)], updatedAt: at(5) }))
+    expect(viewport.scrollTop).toBe(35)
+    update({ ...saved, updatedAt: at(6) })
+    expect(viewport.scrollTop).toBe(35)
+    update(chat({ messages: [...saved.messages, message('q3', 'user', 'Next', -700)], updatedAt: at(7) }))
+    expect(viewport.scrollTop).toBe(1200)
+    scroll(35)
+    update(chat({ messages: [...saved.messages, message('q4', 'user', 'Recent question', 8)], updatedAt: at(8) }))
+    expect(viewport.scrollTop).toBe(1200)
+  })
+
+  it('follows a send and streaming text until the reader scrolls up', async () => {
+    const saved = chat()
+    const asked = chat({ messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })
+    let delta!: () => void, finish!: () => void
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => new Promise<void>(resolve => {
+      emit({ type: 'session.started', session: asked, messageId: 'a3' })
+      delta = () => emit({ type: 'text.delta', messageId: 'a3', delta: 'Working' })
+      finish = () => { emit({ type: 'session.completed', session: chat({ messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] }) }); resolve() }
+    }))
+    const { viewport, frame, scroll } = await reading(saved)
+    const user = userEvent.setup()
+    await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+    await user.click(screen.getByRole('button', { name: 'Send message' }))
+    frame()
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1200)
+    scroll(1190)
+    delta()
+    frame()
+    frame()
+    expect(viewport).toHaveTextContent('Working')
+    expect(viewport.scrollTop).toBe(1200)
+    scroll(35)
+    delta()
+    frame()
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+    await act(async () => finish())
+    frame()
+    expect(viewport.scrollTop).toBe(35)
+  })
+
   it('does not redraw unchanged history on workspace refresh, send or completion', async () => {
     const saved = chat()
     const data = makeBootstrap({ agentSessions: [summaryOf(saved)] })

@@ -1028,11 +1028,14 @@ function Conversation({
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
-  const newestIsUser = session.messages.at(-1)?.role === "user";
+  const previousMessages = useRef(session.messages);
   useEffect(() => {
     const viewport = scrollRef.current;
     if (!viewport) return;
-    if (newestIsUser) followLatestRef.current = true;
+    const question = session.messages.findLast(message => message.role === "user");
+    if (question && !followLatestRef.current && !previousMessages.current.findLast(message => message.id === question.id))
+      followLatestRef.current = true;
+    previousMessages.current = session.messages;
     if (!followLatestRef.current) return;
     requestAnimationFrame(() => {
       // Phones keep the top of a conversation in view when its overflow is only the transcript's bottom padding,
@@ -1041,7 +1044,7 @@ function Conversation({
       if (typeof viewport.scrollTo === "function") viewport.scrollTo({ top: viewport.scrollHeight });
       else viewport.scrollTop = viewport.scrollHeight;
     });
-  }, [newestIsUser, session.messages.length, session.updatedAt, scrollRequest]);
+  }, [session.messages, session.updatedAt, scrollRequest]);
   useEffect(() => {
     if (!scrollRequest) return;
     // A send is an explicit request to follow the new bubble and its reply;

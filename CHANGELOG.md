@@ -2399,6 +2399,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Agent conversations keep your place during title changes and follow streaming text when you are at the bottom.
 - Adding an issue label keeps your chosen layout in an open project saved view.
 - The project target date picker keeps your place in the month list when the saved date stays the same.
 - Project progress stays visible while ordinary issue updates refresh the chart.
