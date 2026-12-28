@@ -1816,13 +1816,11 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 				if d.err == nil {
 					d.complete(text, duration)
 				}
-				return
-			}
-			if d.hasResult() {
+			} else if d.hasResult() {
 				d.complete("", duration)
-				return
+			} else {
+				d.fail(workerChatMissingAnswer, agentReasonRunFailed, false, duration)
 			}
-			d.fail(workerChatMissingAnswer, agentReasonRunFailed, false, duration)
 		case store.AgentRunCanceled:
 			d.fail("", agentReasonUserStop, true, duration)
 		case store.AgentRunInterrupted:

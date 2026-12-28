@@ -98,6 +98,40 @@ func TestWorkerChatCardWithoutFinalText(t *testing.T) {
 	}
 }
 
+func TestWorkerChatAnsweredElicitationWithoutText(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		reply, err := s.workerChatReplyFor(ctx, run, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ended, err := reply.update(ctx, false, func(d *workerChatDraft) {
+			d.foldNarration()
+			d.changed = true
+		}); err != nil || ended {
+			t.Fatal("prepare reply", err)
+		}
+		part := domain.AgentMessagePart{ID: "question", Type: "elicitation", Status: "completed", Elicitation: &domain.AgentElicitation{ID: "question", Action: "accept"}}
+		s.workerChatElicitationPart(ctx, run, part, "elicitation.resolved")
+		postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunDone {
+			t.Errorf("run status=%s err=%v", current.Status, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCompleted || len(msg.Parts) != 2 || msg.Parts[1].Elicitation == nil {
+			t.Fatalf("answered question outcome=%+v parts=%d", msg.Outcome, len(msg.Parts))
+		}
+	}
+}
+
 func TestWorkerChatMissingFinalResponse(t *testing.T) {
 	ctx := t.Context()
 	for _, repo := range scaleServerTestStores(t) {

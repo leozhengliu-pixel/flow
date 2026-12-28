@@ -2296,6 +2296,7 @@ dialect	./cmd/server	TestWebhookSelectionDifferential
 dialect	./cmd/server	TestWeekendDigestTime
 dialect	./cmd/server	TestWelcomeNotificationsSkipUnrelatedIssues
 dialect	./cmd/server	TestWithoutSignInEverybodyIsTold
+dialect	./cmd/server	TestWorkerChatAnsweredElicitationWithoutText
 dialect	./cmd/server	TestWorkerChatApprovalDuringCompletion
 dialect	./cmd/server	TestWorkerChatBatchReusedCallID
 dialect	./cmd/server	TestWorkerChatBatchUndo
