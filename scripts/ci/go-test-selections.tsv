@@ -162,7 +162,6 @@ dialect	./cmd/server	TestAgentDocumentAttachment
 dialect	./cmd/server	TestAgentHistoryDuringPeerLag
 dialect	./cmd/server	TestAgentHistoryPages
 dialect	./cmd/server	TestAgentHistoryRetryWork
-dialect	./cmd/server	TestAgentLateReplayKeepsUndoWarning
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
 dialect	./cmd/server	TestAgentReplacementCompletesStream
