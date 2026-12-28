@@ -83,11 +83,24 @@ func (read textLookupRead) count(t *testing.T, db scaleDB) int {
 	return count
 }
 
-func measureReferenceText(t *testing.T, rec *telemetry.Recorder, db scaleDB, name string, size int, runs int, run func(context.Context) func()) map[string]int {
+func measureReferenceText(t *testing.T, db scaleDB, name string, size int, runs int, run func(context.Context) func()) map[string]int {
 	t.Helper()
 	counts, rows := map[string]int{}, map[string]int{}
-	var wall, held, sqlHeld []time.Duration
+	var wall []time.Duration
 	for i := 0; i <= runs; i++ {
+		if i > 0 {
+			ctx := t.Context()
+			start := time.Now()
+			check := run(ctx)
+			wall = append(wall, time.Since(start))
+			check()
+			continue
+		}
+		rec, err := telemetry.New(telemetry.Options{Enabled: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Start()
 		ctx := rec.BeginRequest(t.Context(), name, http.MethodPost)
 		stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
 		elapsed := func(stage telemetry.Stage) time.Duration {
@@ -101,44 +114,36 @@ func measureReferenceText(t *testing.T, rec *telemetry.Recorder, db scaleDB, nam
 		driver := map[string]time.Duration{}
 		group, last := "other", time.Duration(0)
 		split := func() { next := elapsed(telemetry.SQL); driver[group] += next - last; last = next }
-		if i == 0 {
-			ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
-			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-				mu.Lock()
-				defer mu.Unlock()
-				split()
-				group = textLookup(q)
-				counts[group]++
-				if group != "other" && group != "decoration" {
-					reads = append(reads, textLookupRead{group, q, slices.Clone(args)})
-				}
-			})
-		}
+		ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			mu.Lock()
+			defer mu.Unlock()
+			split()
+			group = textLookup(q)
+			counts[group]++
+			if group != "other" && group != "decoration" {
+				reads = append(reads, textLookupRead{group, q, slices.Clone(args)})
+			}
+		})
 		start := time.Now()
 		check := run(ctx)
 		took := time.Since(start)
 		rec.EndRequest(ctx, http.StatusCreated, false, 0)
+		rec.Close(context.Background())
 		check()
-		if i == 0 {
-			mu.Lock()
-			split()
-			for _, read := range reads {
-				rows[read.group] += read.count(t, db)
-			}
-			wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
-			t.Logf("%s size=%d transactions=%d statements=%v matchedRows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", name, size, tx.Load(), counts, rows, driver, wait, took-last-wait, took)
-			mu.Unlock()
-		} else {
-			wall = append(wall, took)
-			held = append(held, time.Duration(trace.FieldByName("lockHeld").Int()))
-			sqlHeld = append(sqlHeld, elapsed(telemetry.SQLWriteLockHold))
+		mu.Lock()
+		split()
+		for _, read := range reads {
+			rows[read.group] += read.count(t, db)
 		}
+		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
+		t.Logf("%s size=%d transactions=%d statements=%v matchedRows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", name, size, tx.Load(), counts, rows, driver, wait, took-last-wait, took)
+		mu.Unlock()
+		t.Logf("%s size=%d observedWorkspaceLockHeld=%s observedSQLLocksHeld=%s", name, size, time.Duration(trace.FieldByName("lockHeld").Int()), elapsed(telemetry.SQLWriteLockHold))
 	}
 	if runs > 0 {
 		slices.Sort(wall)
-		slices.Sort(held)
-		slices.Sort(sqlHeld)
-		t.Logf("%s size=%d n=%d p50 request=%s workspaceLockHeld=%s instrumentedSQLLocksHeld=%s", name, size, runs, wall[runs/2], held[runs/2], sqlHeld[runs/2])
+		t.Logf("%s size=%d n=%d p50 request=%s", name, size, runs, wall[runs/2])
 	}
 	return counts
 }
@@ -151,18 +156,12 @@ func referenceTextRequests(t *testing.T, runs int, check func(string, int, map[s
 	}
 	f := seedReferenceLists(t, issues, projects, members)
 	t.Logf("%s issues=%d projects=%d members=%d", f.db.driver, issues, projects, members)
-	rec, err := telemetry.New(telemetry.Options{Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec.Start()
-	t.Cleanup(func() { rec.Close(context.Background()) })
 	post := func(path string, input any, keys map[string]bool, verify func([]byte)) {
 		requests := make([]*http.Request, runs+1)
 		for i := range requests {
 			requests[i] = f.request(t, http.MethodPost, path, input)
 		}
-		counts := measureReferenceText(t, rec, f.db, path, len(keys), runs, func(ctx context.Context) func() {
+		counts := measureReferenceText(t, f.db, path, len(keys), runs, func(ctx context.Context) func() {
 			w := httptest.NewRecorder()
 			r := requests[0]
 			requests = requests[1:]
@@ -204,7 +203,7 @@ func referenceTextRequests(t *testing.T, runs int, check func(string, int, map[s
 		for j := range n {
 			keys[referenceIssue(j)] = true
 		}
-		counts := measureReferenceText(t, rec, f.db, "loop prompt", len(keys), runs, func(ctx context.Context) func() {
+		counts := measureReferenceText(t, f.db, "loop prompt", len(keys), runs, func(ctx context.Context) func() {
 			prompt, err := lc.systemPrompt(ctx)
 			return func() {
 				if err != nil {
@@ -219,12 +218,13 @@ func referenceTextRequests(t *testing.T, runs int, check func(string, int, map[s
 		})
 		check("loop prompt", n, counts)
 	}
-	provider, _ := promptCapturingProvider(t)
+	provider, lastPrompt := promptCapturingProvider(t)
 	f.service.agent.Enabled, f.service.agent.BaseURL, f.service.agent.Model = true, provider.URL, "flow-test"
 	f.service.agentClient = provider.Client()
 	f.service.agentAutoTitle = false
 	for _, n := range []int{1, 50} {
-		input := agentSessionInput{Message: "Summarize these", UserIDs: f.people[:n/2]}
+		input := agentSessionInput{Message: "Summarize these", UserIDs: slices.Clone(f.people[:n/2])}
+		slices.Reverse(input.UserIDs)
 		keys := map[string]bool{}
 		for _, id := range input.UserIDs {
 			keys[id] = true
@@ -238,6 +238,28 @@ func referenceTextRequests(t *testing.T, runs int, check func(string, int, map[s
 			var session domain.AgentSession
 			if json.Unmarshal(raw, &session) != nil || !slices.Equal(session.ProjectIDs, input.ProjectIDs) || !slices.Equal(session.UserIDs, input.UserIDs) {
 				t.Fatal("unexpected chat references")
+			}
+			var messages []agentProviderMessage
+			if json.Unmarshal([]byte(lastPrompt()), &messages) != nil || len(messages) == 0 || messages[0].Role != "system" {
+				t.Fatal("missing chat system prompt")
+			}
+			_, resources, found := strings.Cut(messages[0].Content, "Resources the user mentioned:\n")
+			if !found {
+				t.Fatal("missing resource list in chat prompt")
+			}
+			for _, id := range input.ProjectIDs {
+				line, rest, _ := strings.Cut(resources, "\n")
+				if !strings.HasPrefix(line, fmt.Sprintf("- Project %q (id %s, status ", id, id)) {
+					t.Fatalf("expected project %s next in chat prompt", id)
+				}
+				resources = rest
+			}
+			for _, id := range input.UserIDs {
+				line, rest, _ := strings.Cut(resources, "\n")
+				if !strings.HasPrefix(line, "- Person ") || !strings.HasSuffix(line, ", id "+id+")") {
+					t.Fatalf("expected person %s next in chat prompt", id)
+				}
+				resources = rest
 			}
 		})
 	}
