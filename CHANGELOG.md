@@ -8,7 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Triage counts finish refreshing during busy edits and catch up when the tab becomes visible.
-- The Inbox badge combines checks during other people’s edits and catches up when the tab becomes visible.
+- The Inbox badge combines checks during other people’s edits, catches up when the tab becomes visible and retries after a connection error.
 - Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Pending comment and update drafts start saving as soon as the tab is hidden or closed.

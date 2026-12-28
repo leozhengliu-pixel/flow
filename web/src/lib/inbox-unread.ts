@@ -1,7 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { fetchInboxNotifications } from '@/lib/api'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
-import { request } from '@/lib/api-client'
+import { isConnectivityError, request } from '@/lib/api-client'
 import { cosmeticTeamChange } from '@/lib/realtime-dispatch'
 import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import type { RealtimeEvent } from '@/types/flow'
@@ -198,7 +198,7 @@ export const inboxUnread = {
       })
     inflight = response
       .catch((error: unknown) => {
-        if (generation === run && countVersion === version && local && !scope && !queued && retries < 2) {
+        if (generation === run && countVersion === version && !scope && !queued && retries < 2 && (local || isConnectivityError(error))) {
           inboxUnread.schedule(workspaceKey, 8000 * 2 ** retries++, true)
         }
         if (generation !== run || !scope || !error || typeof error !== 'object' || !('status' in error)) return
@@ -224,7 +224,8 @@ export const inboxUnread = {
     if (!retry) retries = 0
     const now = Date.now()
     const deadline = activity?.deadline ?? now + 5000
-    const at = delay === 'activity' ? Math.min(deadline, now + 2000) : now + delay
+    const at = delay === 'activity' ? Math.min(deadline, now + 2000)
+      : activity && !retry ? Math.min(due, now + delay) : now + delay
     if ((timer && !activity || retry && activity) && due <= at) return
     if (activity && delay === 'activity' && due === at) return
     clearTimeout(timer)
