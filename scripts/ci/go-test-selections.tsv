@@ -2957,6 +2957,7 @@ dialect	./internal/store	TestDiscussionNoticeDifferential
 dialect	./internal/store	TestDiscussionNoticeLocks
 dialect	./internal/store	TestDiscussionNoticeMySQLPrimaryOrder
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
+dialect	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
 dialect	./internal/store	TestDiscussionPushRecipients
 dialect	./internal/store	TestDiscussionRows
 dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize

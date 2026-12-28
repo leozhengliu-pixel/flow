@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Flow sends comment events after confirming the saved event ID when the database reply is lost.
 - Deleting a status checks which teams currently inherit it and requires a replacement if any of their issues use it.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.

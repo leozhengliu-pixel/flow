@@ -149,6 +149,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		s.mu.RUnlock()
 	}
 	var event domain.DomainEvent
+	var unanswered *sqlTx
 	var realtime json.RawMessage
 	var creationWorkspaceID, creationViewerID, refreshEpoch string
 	refreshCreation := creation != nil && eventType == "comment.created" && s.metadataResidency.requireCoverage
@@ -735,6 +736,9 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 			return ErrAuthForbidden
 		}
 		if err := tx.commit(afterCommit); err != nil {
+			if errors.Is(err, ErrCommitOutcomeUnknown) {
+				unanswered = tx
+			}
 			return err
 		}
 		if capture := tx.metadataCommitStamps[workspace]; inputsChecked && capture != nil &&
@@ -788,6 +792,19 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	})
 	if metadataWritten {
 		s.dropMetadataCache(ctx, workspace)
+	}
+	if unanswered != nil {
+		// Check the attempted event outside the request snapshot and write
+		// lock. A committed event may still be waiting for its sequence.
+		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		check = context.WithValue(check, workspaceReadKey{}, nil)
+		var found int
+		if s.db.QueryRowContext(s.db.withCriticalReads(check), "SELECT 1 FROM domain_events WHERE id=?", event.ID).Scan(&found) == nil {
+			unanswered.sequenceCommittedEvents()
+			s.publishMutation(ctx, workspace, event, realtime)
+		}
+		return err
 	}
 	if err != nil {
 		if creation != nil && sqliteBusy(err) && !MayHaveCommitted(err) {
