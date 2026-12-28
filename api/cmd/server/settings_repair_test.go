@@ -157,44 +157,79 @@ func TestSettingsRepairCycleLocks(t *testing.T) {
 }
 
 func TestSettingsRepairConcurrentCycleAssignment(t *testing.T) {
-	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	f := settingsRepairFixture(t, cfg, true, false)
-	editor := f
-	editor.admin, _ = resourceAccessScaleJoin(t, f, "Planner", fmt.Sprintf("planner-%d@example.test", time.Now().UnixNano()), "member", "planning")
-	peer := &server{store: openScaleServerTestStore(t, cfg), uploadPath: t.TempDir()}
-	h := newTestHandler(t, peer)
-	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
-		t.Fatal(err)
+	for _, order := range []string{"edit-first", "settings-first"} {
+		t.Run(order, func(t *testing.T) {
+			cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+			f := settingsRepairFixture(t, cfg, true, false)
+			editor := f
+			editor.admin, _ = resourceAccessScaleJoin(t, f, "Planner", fmt.Sprintf("planner-%d@example.test", time.Now().UnixNano()), "member", "planning")
+			peer := &server{store: openScaleServerTestStore(t, cfg), uploadPath: t.TempDir()}
+			h := newTestHandler(t, peer)
+			if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			var assigned, code int
+			edit := func(ctx context.Context) {
+				assigned = settingsRepairRequest(ctx, editor, h, http.MethodPatch, "/api/issue-records/unplanned", `{"cycleId":"planning-next"}`)
+			}
+			inherit := func(ctx context.Context) {
+				code = settingsRepairRequest(ctx, f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`)
+			}
+			first, second, stale := edit, inherit, f.repository
+			if order == "settings-first" {
+				first, second, stale = inherit, edit, peer.store
+			}
+			ws := f.data.Workspace.URLKey
+			if cfg.Driver == "sqlite" {
+				first(t.Context())
+				if err := stale.ReloadWorkspace(t.Context(), ws); err != nil {
+					t.Fatal(err)
+				}
+				second(t.Context())
+			} else {
+				db := &scaleDatabase{config: cfg}
+				defer db.sqlDB(t).Close()
+				var shared, exclusive atomic.Bool
+				observe := func(q string, args []any) {
+					if strings.Contains(q, "FROM workspace_metadata_records") && len(args) > 1 && args[1] == "cycles" && slices.Contains(args, any("planning-next")) {
+						if strings.Contains(q, "FOR SHARE") {
+							shared.Store(true)
+						}
+						if strings.Contains(q, "FOR UPDATE") {
+							exclusive.Store(true)
+						}
+					}
+					if settingsRepairProbe(q) && !exclusive.Load() {
+						t.Error("cycle references queried before the cycle lock")
+					}
+				}
+				// Observers run before execution. Pause on the next statement
+				// with the first request's cycle lock already held.
+				pause := func(q string) bool {
+					if order == "settings-first" {
+						return settingsRepairProbe(q)
+					}
+					return shared.Load() && !strings.Contains(q, "FOR SHARE")
+				}
+				holdIssueReferenceWrite(t, db, first, second, pause, observe, nil)
+				if !shared.Load() || !exclusive.Load() {
+					t.Fatalf("cycle locks shared=%t exclusive=%t", shared.Load(), exclusive.Load())
+				}
+			}
+			issue, err := f.repository.IssueRecord(t.Context(), ws, "unplanned")
+			valid, version := assigned == 200, int64(5)
+			if order == "settings-first" {
+				valid, version = assigned == 400 || assigned == 403 || assigned == 409, 3
+			}
+			if !valid || code != 200 || err != nil || issue.Version != version || issue.CycleID != nil {
+				t.Fatalf("assignment=%d inheritance=%d version=%d cycle=%q err=%v", assigned, code, issue.Version, optionalID(issue.CycleID), err)
+			}
+		})
 	}
-	// Let the peer finish just before the cycle lock. SQLite serializes
-	// writers, so place the edit at request admission there.
-	var once sync.Once
-	var shared, exclusive atomic.Bool
-	assignCtx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-		if strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR SHARE") && len(args) > 1 && args[1] == "cycles" {
-			shared.Store(true)
-		}
-	})
-	assigned := 0
-	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-		if cfg.Driver == "sqlite" || strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "FOR UPDATE") && len(args) > 1 && args[1] == "cycles" {
-			once.Do(func() {
-				assigned = settingsRepairRequest(assignCtx, editor, h, http.MethodPatch, "/api/issue-records/unplanned", `{"cycleId":"planning-next"}`)
-			})
-			exclusive.Store(true)
-		}
-		if strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "cycle_id") && !exclusive.Load() {
-			t.Error("cycle references queried before the cycle lock")
-		}
-	})
-	code := settingsRepairRequest(ctx, f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`)
-	issue, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, "unplanned")
-	if cfg.Driver != "sqlite" && !shared.Load() {
-		t.Error("assignment did not request the shared cycle lock")
-	}
-	if assigned != 200 || code != 200 || err != nil || issue.Version != 5 || issue.CycleID != nil {
-		t.Fatalf("assignment=%d inheritance=%d version=%d cycle=%q err=%v", assigned, code, issue.Version, optionalID(issue.CycleID), err)
-	}
+}
+
+func settingsRepairProbe(q string) bool {
+	return strings.HasPrefix(q, "SELECT id FROM issue_records ") && strings.Contains(q, "cycle_id") && strings.Contains(q, "LIMIT 1")
 }
 
 func TestSettingsRepairInlineCycles(t *testing.T) {
