@@ -76,6 +76,24 @@ describe('cycle edit dialog mentions', () => {
 })
 
 describe('cycle edit dialog capacity', () => {
+  it('labels all weekday columns and member capacities in Chinese', async ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const data = mentionFixture(), user = userEvent.setup()
+    const member = { ...data.users[0], displayName: 'Today' }
+    render(<MentionShell data={data}><CycleActions cycle={data.cycles[0]} members={[member]} onUpdate={vi.fn()} onReload={vi.fn()}/></MentionShell>)
+    await user.click(screen.getByRole('button', { name: '打开菜单' }))
+    await user.click(await screen.findByRole('menuitem', { name: '编辑周期名称和描述…' }))
+    const table = within(await screen.findByRole('table'))
+    const days = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+    const [header, row] = table.getAllByRole('row')
+    expect.soft(within(header).getAllByRole('columnheader').slice(1).map(cell => cell.textContent)).toEqual(days)
+    expect.soft(row).toHaveTextContent('Today')
+    const inputs = table.getAllByRole('spinbutton')
+    expect(inputs).toHaveLength(7)
+    days.forEach((day, index) => expect.soft(inputs[index]).toHaveAccessibleName(`Today 的${day}容量`))
+  })
+
   it('keeps edited capacity and weekdays, follows untouched values and resets on reopen', async () => {
     const data = mentionFixture(), user = userEvent.setup()
     const member = data.users[0]
@@ -106,6 +124,29 @@ describe('cycle edit dialog capacity', () => {
     expect(field(/mon capacity/)).toHaveValue(0)
   })
 
+  it.each(['unchanged', 'peer', 'weekday'])('checks normalized cycle details before saving (%s)', async mode => {
+    const data = mentionFixture(), user = userEvent.setup(), update = vi.fn().mockResolvedValue(undefined)
+    const member = data.users[0]
+    const cycle = { ...data.cycles[0], name: 'Plan', capacityOverride: 12, capacityByMember: undefined }
+    const menu = (item: Cycle) => <MentionShell data={data}><CycleActions cycle={item} members={[member]} onUpdate={update} onReload={vi.fn()}/></MentionShell>
+    const { rerender } = render(menu(cycle))
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+    const dialog = await screen.findByRole('dialog')
+    if (mode === 'peer') rerender(menu({ ...cycle, name: 'Next', description: 'Updated', capacityOverride: 14, capacityByMember: { [member.id]: { tue: 2 } } }))
+    else {
+      fireEvent.change(screen.getByLabelText('Cycle name'), { target: { value: ' Plan ' } })
+      fireEvent.change(screen.getByRole('spinbutton', { name: /Cycle capacity/ }), { target: { value: '012' } })
+      const day = screen.getByRole('spinbutton', { name: /mon capacity/ })
+      fireEvent.change(day, { target: { value: '4' } })
+      if (mode === 'unchanged') fireEvent.change(day, { target: { value: '0' } })
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+    if (mode === 'weekday') expect(update).toHaveBeenCalledWith(expect.objectContaining({ capacityByMember: { [member.id]: { mon: 4 } } }))
+    else expect(update).not.toHaveBeenCalled()
+    expect(dialog).not.toBeInTheDocument()
+  })
+
   it('shows the automatic capacity, saves a typed override and leaves capacity out when untouched', async () => {
     const user = userEvent.setup()
     const cycle = { ...mentionFixture().cycles[0], capacity: 8, capacityAutomatic: 8, capacitySource: 'velocity', capacityOverride: undefined } as Cycle
@@ -115,6 +156,7 @@ describe('cycle edit dialog capacity', () => {
     expect(field).toHaveValue(null)
     expect(field).toHaveAttribute('placeholder', 'Automatic (8 points)')
     expect(dialog).toHaveTextContent("Average completed in the team's last completed cycles (up to three).")
+    await user.type(within(dialog).getByLabelText('Cycle name'), ' renamed')
     await user.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(onUpdate).toHaveBeenCalledTimes(1))
     expect(onUpdate.mock.calls[0][0]).not.toHaveProperty('capacity')
@@ -401,4 +443,167 @@ it('keeps both cycle edits across refresh and resets the description on reopen',
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Local', description: 'Local more Old' }))
   expect(await open()).toHaveTextContent(/^Old$/)
+})
+
+it('keeps the cycle dialog open on Escape during composition', async () => {
+  const save = vi.fn()
+  const dialog = await openEditor(userEvent.setup(), mentionFixture().cycles[0], save)
+  const name = within(dialog).getByLabelText('Cycle name')
+  fireEvent.change(name, { target: { value: 'Draft' } })
+  fireEvent.keyDown(name, { key: 'Escape', isComposing: true })
+  expect(screen.queryByLabelText('Cycle name')).toHaveValue('Draft')
+  fireEvent.keyDown(name, { key: 'Escape' })
+  expect(screen.queryByLabelText('Cycle name')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
+
+it.each(['Remote', ''])('defers a cycle description change to %j until blur and starts fresh Undo history', async description => {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (text: string) => <MentionShell data={data}>
+    <CycleActions cycle={{ ...data.cycles[0], description: text }} onUpdate={save} onReload={vi.fn()}/>
+  </MentionShell>
+  const { rerender } = render(page('Old text'))
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+  const field = () => screen.getByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  const box = field()
+  act(() => { box.focus(); box.editor.commands.setTextSelection({ from: 2, to: 5 }) })
+  rerender(page(description))
+  expect(field()).toBe(box)
+  expect(box).toHaveFocus()
+  expect(box).toHaveTextContent('Old text')
+  expect(box.editor.state.selection).toMatchObject({ from: 2, to: 5 })
+  await user.click(screen.getByLabelText('Cycle name'))
+  expect(field().textContent).toBe(description)
+  expect(field().editor.can().undo()).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Cycle name'), { target: { value: 'Renamed' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Renamed', description }))
+})
+
+it('keeps typing in a focused cycle description through a matching update and a clear', async () => {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (description: string) => <MentionShell data={data}>
+    <CycleActions cycle={{ ...data.cycles[0], description }} onUpdate={save} onReload={vi.fn()}/>
+  </MentionShell>
+  const { rerender } = render(page('Old'))
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+  const box = screen.getByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  act(() => { box.focus(); box.editor.commands.setTextSelection(4) })
+  rerender(page('Remote'))
+  expect(box).toHaveFocus()
+  act(() => { box.editor.commands.insertContent(' draft') })
+  rerender(page('Old draft'))
+  rerender(page(''))
+  expect(box).toHaveFocus()
+  expect(box).toHaveTextContent('Old draft')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: 'Old draft' }))
+})
+
+async function cycleDraft(initial = 'Old') {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (name: string, description: string) => <MentionShell data={data}>
+    <CycleActions cycle={{ ...data.cycles[0], name, description }} onUpdate={save} onReload={vi.fn()}/>
+  </MentionShell>
+  const { rerender } = render(page('Original', initial))
+  const open = async () => {
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+    return screen.findByLabelText('Cycle name')
+  }
+  const name = await open()
+  const box = screen.getByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  return { name, box, user, save, open, refresh: (next: string, description = 'Old') => rerender(page(next, description)) }
+}
+
+it.each(['before', 'after'])('releases an undone cycle description when a change arrives %s blur', async timing => {
+  const { name, box, user, save, refresh } = await cycleDraft()
+  act(() => { box.focus(); box.editor.commands.setTextSelection(4); box.editor.commands.insertContent(' suffix') })
+  expect(box).toHaveTextContent('Old suffix')
+  act(() => { box.editor.commands.undo(); box.editor.commands.setTextSelection({ from: 1, to: 3 }) })
+  expect(box).toHaveTextContent(/^Old$/)
+  if (timing === 'before') refresh('Original', 'Peer')
+  expect(box).toHaveFocus()
+  expect(box.editor.state.selection).toMatchObject({ from: 1, to: 3 })
+  await user.click(name)
+  if (timing === 'after') refresh('Original', 'Peer')
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.change(name, { target: { value: 'Renamed' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Renamed', description: 'Peer' }))
+})
+
+it('keeps a typed cycle name through a match for this visit only', async () => {
+  const { name, user, save, refresh, open } = await cycleDraft()
+  refresh('Fresh')
+  expect(name).toHaveValue('Fresh')
+  await user.clear(name)
+  await user.keyboard('Local')
+  refresh('Local')
+  refresh('Other')
+  expect(name).toHaveFocus()
+  expect(name).toHaveValue('Local')
+  expect(save).not.toHaveBeenCalled()
+  await user.keyboard(' more')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Local more' }))
+  expect(await open()).toHaveValue('Other')
+})
+
+it('keeps cycle fields read only during save and restores editing on refusal', async () => {
+  const { name, box, user, save } = await cycleDraft()
+  let refuse!: () => void
+  save.mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+  await user.clear(name)
+  await user.keyboard('First')
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  expect(name).toHaveFocus()
+  await user.keyboard(' next')
+  expect(name).toHaveValue('First')
+  expect(name).toHaveAttribute('readonly')
+  expect(box.editor.isEditable).toBe(false)
+  expect(screen.getByRole('spinbutton', { name: /Cycle capacity/ })).toHaveAttribute('readonly')
+  await act(async () => refuse())
+  expect(box.editor.isEditable).toBe(true)
+  expect(name).toHaveFocus()
+  await user.keyboard(' again')
+  expect(name).toHaveValue('First again')
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'First' }))
+})
+
+it('keeps a reopened cycle draft when the previous save succeeds', async () => {
+  const { name, user, save, open } = await cycleDraft()
+  let finish!: () => void
+  save.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+  fireEvent.change(name, { target: { value: 'First' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await user.keyboard('{Escape}')
+  const next = await open()
+  await user.clear(next)
+  await user.keyboard('Latest')
+  await act(async () => finish())
+  expect(next).toHaveFocus()
+  expect(next).toHaveValue('Latest')
+  expect(save).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['- Old', 6, true], ['__Old__', 4, true], ['__Old__', 4, false],
+] as const)('releases undone formatting in %s at %i (blur %s)', async (original, end, blur) => {
+  const { name, box, user, save, refresh } = await cycleDraft(original)
+  fireEvent.change(name, { target: { value: 'Renamed' } })
+  act(() => { box.focus(); box.editor.commands.insertContentAt(end, ' suffix') })
+  expect(box).toHaveTextContent('Old suffix')
+  act(() => { box.editor.commands.undo() })
+  expect(box).toHaveTextContent(/^Old$/)
+  if (blur) await user.click(name)
+  refresh('Original', 'Peer')
+  if (blur) expect(screen.getByLabelText('Cycle description')).toHaveTextContent('Peer')
+  else expect(box).toHaveFocus()
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Renamed', description: 'Peer' })))
 })

@@ -1,3 +1,4 @@
+import { RowMenuContext } from '@/components/property/use-property-command'
 import { useLabelPreview } from '@/lib/issue-label-choices'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -351,7 +352,9 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
   const virtualizeCards = !cell && group.issues.length > eagerCards
   const estimateSettingsFor = useTeamEstimateSettings()
   const estimateSum = properties.has('estimate') ? sumEstimatePoints(group.issues, estimateSettingsFor) : undefined
+  const moves = useContext(RowMenuContext)?.moves
   const card = (issue: MyIssuesRowData, index: number) => (
+    <RowMenuContext key={issue.id} value={moves && { id: JSON.stringify([group.id, issue.id]), moves }}>
     <IssueBoardCard
       key={issue.id} issue={issue} properties={properties} propertyOptions={propertyOptions} selected={selectedIds.has(issue.id)} dragging={draggingId === issue.id}
       dropBefore={over?.groupId === group.id && over.index === index}
@@ -359,7 +362,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
       onDragOver={event => { event.preventDefault(); event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); onSetOver({ groupId: group.id, index: index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0) }) }}
       onDrop={event => { event.stopPropagation(); onDrop(event, group, over?.groupId === group.id ? over.index : index) }}
       onOpen={() => onOpenIssue(issue)} onOpenSubIssue={onOpenIssue} onPropertyChange={(property, value) => onPropertyChange?.(issue, property, value)} onSelect={(selected, range) => onSelectIssue(issue.id, selected, range)}
-    />
+    /></RowMenuContext>
   )
   return <section className={cell ? styles.rowCell : styles.column} role={cell ? 'group' : 'listitem'} aria-label={group.label} data-board-column={cell ? undefined : true} data-board-cell={cell || undefined} style={virtualizeCards ? { height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 } : undefined}>
     {!cell && <IssueBoardGroupHeader group={group} estimateSum={estimateSum} createIssueLabel={createIssueLabel} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectIssue={onSelectIssue}/>}
@@ -471,7 +474,7 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!estimateSettingsFor || teamUsesEstimates(estimateSettings))
   const hasSubIssues = Boolean(issue.subIssueProgress && issue.subIssues?.length)
   const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || openChip || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
-  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi
+  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} chipKey={key} propertyLabel="Labels" kind="labels" multi
     onOpenChange={open => setOpenChip(current => open ? key : current === key ? undefined : current)}
     label={labels.length ? `Change labels. ${labels.map(label => label.name).join(', ')} selected` : 'Change labels'}
     searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => onPropertyChange(labels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={content}/>

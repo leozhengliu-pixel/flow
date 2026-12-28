@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, project } from '@/test/fixtures'
+import * as bulk from '@/components/my-issues/my-issues-bulk-action-bar'
 import * as paged from '@/components/issue-explorer/paged-issue-list'
 import { MyIssuesRow } from '@/components/my-issues/my-issues-list'
 import * as model from '@/components/issue-explorer/issue-explorer-model'
@@ -208,4 +209,24 @@ it('builds filter and bulk options only for a visible consumer', async () => {
   await userEvent.setup().click(screen.getByRole('button', { name: 'Add filter' }))
   expect(build).toHaveBeenCalledTimes(1)
   expect(screen.getByRole('option', { name: 'Status' })).toBeVisible()
+})
+
+it('keeps the same selection after a second project bulk edit is refused', async () => {
+  const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+  onTestFinished(() => bar.mockRestore())
+  const issue = makeIssue({ project })
+  const data = makeBootstrap({ issues: [issue] })
+  let succeed!: () => void, refuse!: () => void
+  const onUpdateIssue = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { succeed = () => resolve(issue) }))
+    .mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+  const props = emptyStateProps({ issueData: data, projectIssues: [issue], workflowStates: [issue.state], onUpdateIssue })
+  render(<I18nProvider><ProjectIssues {...props}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Select issue' }))
+  const current = () => bar.mock.lastCall![0]
+  for (const value of ['1', '3']) await act(async () => current().onAction('priority', current().selectedIssues, value))
+  expect(onUpdateIssue).toHaveBeenCalledTimes(2)
+  await act(async () => succeed())
+  await act(async () => refuse())
+  expect(current().selectedIssues.map(row => row.id)).toEqual([issue.id])
 })
