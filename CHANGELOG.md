@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - When an agent reply finishes, focus returns to the composer if it’s still on Send or nowhere, even with a tooltip visible. Open menus, dialogs and other focused controls keep focus.
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers. Confirming Chinese text in dropdown filters or phone Document options leaves the selection unchanged.
-- An open project notification menu follows changes to your Pulse preference and keeps your selection while it saves. Changing Inbox notifications in either project header menu preserves your saved Pulse choice.
+- An open project notification menu follows changes to your Pulse preference and shows your selection while saving. If the bell fails to save, it respects newer confirmations. Changing Inbox notifications in either project header menu preserves your saved Pulse choice.
 - Team Overview keeps saved parent and sub-team names in the Chinese interface, including the parent link tooltip.
 - Switching a loop from weeks to days clears weekday choices and keeps the interval editable. English and Chinese summaries show the days selected on existing schedules.
 - Issues with many formatted comments open faster, including when you load older activity.

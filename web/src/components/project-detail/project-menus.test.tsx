@@ -244,6 +244,32 @@ describe('project header menu', () => {
     return { pulse: screen.getByRole('checkbox', { name: 'Subscribe to project updates' }), preference: (next: boolean) => rerender(menu(next)) }
   }
 
+  it('keeps a newer Pulse choice from Project actions when the bell save fails', async () => {
+    const { open, user } = headerMenus(['projectUpdate'])
+    let fail!: (error: Error) => void
+    pulseMocks.setPulseSubscription
+      .mockResolvedValueOnce({ subscribed: true })
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      .mockResolvedValueOnce({ subscribed: false })
+    const bell = await open('bell')
+    await user.click(bell.pulse)
+    expect(bell.pulse).toBeChecked()
+    await user.click(bell.pulse)
+    expect(bell.pulse).toBeDisabled()
+    await user.keyboard('{Escape}')
+    const actions = await open('actions')
+    expect(actions.pulse).toBeChecked()
+    await user.click(actions.pulse)
+    expect(actions.pulse).not.toBeChecked()
+    expect(pulseMocks.setPulseSubscription).toHaveBeenNthCalledWith(3, 'project', project.id, false)
+    await user.keyboard('{Escape}')
+    await act(async () => fail(new Error('Offline')))
+    pulseMocks.request.mockResolvedValue({ subscribed: false })
+    const reopened = await open('bell')
+    expect(reopened.pulse).toBeEnabled()
+    expect(reopened.pulse).not.toBeChecked()
+  })
+
   it('refreshes the open project bell when the Pulse preference changes and ignores late reads', async () => {
     const replies: ((state: { subscribed: boolean }) => void)[] = []
     pulseMocks.request.mockImplementation(() => new Promise(resolve => replies.push(resolve)))
