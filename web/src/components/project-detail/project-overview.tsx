@@ -68,11 +68,7 @@ function MilestoneMenuIcon() {
 }
 
 export function ProjectOverview({ issueData, issueSummary, project, projects, projectRelations, integrationConnections, viewer, onUpdate, initiatives, documents, projectStatuses, projectUpdates, users, teams, labels, labelGroups, projectIssues, projectCustomerIssueIds, save, onCreateLabel, onCreateResource, onUpdateResource, onDeleteResource, onCreateMilestone, onUpdateMilestone, onDeleteMilestone, onMoveMilestone, onConvertMilestone, onOpenMilestoneIssues = () => onTabChange('issues'), onTabChange, pickerRequest, onPickerRequestHandled, onOpenDocumentHistory, onReloadWorkspace, sidePanelOpen = false, resolvedCommentsOpen = false, onResolvedCommentsClose }: Props & { onOpenMilestoneIssues?: (milestoneId?: string) => void; pickerRequest?: ProjectPickerRequest; onPickerRequestHandled?: () => void; /** The details or insights panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen?: boolean; resolvedCommentsOpen?: boolean; onResolvedCommentsClose?: () => void }) {
-  const statuses = useMemo(() => uniqueById(projectStatuses.length ? projectStatuses : projects.map(item => item.status)), [projectStatuses, projects])
-  const members = users.filter(user => (project.memberIds ?? []).includes(user.id))
-  const memberOption = useProjectMemberOptions(project)
-  const selectedMemberIds = [...new Set([...(project.memberIds ?? []), ...(project.lead?.id ? [project.lead.id] : [])])]
-  const projectTeams = teams.filter(team => (project.teamIds ?? []).includes(team.id))
+  const saveProperty = useStableCallback(save)
   const [creatingMilestone, setCreatingMilestone] = useState(false)
   // The reference app always shows the Customers row (with "Add customer request" while the project has none).
   const customersEnabled = issueData?.workspaceSettings.featureFlags['customer-requests'] !== false
@@ -82,15 +78,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
   const outline = useMemo(() => projectOutline(project.description, project.milestones ?? []), [project.description, project.milestones])
   const { t } = useI18n()
   const history = useProjectHistory(project.id)
-  const shortcuts = projectShortcutLabels()
-  const [statusOpen, setStatusOpen] = useProjectPickerOpen('status', pickerRequest, onPickerRequestHandled)
-  const [priorityOpen, setPriorityOpen] = useProjectPickerOpen('priority', pickerRequest, onPickerRequestHandled)
-  const [leadOpen, setLeadOpen] = useProjectPickerOpen('lead', pickerRequest, onPickerRequestHandled)
-  const [membersOpen, setMembersOpen] = useProjectPickerOpen('members', pickerRequest, onPickerRequestHandled)
-  const [startDateOpen, setStartDateOpen] = useProjectPickerOpen('startDate', pickerRequest, onPickerRequestHandled)
-  const [targetDateOpen, setTargetDateOpen] = useProjectPickerOpen('targetDate', pickerRequest, onPickerRequestHandled)
   const [labelsOpen, setLabelsOpen] = useProjectPickerOpen('labels', pickerRequest, onPickerRequestHandled)
-  const teamNames = projectTeams.map(team => team.name).join(', ')
   // Inline comments on the description ("Comment" on its selection toolbar), shown beside it.
   const inlineComments = useEntityInlineComments(project.comments)
   const { attachEditor: attachDescriptionEditor, attachShell: attachOverviewShell } = inlineComments
@@ -112,13 +100,9 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
       <div className="project-overview__property-section">
         <h3>Properties</h3>
         <div className="project-overview__properties">
-          <PropertyMenu compact label="Status" value={project.status.name} selectedId={project.status.id} icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} size={16} type={project.status.type}/>} options={statuses.map((status, index) => ({ id: status.id, label: status.name, color: projectStatusOptionColor(status, project.status), icon: <ProjectStatusIcon color={projectStatusOptionColor(status, project.status)} name={status.name} size={14} type={status.type}/>, shortcut: String(index + 1) }))} searchPlaceholder="Change status…" searchShortcut="P, then S" surfaceClassName="project-details-sidebar__property-menu is-standard" open={statusOpen} onOpenChange={setStatusOpen} tooltip={t('Change project status')} tooltipShortcut={shortcuts.status} onChange={statusId => void save({ statusId })}/>
-          <PropertyMenu compact label="Priority" value={project.priorityLabel} selectedId={String(project.priority)} icon={<PriorityIcon priority={project.priority} size={16}/>} options={[0,1,2,3,4].map(priority => ({ id: String(priority), label: PRIORITY_LABELS[priority], icon: <PriorityIcon priority={priority} size={14}/>, shortcut: String(priority) }))} searchPlaceholder="Change priority…" searchShortcut="P, then P" surfaceClassName="project-details-sidebar__property-menu is-standard" open={priorityOpen} onOpenChange={setPriorityOpen} tooltip={t('Change project priority')} tooltipShortcut={shortcuts.priority} onChange={priority => void save({ priority: Number(priority) })}/>
-          <ProjectLeadPicker value={project.lead} users={users} teamIds={project.teamIds} onChange={leadId => save({ leadId })} onInvite={inviteProjectMember} open={leadOpen} onOpenChange={setLeadOpen} tooltip={t('Set project lead')} tooltipShortcut={shortcuts.lead}/>
-          {members.length > 0 && <PropertyMenu compact multiple label="Members" value={members.length === 1 ? members[0].displayName : `${members.length} members`} valueIsEntityName={members.length === 1} selectedIds={selectedMemberIds} icon={<Avatar id={members[0].id} name={members[0].displayName}/>} options={present => present ? [...users.flatMap(memberOption), ...(viewerCanInvite() ? [{ id: '__invite-project-member__', label: 'Invite and add…', icon: <Send size={14}/>, groupLabel: 'New user', action: true }] : [])] : []} hideSearch searchPlaceholder="Change members…" searchShortcut="P, then M" surfaceClassName="project-details-sidebar__property-menu is-members" open={membersOpen} onOpenChange={setMembersOpen} tooltip={t('Change project members')} tooltipShortcut={shortcuts.members} onChange={memberId => { if (memberId === '__invite-project-member__') { inviteProjectMember(); return } if (memberId === project.lead?.id) return; void save({ memberIds: (project.memberIds ?? []).includes(memberId) ? project.memberIds.filter(id => id !== memberId) : [...(project.memberIds ?? []), memberId] }) }}/>}
-          {project.startDate && <><DateProperty label="Start date" max={project.targetDate} open={startDateOpen} onOpenChange={setStartDateOpen} placeholder="Start date" resolution={project.startDateResolution} tooltip="Start date" tooltipShortcut={shortcuts.startDate} value={project.startDate} onChange={(startDate, startDateResolution) => void save({ startDate, startDateResolution: startDateResolution ?? '' })}/><><ArrowRight aria-hidden="true" className="project-overview__date-arrow project-overview__desktop-icon" size={16} strokeWidth={1.5}/><ProjectStartArrowIcon className="project-overview__date-arrow project-overview__mobile-icon"/></></>}
-          <DateProperty label="Target date" min={project.startDate} open={targetDateOpen} onOpenChange={setTargetDateOpen} placeholder="Target date" resolution={project.targetDateResolution} tooltip={project.targetDate ? 'Change target date' : 'Add target date'} tooltipShortcut={shortcuts.targetDate} value={project.targetDate} onChange={(targetDate, targetDateResolution) => void save({ targetDate, targetDateResolution: targetDateResolution ?? '' })}/>
-          {teams.length > 1 ? <ProjectTeamsPicker teams={teams.map(team => ({ id: team.id, name: team.name, key: team.key, color: team.color, icon: team.icon || 'Team' }))} teamIds={project.teamIds ?? []} onChange={teamIds => void save({ teamIds })} triggerClassName="project-overview__team" surfaceClassName="project-details-sidebar__property-menu is-standard" tooltip={teamNames || undefined} searchShortcut="P, then T"/> : <FlowTooltip label={teamNames || undefined}><button aria-disabled="true" className="project-overview__team" data-i18n-ignore={projectTeams.length ? true : undefined} onClick={event => event.preventDefault()} type="button"><TeamIcon team={projectTeams[0]} size={16}/><span>{teamNames || 'Team'}</span></button></FlowTooltip>}
+          <OverviewFields project={project} users={users} teams={teams} canInvite={viewerCanInvite()}
+            projectStatuses={projectStatuses} fallbackProjects={projectStatuses.length ? undefined : projects}
+            save={saveProperty} pickerRequest={pickerRequest} onPickerRequestHandled={onPickerRequestHandled}/>
           <ProjectPropertiesMenu data={issueData} featureFlags={issueData?.workspaceSettings.featureFlags} integrationConnections={integrationConnections} initiatives={initiatives} labelGroups={labelGroups} labels={labels} onCreateLabel={onCreateLabel} project={project} projectRelations={projectRelations} projects={projects} users={users} viewer={viewer} save={save} onUpdateProject={onUpdate}/>
         </div>
       </div>
@@ -153,6 +137,41 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
     {issueData && resolvedCommentsOpen && <EntityResolvedCommentsPanel state={inlineComments} entity={commentEntity} data={issueData} onReload={reloadComments} onClose={() => onResolvedCommentsClose?.()}/>}
   </div></TooltipProvider>
 }
+
+type OverviewFieldsProps = Pick<Props, 'project' | 'users' | 'teams' | 'projectStatuses' | 'save'> & {
+  fallbackProjects?: Props['projects']
+  canInvite: boolean
+  pickerRequest?: ProjectPickerRequest
+  onPickerRequestHandled?: () => void
+}
+
+const OverviewFields = memo(function OverviewFields({
+  project, users, teams, projectStatuses, fallbackProjects, canInvite, save, pickerRequest, onPickerRequestHandled,
+}: OverviewFieldsProps) {
+  const { t } = useI18n()
+  const statuses = useMemo(() => uniqueById(projectStatuses.length ? projectStatuses : (fallbackProjects ?? []).map(item => item.status)), [projectStatuses, fallbackProjects])
+  const members = users.filter(user => (project.memberIds ?? []).includes(user.id))
+  const memberOption = useProjectMemberOptions(project)
+  const selectedMemberIds = [...new Set([...(project.memberIds ?? []), ...(project.lead?.id ? [project.lead.id] : [])])]
+  const projectTeams = teams.filter(team => (project.teamIds ?? []).includes(team.id))
+  const shortcuts = projectShortcutLabels()
+  const [statusOpen, setStatusOpen] = useProjectPickerOpen('status', pickerRequest, onPickerRequestHandled)
+  const [priorityOpen, setPriorityOpen] = useProjectPickerOpen('priority', pickerRequest, onPickerRequestHandled)
+  const [leadOpen, setLeadOpen] = useProjectPickerOpen('lead', pickerRequest, onPickerRequestHandled)
+  const [membersOpen, setMembersOpen] = useProjectPickerOpen('members', pickerRequest, onPickerRequestHandled)
+  const [startDateOpen, setStartDateOpen] = useProjectPickerOpen('startDate', pickerRequest, onPickerRequestHandled)
+  const [targetDateOpen, setTargetDateOpen] = useProjectPickerOpen('targetDate', pickerRequest, onPickerRequestHandled)
+  const teamNames = projectTeams.map(team => team.name).join(', ')
+  return <>
+    <PropertyMenu compact label="Status" value={project.status.name} selectedId={project.status.id} icon={<ProjectStatusIcon color={project.status.color} name={project.status.name} size={16} type={project.status.type}/>} options={statuses.map((status, index) => ({ id: status.id, label: status.name, color: projectStatusOptionColor(status, project.status), icon: <ProjectStatusIcon color={projectStatusOptionColor(status, project.status)} name={status.name} size={14} type={status.type}/>, shortcut: String(index + 1) }))} searchPlaceholder="Change status…" searchShortcut="P, then S" surfaceClassName="project-details-sidebar__property-menu is-standard" open={statusOpen} onOpenChange={setStatusOpen} tooltip={t('Change project status')} tooltipShortcut={shortcuts.status} onChange={statusId => void save({ statusId })}/>
+    <PropertyMenu compact label="Priority" value={project.priorityLabel} selectedId={String(project.priority)} icon={<PriorityIcon priority={project.priority} size={16}/>} options={[0,1,2,3,4].map(priority => ({ id: String(priority), label: PRIORITY_LABELS[priority], icon: <PriorityIcon priority={priority} size={14}/>, shortcut: String(priority) }))} searchPlaceholder="Change priority…" searchShortcut="P, then P" surfaceClassName="project-details-sidebar__property-menu is-standard" open={priorityOpen} onOpenChange={setPriorityOpen} tooltip={t('Change project priority')} tooltipShortcut={shortcuts.priority} onChange={priority => void save({ priority: Number(priority) })}/>
+    <ProjectLeadPicker value={project.lead} users={users} teamIds={project.teamIds} onChange={leadId => save({ leadId })} onInvite={inviteProjectMember} open={leadOpen} onOpenChange={setLeadOpen} tooltip={t('Set project lead')} tooltipShortcut={shortcuts.lead}/>
+    {members.length > 0 && <PropertyMenu compact multiple label="Members" value={members.length === 1 ? members[0].displayName : `${members.length} members`} valueIsEntityName={members.length === 1} selectedIds={selectedMemberIds} icon={<Avatar id={members[0].id} name={members[0].displayName}/>} options={present => present ? [...users.flatMap(memberOption), ...(canInvite ? [{ id: '__invite-project-member__', label: 'Invite and add…', icon: <Send size={14}/>, groupLabel: 'New user', action: true }] : [])] : []} hideSearch searchPlaceholder="Change members…" searchShortcut="P, then M" surfaceClassName="project-details-sidebar__property-menu is-members" open={membersOpen} onOpenChange={setMembersOpen} tooltip={t('Change project members')} tooltipShortcut={shortcuts.members} onChange={memberId => { if (memberId === '__invite-project-member__') { inviteProjectMember(); return } if (memberId === project.lead?.id) return; void save({ memberIds: (project.memberIds ?? []).includes(memberId) ? project.memberIds.filter(id => id !== memberId) : [...(project.memberIds ?? []), memberId] }) }}/>}
+    {project.startDate && <><DateProperty label="Start date" max={project.targetDate} open={startDateOpen} onOpenChange={setStartDateOpen} placeholder="Start date" resolution={project.startDateResolution} tooltip="Start date" tooltipShortcut={shortcuts.startDate} value={project.startDate} onChange={(startDate, startDateResolution) => void save({ startDate, startDateResolution: startDateResolution ?? '' })}/><><ArrowRight aria-hidden="true" className="project-overview__date-arrow project-overview__desktop-icon" size={16} strokeWidth={1.5}/><ProjectStartArrowIcon className="project-overview__date-arrow project-overview__mobile-icon"/></></>}
+    <DateProperty label="Target date" min={project.startDate} open={targetDateOpen} onOpenChange={setTargetDateOpen} placeholder="Target date" resolution={project.targetDateResolution} tooltip={project.targetDate ? 'Change target date' : 'Add target date'} tooltipShortcut={shortcuts.targetDate} value={project.targetDate} onChange={(targetDate, targetDateResolution) => void save({ targetDate, targetDateResolution: targetDateResolution ?? '' })}/>
+    {teams.length > 1 ? <ProjectTeamsPicker teams={teams.map(team => ({ id: team.id, name: team.name, key: team.key, color: team.color, icon: team.icon || 'Team' }))} teamIds={project.teamIds ?? []} onChange={teamIds => void save({ teamIds })} triggerClassName="project-overview__team" surfaceClassName="project-details-sidebar__property-menu is-standard" tooltip={teamNames || undefined} searchShortcut="P, then T"/> : <FlowTooltip label={teamNames || undefined}><button aria-disabled="true" className="project-overview__team" data-i18n-ignore={projectTeams.length ? true : undefined} onClick={event => event.preventDefault()} type="button"><TeamIcon team={projectTeams[0]} size={16}/><span>{teamNames || 'Team'}</span></button></FlowTooltip>}
+  </>
+})
 
 function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onMove, onOpenIssues, onUpdate, projects }: { totals?: { total: number; completed: number }; issues: Issue[]; milestone: Props['project']['milestones'][number]; onConvert: () => Promise<void>; onDelete: () => Promise<void>; onMove: (targetProjectId: string) => Promise<void>; onOpenIssues: () => void; onUpdate: (input: { name?: string; description?: string; targetDate?: string }) => Promise<unknown>; projects: Project[] }) {
   const { formatDate, locale, t } = useI18n()
