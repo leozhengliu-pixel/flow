@@ -264,20 +264,26 @@ func cappedSearchHitIN(column, resultColumn, hitsSQL string) string {
 	return column + " IN (SELECT " + resultColumn + " FROM (" + hitsSQL + ") capped_hits)"
 }
 
+const issueTextDocuments = "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND "
+
+func issueTextPattern(term string) string {
+	return "%" + escapeIssueLike(strings.ToLower(term)) + "%"
+}
+
 func (s *SQLiteStore) issueTextSelection(workspace, term string) (string, []any) {
 	match := "LOWER(s.content) LIKE ? ESCAPE '!'"
-	value := "%" + escapeIssueLike(strings.ToLower(term)) + "%"
+	value := issueTextPattern(term)
 	if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
 		return sqliteIssueTextSelection(workspace, sqliteIssuePhrase(term))
 	}
 	if s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2 {
-		match = "MATCH(s.content) AGAINST (? IN BOOLEAN MODE)"
+		match = mysqlMetadataTermMatch
 		value = mysqlBooleanPhrase(term)
 	}
 	if s.dialect == "postgres" {
 		match = s.postgresSearchMatch()
 	}
-	return "SELECT s.issue_id FROM issue_search_documents s WHERE s.workspace_key=? AND " + match, []any{workspace, value}
+	return issueTextDocuments + match, []any{workspace, value}
 }
 
 func sqliteIssueTextSelection(workspace, match string) (string, []any) {
@@ -391,19 +397,41 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	if len(terms) > 0 {
 		var selections []string
 		addSelection := func(selection string, values []any) {
-			if pushVisibility {
+			if pushVisibility && s.dialect == "sqlite" {
 				selection, values = s.issueTextVisibleSelection(q, selection, values)
 			}
 			selections = append(selections, selection)
 			textArgs = append(textArgs, values...)
 		}
-		var ftsTerms []string
-		for _, term := range terms {
-			if s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3 {
+		var ftsTerms, phrases, predicates []string
+		for i, term := range terms {
+			switch {
+			case s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3:
 				ftsTerms = append(ftsTerms, term)
-			} else {
+			case s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2:
+				// Optional quoted phrases are alternatives. Keep a split
+				// phrase's required parts together in their own MATCH.
+				phrase := mysqlBooleanPhrase(term)
+				if strings.HasPrefix(phrase, `"`) && !strings.ContainsAny(phrase, "\x00\\") {
+					phrases = append(phrases, phrase)
+				} else {
+					addSelection(issueTextDocuments+mysqlMetadataTermMatch, []any{q.Workspace, phrase})
+				}
+			case s.dialect == "postgres":
+				if i == 0 {
+					textArgs = append(textArgs, q.Workspace)
+				}
+				predicates = append(predicates, s.postgresSearchMatch())
+				textArgs = append(textArgs, issueTextPattern(term))
+			default:
 				addSelection(s.issueTextSelection(q.Workspace, term))
 			}
+		}
+		if len(phrases) > 0 {
+			addSelection(issueTextDocuments+mysqlMetadataTermMatch, []any{q.Workspace, strings.Join(phrases, " ")})
+		}
+		if len(predicates) > 0 {
+			selections = append(selections, issueTextDocuments+"("+strings.Join(predicates, " OR ")+")")
 		}
 		if len(ftsTerms) > 0 {
 			// FTS can union the phrase hits before looking up documents and
@@ -413,6 +441,9 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		// Apply the issue access predicate before limiting the result rows. Raw
 		// index hits may include private teams and must not consume the page cap.
 		selection := strings.Join(selections, " UNION ")
+		if pushVisibility && s.dialect != "sqlite" {
+			selection, textArgs = s.issueTextVisibleSelection(q, selection, textArgs)
+		}
 		textMatch = "i.id IN (" + selection + ")"
 		if s.dialect == "postgres" {
 			cte := `search_text AS MATERIALIZED (` + selection + `) `
