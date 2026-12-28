@@ -77,28 +77,7 @@ func (s *SQLiteStore) RepairRecordJournal(ctx context.Context, workspaceID strin
 			return true, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT d.tx_id,d.field,d.record_key,COALESCE(LENGTH(m.data),0) FROM record_journal_dirty d LEFT JOIN workspace_metadata_records m ON d.source='workspace_metadata_records' AND m.workspace_key=d.workspace_key AND m.field=d.field AND m.record_key=d.record_key WHERE d.workspace_key=? AND d.tx_id<>? ORDER BY d.tx_id,d.field,d.record_key LIMIT 128`, workspace, tx.journalToken)
-	if err != nil {
-		return true, err
-	}
-	type dirtyKey struct{ token, field, id string }
-	keys := []dirtyKey{}
-	cost, budget := int64(0), tx.recordJournalRepairBudget()
-	for rows.Next() {
-		var key dirtyKey
-		var size int64
-		if err := rows.Scan(&key.token, &key.field, &key.id, &size); err != nil {
-			rows.Close()
-			return true, err
-		}
-		cost += recordJournalRepairKeyCost(size)
-		if len(keys) > 0 && cost > budget {
-			break
-		}
-		keys = append(keys, key)
-	}
-	err = rows.Err()
-	rows.Close()
+	keys, err := tx.journalRepairKeys(ctx, workspace)
 	if err != nil {
 		return true, err
 	}
@@ -112,7 +91,7 @@ func (s *SQLiteStore) RepairRecordJournal(ctx context.Context, workspaceID strin
 			return true, err
 		}
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT event_id FROM record_journal_event_pending WHERE workspace_id=? ORDER BY event_id LIMIT 128`, workspaceID)
+	rows, err := tx.QueryContext(ctx, `SELECT event_id FROM record_journal_event_pending WHERE workspace_id=? ORDER BY event_id LIMIT 128`, workspaceID)
 	if err != nil {
 		return true, err
 	}
@@ -189,6 +168,64 @@ func (s *SQLiteStore) RepairRecordJournal(ctx context.Context, workspaceID strin
 	}
 	err = s.db.QueryRowContext(ctx, query+` THEN 1 ELSE 0 END`, args...).Scan(&gaps)
 	return gaps != 0, err
+}
+
+type journalRepairKey struct{ token, field, id, source string }
+
+func (tx *sqlTx) journalRepairKeys(ctx context.Context, workspace string) ([]journalRepairKey, error) {
+	query := `SELECT d.tx_id,d.field,d.record_key,COALESCE(LENGTH(m.data),0) FROM record_journal_dirty d LEFT JOIN workspace_metadata_records m ON d.source='workspace_metadata_records' AND m.workspace_key=d.workspace_key AND m.field=d.field AND m.record_key=d.record_key WHERE d.workspace_key=? AND d.tx_id<>? ORDER BY d.tx_id,d.field,d.record_key LIMIT 128`
+	if tx.dialect == "mysql" {
+		query = `SELECT tx_id,field,record_key,source FROM record_journal_dirty WHERE workspace_key=? AND tx_id<>? ORDER BY tx_id,field,record_key LIMIT 128`
+	}
+	rows, err := tx.QueryContext(ctx, query, workspace, tx.journalToken)
+	if err != nil {
+		return nil, err
+	}
+	keys, fields := []journalRepairKey{}, map[string][]string{}
+	cost, budget := int64(0), tx.recordJournalRepairBudget()
+	for rows.Next() {
+		var key journalRepairKey
+		var size int64
+		if tx.dialect == "mysql" {
+			err = rows.Scan(&key.token, &key.field, &key.id, &key.source)
+			if key.source == "workspace_metadata_records" {
+				fields[key.field] = append(fields[key.field], key.id)
+			}
+		} else {
+			err = rows.Scan(&key.token, &key.field, &key.id, &size)
+			cost += recordJournalRepairKeyCost(size)
+		}
+		if err != nil || len(keys) > 0 && cost > budget {
+			rows.Close()
+			return keys, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil || tx.dialect != "mysql" {
+		return keys, err
+	}
+	// Match all returned identities by bytes. Only sizes survive until claim.
+	sizes := map[recordJournalDirty]int64{}
+	for field, ids := range fields {
+		clause, args := bindList("record_key", ids)
+		err := tx.captureQuery(ctx, `SELECT workspace_key,field,record_key,LENGTH(data) FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `+clause, append([]any{workspace, field}, args...), func(rows *sql.Rows) error {
+			key := recordJournalDirty{source: "workspace_metadata_records"}
+			var size int64
+			err := rows.Scan(&key.workspace, &key.field, &key.id, &size)
+			sizes[key] = size
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i, key := range keys {
+		cost += recordJournalRepairKeyCost(sizes[recordJournalDirty{workspace, key.field, key.id, key.source}])
+		if i > 0 && cost > budget {
+			return keys[:i], nil
+		}
+	}
+	return keys, nil
 }
 
 // A dual-writing server can have catalog rows for every collection. Once an
