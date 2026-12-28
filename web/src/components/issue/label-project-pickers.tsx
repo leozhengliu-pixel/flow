@@ -87,10 +87,11 @@ export function CyclePicker({ valueId, cycles, issues = [], data, teamId, onChan
 }
 
 export function EstimatePicker({ value, settings, onChange }: { value?: number; settings: TeamSettings | undefined; onChange: (estimate: number) => void | Promise<void> }) {
+  const { t } = useI18n()
   const type = settings?.estimateType ?? 'notUsed'
   const hasValue = value !== undefined && value !== null && value >= 0
   const label = hasValue ? estimateLabel(value, type) : 'Set estimate'
   // The issue mutation restores the previous value and shows the error toast.
   const changeEstimate = (id: string) => Promise.resolve(onChange(Number(id))).catch(() => undefined)
-  return <div className="label-project-picker estimate-picker" data-empty={!hasValue}><PropertyMenu {...estimateMenuProps(value, settings)} value={label} ariaLabel={hasValue ? `Change estimate. Current estimate is ${label}` : 'Set estimate'} triggerClassName="label-project-trigger" trigger={<><EstimateIcon/><span>{label}</span></>} onChange={changeEstimate}/></div>
+  return <div className="label-project-picker estimate-picker" data-empty={!hasValue}><PropertyMenu {...estimateMenuProps(value, settings)} value={label} ariaLabel={hasValue ? t('Change estimate. Current estimate is {estimate}').replace('{estimate}', () => t(label)) : 'Set estimate'} triggerClassName="label-project-trigger" trigger={<><EstimateIcon/><span>{label}</span></>} onChange={changeEstimate}/></div>
 }
