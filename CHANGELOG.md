@@ -19,6 +19,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue activity keeps saved edits, reactions, resolutions and deletions when new comments arrive at the same time.
 - Closing the status menu returns to the issue preview without restarting its history request.
 - Returning to an initiative reuses unchanged project update indicators.
+- Owner and subscriber menus and @mentions reuse the workspace directory and offer Retry if a lookup fails.
+- The document Share dialog follows membership changes while open and lets you retry a failed lookup.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
 - Issue lists size the identifier column when rows first appear after loading, an error or an empty result.
