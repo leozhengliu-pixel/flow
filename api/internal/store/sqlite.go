@@ -2044,6 +2044,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			_, base.checkCycles = mutationScopeFromContext(ctx)
 		}
 		if current.Issues == nil && !metadataOnly {
+			base.checkReferences = eventType == "import.committed"
 			issues, err := s.readIssueRecordsWithBase(ctx, workspaceKey, base)
 			if err != nil {
 				return err
@@ -2073,7 +2074,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		refreshDisplayReferences(&next)
-		refreshIssueReferences(&next)
+		refreshIssueReferencesWithBase(&next, base)
 		var takeViewer bool
 		originalViewerRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
@@ -2589,6 +2590,8 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 	if err := checkExpectedAuthzEpoch(ctx, tx, data.Workspace.ID); err != nil {
 		return err
 	}
+	tx.batchImportJournal = event != nil && event.Type == "import.committed" && base.issueRecords() != nil &&
+		len(data.Issues) > len(base.issues)+1
 	if err := s.persistWorkspaceTx(ctx, tx, workspaceKey, before, data, raw, event, base); err != nil {
 		return err
 	}
@@ -2733,13 +2736,28 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 	}
+	repository := s
+	if s.coldParent != nil {
+		repository = s.coldParent
+	}
+	contentCtx := ctx
+	if event != nil && event.Type == "import.committed" && base.issueRecords() != nil &&
+		len(issues) > len(base.issues)+1 {
+		// Leave headroom above the 1 MiB page for bindings and escaping.
+		if err := tx.readImportPacket(ctx); err != nil {
+			return err
+		}
+		if tx.dialect != "mysql" || tx.importPacket >= 4<<20 {
+			contentCtx = context.WithValue(ctx, importContentKey{}, repository)
+		}
+	}
 	if activities != nil {
-		if err := syncContentRecordsFrom(ctx, tx, workspaceKey, "activity", activities, data, base.contentKind("activity")); err != nil {
+		if err := syncContentRecordsFrom(contentCtx, tx, workspaceKey, "activity", activities, data, base.contentKind("activity")); err != nil {
 			return err
 		}
 	}
 	if comments != nil {
-		if err := syncContentRecordsFrom(ctx, tx, workspaceKey, "comment", comments, data, base.contentKind("comment")); err != nil {
+		if err := syncContentRecordsFrom(contentCtx, tx, workspaceKey, "comment", comments, data, base.contentKind("comment")); err != nil {
 			return err
 		}
 	}
@@ -2772,6 +2790,13 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 				// The callback's postimage is unchanged. The SQL patch has
 				// already persisted its project links.
 				deltaBefore.Projects = deltaAfter.Projects
+			}
+		}
+		if event != nil && event.Type == "import.committed" && base.issueRecords() != nil && tx.journalToken != "" && len(deltaAfter.Projects) > 0 {
+			// Locked digests and one page of capped search documents.
+			if _, done, err := repository.tryMetadataWork(ctx, 256<<10+128*len(deltaAfter.Projects), true); err == nil {
+				defer done()
+				ctx = context.WithValue(ctx, fullProjectRowsKey{}, make(map[string][32]byte, len(deltaAfter.Projects)))
 			}
 		}
 		if _, err := s.writeWorkspaceMetadataDelta(ctx, tx, workspaceKey, deltaBefore, &deltaAfter); err != nil {

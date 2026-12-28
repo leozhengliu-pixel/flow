@@ -846,6 +846,7 @@ dialect	./cmd/server	TestFormerMemberReopensWorkspaceFromNewInvitation
 dialect	./cmd/server	TestFormerMemberRequestMatrix
 dialect	./cmd/server	TestFormerMembersAreNotNewlyAssignedOrNotified
 dialect	./cmd/server	TestFormerMembersAreNotNewlyMentioned
+dialect	./cmd/server	TestFullWriteImportStatements
 dialect	./cmd/server	TestGeneralBootstrapHTTP
 dialect	./cmd/server	TestGitHubAppWebhookSyncsReviewsAndSessionPullRequests
 dialect	./cmd/server	TestGitHubIdentityDifferential
@@ -3059,6 +3060,18 @@ dialect	./internal/store	TestFullPublicationLease
 dialect	./internal/store	TestFullReloadAdvancesJournalAtSameRevision
 dialect	./internal/store	TestFullReloadInstallsWhileJournalAdvances
 dialect	./internal/store	TestFullReloadsCountedByLockPlacement
+dialect	./internal/store	TestFullWriteContentAliases
+dialect	./internal/store	TestFullWriteContentBudget
+dialect	./internal/store	TestFullWriteEventScope
+dialect	./internal/store	TestFullWriteImportRollback
+dialect	./internal/store	TestFullWriteMySQLSearchCharset
+dialect	./internal/store	TestFullWriteMySQLSearchPage
+dialect	./internal/store	TestFullWriteMySQLSearchPrune
+dialect	./internal/store	TestFullWritePeerComparison
+dialect	./internal/store	TestFullWriteProjectStatements
+dialect	./internal/store	TestFullWriteRowsDifferential
+dialect	./internal/store	TestFullWriteSearchFindability
+dialect	./internal/store	TestFullWriteSearchRepair
 dialect	./internal/store	TestGeneralBootstrapCancellationQuotaRelease
 dialect	./internal/store	TestGeneralBootstrapOutputTransfer
 dialect	./internal/store	TestGeneralBootstrapRejectsNestedCallerSnapshot

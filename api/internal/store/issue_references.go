@@ -231,9 +231,19 @@ func refreshDisplayReferences(data *domain.Bootstrap) {
 }
 
 func refreshIssueReferences(data *domain.Bootstrap) {
+	refreshIssueReferencesWithBase(data, nil)
+}
+
+func refreshIssueReferencesWithBase(data *domain.Bootstrap, base *recordBase) {
 	refs := newIssueReferences(*data)
 	for i, issue := range data.Issues {
 		data.Issues[i] = refs.resolve(issue)
+		if base != nil && issue.State.Type != data.Issues[i].State.Type {
+			base.checkReferences = false
+		}
+	}
+	if base != nil {
+		base.resolvedIssues = base.checkReferences
 	}
 }
 
