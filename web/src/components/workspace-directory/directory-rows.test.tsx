@@ -209,3 +209,12 @@ it.each(['Change customer status', 'Owner: Viewer'])('opens %s without binding t
   expect(screen.getByRole('menu')).toBeVisible()
   expect(ContextMenu.Root).not.toHaveBeenCalled()
 })
+
+it('focuses the first action when opening a customer menu from the keyboard', async () => {
+  customerPage()
+  const row = screen.getByText(customers[0].name).closest('a')!
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  row.focus()
+  await userEvent.keyboard('{Shift>}{F10}{/Shift}')
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+})

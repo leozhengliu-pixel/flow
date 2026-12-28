@@ -22,7 +22,7 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
   const [started, setStarted] = useState(false)
   const [bound, setBound] = useState<TriggerProps>()
   const pending = useRef<(props: TriggerProps) => void>(undefined)
-  const touch = useRef(false)
+  const pointerFocus = useRef(false)
   const active = started || open || !!bound
   // Binding updates the trigger alone. Keep the menu element stable across that update.
   const menu = useMemo(() => active && children(<BindTrigger {...trigger.props} bind={props => {
@@ -34,30 +34,33 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
 
   // Mount during capture so the original event bubbles through the menu handlers.
   const start = () => flushSync(() => setStarted(true))
-  // Row menus only need the context event or the beginning of a long press.
-  // Deliver the first context event while binding so both updates commit together.
   const cold: TriggerProps = onFirstClick ? {
     'data-state': 'closed',
     onClick: event => { if (!event.defaultPrevented) onFirstClick() },
   } : contextMenu ? {
     'data-state': 'closed',
-    onPointerDownCapture: event => { if (event.pointerType !== 'mouse') start() },
-    onContextMenu: event => {
-      pending.current = props => props.onContextMenu?.(event)
-      start()
+    // Start before the opening keystroke so the menu can choose keyboard focus.
+    onFocus: event => { if (!pointerFocus.current && event.target.matches('a:focus-visible')) setStarted(true) },
+    onKeyDownCapture: event => { if (event.key === 'Shift') start() },
+    onPointerDownCapture: event => {
+      if (event.pointerType !== 'mouse' || event.button === 2) start()
+      else pointerFocus.current = true
     },
+    onPointerUpCapture: () => { pointerFocus.current = false },
+    onPointerCancelCapture: () => { pointerFocus.current = false },
+    onContextMenuCapture: start,
   } : {
     'data-state': 'closed',
     ...(hintOnly ? {
-      onPointerDownCapture: event => { touch.current = event.pointerType === 'touch' },
+      onPointerDownCapture: event => { pointerFocus.current = event.pointerType === 'touch' },
     } : {
       onClickCapture: start, onKeyDownCapture: start, onContextMenuCapture: start,
       onPointerDownCapture: start, onPointerMoveCapture: start,
     }),
-    onBlur: () => { touch.current = false; pending.current = undefined },
+    onBlur: () => { pointerFocus.current = false; pending.current = undefined },
     onFocus: event => {
       // Touch focus follows pointerup, just before the click would dismiss the hint.
-      if (touch.current && !event.currentTarget.matches(':focus-visible')) return
+      if (pointerFocus.current && !event.currentTarget.matches(':focus-visible')) return
       pending.current = props => props.onFocus?.(event)
       setStarted(true)
     },
