@@ -26,6 +26,7 @@ function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory)
 
 // One instance per viewer and workspace. Only chips and menu checks subscribe.
 export function createIssueChoices() {
+  const readbacks = new Map<string, Set<string>>()
   const restored = new Map<string, Map<string, IssueUpdateInput>>()
   const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string }[]; failed: boolean; inFlight: number }>()
   const listeners = new Set<() => void>()
@@ -40,6 +41,7 @@ export function createIssueChoices() {
     return value
   }
   return {
+    readbacks,
     checking: new Set<string>(),
     session: new AbortController().signal,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
@@ -65,6 +67,7 @@ export function createIssueChoices() {
     begin(ids: string[], input: IssueUpdateInput, mutationId?: string) {
       const token = { input, mutationId }
       for (const id of ids) {
+        readbacks.delete(id)
         const entry = pending.get(id) ?? { choices: [], failed: false, inFlight: 0 }
         entry.inFlight++
         entry.choices = [...entry.choices, token]

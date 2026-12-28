@@ -3407,10 +3407,11 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (checks.length) await Promise.all(checks);
     if (pending.size) failed([...pending], new Error("Could not update issue"));
     const keep = finishChoice(), uncertain = verify.size > 0;
-    for (const id of verify) if (choices.snapshot(id)) verify.delete(id);
     if (!active()) throw new Error("Workspace changed");
     if (!uncertain) finish?.(keep);
     if (failure) {
+      const matched = new Set<string>();
+      for (const id of verify) if (!choices.snapshot(id)) choices.readbacks.set(id, verify);
       const conflict = failure instanceof ApiError && failure.status === 409 && failure.code === "VERSION_CONFLICT";
       toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved."
         : conflict ? "Issue changed in another session" : errorTitle));
@@ -3423,9 +3424,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             const add = input.addedSubscriberIds ?? input.addedLabelIds, remove = input.removedSubscriberIds ?? input.removedLabelIds;
             const matches = input.clearLabels || input.clearSubscribers ? !values.length :
               (add ?? []).every(id => values.includes(id)) && !remove?.some(id => values.includes(id));
-            if (matches) keep.delete(row.id);
+            if (matches) matched.add(row.id);
           });
-        } finally { if (uncertain && active()) finish?.(keep); }
+        } finally {
+          for (const id of verify) if (choices.readbacks.get(id) === verify) {
+            choices.readbacks.delete(id);
+            if (matched.has(id) && !choices.snapshot(id)) keep.delete(id);
+          }
+          if (uncertain && active()) finish?.(keep);
+        }
       });
       if (!rows.length) throw failure;
     }

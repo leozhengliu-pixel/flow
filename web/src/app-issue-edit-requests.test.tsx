@@ -1889,6 +1889,37 @@ async function pickOption(name: string) {
   await advance(200)
 }
 
+it('retries the newer team label after an older timeout read finishes', async () => {
+  const read = pending<Response>(), batches: Batch[] = []
+  const rows: Issue[] = []
+  const { probe, data } = await openPage(previewList, {
+    batches, batchReply: pending<Response>().promise, readback: () => read.promise,
+    setupLabels(issues, workspace) {
+      rows.push(...issues.slice(0, 2))
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+    },
+  })
+  for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+  const choose = async (name: string) => {
+    fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+    await pickOption('Change or add labels')
+    await pickOption(name)
+  }
+  await choose('Alpha')
+  for (const row of rows) { row.labels = [data.labels[0]]; row.version++ }
+  await advance(31_000)
+  expect(probe.refreshSignal).toBeDefined()
+  probe.batchReply = Promise.resolve(Response.json({}, { status: 403 }))
+  await choose('Beta')
+  expect(batches).toHaveLength(2)
+  read.resolve(Response.json({ items: rows, hasMore: false }))
+  await advance(1000)
+  for (const n of [1, 2]) expect(issueRow(n)).toHaveAttribute('data-selected', 'true')
+  probe.batchReply = Promise.resolve(Response.json(rows.map(row => ({ ...row, version: 3, labels: data.labels }))))
+  await choose('Beta')
+  expect(batches[2]).toEqual({ issueIds: rows.map(row => row.id), update: { addedLabelIds: ['Beta'] } })
+})
+
 it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a page-only label after an unrelated share (%s)', async outcome => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
   const held = () => stores.mock.lastCall?.[0]?.issues.find(row => row.id === 'issue-1')

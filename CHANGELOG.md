@@ -2371,7 +2371,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.
 - Assigned Insights shows saved labels immediately, so the next click reverses the change.
-- After a label save times out, the selection keeps only issues whose changes could not be confirmed.
+- After a label save times out, Flow checks which changes were saved and keeps newer failed edits selected for retry.
 - After an access change, Flow checks edited issues outside the workspace cache before showing the saved values.
 - Open initiative cards keep their update date visible while reconnecting and show the refreshed date when it arrives.
 - Selected recipients in Share now show their current directory names.
