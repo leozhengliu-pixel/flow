@@ -34,7 +34,7 @@ export function withTriggerClick(Primitive: typeof Trigger, select = false) {
       const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
       flushSync(() => { clickKeys.add(enter); button.dispatchEvent(enter) })
       const menu = button.ownerDocument.getElementById(button.getAttribute('aria-controls') ?? '')
-      if (menu?.querySelector('.is-hidden :focus')) menu.querySelector<HTMLElement>('[role^=menuitem]:not([data-disabled])')?.focus({ preventScroll: true })
+      if (menu?.querySelector('.is-hidden :focus:not([data-keep-focus])')) menu.querySelector<HTMLElement>('[role^=menuitem]:not([data-disabled])')?.focus({ preventScroll: true })
     }}/>
   }
 }

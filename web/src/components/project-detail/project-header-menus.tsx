@@ -132,7 +132,7 @@ export function ProjectActionsMenu({ project, favorited, onDelete, onFavorite, o
     <DropdownMenu.Root onOpenChange={open => { setMenuOpen(open); if (!open) setQuery('') }}>
       <DropdownMenu.Trigger asChild><button data-project-action="menu" aria-label={t('Project actions')} className="project-detail-page__header-action" type="button"><FlowOptionsIcon/></button></DropdownMenu.Trigger>
       <DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" data-phone-menu={phone ? '' : undefined} aria-label={t('Project actions')} align="start" className="project-action-menu project-action-menu--header" sideOffset={4} collisionPadding={16}>
-        <div className={`phone-menu-search project-action-menu__search${query ? '' : ' is-hidden'}`}><input aria-label={t('Filter project actions')} autoFocus onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        <div className={`phone-menu-search project-action-menu__search${query ? '' : ' is-hidden'}`}><input aria-label={t('Filter project actions')} autoFocus data-keep-focus onChange={event => setQuery(event.target.value)} onKeyDown={event => {
           event.stopPropagation()
           if (event.key !== 'ArrowDown' && event.key !== 'Enter') return
           const firstItem = event.currentTarget.closest('[role="menu"]')?.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled])')
