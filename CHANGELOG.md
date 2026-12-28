@@ -21,6 +21,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Commands opened from New issue return to the draft and its previous control when closed.
 - Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
 - Agent Undo and Restore report a conflict when team settings would change the requested estimate or cycle.
+- Issue boards, lists, and details show current label, project, status, and assignee names as they change.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
 - Printing issue activity shows published comments and replies and keeps unsent text private.

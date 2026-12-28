@@ -21,7 +21,7 @@ import { toast } from '@/lib/toast'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
-import { completed, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import { completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
 vi.mock('@/lib/route-pages', async original => ({
@@ -112,6 +112,7 @@ const cases = pages.flatMap(page => [false, true].flatMap(local =>
 
 type Batch = { issueIds: string[]; expectedVersions?: Record<string, number>; update: { priority: number } }
 type Probe = {
+  editReply?: (issue: Issue, body: unknown) => Issue
   remove?: (body: unknown, workspace: string | null, method?: string) => Promise<Response>
   missingVersion?: boolean
   switched?: boolean
@@ -229,6 +230,10 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       after.push(cursor)
       return Response.json({ ...stamp(), head, next: head, authzEpoch: authority.authzEpoch, hasMore: false, resyncRequired: false,
         transactions: [...transactions.values()].filter(tx => Number(tx.seq) > Number(cursor)) })
+    }
+    if (path === record && init.method === 'PATCH' && probe.editReply) {
+      issue = probe.editReply(issue, JSON.parse(String(init.body)))
+      return Response.json(issue)
     }
     if (path === record && probe.versionReadStatus) {
       if (probe.versionReadStatus === 404) probe.deletedId = issue.id
@@ -398,11 +403,33 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue })
   }
-  return { confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
+
+it('keeps newer names from an edit until the matching directory entries change', async () => {
+  const editReply = vi.fn((issue: Issue) => ({
+    ...issue, title: 'Updated task', version: 2, labels: [{ ...label, name: 'Berry' }, { ...label, id: 'new', name: 'Fresh' }],
+    state: { ...started, type: 'completed' as const, name: 'Shipped' }, assignee: { ...viewer, displayName: 'Ari', name: 'Ari' },
+  }))
+  const { data, send, reads } = await openPage({ page: 'issue', local: false, inbox: 'none' }, { editReply })
+  const field = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/react').Editor }
+  act(() => { field.editor.commands.setContent('Updated task') })
+  await advance(2000)
+  expect(editReply).toHaveBeenCalledWith(expect.anything(), { title: 'Updated task', expectedVersion: 1 })
+  const properties = document.querySelector('aside.issue-properties')
+  expect(properties).toHaveTextContent('Fresh')
+  for (const value of ['Berry', 'Shipped', 'Ari']) expect.soft(properties).toHaveTextContent(value)
+  data.labels = [{ ...label, name: 'Blueberry' }]
+  send('label.updated', { label: data.labels[0] }, label.id)
+  await advance(100)
+  expect(properties).toHaveTextContent('Blueberry')
+  await advance(1000)
+  expect(reads('/api/issue-records/bootstrap')).toBe(1)
+  expect(properties).toHaveTextContent('Blueberry')
+})
 
 it.each(['staging', 'unconfirmed', 'unrelated'])('checks bulk versions according to the local edit in progress (%s)', async state => {
   const batches: Batch[] = []

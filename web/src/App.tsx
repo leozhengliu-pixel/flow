@@ -229,7 +229,7 @@ import { CREATE_ISSUE_INLINE_EVENT, type InlineIssueInput, type InlineIssueReque
 import { AGENT_PAGE_ASK_EVENT } from "@/components/agent/agent-ask-request";
 import { pushAgentSession } from "@/components/agent/use-agent-reply-follow";
 import { documentsRedirectPath } from "@/lib/documents-redirect";
-import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
+import { deleteIssueSelection, deleteLimitMessage, issueToExplorerRow, noteIssueReply, readBulkIssues } from "@/components/issue-explorer/issue-explorer-model";
 import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-list";
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation } from "react-router-dom";
@@ -3383,6 +3383,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         };
         const acknowledged = durable.acknowledged.then(confirmation => {
           if ('issue' in confirmation) {
+            if (data) noteIssueReply(confirmation.issue, data);
             apply(confirmation.issue);
             return confirmation.issue;
           }
@@ -3434,6 +3435,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     try {
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
       if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
+      if (data) noteIssueReply(updated, data);
       burst.settled = updated;
       if (finish()) replaceIssue(updated);
       return updated;
@@ -5093,6 +5095,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         ),
       "Could not update selected issue labels",
     );
+    for (const issue of updated) noteIssueReply(issue, data);
     setData((current) =>
       current
         ? {
@@ -5192,6 +5195,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       });
       throw error;
     });
+    if (data) for (const issue of issues) noteIssueReply(issue, data);
     apply(issues);
     return issues;
   };
