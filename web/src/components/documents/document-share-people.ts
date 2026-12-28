@@ -1,6 +1,6 @@
 import type { BootstrapData, User } from '@/types/flow'
 
-export function activeDocumentMembers({ users, members }: BootstrapData) {
+export function activeDocumentMembers({ users, members }: Pick<BootstrapData, 'users' | 'members'>) {
   const live = members?.length ? new Set(members.filter(member => member.status === 'active').map(member => member.user.id)) : undefined
   return users.filter(user => user.active && !user.app && !user.deleted && (!live || live.has(user.id)))
 }

@@ -100,7 +100,7 @@ function SharePanel({ access, ctx, document, status, onChange, onRetry }: Panel)
   const guestIds = useMemo(() => new Set((data.members ?? []).filter(member => member.role === 'guest').map(member => member.user.id)), [data.members])
   const people = useMemo(() => {
     const byId = new Map(data.users.map(user => [user.id, user] as const))
-    const eligible = activeDocumentMembers(data)
+    const eligible = activeDocumentMembers({ users: data.users, members: data.members })
     const grants = (access?.permissions ?? []).filter(permission => permission.subjectType === 'user')
     const owner = grants.find(permission => permission.role === 'owner')
     return {

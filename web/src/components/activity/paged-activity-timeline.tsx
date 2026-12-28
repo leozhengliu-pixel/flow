@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { createComment, deleteComment, type IssueHistoryPage, toggleCommentReaction, updateComment } from '@/lib/api'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { ApiError } from '@/lib/api-client'
 import { loadLocalIssueHistory, localSliceScope } from '@/lib/local-store-slices'
 import { useI18n } from '@/i18n/i18n'
@@ -19,7 +21,23 @@ export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost
   const active = useRef<AbortController | undefined>(undefined)
   const [seenIssueId, setSeenIssueId] = useState(issueId)
   if (seenIssueId !== issueId) { setSeenIssueId(issueId); setPage(undefined); setRequest(undefined); setPrevious([]); setLoading(false) }
-  useEffect(() => () => active.current?.abort(), [issueId])
+  const reconnect = useRef(false)
+  const workspace = props.context?.workspace.urlKey
+  useEffect(() => {
+    const invalidate = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (!request || !detail?.reconnect || detail.workspaceKey !== workspace) return
+      active.current?.abort()
+      setLoading(false)
+      reconnect.current = true
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    return () => {
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+      reconnect.current = false
+      active.current?.abort()
+    }
+  }, [issueId, request, workspace, props.viewerId])
   const next = page ?? cursors
   const changed = () => window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: issueId }))
   const edit: typeof props.onEdit = async (id, body, bodyData) => {
@@ -42,28 +60,35 @@ export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost
     const saved = await toggleCommentReaction(issueId, id, emoji)
     setPage(current => current ? { ...current, comments: current.comments.map(comment => comment.id === id ? saved : comment) } : current); changed()
   }
-  const load = async (target: Cursor | undefined, older: boolean) => {
+  const load = useStableCallback(async (target: Cursor | undefined, direction: 'older' | 'newer' | 'refresh') => {
     if (loading) return
+    reconnect.current = false
+    active.current?.abort()
     // The newest page and its write handlers belong to the live reader.
     if (!target && onNewest) { setPrevious([]); setRequest(undefined); setPage(undefined); setError(''); return onNewest() }
-    setLoading(true); setError('')
+    setLoading(direction !== 'refresh'); setError('')
     const controller = new AbortController(); active.current = controller
     try {
       const scope = props.context && localSliceScope({ viewer: { id: props.viewerId }, workspace: props.context.workspace })
-      const result = await loadLocalIssueHistory(issueId, scope, controller.signal, target)
+      const result = await loadLocalIssueHistory(issueId, scope, controller.signal, target, direction === 'refresh')
       if (controller.signal.aborted) return
-      setPrevious(current => older ? [...current, request] : current.slice(0, -1))
+      if (direction === 'refresh') return setPage(current => current === page ? result : current)
+      setPrevious(current => direction === 'older' ? [...current, request] : current.slice(0, -1))
       setRequest(target); setPage(result)
     } catch (error) {
       if (controller.signal.aborted) return
       if (onAccessLost && error instanceof ApiError && [403, 404].includes(error.status)) return onAccessLost(issueId)
       setError(error instanceof Error ? error.message : String(error))
     } finally { if (!controller.signal.aborted) setLoading(false) }
-  }
+  })
+  // The live reader publishes fresh cursors after confirming access and reading the newest page.
+  useEffect(() => {
+    if (reconnect.current && cursors && request) void load(request, 'refresh')
+  }, [cursors, load, request])
   return <>
     {(next?.commentsCursor || next?.activitiesCursor || previous.length > 0) && <nav aria-label={t('Activity pagination')}>
-      <button className="show-older-activity" disabled={loading || !next?.commentsCursor && !next?.activitiesCursor} onClick={() => void load({ commentsCursor: next?.commentsCursor, activitiesCursor: next?.activitiesCursor }, true)}><ChevronUp size={12}/>{t('Older activity')}</button>
-      {previous.length > 0 && <button className="show-older-activity" disabled={loading} onClick={() => void load(previous[previous.length - 1], false)}><ChevronDown size={12}/>{t('Newer activity')}</button>}
+      <button className="show-older-activity" disabled={loading || !next?.commentsCursor && !next?.activitiesCursor} onClick={() => void load({ commentsCursor: next?.commentsCursor, activitiesCursor: next?.activitiesCursor }, 'older')}><ChevronUp size={12}/>{t('Older activity')}</button>
+      {previous.length > 0 && <button className="show-older-activity" disabled={loading} onClick={() => void load(previous[previous.length - 1], 'newer')}><ChevronDown size={12}/>{t('Newer activity')}</button>}
     </nav>}
     {loading && onAccessLost && <div className="issue-history-state" role="status">{t('Loading activity...')}</div>}
     {error && <p role="alert">{error}</p>}

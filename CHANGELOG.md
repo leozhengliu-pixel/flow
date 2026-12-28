@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Older issue activity refreshes in place after reconnecting and confirming access.
 - Open project and initiative updates and visible project update indicators refresh after reconnecting.
 - Document sharing marks people who can no longer be added and keeps the other selections and search text.
 - Document Owner menus offer active members and keep the current owner visible for removal.
