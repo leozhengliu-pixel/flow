@@ -951,20 +951,18 @@ func (w *issueRowWrite) persistChanges(writeCtx context.Context, tx *sqlTx, prio
 				group = false
 				break
 			}
-			if drop != nil {
-				work, err := metadataRecordEncodingWork(writeCtx, reflect.ValueOf(issue))
-				decode, decodeErr := issueRecordDecodeWork(writeCtx, locked[issue.ID])
-				if err != nil || decodeErr != nil || work > metadataWorkBytes()/2 || issue.AgentSessionID != old.AgentSessionID {
-					group = false
-					break
-				}
-				scratch = max(scratch, 2*work, int(decode))
+			work, err := metadataRecordEncodingWork(writeCtx, reflect.ValueOf(issue))
+			decode, decodeErr := issueRecordDecodeWork(writeCtx, locked[issue.ID])
+			if err != nil || decodeErr != nil || work > metadataWorkBytes()/2 || issue.AgentSessionID != old.AgentSessionID {
+				group = false
+				break
 			}
+			scratch = max(scratch, 2*work, int(decode))
 			seen[issue.ID] = true
 		}
 	}
 	group = group && s.issueGroupsFitPacket(writeCtx, tx, w.workspace, changed) && len(locked) != 0
-	if drop != nil && group {
+	if group {
 		// Reserve one row before writing history. An upsert can flush between rows.
 		_, release, err := s.tryMetadataWork(writeCtx, scratch, true)
 		group = err == nil
