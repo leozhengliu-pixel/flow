@@ -25,7 +25,16 @@ type recoveryFixture struct {
 	teams []domain.Team
 }
 
-func seedRecovery(t *testing.T, issues, projects, people int, extraPages bool) recoveryFixture {
+type recoveryPopulation int
+
+const (
+	recoveryMixed recoveryPopulation = iota
+	recoveryExtraPages
+	recoveryFresh
+	recoveryLateHit
+)
+
+func seedRecovery(t *testing.T, issues, projects, people int, population recoveryPopulation) recoveryFixture {
 	t.Helper()
 	useProductionAggregateLookups(t)
 	enableLocalStoreShadowTest(t)
@@ -79,7 +88,15 @@ func seedRecovery(t *testing.T, issues, projects, people int, extraPages bool) r
 			n := start + i
 			owner := n % len(teams)
 			backlog := n < 20
-			if extraPages && n >= 20 && n < 36 {
+			updated := at
+			if population == recoveryFresh || population == recoveryLateHit {
+				owner, backlog = 0, true
+				if population == recoveryLateHit && n == issues-1 {
+					// The last field reaches the pending cutoff a minute earlier.
+					owner, updated = 4, at.Add(-time.Minute)
+				}
+			}
+			if population == recoveryExtraPages && n >= 20 && n < 36 {
 				// Give two teams a ninth item with the same sort timestamp.
 				owner, backlog = n%2, true
 			}
@@ -89,8 +106,12 @@ func seedRecovery(t *testing.T, issues, projects, people int, extraPages bool) r
 			if backlog {
 				state = domain.WorkflowState{ID: "backlog", Type: "backlog"}
 			}
-			part[i] = domain.Issue{ID: id, Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1), Title: id, Version: 1, Team: team, State: state, Creator: f.data.Viewer, CreatedAt: at, UpdatedAt: at}
-			if backlog && n%2 == 1 {
+			part[i] = domain.Issue{ID: id, Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1), Title: id, Version: 1, Team: team, State: state, Creator: f.data.Viewer, CreatedAt: updated, UpdatedAt: updated}
+			if population == recoveryFresh || population == recoveryLateHit {
+				// An unrelated attribute sorts before the recovery range.
+				date := "2025-01-01"
+				part[i].DueDate = &date
+			} else if backlog && n%2 == 1 {
 				part[i].SuggestionsGeneratedAt, part[i].SuggestionsSource = &at, triageSourceHeuristic
 			}
 		}
@@ -170,6 +191,9 @@ type recoverySample struct {
 	wall, held, sqlHeld time.Duration
 	counts              map[string]int
 	rows                map[string]int
+	probeSQL            string
+	probeArgs           []any
+	probeEntries        int
 }
 
 func (f recoveryFixture) sweep(t *testing.T, rec *telemetry.Recorder, n int, busy, observe bool) recoverySample {
@@ -212,6 +236,8 @@ func (f recoveryFixture) sweep(t *testing.T, rec *telemetry.Recorder, n int, bus
 				group = "probe"
 				if strings.Contains(q, "JOIN issue_records") {
 					group = "page"
+				} else {
+					m.probeSQL, m.probeArgs = q, slices.Clone(args)
 				}
 				reads = append(reads, read{group, q, slices.Clone(args)})
 			case strings.HasPrefix(q, "INSERT INTO post_commit_jobs"):
@@ -240,6 +266,11 @@ func (f recoveryFixture) sweep(t *testing.T, rec *telemetry.Recorder, n int, bus
 			}
 			for rows.Next() {
 				m.rows[r.group]++
+				if r.group == "probe" {
+					if err := rows.Scan(&m.probeEntries); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			if err := rows.Err(); err != nil {
 				t.Fatal(err)
@@ -248,7 +279,7 @@ func (f recoveryFixture) sweep(t *testing.T, rec *telemetry.Recorder, n int, bus
 				t.Fatal(err)
 			}
 		}
-		t.Logf("teams=%d busy=%t tx=%d statements=%v rows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", n, busy, tx.Load(), m.counts, m.rows, driver, wait, m.wall-last-wait, m.wall)
+		t.Logf("teams=%d busy=%t tx=%d statements=%v rows=%v probeCountWhenRunningPages=%d driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", n, busy, tx.Load(), m.counts, m.rows, m.probeEntries, driver, wait, m.wall-last-wait, m.wall)
 		if len(reads) == 0 || m.rows["page"] != want || m.rows["insert"] != want || m.counts["insert"] != want {
 			t.Fatalf("unexpected recovery reads or inserts for %d eligible issues", want)
 		}
@@ -277,11 +308,29 @@ func TestTriageRecoveryCost(t *testing.T) {
 	if flag.Lookup("test.run").Value.String() == "^"+t.Name()+"$" {
 		issues, projects, people, runs = 20_000, 2500, 800, 7
 	}
-	f := seedRecovery(t, issues, projects, people, false)
+	t.Run("mixed", func(t *testing.T) {
+		measureRecovery(t, issues, projects, people, runs, recoveryMixed)
+	})
+	if runs > 0 {
+		t.Run("fresh", func(t *testing.T) {
+			measureRecovery(t, issues, projects, people, runs, recoveryFresh)
+		})
+	}
+}
+
+func measureRecovery(t *testing.T, issues, projects, people, runs int, population recoveryPopulation) {
+	f := seedRecovery(t, issues, projects, people, population)
 	rec := recoveryRecorder(t)
 	t.Logf("%s issues=%d projects=%d members=%d", f.db.driver, issues, projects, people)
-	for _, n := range []int{5, 500} {
+	sizes := []int{5, 500}
+	if population == recoveryFresh {
+		sizes = []int{1, 5, 500}
+	}
+	for _, n := range sizes {
 		for _, busy := range []bool{false, true} {
+			if population == recoveryFresh && busy {
+				continue
+			}
 			f.sweep(t, rec, n, busy, true)
 			if runs == 0 {
 				continue

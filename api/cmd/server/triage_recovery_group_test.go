@@ -17,8 +17,21 @@ import (
 )
 
 func TestTriageRecoveryStatements(t *testing.T) {
-	f := seedRecovery(t, 100, 5, 2, false)
+	f := seedRecovery(t, 100, 5, 2, recoveryMixed)
 	rec := recoveryRecorder(t)
+	for _, n := range []int{1, 4} {
+		for _, busy := range []bool{false, true} {
+			m := f.sweep(t, rec, n, busy, true)
+			if m.counts["probe"] != 0 || m.counts["page"] != 1 {
+				t.Errorf("%d teams busy=%t: %v", n, busy, m.counts)
+			}
+		}
+	}
+	// An old value inside the field interval but outside both prefixes
+	// must not turn a short idle probe into a page read.
+	if _, err := f.db.Exec("INSERT INTO issue_attribute_records(workspace_key,issue_id,field,value) VALUES (?,?,?,?)", f.ws.URLKey, "recovery-00000", "triageOther", "2001-01-01"); err != nil {
+		t.Fatal(err)
+	}
 	for _, n := range []int{5, 500} {
 		idle := f.sweep(t, rec, n, false, true)
 		if idle.counts["probe"] != 1 || idle.rows["probe"] != 0 || idle.counts["page"] != 0 || idle.counts["insert"] != 0 {
@@ -28,6 +41,35 @@ func TestTriageRecoveryStatements(t *testing.T) {
 		if busy.counts["probe"] != 1 || busy.rows["probe"] != 1 || busy.counts["page"] == 0 || busy.counts["page"] > (2*n+7)/8 {
 			t.Errorf("%d active sweep: %v", n, busy.counts)
 		}
+	}
+	f.clearJobs(t)
+	teams := f.enabled(25)
+	for _, team := range f.teams[:20] {
+		teams[team.ID] = domain.TeamSettings{}
+	}
+	for _, n := range []int{5, 1, 0} {
+		for _, team := range f.teams[20+n : 25] {
+			teams[team.ID] = domain.TeamSettings{}
+		}
+		var probes, pages int
+		ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+			if strings.Contains(q, "JOIN issue_records") {
+				pages++
+			} else if strings.Contains(q, "FROM issue_attribute_records") {
+				probes++
+			}
+		})
+		if err := f.s.queueTriageRecovery(ctx, f.ws.URLKey, teams, f.at.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		wantProbes := 0
+		if n > 4 {
+			wantProbes = 1
+		}
+		if probes != wantProbes || pages != (n+3)/4 {
+			t.Errorf("disabled teams with overdue rows, enabled=%d: probes=%d pages=%d", n, probes, pages)
+		}
+		f.checkJobs(t, 0)
 	}
 }
 
@@ -79,7 +121,7 @@ func (f recoveryFixture) legacyRecoveryPage(t *testing.T, team string, pending b
 }
 
 func TestTriageRecoveryDifferential(t *testing.T) {
-	f := seedRecovery(t, 100, 5, 2, true)
+	f := seedRecovery(t, 100, 5, 2, recoveryExtraPages)
 	key := f.ws.URLKey
 	ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
 	view, err := f.s.store.BoundedMetadataViewForWorkspacesForTesting(ctx, key)

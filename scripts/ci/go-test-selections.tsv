@@ -2298,6 +2298,7 @@ dialect	./cmd/server	TestTriageRecoveryCost
 dialect	./cmd/server	TestTriageRecoveryCursorReplacement
 dialect	./cmd/server	TestTriageRecoveryCursorRetirement
 dialect	./cmd/server	TestTriageRecoveryDifferential
+dialect	./cmd/server	TestTriageRecoveryProbe
 dialect	./cmd/server	TestTriageRecoveryStatements
 dialect	./cmd/server	TestTriageRefreshIdentityDifferential
 dialect	./cmd/server	TestTriageRerunReturnsOneResultPerIssue
