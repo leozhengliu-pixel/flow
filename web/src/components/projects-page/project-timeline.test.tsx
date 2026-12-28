@@ -171,3 +171,22 @@ describe('ProjectTimeline first open', () => {
     }
   })
 })
+
+it('collapses a timeline status only under the selected team', () => {
+  renderTimeline({
+    grouping: 'Team',
+    groups: [blocker, blocked].map(project => ({
+      id: project.id, name: project.id, projects: [project],
+      subgroups: [{ id: 'started', name: 'Started', projects: [project] }],
+    })),
+    renderGroupHeader: (group, { collapsed, onToggle }) =>
+      <button aria-expanded={!collapsed} onClick={onToggle}>{group.name}</button>,
+  })
+  const first = screen.getByRole('button', { name: 'a / Started' })
+  const second = screen.getByRole('button', { name: 'b / Started' })
+  fireEvent.click(first)
+  expect(first).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByRole('button', { name: 'Open Blocker' })).toBeNull()
+  expect(second).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('button', { name: 'Open Blocked' })).toBeVisible()
+})

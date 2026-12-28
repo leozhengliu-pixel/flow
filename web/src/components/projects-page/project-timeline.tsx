@@ -151,7 +151,7 @@ export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange
         output.push({ kind: 'group', key: `group:${group.path}`, y, group })
         y += GROUP_ROW_HEIGHT
       }
-      if (renderGroupHeader && collapsedGroups.has(group.id)) continue
+      if (renderGroupHeader && collapsedGroups.has(`group:${group.path}`)) continue
       for (const project of group.projects) {
         const key = `project:${group.path}:${project.id}`
         byKey.set(key, output.length)
@@ -460,7 +460,7 @@ export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange
             <div aria-hidden="true" className="lp-project-timeline__grid" style={{ width: range.width }}>{gridLines.map(segment => <i data-emphasis={segment.emphasis || undefined} key={segment.key} style={{ left: segment.x }}/>)}</div>
             {visibleRows.map(row => row.kind === 'group'
               ? renderGroupHeader ? <div className="lp-project-timeline__group is-bar" key={row.key} style={{ top: row.y, height: GROUP_ROW_HEIGHT }}>
-                <div className="lp-project-timeline__group-bar" style={{ width: Math.max(0, viewport.width - 16) }}>{renderGroupHeader(row.group, { collapsed: collapsedGroups.has(row.group.id), onToggle: () => toggleGroup(row.group.id) })}</div>
+                <div className="lp-project-timeline__group-bar" style={{ width: Math.max(0, viewport.width - 16) }}>{renderGroupHeader(row.group, { collapsed: collapsedGroups.has(row.key), onToggle: () => toggleGroup(row.key) })}</div>
               </div> : <div className="lp-project-timeline__group" key={row.key} style={{ top: row.y, height: GROUP_HEIGHT }}>
                 <h2>{renderGroupIcon?.(row.group)}{renderGroupName ? <span className="lp-project-timeline__group-name">{renderGroupName(row.group)}</span> : <span data-i18n-ignore>{row.group.name}</span>}<small>{groupCount ? groupCount(row.group) : row.group.projects.length}</small></h2>
               </div>
