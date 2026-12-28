@@ -1,5 +1,5 @@
 import { ApiError } from '@/lib/api-client'
-import { retainCreatedDocumentBody, withCreatedDocumentLinks } from '@/lib/confirmed-write'
+import { retainCreatedDocumentBody, updatedMilestones, withCreatedDocumentLinks } from '@/lib/confirmed-write'
 import { retainProjectRead } from '@/lib/project-journal'
 import { deriveResourceCounts } from '@/lib/resource-counts'
 import { isOlderTimestamp } from '@/lib/updated-at'
@@ -312,7 +312,7 @@ export function upsertProject(current: BootstrapData, incoming: Project, archive
     if (older(project, held)) return archiveReminders ? archiveProjectUpdateReminders(current, incoming.id) : current
     const updated = projects.slice()
     // The issue count is the viewer's own (from their issue queries): the server leaves it out.
-    updated[index] = { ...project, issueCount: held.issueCount }
+    updated[index] = { ...project, milestones: updatedMilestones(held, project), issueCount: held.issueCount }
     next = { ...current, projects: updated }
   }
   next = deriveResourceCounts({ ...next, issues: syncIssueProjectSummaries(next.issues, project) })
