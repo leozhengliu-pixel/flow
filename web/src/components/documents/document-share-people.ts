@@ -1,4 +1,9 @@
-import type { User } from '@/types/flow'
+import type { BootstrapData, User } from '@/types/flow'
+
+export function activeDocumentMembers({ users, members }: BootstrapData) {
+  const live = members?.length ? new Set(members.filter(member => member.status === 'active').map(member => member.user.id)) : undefined
+  return users.filter(user => user.active && !user.app && !user.deleted && (!live || live.has(user.id)))
+}
 
 export function personName(user: Pick<User, 'name' | 'displayName'>) { return user.displayName || user.name }
 

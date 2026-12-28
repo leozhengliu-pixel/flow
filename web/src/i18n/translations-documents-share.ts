@@ -30,6 +30,7 @@ export const documentsShareZhCN: Record<string, string> = {
   'can comment on': '可以评论',
   'can view': '可以查看',
   '{name} {verb}': '{name}{verb}',
+  'Can’t add': '无法添加',
   'Already has access': '已有访问权限',
   'Owner': '所有者',
   'Shared with {names}': '已分享给 {names}',

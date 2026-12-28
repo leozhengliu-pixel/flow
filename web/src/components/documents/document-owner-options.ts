@@ -1,11 +1,11 @@
 import type { PropertyOption } from '@/components/property/property-menu'
 import type { FlowDocument, User } from '@/types/flow'
+import { activeDocumentMembers } from './document-share-people'
 import type { DocumentActionContext } from './document-actions'
 
 export function documentOwnerOptions(ctx: DocumentActionContext, document: FlowDocument, owner: User | undefined): PropertyOption[] {
   const { t } = ctx
-  const live = ctx.data.members?.length ? new Set(ctx.data.members.filter(member => member.status === 'active').map(member => member.user.id)) : undefined
-  const members = ctx.data.users.filter(user => user.active && !user.deleted && !user.app && (!live || live.has(user.id)))
+  const members = activeDocumentMembers(ctx.data)
   if (owner && !members.some(user => user.id === owner.id)) members.push(owner)
   const creator = members.find(user => user.id === document.creator.id)
   const membersLabel = t('Members')
