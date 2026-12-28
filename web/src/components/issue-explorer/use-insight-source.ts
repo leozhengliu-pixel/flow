@@ -69,7 +69,6 @@ async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfi
 export function useInsightSource(data: BootstrapData, query: InsightQuery | undefined, refresh: number, countsOnly = false, config?: SavedViewInsightsConfig, drilled = false) {
   const [state, setState] = useState<InsightRead & { key: string; error?: string }>()
   const [cutoff, setCutoff] = useState<string>()
-  const [pending, setPending] = useState(false)
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey)
   const [scope, moving] = useMemo(() => {
     if (typeof query !== 'function') return [JSON.stringify(query), false] as const
@@ -111,7 +110,6 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       due = undefined
       reconciling = removalQueued
       removalQueued = false
-      setPending(true)
       const controller = readController()
       active = controller
       const abort = () => controller.abort()
@@ -138,12 +136,10 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
         active = undefined
         finished = performance.now()
         earliest = finished + Math.min(10_000, 5 * (finished - start))
-        if (due === undefined) setPending(false)
         run()
       })
     }
     request.current = (reason, remote) => {
-      setPending(true)
       const now = performance.now()
       if (now < finished) { finished = -Infinity; earliest = 0 }
       if (due === undefined) {
@@ -233,5 +229,5 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     }
   }, [ready, state, data, countsOnly])
   const stale = Boolean(moving && ready && state.page && state.cutoff !== cutoff)
-  return { rows, detail, stale, pending: Boolean(query) && pending, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && (!ready || stale), error: ready ? state.error : undefined }
+  return { rows, detail, stale, insight: state?.key === key ? insight : undefined, loading: Boolean(query) && (!ready || stale), error: ready ? state.error : undefined }
 }

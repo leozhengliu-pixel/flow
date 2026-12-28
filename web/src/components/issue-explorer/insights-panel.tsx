@@ -189,7 +189,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     : remote.loading && !remote.insight && !remote.stale ? <div role="status" className={styles.state}>{t('Loading…')}</div>
     : !insight.rows.length ? <div role="status" className={styles.state}><span className={styles.emptyMark} aria-hidden="true"><BarChart3/></span><span>{t('No matching issues')}</span></div>
     : <InsightExplorer onOpenIssue={remote.stale ? undefined : onOpenIssue} sliceLabel={sliceLabel} config={config} data={data} insight={insight} expanded={expanded} target={target} onSelect={selectTarget} onClear={() => setTarget(undefined)}/>
-  const actions = <InsightActionsMenu align={expanded ? 'start' : 'end'} copyLink={copyLink} disabled={remote.pending || remote.loading || Boolean(remote.error)} copyMarkdown={copyMarkdown} exportCsv={exportCsv} onRefresh={refresh}/>
+  const actions = <InsightActionsMenu align={expanded ? 'start' : 'end'} copyLink={copyLink} disabled={remote.loading || Boolean(remote.error)} copyMarkdown={copyMarkdown} exportCsv={exportCsv} onRefresh={refresh}/>
   // The reference app's footer: "Set default for everyone" while the view has no shared default or you changed it, "Reset" to drop your own changes.
   const showSetDefault = canSetDefault && (personal || !hasSharedDefault)
   const showReset = personal && hasSharedDefault
