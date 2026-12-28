@@ -1,13 +1,23 @@
+import { sameJsonValue } from '@/lib/same-json-value'
 import type { AgentMessage, AgentMessagePart, AgentSession } from '@/types/flow'
 import type { AgentStreamEvent } from '@/lib/agent-stream'
 
+function serverMessages(previous: AgentSession | undefined, next: AgentSession) {
+  if (previous?.id !== next.id) return next.messages
+  return next.messages.map((message, index) => {
+    const old = previous.messages[index]
+    return old?.id === message.id && old.updatedAt === message.updatedAt && old.content === message.content
+      && old.parts?.length === message.parts?.length && sameJsonValue(old, message) ? old : message
+  })
+}
+
 export function applyAgentStreamEvent(session: AgentSession | undefined, event: AgentStreamEvent): AgentSession | undefined {
-  if (event.type === 'session.completed' && event.session) return event.session
+  if (event.type === 'session.completed' && event.session) return { ...event.session, messages: serverMessages(session, event.session) }
   if (event.type === 'session.started' && event.session) {
     // The reply is saved as "streaming" on the server from here on; the local copy says the same, so a stream that
     // ends without session.completed (or an error) leaves a reply the surface follows until the server settles it.
     const message: AgentMessage = { id: event.messageId ?? `stream-${Date.now()}`, role: 'assistant', content: '', parts: [], status: 'streaming', createdAt: new Date().toISOString() }
-    return { ...event.session, messages: [...event.session.messages, message] }
+    return { ...event.session, messages: [...serverMessages(session, event.session), message] }
   }
   if (!session || !event.messageId) return session
   const messages = session.messages.map(message => {

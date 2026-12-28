@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { makeSession } from '@/components/coding-sessions/coding-session-test-fixtures'
@@ -44,9 +45,9 @@ const bootstrap = () => makeBootstrap({
 
 function renderInbox(onNavigate = vi.fn()) {
   const noop = vi.fn(async () => undefined)
-  render(<I18nProvider><TooltipProvider>
+  render(<MemoryRouter><I18nProvider><TooltipProvider>
     <InboxAppPage data={bootstrap()} onReload={noop} onOpenIssue={vi.fn()} onNavigate={onNavigate} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop}/>
-  </TooltipProvider></I18nProvider>)
+  </TooltipProvider></I18nProvider></MemoryRouter>)
   return onNavigate
 }
 

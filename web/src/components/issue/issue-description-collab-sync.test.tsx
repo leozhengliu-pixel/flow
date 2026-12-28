@@ -6,6 +6,7 @@ import { Doc, XmlElement, XmlText, encodeStateAsUpdate } from 'yjs'
 import { MAX_COLLABORATION_FRAME_BYTES } from '@/lib/issue-collaboration'
 import { viewer } from '@/test/fixtures'
 import { bytesToBase64, type DescriptionSnapshot } from './editor/editor-content'
+import * as glyphs from './editor/selection-toolbar-glyphs'
 import { IssueDescriptionEditor } from './issue-description-editor'
 
 vi.mock('@/i18n/i18n', () => ({ useI18n: () => ({ t: (value: string) => value }), useOptionalTranslate: () => (value: string) => value }))
@@ -82,6 +83,22 @@ describe('collaborative description: rewrites appended to a local text edit', ()
     vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => { errors.push(args) })
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  it('shows a remote caret without mounting formatting controls for either collapsed selection', async () => {
+    const renders = vi.spyOn(glyphs, 'ToolbarGlyph')
+    const [first, second] = await mountPair('Shared text')
+    const frames = vi.spyOn(Socket.instances[1], 'send')
+    act(() => {
+      second.view.focus()
+      second.commands.setTextSelection(4)
+      for (const [frame] of frames.mock.calls) {
+        if (frame instanceof Uint8Array && frame[0] === 2) Socket.instances[0].onmessage?.({ data: frame.slice().buffer })
+      }
+    })
+    await waitFor(() => expect(first.view.dom.querySelector('.collaboration-carets__caret')).toBeInTheDocument())
+    expect(first.state.selection.empty).toBe(true)
+    expect(renders).toHaveBeenCalledTimes(0)
+  })
 
   it('seeds math in both schemas, merges concurrent source edits and undoes only the local edit', async () => {
     const [first, second] = await mountPair('$$\nx+y\n$$')

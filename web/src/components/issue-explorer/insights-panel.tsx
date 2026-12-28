@@ -18,8 +18,7 @@ import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { Toggle } from '@/components/ui/toggle'
 import { FlowTooltip, TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from '@/components/ui/tooltip'
 import { DisplayIcon, FilterIcon, InsightsIcon, SidebarIcon } from '@/components/ui/view-action-icons'
-import type { IssueQueryInput } from '@/lib/api'
-import { useInsightSource } from './use-insight-source'
+import { loadingDrillRows, useInsightSource, type InsightQuery } from './use-insight-source'
 import { aggregateInsightValues, insightTargetMatches, sameInsightTarget, type InsightTarget, type InsightAggregation } from './insight-interaction'
 import { buildInsightData, formatMetric, isEmptyInsightValue, titleCase, type InsightData } from './insight-data'
 import { emptyDimensionLabel, insightsConfigKey, parseInsightsConfig, percentileLabel, percentileShare, selectedAggregations, type SavedViewInsightDimension, type SavedViewInsightMeasure, type SavedViewInsightsConfig } from './insight-config'
@@ -45,7 +44,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   onSave: (config: SavedViewInsightsConfig) => Promise<void>
   rows: MyIssuesRowData[]
   view: SavedView
-  query?: IssueQueryInput
+  query?: InsightQuery
   onDrillChange?: (rows: MyIssuesRowData[] | undefined) => void
   onOpenIssue?: (row: MyIssuesRowData) => void
   /** Fullscreen breadcrumb (the reference app: the view tab or saved view name). */
@@ -98,9 +97,14 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   const countsOnly = config.measure === 'issueCount' && [config.slice, config.segment].every(
     dimension => dimension === 'status' || dimension === 'statusType' || dimension === 'priority' || dimension === 'none',
   )
-  const remote = useInsightSource(data, query ? { ...query, archived: config.showArchived ? 'all' : 'false', includeStatusHistory: config.measure === 'timeInStatus' } : undefined, refreshKey, countsOnly)
+  const selection = useMemo(() => query && ((now: number) => ({
+    ...(typeof query === 'function' ? query(now) : query),
+    archived: config.showArchived ? 'all' as const : 'false' as const, includeStatusHistory: config.measure === 'timeInStatus',
+  })), [query, config.showArchived, config.measure])
+  const refresh = () => setRefreshKey(value => value + 1)
+  const remote = useInsightSource(data, selection, refreshKey, countsOnly, countsOnly ? config : undefined, Boolean(target), view.id)
   const source = query ? remote.rows : config.showArchived ? allRows : rows
-  const insight = useMemo(() => { void refreshKey; return buildInsightData(source, config, data) }, [config, data, refreshKey, source])
+  const insight = useMemo(() => { void refreshKey; return remote.insight ?? buildInsightData(source, config, data) }, [config, data, refreshKey, source, remote.insight])
   const personal = insightsConfigKey(config) !== sharedKey
   const save = async () => {
     // The reference app asks before publishing the configuration to everyone.
@@ -116,7 +120,6 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   const sliceLabel = dimensionLabel(config.slice, data)
   const copyMarkdown = () => void navigator.clipboard.writeText(insightsMarkdown(insight, config, t(sliceLabel), t)).then(() => toast.success(t('Insights copied as Markdown')))
   const exportCsv = () => exportInsightsCsv(insight, config, view.name)
-  const refresh = () => setRefreshKey(value => value + 1)
   // The reference app: picking another measure clears the "Time in status" statuses; ticking a status switches to that measure.
   const selectMeasure = (measure: SavedViewInsightMeasure) => setConfig(current => current.measure === measure ? current : { ...current, measure, timeInStatusIds: [] })
   const toggleStatuses = (values: string[]) => setConfig(current => {
@@ -128,10 +131,10 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   const selectedSlice = insight.rows.find(item => item.id === target?.slice)
   const selectedSegment = insight.segments.find(item => item.id === target?.segment)
   const { detail } = remote
-  const selectedRows = useMemo(() => target
+  const selectedRows = useMemo(() => target && !remote.stale
     ? insight.samples.filter(sample => insightTargetMatches(sample, target)).map(({ item }) => detail?.(item) ?? item)
-    : [], [insight, target, detail])
-  const issueCount = target ? selectedRows.length : insight.samples.length
+    : [], [insight, target, detail, remote.stale])
+  const issueCount = target ? selectedRows.length : insight.issueCount
   const timeInStatusKey = JSON.stringify(config.timeInStatusIds)
   const aggregationsKey = JSON.stringify(config.aggregations)
   // Changing the measure, slice, segment, aggregation or view drops the drill-down target (compared during render).
@@ -151,7 +154,8 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     }
     if (settled !== target) setTarget(settled)
   }
-  useEffect(() => { onDrillChange?.(target && !remote.loading && !remote.error ? selectedRows : undefined) }, [target, selectedRows, onDrillChange, remote.loading, remote.error])
+  const drillRows = !target ? undefined : remote.loading || remote.error ? loadingDrillRows : selectedRows
+  useEffect(() => { onDrillChange?.(drillRows) }, [drillRows, onDrillChange])
   useEffect(() => () => onDrillChange?.(undefined), [onDrillChange])
   // The reference app's Ctrl ⇧ F toggles fullscreen from anywhere outside a text field.
   useEffect(() => {
@@ -175,15 +179,17 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     window.addEventListener('keydown', onKeyDown)
     return () => { window.removeEventListener('keydown', onKeyDown); document.body.style.overflow = '' }
   }, [expanded, target])
-  const selectTarget = (next: InsightTarget) => setTarget(current => sameInsightTarget(current, next) ? undefined : next)
+  const selectTarget = (next: InsightTarget) => {
+    if (!remote.stale) setTarget(current => sameInsightTarget(current, next) ? undefined : next)
+  }
   const noun = t(issueCount === 1 ? 'issue' : 'issues')
   const phrase = target ? selectionPhrase(target, config, data, t, selectedSlice?.label, selectedSegment?.label) : ''
   const content = remote.error
     ? <div role="alert" className={styles.state}><span>{t('Could not load insights')}</span><button type="button" onClick={refresh}>{t('Retry')}</button></div>
-    : remote.loading ? <div role="status" className={styles.state}>{t('Loading…')}</div>
+    : remote.loading && !remote.insight && !remote.stale ? <div role="status" className={styles.state}>{t('Loading…')}</div>
     : !insight.rows.length ? <div role="status" className={styles.state}><span className={styles.emptyMark} aria-hidden="true"><BarChart3/></span><span>{t('No matching issues')}</span></div>
-    : <InsightExplorer onOpenIssue={onOpenIssue} sliceLabel={sliceLabel} config={config} data={data} insight={insight} expanded={expanded} target={target} onSelect={selectTarget} onClear={() => setTarget(undefined)}/>
-  const actions = <InsightActionsMenu align={expanded ? 'start' : 'end'} copyLink={copyLink} copyMarkdown={copyMarkdown} exportCsv={exportCsv} onRefresh={refresh}/>
+    : <InsightExplorer onOpenIssue={remote.stale ? undefined : onOpenIssue} sliceLabel={sliceLabel} config={config} data={data} insight={insight} expanded={expanded} target={target} onSelect={selectTarget} onClear={() => setTarget(undefined)}/>
+  const actions = <InsightActionsMenu align={expanded ? 'start' : 'end'} copyLink={copyLink} disabled={remote.loading || Boolean(remote.error)} copyMarkdown={copyMarkdown} exportCsv={exportCsv} onRefresh={refresh}/>
   // The reference app's footer: "Set default for everyone" while the view has no shared default or you changed it, "Reset" to drop your own changes.
   const showSetDefault = canSetDefault && (personal || !hasSharedDefault)
   const showReset = personal && hasSharedDefault
@@ -209,7 +215,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     <div className={styles.fullscreenBody}>
       <section className={styles.fullscreenMain} aria-label={t('Insight chart')}>
         <header className={styles.summary}>
-          <strong aria-live="polite">{remote.loading ? <span className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span></>}</strong>
+          <strong aria-live="polite">{remote.loading ? <span role={remote.insight || remote.stale ? 'status' : undefined} className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span></>}</strong>
           {filterControl && <InsightFilterButton control={filterControl} onAdvanced={filterControl.onAdvanced ? () => { setExpanded(false); filterControl.onAdvanced?.() } : undefined}/>}
         </header>
         {content}
@@ -246,7 +252,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     </section>}
     <section className={styles.card}>
       <header className={styles.cardHeader}>
-        <strong aria-live="polite">{remote.loading ? <span className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span>{phrase && <span className={styles.summaryPhrase}>{` ${phrase}`}</span>}</>}</strong>
+        <strong aria-live="polite">{remote.loading ? <span role={remote.insight || remote.stale ? 'status' : undefined} className={styles.summaryNoun}>{t('Loading…')}</span> : <><span className={styles.summaryCount}>{issueCount}</span>{' '}<span className={styles.summaryNoun}>{noun}</span>{phrase && <span className={styles.summaryPhrase}>{` ${phrase}`}</span>}</>}</strong>
         <div className={styles.cardActions}>
           <ScopedTooltip label={t('Expand to fullscreen')} shortcut={INSIGHTS_FULLSCREEN_SHORTCUT}><button aria-label={t('Expand to fullscreen')} className={styles.iconButton} type="button" onClick={() => setExpanded(true)}><InsightExpandIcon/></button></ScopedTooltip>
           <InsightDisplayMenu config={config} onChange={patchConfig}/>
@@ -347,13 +353,13 @@ function InsightAggregationPicker({ config, layout, onChange }: { config: SavedV
 
 function MenuCheckbox() { return <span className={styles.treeCheck} aria-hidden="true"><i><CheckboxMark/></i></span> }
 
-function InsightActionsMenu({ align, copyLink, copyMarkdown, exportCsv, onRefresh }: { align: 'start' | 'end'; copyLink: () => void; copyMarkdown: () => void; exportCsv: () => void; onRefresh: () => void }) {
+function InsightActionsMenu({ disabled, align, copyLink, copyMarkdown, exportCsv, onRefresh }: { disabled: boolean; align: 'start' | 'end'; copyLink: () => void; copyMarkdown: () => void; exportCsv: () => void; onRefresh: () => void }) {
   const { t } = useI18n()
   // The reference app: no tooltip; the menu hangs from the button's right edge in the panel and its left edge in fullscreen.
   return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label={t('Open menu')} className={styles.iconButton} type="button"><FlowOptionsIcon/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content loop data-flow-motion="floating" align={align} className={styles.menu} collisionPadding={8} sideOffset={4}>
     <DropdownMenu.Item className={styles.menuItem} onSelect={copyLink}><FlowUrlIcon/><span className={styles.menuLabel}>{t('Copy link')}</span></DropdownMenu.Item>
-    <DropdownMenu.Item className={styles.menuItem} onSelect={copyMarkdown}><InsightCopyIcon/><span className={styles.menuLabel}>{t('Copy insights as Markdown')}</span></DropdownMenu.Item>
-    <DropdownMenu.Item className={styles.menuItem} onSelect={exportCsv}><FlowGlyph name="exportCsv"/><span className={styles.menuLabel}>{t('Export insights as CSV…')}</span></DropdownMenu.Item>
+    <DropdownMenu.Item className={styles.menuItem} disabled={disabled} onSelect={copyMarkdown}><InsightCopyIcon/><span className={styles.menuLabel}>{t('Copy insights as Markdown')}</span></DropdownMenu.Item>
+    <DropdownMenu.Item className={styles.menuItem} disabled={disabled} onSelect={exportCsv}><FlowGlyph name="exportCsv"/><span className={styles.menuLabel}>{t('Export insights as CSV…')}</span></DropdownMenu.Item>
     <DropdownMenu.Item className={styles.menuItem} onSelect={() => window.open(DOCS_URL, '_blank', 'noopener,noreferrer')}><InsightsIcon/><span className={styles.menuLabel}>{t('Insights documentation')}</span></DropdownMenu.Item>
     <DropdownMenu.Separator className={styles.menuSeparator}/>
     <DropdownMenu.Item className={styles.menuItem} onSelect={onRefresh}><InsightRefreshIcon/><span className={styles.menuLabel}>{t('Refresh')}</span></DropdownMenu.Item>

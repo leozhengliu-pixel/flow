@@ -236,7 +236,7 @@ func checkIssueWriteRoutes(t *testing.T, repo *store.SQLiteStore) {
 		webhooks, realtime = nil, nil
 		handler.ServeHTTP(w, r)
 		if w.Code != wantCode {
-			t.Fatalf("status %d, want %d", w.Code, wantCode)
+			t.Fatalf("status %d, want %d: %s", w.Code, wantCode, w.Body.String())
 		}
 		row, rowErr := repo.IssueRecord(ctx, workspace, id)
 		comments, _, commentErr := repo.ResourceCommentsPage(ctx, workspace, id, "", 100)

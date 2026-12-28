@@ -7,6 +7,7 @@ import type { BootstrapData, Draft, Issue, IssueTemplate, Project, Team, TeamSet
 const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraft: vi.fn(), updateDraft: vi.fn(), deleteDraft: vi.fn(), listIssueRecords: vi.fn() }))
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
+import * as titleEditor from '@/components/issue/issue-title-editor'
 import { issueTemplateCreateUrl } from '@/lib/issue-templates'
 import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
@@ -107,6 +108,98 @@ it('keeps focus on the status field chosen while Create Issue opens', async () =
     for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame)
   })
   expect(status).toHaveFocus()
+})
+
+it.each(['title', 'status'])('returns focus to the issue %s after Escape twice', async field => {
+  const user = userEvent.setup()
+  mount()
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  await user.keyboard('Unfinished issue')
+  const previous = field === 'title' ? title : statusTrigger()
+  act(() => previous.focus())
+  const writes = () => [api.createDraft, api.updateDraft, api.deleteDraft].map(mock => mock.mock.calls.length)
+  const before = writes()
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(screen.queryByText('Save to drafts?')).toBeNull()
+  await waitFor(() => expect(previous).toHaveFocus())
+  expect(writes()).toEqual(before)
+  expect(title).toHaveTextContent('Unfinished issue')
+  if (field === 'title') {
+    await user.keyboard(' continued')
+    expect(title).toHaveTextContent('Unfinished issue continued')
+  }
+})
+
+it('continues typing after clicking outside Save to drafts', async () => {
+  const user = userEvent.setup()
+  const onOpenChange = vi.fn()
+  mount({ onOpenChange })
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  await user.keyboard('First part{Escape}')
+  const confirmation = screen.getByRole('dialog', { name: 'Save to drafts?' })
+  await user.click(confirmation.previousElementSibling!)
+  expect(confirmation).not.toBeInTheDocument()
+  await waitFor(() => expect(title).toHaveFocus())
+  await user.keyboard(' continued')
+  expect(title).toHaveTextContent('First part continued')
+  expect(onOpenChange).not.toHaveBeenCalled()
+})
+
+it('returns to the title when the composer itself received focus while the draft prompt closed', async () => {
+  const user = userEvent.setup()
+  mount()
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  const composer = title.closest<HTMLElement>('[role="dialog"]')!
+  await user.keyboard('First part{Escape}')
+  const confirmation = screen.getByRole('dialog', { name: 'Save to drafts?' })
+  const received = vi.spyOn(composer, 'focus')
+  // The focus trap selects the composer when content disappears inside it before the prompt returns focus.
+  const removed = new MutationObserver(() => {
+    if (confirmation.isConnected) return
+    removed.disconnect()
+    composer.focus()
+  })
+  removed.observe(document.body, { childList: true, subtree: true })
+  await user.click(confirmation.previousElementSibling!)
+  expect(received).toHaveBeenCalledOnce()
+  expect(confirmation).not.toBeInTheDocument()
+  await waitFor(() => expect(title).toHaveFocus())
+})
+
+it('leaves the title alone when discarding closes the composer', async () => {
+  const user = userEvent.setup()
+  const view = mount({ onOpenChange: open => { if (!open) view.unmount() } })
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  await user.keyboard('Unfinished{Escape}')
+  const focus = vi.spyOn(title, 'focus')
+  await user.click(screen.getByRole('button', { name: 'Discard' }))
+  expect(title).not.toBeInTheDocument()
+  expect(focus).not.toHaveBeenCalled()
+})
+
+it('pauses pending suggestions while the composer is suspended', async () => {
+  const data = workspace()
+  data.workspaceSettings.featureFlags = { 'triage-intelligence': true }
+  const dialog = (suspended: boolean) => <Shell data={data}><CreateIssueDialog open suspended={suspended} data={data} onOpenChange={vi.fn()} onCreate={vi.fn()}/></Shell>
+  const view = render(dialog(false))
+  await settle()
+  const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+  vi.useFakeTimers()
+  try {
+    act(() => { title.editor.commands.setContent('Edited note') })
+    view.rerender(dialog(true))
+    await act(() => vi.advanceTimersByTimeAsync(360))
+    expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
+    view.rerender(dialog(false))
+    await act(() => vi.advanceTimersByTimeAsync(360))
+    expect(api.fetchIssueSuggestionPreview).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
 })
 
 it('checks the viewer before suggestions', async () => {
@@ -1239,4 +1332,20 @@ it.each([true, false])('clears the original issue only when resumed (resume %s)'
   await submit(userEvent.setup({ pointerEventsCheck: 0 }), 'Work')
   await waitFor(() => expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ title: resume ? 'Original issueWork' : 'Work' })))
   expect(localStorage.getItem(key)).toBe(resume ? null : original)
+})
+
+it('renders the title only once per edit with suggestions disabled', async () => {
+  const data = workspace()
+  data.workspaceSettings.featureFlags = { 'triage-intelligence': false }
+  const titleRender = vi.spyOn(titleEditor, 'IssueTitleEditor')
+  try {
+    mount({}, data)
+    await settle()
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    titleRender.mockClear()
+    for (const letter of 'abcd') act(() => { title.editor.commands.insertContent(letter) })
+    expect(title).toHaveTextContent('abcd')
+    expect(titleRender).toHaveBeenCalledTimes(4)
+    expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
+  } finally { titleRender.mockRestore() }
 })

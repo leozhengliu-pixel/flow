@@ -65,8 +65,8 @@ export function useDiffFilesQuery(
     return review.files.map((file) => {
       const kind = classifyDiffFile(file);
       const parsed = parseDiffFile(file.path, file.patch);
-      const structural = processor.getComputedDiff(review.id, file.path, "structural");
-      const basic = processor.getComputedDiff(review.id, file.path, "basic");
+      const structural = processor.getComputedDiff(review.id, file, "structural");
+      const basic = processor.getComputedDiff(review.id, file, "basic");
       const preferred =
         variant === "structural"
           ? structural?.state === "ready"

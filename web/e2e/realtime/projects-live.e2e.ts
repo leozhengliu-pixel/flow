@@ -73,10 +73,12 @@ test('Projects stays live through issue edits and clears on loss of access', asy
     })
     const before = await badge.allTextContents()
     requests.length = 0
+    let badgeReads = 0
     let windowReads = 0
     let checkedReads = 0
     viewer.on('response', response => {
       const url = new URL(response.url())
+      if (url.pathname === '/api/notifications' && response.ok()) badgeReads++
       if (url.pathname === '/api/sync/records' && url.searchParams.has('window')) windowReads++
       if (url.pathname === '/api/sync/manifest' && !url.search && windowReads) checkedReads = windowReads
     })
@@ -87,7 +89,7 @@ test('Projects stays live through issue edits and clears on loss of access', asy
       for (const patch of [{ title: 'Revision ' + i }, { priority: i + 1 }, { stateId }, { assigneeId: i < 2 ? data.viewer.id : user.id }, { body: 'Comment ' + i }]) {
         const start = requests.length
         await edit(issue, patch)
-        // Let the debounced badge and list reads settle before the next edit.
+        // Pace the edits across the first window read and its cooldown.
         await viewer.waitForTimeout(800)
         await expect(row).toBeVisible()
         perEdit.push(requests.length - start)
@@ -102,6 +104,7 @@ test('Projects stays live through issue edits and clears on loss of access', asy
     console.log({ ...counts, perEdit, total: requests.length, before, after })
     expect.soft(counts).toEqual({ resets: 0, fallbacks: 0 })
     expect.soft(deliveries).toBeGreaterThan(0)
+    expect(badgeReads).toBeGreaterThan(0)
     expect.soft(after).not.toEqual(before)
     const live = await row.innerText()
     await viewer.reload()
@@ -127,12 +130,22 @@ test('Projects stays live through issue edits and clears on loss of access', asy
     await viewer.goto(projects)
     await expect(row).toBeVisible()
     await viewer.waitForLoadState('networkidle')
-    // Lose access with an issue refresh pending. The notification read follows
-    // delivery of the edit and precedes the first project window deadline.
+    // Observe the edit in the viewer's queue. The badge and project window
+    // can refresh together, so their response order cannot identify delivery.
     const initialReads = windowReads
-    const notified = viewer.waitForResponse(response => new URL(response.url()).pathname === '/api/notifications')
+    const delivered = await viewer.evaluateHandle(id => {
+      const issue = { title: '' }
+      window.addEventListener('flow:inbox-activity', event => {
+        const change = (event as CustomEvent).detail
+        if (change.type !== 'sync.delta') return
+        for (const row of change.payload.transaction.upserts) {
+          if (row.key.kind === 'issues' && row.key.id === id) issue.title = row.data.title
+        }
+      })
+      return issue
+    }, followed.id)
     await edit(followed, { title: 'Pending refresh' })
-    await notified
+    await expect.poll(() => delivered.jsonValue()).toEqual({ title: 'Pending refresh' })
     await expect.poll(() => latest.get(followed.id)?.title).toBe('Pending refresh')
     expect(windowReads).toBe(initialReads)
     await session.detach()

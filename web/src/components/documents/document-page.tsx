@@ -17,7 +17,9 @@ import { UserAvatar } from '@/components/ui/user-avatar'
 import { toast } from '@/lib/toast'
 import { documentBodyLoaded, loadResourceMembers } from '@/lib/resource-window-adapters'
 import { useResourcePeople } from '@/hooks/resource-pickers'
-import { syncClientFor } from '@/lib/sync-client'
+import { syncClientFor, SyncResetRequired } from '@/lib/sync-client'
+import { ApiError } from '@/lib/api-client'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 
 import { DocumentGlyph, DocumentIconPicker } from '@/components/documents/document-icon'
 import { CollaborativeEditor } from '@/components/documents/collaborative-editor'
@@ -349,12 +351,18 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
       ])
       if (signal.aborted) return
       setPermissions(permissions)
-      setAccessMembers({ scope: peopleScope, members })
+      setAccessMembers(members === data.members ? undefined : { scope: peopleScope, members })
       setAccessOpen(true)
     }
-    catch (error) { toast.error(error instanceof Error ? error.message : t('Could not load document access')) }
-    finally { setAccessBusy(false) }
+    catch (error) {
+      const message = error instanceof Error ? error.message : t('Could not load document access')
+      if (error instanceof SyncResetRequired || error instanceof ApiError && [401, 403].includes(error.status)) toast.error(message)
+      else toast.error(message, { action: { label: t('Retry'), onClick: () => retryAccess(document.id, peopleScope) } })
+    } finally { setAccessBusy(false) }
   }
+  const retryAccess = useStableCallback((id: string, scope: string) => {
+    if (!deleted && document.id === id && peopleScope === scope) return openAccess()
+  })
   /** Applies every staged change in one replace request (atomic: all changes land or none). Rejects so the dialog stays open. */
   const saveAccess = async (changes: DocumentAccessChange[]) => {
     const touched = new Set(changes.map(change => `${change.subjectType}:${change.subjectId}`))

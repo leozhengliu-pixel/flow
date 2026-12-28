@@ -1,3 +1,4 @@
+import { sameIssueReply } from './issue-explorer-model'
 import { issueIndex } from './issue-index'
 import type { Issue } from '@/types/flow'
 import { boundedIssueSequence } from '@/lib/navigation-context'
@@ -20,6 +21,12 @@ function blockBytes(page: IssuePageBlock) {
   return JSON.stringify(page).length * 2 + (page.items.length + (page.related?.length ?? 0)) * 512
 }
 
+export function offsetIndex(starts: number[], index: number) {
+  let lo = 0, hi = starts.length - 1
+  while (lo < hi) { const middle = Math.ceil((lo + hi) / 2); if (starts[middle] <= index) lo = middle; else hi = middle - 1 }
+  return lo
+}
+
 // Keep entity payloads bounded; page cursors are small navigation bookmarks.
 export class PagedIssueCache {
   private pages = new Map<string, IssuePageBlock>()
@@ -37,6 +44,7 @@ export class PagedIssueCache {
     this.signature = signature
   }
   key(group: string, page: number) { return JSON.stringify([group, page]) }
+  readKey(group: string, page: number) { return JSON.stringify([group, page, this.cursors.get(this.key(group, page))]) }
   clear() { this.pages.clear(); this.owners.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
   contains(id: string) { return this.owners.has(id) }
   remove(ids: string[]) {
@@ -72,11 +80,16 @@ export class PagedIssueCache {
     this.pages.delete(key)
   }
   start(group: string, page: number) { return this.starts.get(group)?.[page] ?? 0 }
-  pageAt(group: string, index: number) {
-    const starts = this.starts.get(group) ?? [0]
-    let lo = 0, hi = starts.length - 1
-    while (lo < hi) { const middle = Math.ceil((lo + hi) / 2); if (starts[middle] <= index) lo = middle; else hi = middle - 1 }
-    return lo
+  pageAt(group: string, index: number) { return offsetIndex(this.starts.get(group) ?? [0], index) }
+  /** An issue that moved between two reads can stand on an earlier page of its group too. */
+  repeated(group: string, page: number, id: string) {
+    const owners = this.owners.get(id)
+    if (!owners || owners.size < 2) return false
+    for (const key of owners) {
+      const [other, index] = JSON.parse(key) as [string, number]
+      if (other === group && index < page && this.pages.get(key)!.items.some(issue => issue.id === id)) return true
+    }
+    return false
   }
   get(group: string, page: number) {
     const key = this.key(group, page), value = this.pages.get(key)
@@ -85,14 +98,17 @@ export class PagedIssueCache {
   }
   /** A cached page without marking it as recently used. */
   peek(group: string, page: number) { return this.pages.get(this.key(group, page)) }
-  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = []) {
+  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = [], staleKeys?: Set<string>, mountedIds?: ReadonlySet<string>) {
     if (removed?.size) {
       const keep = (issue: Issue) => !removed.has(issue.id)
       value = { ...value, items: value.items.filter(keep), related: value.related?.filter(keep) }
     }
     const key = this.key(group, page)
     const starts = this.starts.get(group) ?? [0]
-    starts[page + 1] = starts[page] + value.items.length
+    const next = this.key(group, page + 1)
+    const end = starts[page] + value.items.length
+    const resized = starts[page + 1] !== end
+    starts[page + 1] = end
     this.starts.set(group, starts)
     const latest = new Map<string, Issue>()
     const affected = new Set<string>()
@@ -125,7 +141,14 @@ export class PagedIssueCache {
       this.bytes += size - (this.sizes.get(id) ?? 0)
       this.sizes.set(id, size)
     }
-    value = { ...value, items: value.items.map(row), related: value.related?.map(row) }
+    // Only mounted rows can skip a render. Keep the incoming order and all related records.
+    const previous = mountedIds?.size ? this.pages.get(key)?.items : undefined
+    const items = value.items.map((issue, index) => {
+      const next = row(issue)
+      const old = previous?.[index]
+      return old && mountedIds?.has(issue.id) && sameIssueReply(old, next) ? old : next
+    })
+    value = { ...value, items, related: value.related?.map(row) }
     const size = blockBytes(value)
     this.drop(key)
     this.sizes.set(key, size); this.bytes += size
@@ -136,14 +159,21 @@ export class PagedIssueCache {
       owners.add(key)
     }
     this.cursors.set(key, cursor)
-    if (value.hasMore) this.cursors.set(this.key(group, page + 1), value.nextCursor)
+    if (this.cursors.has(next)) {
+      const moved = this.cursors.get(next) !== value.nextCursor
+      // Readers without revalidation probes cannot refresh an old page in place.
+      if (resized || !value.hasMore || (moved && !staleKeys)) this.truncateAfter(group, page)
+      else if (moved && this.pages.has(next)) staleKeys?.add(next)
+    }
+    if (value.hasMore) this.cursors.set(next, value.nextCursor)
+    else this.cursors.delete(next)
     while (this.pages.size > this.capacity || this.bytes > this.maxBytes && this.pages.size > 1) {
       this.drop(this.pages.keys().next().value!)
     }
     return value
   }
   pageKeys() { return [...this.pages.keys()] }
-  /** Forgets the pages after `page` of a group: once a page changed length their offsets are unknown. The cursor to the next page stays. */
+  /** Forgets the pages after `page` of a group: their offsets or cursors have changed. The cursor to the next page stays. */
   truncateAfter(group: string, page: number) {
     for (const key of [...this.pages.keys()]) {
       const [owner, index] = JSON.parse(key) as [string, number]

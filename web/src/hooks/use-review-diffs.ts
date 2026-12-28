@@ -49,8 +49,8 @@ export function useReviewDiffs(review: CodeReview | undefined, variant: DiffVari
   const diffsByPath = new Map<string, ComputedFileDiff>();
   if (review) {
     for (const file of review.files) {
-      const structural = processor.getComputedDiff(review.id, file.path, "structural");
-      const basic = processor.getComputedDiff(review.id, file.path, "basic");
+      const structural = processor.getComputedDiff(review.id, file, "structural");
+      const basic = processor.getComputedDiff(review.id, file, "basic");
       const preferred =
         variant === "structural"
           ? structural?.state === "ready"

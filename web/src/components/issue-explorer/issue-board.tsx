@@ -8,7 +8,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
-import { useRowLabels, useIssueRowActions, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
+import { IssueEstimateContext, RowLabelsContext, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { IssueReleaseChip } from '@/components/issue/issue-release-chip'
 import { Virtuoso } from 'react-virtuoso'
@@ -24,6 +24,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
 import { labelChips } from '@/lib/labels'
+import { useStatusTime } from './use-status-time'
 import { boardDropRejectReason } from './issue-board-drop'
 
 const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
@@ -73,8 +74,8 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
       const targetIndex = sourceGroup.id === group.id && sourceIndex < index ? index - 1 : index
       // Cells in different rows of the same column share the column property.
       const source = group.parentGroupId && group.parentGroupId === sourceGroup.parentGroupId ? group.id : sourceGroup.id
-      const clearGroup = source !== group.id && group.id.split('::')[0] === 'labelgroup-none'
-      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(clearGroup ? { ...issue, labels: preview(issue) } : issue, source, group.id, targetIndex)
+      const labelMove = source !== group.id && /^(label|labelgroup)-/.test(group.id)
+      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(labelMove ? { ...issue, labels: preview(issue) } : issue, source, group.id, targetIndex)
     }
     setDragging(undefined); setOver(undefined)
   }
@@ -430,13 +431,18 @@ export function IssueBoardCard({ issue, properties, propertyOptions, selected, d
     event.preventDefault(); onOpen()
   }
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange(property, value)
-  return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={onDrop}>
+  return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={event => {
+      if (!dragging) return onDrop(event)
+      event.preventDefault()
+      event.stopPropagation()
+      onDragEnd()
+    }}>
     <div className={styles.cardBody}>
     {(properties.has('id') || Boolean(issue.ancestors?.length)) && <div className={styles.cardTop}>
       {properties.has('id') && <span data-board-card-id data-i18n-ignore>{issue.identifier}</span>}
       {issue.ancestors?.length?<IssueParentTrail ancestors={issue.ancestors} board/>:null}
     </div>}
-      {properties.has('assignee') && <BoardPickerOptions.Consumer>{options => <IssueAssigneeSlot issue={issue} options={(options ?? propertyOptions).assignee} onChange={value => change('assignee', value)} label="Assign issue" triggerClassName={styles.assigneeTrigger} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} hoverPlacement="below"/>}</BoardPickerOptions.Consumer>}
+      {properties.has('assignee') && <BoardPickerOptions.Consumer>{options => <IssueAssigneeSlot issue={issue} options={() => (options ?? propertyOptions).assignee} onChange={value => change('assignee', value)} label="Assign issue" triggerClassName={styles.assigneeTrigger} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} hoverPlacement="below"/>}</BoardPickerOptions.Consumer>}
     <div className={styles.titleRow} data-has-status={properties.has('status')} data-has-assignee={properties.has('assignee')} data-has-heading={properties.has('id') || Boolean(issue.ancestors?.length)}>
       {properties.has('status') && <BoardStatus issue={issue} options={propertyOptions} change={change}/>}
       <strong className={styles.title} data-board-card-title data-single-line={Boolean(issue.ancestors?.length) && !properties.has('id')} data-i18n-ignore>{issue.title}</strong>
@@ -454,18 +460,26 @@ function BoardStatus({ issue, options, change }: { issue: MyIssuesRowData; optio
 function CardProperties({ issue, properties, propertyOptions, onPropertyChange, onOpenSubIssue }: { issue: MyIssuesRowData; properties: ReadonlySet<MyIssuesProperty>; propertyOptions: MyIssuesRowPropertyOptions; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onOpenSubIssue: (issue: MyIssuesRowData) => void }) {
   propertyOptions = useContext(BoardPickerOptions) ?? propertyOptions
   const preview = useLabelPreview(issue.id, properties.has('labels'))
-  const labelOptions = useRowLabels(propertyOptions, issue.teamId)
+  const labelOptions = useContext(RowLabelsContext)
   const labels = properties.has('labels') ? preview(issue) : []
+  const [openChip, setOpenChip] = useState<string>()
   const chips = labelChips(labels)
   const shownLabels = chips.slice(0, 4)
   const hiddenLabelCount = chips.length - shownLabels.length
-  const estimateSettings = useTeamEstimateSettings()(issue.teamId)
-  const hasEstimateContext = Boolean(useIssueRowActions())
-  const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!hasEstimateContext || teamUsesEstimates(estimateSettings))
+  const estimateSettingsFor = useContext(IssueEstimateContext)
+  const estimateSettings = estimateSettingsFor?.(issue.teamId)
+  const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!estimateSettingsFor || teamUsesEstimates(estimateSettings))
   const hasSubIssues = Boolean(issue.subIssueProgress && issue.subIssues?.length)
-  const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
-  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={labelOptions} onSelect={value => onPropertyChange(labels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={content}/>
+  const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || openChip || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
+  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi
+    onOpenChange={open => setOpenChip(current => open ? key : current === key ? undefined : current)}
+    label={labels.length ? `Change labels. ${labels.map(label => label.name).join(', ')} selected` : 'Change labels'}
+    searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => onPropertyChange(labels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={content}/>
   if (!visible) return null
+  // Keep the active trigger in the same keyed list until the picker closes.
+  const pickers = shownLabels.map(chip => labelsPicker(`chip:${chip.key}`, chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <Badge color={chip.labels[0].color}>{chip.labels[0].name}</Badge>))
+  if (hiddenLabelCount > 0) pickers.push(labelsPicker('more', <span className={styles.badge}><span className={styles.labelStack}>{labels.slice(4, 6).map((label, index) => <i key={label.id} style={{ '--dot-index': index, backgroundColor: label.color } as CSSProperties}/>)}</span><span>+{hiddenLabelCount} labels</span></span>))
+  if (openChip && !pickers.some(picker => picker.key === openChip)) pickers.push(labelsPicker(openChip, <Plus size={14}/>))
   return <div className={styles.cardMeta}>
     {properties.has('priority') && <RowCommandPicker propertyLabel="Priority" label={`${priorityName(issue.priority)} priority`} searchLabel="Change priority to..." selectedIds={[String(issue.priority)]} options={propertyOptions.priority} onSelect={value => onPropertyChange('priority', value)} triggerClassName={`${styles.metaTrigger} ${styles.iconBadge}`} trigger={<PriorityIcon priority={issue.priority} size={14}/>}/>}
     {showEstimate && <span className={styles.cardBadge} data-board-card-badge><EstimateChip className={styles.badge} value={issue.estimate!} settings={estimateSettings} label={`Estimate ${issue.estimate}`} board/></span>}
@@ -474,21 +488,22 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
     {properties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.badge} iconSize={12} releases={issue.releases}/> : null}
     {properties.has('links') && issue.linkCount ? <span className={styles.badge}><Link2 size={12}/><span>{issue.linkCount}</span></span> : null}
     {((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) ? <span className={styles.badge}><IssueWidgetAdornments showPullRequests={properties.has('pullRequests')} pullRequestLifecycle={issue.pullRequestLifecycle} pullRequestCount={issue.pullRequestCount ?? 0} blockedByCount={issue.blockedByCount ?? 0} blockingCount={issue.blockingCount ?? 0} blockedByIds={issue.blockedByIds} blockingIds={issue.blockingIds} compact/></span> : null}
-    {properties.has('timeInStatus') && issue.timeInStatusMinutes != null ? <span className={styles.badge}><Clock3 size={12}/><span>{formatTimeInStatus(issue.timeInStatusMinutes)}</span></span> : null}
+    {properties.has('timeInStatus') && issue.timeInStatusMinutes != null ? <StatusTimeBadge issue={issue}/> : null}
     {properties.has('myActivity') && issue.myActivityAt ? <span className={styles.badge}><span>{formatDate(issue.myActivityAt)}</span></span> : null}
-    {properties.has('project') && issue.project && <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={propertyOptions.project} onSelect={value => onPropertyChange('project', value)} triggerClassName={`${styles.metaTrigger} ${styles.projectBadge}`} trigger={<><ProjectGlyph project={issue.project} size={14}/><span data-i18n-ignore>{issue.project.name}</span></>}/>}
-    {properties.has('cycle') && issue.cycleId && <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={(propertyOptions.cycle ?? []).filter(option => !option.teamId || !issue.teamId || option.teamId === issue.teamId)} onSelect={value => onPropertyChange('cycle', value)} triggerClassName={styles.metaTrigger} trigger={<><CycleIcon size={14}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></>}/>}
-    {/* One picker trigger per chip (all open the same label picker), so chips wrap one by one like the reference. */}
-    {shownLabels.map(chip => labelsPicker(chip.key, chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <Badge color={chip.labels[0].color}>{chip.labels[0].name}</Badge>))}
-    {hiddenLabelCount > 0 && labelsPicker('more', <span className={styles.badge}><span className={styles.labelStack}>{labels.slice(4, 6).map((label, index) => <i key={label.id} style={{ '--dot-index': index, backgroundColor: label.color } as CSSProperties}/>)}</span><span>+{hiddenLabelCount} labels</span></span>)}
+    {properties.has('project') && issue.project && <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={() => propertyOptions.project} onSelect={value => onPropertyChange('project', value)} triggerClassName={`${styles.metaTrigger} ${styles.projectBadge}`} trigger={<><ProjectGlyph project={issue.project} size={14}/><span data-i18n-ignore>{issue.project.name}</span></>}/>}
+    {properties.has('cycle') && issue.cycleId && <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={() => (propertyOptions.cycle ?? []).filter(option => !option.teamId || !issue.teamId || option.teamId === issue.teamId)} onSelect={value => onPropertyChange('cycle', value)} triggerClassName={styles.metaTrigger} trigger={<><CycleIcon size={14}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></>}/>}
+    {pickers}
     {properties.has('dueDate') && issue.dueDate && <DueDatePicker value={issue.dueDate} allowRemove={!issue.recurrence} onChange={value => onPropertyChange('dueDate', value)} ariaLabel={`Change due date. Current due date is ${formatDate(issue.dueDate)}`} triggerClassName={styles.metaTrigger} trigger={<><CalendarIcon size={13}/><span>{formatDate(issue.dueDate)}</span></>}/>}
     {properties.has('customers') && issue.customerCount ? <CustomersRowChip variant="square" customers={issue.customers ?? []} customerCount={issue.customerCount} importantCustomerIds={issue.importantCustomerIds ?? []} settings={issue.customerRevenueSettings}/> : null}
     {properties.has('customerRevenue') && issue.customers?.length ? <CustomerRevenueRowChip variant="square" customers={issue.customers} settings={issue.customerRevenueSettings}/> : null}
   </div>
 }
 
+function StatusTimeBadge({ issue }: { issue: MyIssuesRowData }) {
+  const [ref, text] = useStatusTime<HTMLSpanElement>(issue)
+  return <span ref={ref} className={styles.badge}><Clock3 size={12}/><span>{text}</span></span>
+}
 function Badge({ children, color }: { children: string; color: string }) { const labelColors = useLabelColors(); return <span className={styles.badge}><i className={styles.labelDot} style={{ backgroundColor: labelColors.dot(color) }}/><span data-i18n-ignore>{children}</span></span> }
 const CARD_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 function formatDate(value: string) { return CARD_DATE_FORMAT.format(new Date(value.length === 10 ? `${value}T00:00:00` : value)) }
-function formatTimeInStatus(minutes: number) { if (minutes < 60) return `${Math.max(0, minutes)}m`; const hours = minutes / 60; if (hours < 24) return `${Math.round(hours * 10) / 10}h`; return `${Math.round((hours / 24) * 10) / 10}d` }
 function priorityName(priority: number) { return ['No', 'Urgent', 'High', 'Medium', 'Low'][priority] ?? 'No' }

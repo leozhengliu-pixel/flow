@@ -1,4 +1,6 @@
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
+import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -6,13 +8,15 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { toast } from '@/lib/toast'
-import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { applyLabelStateRename, applyRealtimePatch } from '@/store/apply-realtime-patch'
 import * as surface from './issue-explorer-surface'
 import { MyIssuesFilterMenu } from '@/components/my-issues/my-issues-filter-menu'
 import * as api from '@/lib/api'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { backlog, started, label, project, viewer, makeBootstrap, makeIssue } from '@/test/fixtures'
-import type { BootstrapData, SavedView } from '@/types/flow'
+import type { BootstrapData, IssueLabel, RealtimeEvent, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import * as issueList from '@/components/my-issues/my-issues-list'
 import { getCommandContext } from '@/components/command/command-context'
@@ -64,6 +68,48 @@ describe('complete issue grouping', () => {
     expect(update).toHaveBeenCalledExactlyOnceWith([item.id], { removedLabelIds: [label.id] })
   })
 
+  it('keeps rows across a hidden status minute and edits the incoming issue on first use', async () => {
+    const item = makeIssue({ version: 1, statusChangedAt: '2026-08-03T12:00:30Z' })
+    const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {} })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    onTestFinished(() => { list.mockRestore(); now.mockRestore() })
+    const incoming = { ...item, version: 2, title: 'Another editor' }
+    const update = vi.fn().mockResolvedValue({ ...incoming, priority: 1, version: 3 })
+    const view = (issue: typeof item) => page({ ...data, issues: [issue] }, {
+      defaultDisplayOverrides: { grouping: 'none', properties: new Set(['priority']) }, onUpdateIssue: update,
+    })
+    const { rerender } = render(view(item))
+    const current = () => list.mock.lastCall![0].groups.flatMap(group => group.issues)[0]
+    const before = current()
+    expect(before.id).toBe(item.id)
+    now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+    rerender(view(item))
+    expect.soft(new Set([before, current()]).size).toBe(1)
+    rerender(view(incoming))
+    expect(await screen.findByText(incoming.title)).toBeVisible()
+    await userEvent.click(screen.getByRole('combobox', { name: 'High Priority' }))
+    await userEvent.click(await screen.findByText('Urgent'))
+    expect(update.mock.calls[0].slice(0, 2)).toEqual([item.id, expect.objectContaining({ priority: 1 })])
+  })
+
+  it.each(['property', 'ordering'])('reads elapsed minutes when enabling the status time %s', mode => {
+    const item = makeIssue({ statusChangedAt: '2026-08-03T12:00:30Z' })
+    const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {} })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-08-03T12:01:29Z'))
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
+    onTestFinished(() => { list.mockRestore(); toolbar.mockRestore(); now.mockRestore() })
+    render(page(data, { defaultDisplayOverrides: { grouping: 'none', properties: new Set(['priority']) } }))
+    const { displayOptions, onDisplayOptionsChange } = toolbar.mock.lastCall![0]
+    now.mockReturnValue(Date.parse('2026-08-03T12:01:30Z'))
+    act(() => onDisplayOptionsChange(mode === 'property'
+      ? { ...displayOptions, properties: new Set(['timeInStatus']) }
+      : { ...displayOptions, ordering: 'timeInStatus' }))
+    expect(list.mock.lastCall![0].groups.flatMap(group => group.issues)[0].timeInStatusMinutes).toBe(1)
+    if (mode === 'property') expect(screen.getByLabelText('1m in status')).toBeVisible()
+  })
+
   it('renders incoming row fields and elapsed time from loaded records', async () => {
     const item = makeIssue({ project, version: 1, statusChangedAt: '2026-08-03T12:00:30Z' })
     const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [item], total: 1, hasMore: false })
@@ -99,12 +145,13 @@ describe('complete issue grouping', () => {
     expect(screen.getByText('Winter drive')).toBeVisible()
   })
 
-  it('defers list counts until requested and shares the result for the current edit', () => {
+  it.each([false, true])('defers list counts and requests group summaries only for compact layouts (desktop %s)', desktop => {
     const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
     const counts = vi.spyOn(model, 'explorerPropertyOptions')
     const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
     const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
-    onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore(); bar.mockRestore() })
+    onTestFinished(() => { list.mockRestore(); counts.mockRestore(); toolbar.mockRestore(); bar.mockRestore(); vi.unstubAllGlobals() })
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: desktop && query === DESKTOP_LAYOUT_QUERY, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
     const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
     const { rerender } = render(page(data))
     counts.mockClear()
@@ -114,9 +161,35 @@ describe('complete issue grouping', () => {
     expect(toolbar.mock.calls.at(-1)![0].filterOptions!('status')).toContainEqual(selected)
     expect(bar.mock.calls.at(-1)![0].actionOptions!('status')).toContainEqual(selected)
     expect(counts).toHaveBeenCalledTimes(1)
+    expect(Boolean(list.mock.lastCall![0].onGroupSummariesChange)).toBe(!desktop)
+  })
+
+  it('draws the waiting toolbar once and uses the incoming issue on the first priority edit', async () => {
+    const item = makeIssue({ version: 1, priority: 2 })
+    const incoming = { ...item, title: 'Incoming edit', version: 2 }
+    const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [item], total: 1, hasMore: false })
+    const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    const toolbar = vi.spyOn(surface, 'IssueExplorerSurface')
+    onTestFinished(() => { records.mockRestore(); groups.mockRestore(); toolbar.mockRestore(); clearPagedIssueListCache() })
+    const data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const update = vi.fn().mockResolvedValue({ ...incoming, priority: 1, version: 3 })
+    const view = (issues: BootstrapData['issues']) => page({ ...data, issues }, {
+      defaultDisplayOverrides: { grouping: 'none' }, onUpdateIssue: update,
+    })
+    const { rerender } = render(view([]))
+    expect.soft(toolbar).toHaveBeenCalledTimes(1)
+    await screen.findByText(item.title)
+    rerender(view([incoming]))
+    expect(await screen.findByText(incoming.title)).toBeVisible()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('combobox', { name: 'High Priority' }))
+    await user.click(await screen.findByText('Urgent'))
+    expect(update.mock.calls[0].slice(0, 2)).toEqual([item.id, expect.objectContaining({ priority: 1 })])
   })
 
   it('redraws the edited title alone with loaded pages and an initially empty detail collection', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 3, 12) })
+    onTestFinished(() => { vi.useRealTimers() })
     const items = [makeIssue({ version: 1 }), makeIssue({ version: 1, id: 'other', identifier: 'TST-2', title: 'Unchanged' })]
     const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items, total: 2, hasMore: false })
     const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
@@ -248,6 +321,66 @@ describe('complete issue grouping', () => {
     expect(update({ viewerRole: 'guest' }).assignee.map(option => option.id)).not.toContain(agent.id)
   })
 
+  it.each(['workspace', 'assigned'])('keeps a realtime rename through a delayed add-label reply in the %s list', async scope => {
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    const requests = vi.spyOn(globalThis, 'fetch')
+    const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+    onTestFinished(() => { list.mockRestore(); requests.mockRestore(); panel.mockRestore() })
+    const props = () => list.mock.lastCall![0]
+    const row = () => props().groups.flatMap(group => group.issues)[0]
+    const berry = { ...label, name: 'Berry', groupId: undefined }
+    const item = makeIssue({ version: 1, labels: [] })
+    const data = makeBootstrap({ issues: [item], labels: [berry], teamSettings: {}, issueSlas: [], slaRules: [] })
+    const saved = { ...item, state: { ...item.state }, version: 2, updatedAt: '2026-12-22T16:00:00Z', labels: [{ ...berry }] }
+    const store = createIssueChoices()
+    let finish!: () => void
+    const onUpdateIssue = vi.fn(async (id: string, input: Parameters<typeof store.begin>[1]) => {
+      const choice = store.begin([id], input)
+      await new Promise<void>(resolve => { finish = resolve })
+      model.noteIssueReply(saved, data)
+      choice.settle([id])
+      choice.finish()
+      return saved
+    })
+    const view = (snapshot: BootstrapData) => <IssueChoices.Provider value={{ store, directory: snapshot, write: vi.fn() }}>
+      {scope === 'workspace' ? page(snapshot, { onUpdateIssue }) :
+        <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={snapshot} onOpenIssue={vi.fn()} onDeleteIssues={vi.fn()}
+          onUpdateIssue={onUpdateIssue} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>}
+    </IssueChoices.Provider>
+    const { rerender } = render(view(data))
+    await act(async () => { props().onPropertyChange!(row(), 'labels', berry.id) })
+    expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(item.id, { addedLabelIds: [berry.id] })
+    expect(store.preview(row(), data)).toEqual([berry])
+    expect(screen.getByLabelText('Change labels. Berry selected')).toBeVisible()
+    const rename: RealtimeEvent & { payload: { label: IssueLabel } } = {
+      type: 'label.updated', id: 'rename', actorId: 'other', createdAt: saved.updatedAt,
+      aggregateId: berry.id, payload: { label: { ...berry, name: 'Blueberry' } },
+    }
+    const state = { ...started, name: 'Implementing', color: '#123456' }
+    const checkState = () => {
+      expect.soft(row().state).toMatchObject(state)
+      if (scope === 'workspace') expect.soft(panel.mock.lastCall![0].allRows[0].state).toMatchObject(state)
+    }
+    const statusRename: RealtimeEvent & { payload: { state: typeof state } } = {
+      ...rename, type: 'workflow_state.updated', aggregateId: state.id, payload: { state },
+    }
+    const renamed = applyLabelStateRename(applyLabelStateRename(data, rename), statusRename)
+    rerender(view(renamed))
+    if (scope === 'workspace') fireEvent.click(screen.getByRole('button', { name: 'Open insights' }))
+    checkState()
+    expect(screen.getByLabelText('Change labels. Blueberry selected')).toBeVisible()
+    await act(async () => {
+      finish()
+      await onUpdateIssue.mock.results[0].value
+      rerender(view({ ...renamed, issues: [saved] }))
+    })
+    expect.soft(row()).toMatchObject({ version: 2, labels: [{ id: berry.id, name: 'Blueberry' }] })
+    checkState()
+    expect(screen.queryByLabelText('Change labels. Blueberry selected')).toBeVisible()
+    fireEvent.click(screen.getByLabelText('Change status. Current status is Implementing'))
+    expect(await screen.findByRole('option', { name: /Implementing/ })).toBeVisible()
+    expect(requests).not.toHaveBeenCalled()
+  })
 
   it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {
     const list = vi.spyOn(issueList, 'MyIssuesList')
@@ -572,4 +705,26 @@ describe('complete issue grouping', () => {
     await waitFor(() => expect((preview.mock.calls.at(-1)![0] as { identifier: string }).identifier).not.toBe(first))
     vi.unstubAllGlobals()
   })
+})
+
+it.each(['refresh', 'idle', 'status shown'])('updates milestone colour at local midnight (%s)', mode => {
+  localStorage.clear()
+  vi.useFakeTimers({ now: new Date('2026-08-03T23:58:00') })
+  onTestFinished(() => { vi.useRealTimers() })
+  const item = makeIssue({ project, projectMilestoneId: 'm', state: backlog, statusChangedAt: new Date('2026-08-03T23:50:00').toISOString() })
+  const milestone = { id: 'm', projectId: project.id, name: 'Launch', description: '', targetDate: '2026-08-03', createdAt: item.createdAt, updatedAt: item.updatedAt }
+  const data = makeBootstrap({ issues: [item], favorites: [], teamSettings: {}, projects: [{ ...project, milestones: [milestone] }] })
+  const properties = new Set(['milestone', ...mode === 'status shown' ? ['timeInStatus'] as const : []] as const)
+  const view = () => page({ ...data, issues: [item] }, { defaultDisplayOverrides: { grouping: 'none', properties } })
+  const { container, rerender } = render(view())
+  const icon = () => container.querySelector('.milestone-progress-icon.is-progress')
+  expect(icon()).toBeInTheDocument()
+  expect(icon()).not.toHaveClass('is-overdue')
+  if (mode === 'idle') {
+    act(() => vi.advanceTimersByTime(120000))
+  } else {
+    vi.setSystemTime(new Date('2026-08-04T00:01:00'))
+    rerender(view())
+  }
+  expect(icon()).toHaveClass('is-overdue')
 })

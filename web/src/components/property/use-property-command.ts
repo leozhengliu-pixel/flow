@@ -1,9 +1,13 @@
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { directoryPerson, isPeopleProperty, personMatchesQuery, type PersonIdentity } from '@/lib/people'
 import { matchesSearch } from '@/lib/search-match'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePeopleDirectory } from './people-context'
+
+type RowMenuState = { label: string; query: string; activeId?: string }
+export type RowMenuMoves = Map<string, RowMenuState>
+export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 
 export interface PropertyCommandOption {
   id: string
@@ -16,7 +20,8 @@ export interface PropertyCommandOption {
   searchOnly?: boolean
 }
 
-export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus = true, highlightOnOpen = true, closeOnSelect = true, keepSelectedVisible = false, pinnedIds, intercept, onOpenChange, onSelect, open, options, resetKey, selectedIds = [], personOptions = false }: {
+export function usePropertyCommand<T extends PropertyCommandOption>({ transfer, autoFocus = true, highlightOnOpen = true, closeOnSelect = true, keepSelectedVisible = false, pinnedIds, intercept, onOpenChange, onSelect, open, options, resetKey, selectedIds = [], personOptions = false }: {
+  transfer?: RowMenuState
   autoFocus?: boolean
   highlightOnOpen?: boolean
   closeOnSelect?: boolean
@@ -41,9 +46,13 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     if (person) return personMatchesQuery({ ...person, ...directoryPerson(directory.users, person.id), label: option.label }, query) || matchesSearch(query, [t(option.label)])
     return matchesSearch(query, [option.label, option.keywords], t, { fuzzy: true })
   }, [directory.users, personOptions, t])
-  const [query, setQuery] = useState('')
-  const [activeId, setActiveId] = useState<string>()
+  const [query, setQuery] = useState(transfer?.query ?? '')
+  // A transferred menu with no valid highlight must wait for an explicit choice.
+  const [activeId, setActiveId] = useState<string | null | undefined>(transfer?.activeId)
   const inputRef = useRef<HTMLInputElement>(null)
+  // A change to the active ID or its position alone is not a request to scroll.
+  const [navigation, navigate] = useReducer((step: number) => step + 1, 0)
+  const navigatingFrom = useRef<HTMLButtonElement | null>(null)
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const selectionKey = JSON.stringify(selectedIds)
   const selectedSet = useMemo(() => new Set<string>(JSON.parse(selectionKey)), [selectionKey])
@@ -57,7 +66,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   const openingChanged = !seenOpening || seenOpening.autoFocus !== autoFocus || seenOpening.highlightOnOpen !== highlightOnOpen || seenOpening.open !== open || seenOpening.resetKey !== resetKey
   if (openingChanged) {
     setSeenOpening({ autoFocus, highlightOnOpen, open, resetKey })
-    if (open) {
+    if (open && (seenOpening || !transfer)) {
       setQuery('')
       setActiveId(highlightOnOpen ? options.find(option => selectedIds.includes(option.id) && !option.disabled)?.id ?? options.find(option => !option.disabled && !option.searchOnly)?.id : undefined)
     }
@@ -79,32 +88,44 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     if (closeOnSelect) onOpenChange(false)
     void onSelect(option)
   }
-  const move = (offset: number) => {
-    const enabled = filteredOptions.filter(option => !option.disabled)
+  const move = (offset: number, rows: T[]) => {
+    const enabled = rows.filter(option => !option.disabled)
     if (!enabled.length) return
     const current = enabled.findIndex(option => option.id === activeId)
-    const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : (current + offset + enabled.length) % enabled.length
+    const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : ((current + offset) % enabled.length + enabled.length) % enabled.length
+    navigate()
     setActiveId(enabled[next].id)
   }
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>, visibleRows?: T[]) => {
     if (event.nativeEvent.isComposing) return
+    const rows = visibleRows ?? filteredOptions
+    // Tab gives a button its native Enter action. Arrow navigation can then
+    // move the highlight without moving focus, including in lists without a search.
+    const target = event.target
+    if (target instanceof HTMLButtonElement && target !== navigatingFrom.current) {
+      if (event.key === 'Enter') { event.stopPropagation(); return }
+      if (['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End'].includes(event.key)) {
+        navigatingFrom.current = target
+        target.addEventListener('blur', () => { navigatingFrom.current = null }, { once: true })
+      }
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      move(event.key === 'ArrowDown' ? 1 : -1)
+      move(event.key === 'ArrowDown' ? 1 : -1, rows)
       return
     }
     if (event.key === 'PageDown' || event.key === 'PageUp') {
       event.preventDefault()
-      move(event.key === 'PageDown' ? 8 : -8)
+      move(event.key === 'PageDown' ? 8 : -8, rows)
       return
     }
     if (event.key === 'Home' || event.key === 'End') {
-      const enabled = filteredOptions.filter(option => !option.disabled)
-      if (enabled.length) { event.preventDefault(); setActiveId(enabled[event.key === 'Home' ? 0 : enabled.length - 1].id) }
+      const enabled = rows.filter(option => !option.disabled)
+      if (enabled.length) { event.preventDefault(); navigate(); setActiveId(enabled[event.key === 'Home' ? 0 : enabled.length - 1].id) }
       return
     }
     if (event.key === 'Enter') {
-      const option = filteredOptions.find(item => activeId === undefined ? !item.disabled : item.id === activeId)
+      const option = rows.find(item => activeId === undefined ? !item.disabled : item.id === activeId)
       if (option) { event.preventDefault(); choose(option) }
       return
     }
@@ -115,11 +136,11 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     }
     // A digit picks the numbered row only while the search is empty; otherwise it is part of the query ("EMP-1001").
     if (!query && !event.metaKey && !event.ctrlKey && !event.altKey && /^\d$/.test(event.key)) {
-      const option = options.find(item => item.shortcut === event.key)
+      const option = (visibleRows ?? options).find(item => item.shortcut === event.key)
       if (option) { event.preventDefault(); choose(option) }
     }
   }
-  const onQueryChange = (value: string) => {
+  function onQueryChange(value: string) {
     setQuery(value)
     const normalized = value.trim().toLocaleLowerCase()
     const matched = options.find(option => !option.disabled && (!option.searchOnly || normalized.length > 1 || selectedSet.has(option.id)) && matchesOption(option, normalized))
@@ -127,7 +148,10 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   }
 
   return {
-    activeId,
+    activeId: activeId ?? undefined,
+    restoring: !seenOpening && transfer,
+    waiting: activeId === null,
+    navigation,
     choose,
     filteredOptions,
     inputRef,

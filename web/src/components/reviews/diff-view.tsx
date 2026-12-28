@@ -10,6 +10,9 @@ import { ArrowRight, Columns2, Copy, ExternalLink, GitCommitHorizontal, ListTree
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiffContentRows, DiffInlineComposer, type DiffCommentTarget } from "@/components/reviews/diff-content";
+import { ReviewDraftHost } from "./review-drafts";
+import { createDraft, useReviewDraft } from "./use-review-draft";
+import { useStableCallback } from "@/hooks/use-latest-ref";
 import { Toggle } from "@/components/ui/toggle";
 import { DisplayIcon } from "@/components/ui/view-action-icons";
 import { useDiffFilesQuery } from "@/hooks/use-diff-files-query";
@@ -50,7 +53,11 @@ function readPreferences(): { mode: DiffViewMode; wrap: boolean; hideReviewed: b
   }
 }
 
-export function DiffView({
+export function DiffView(props: Parameters<typeof ReviewDiff>[0]) {
+  return <ReviewDraftHost><ReviewDiff {...props}/></ReviewDraftHost>;
+}
+
+function ReviewDiff({
   review,
   onReload,
   editable = false,
@@ -107,15 +114,21 @@ export function DiffView({
     }
   }
   const [hovered, setHovered] = useState<string | null>(null);
-  const [commentLine, setCommentLine] = useState<DiffCommentTarget | null>(null);
-  const [commentBody, setCommentBody] = useState("");
-  const [commentBusy, setCommentBusy] = useState(false);
+  const copy = useCopyReviewText();
+  const { draft, replace, confirmDiscard } = useReviewDraft(review.id);
+  const commentLine = draft?.target;
+  const clearComment = () => replace();
   const filterInput = useRef<HTMLInputElement>(null);
   const largeReview = useMemo(() => review.files.reduce((sum, file) => sum + file.additions + file.deletions, 0) >= 1000, [review.files]);
   const { files, ready } = useDiffFilesQuery(review, { variant: "basic", enableAgentContext: true });
   const threads = useMemo(() => reviewCodeThreads(review), [review]);
   const [onlyCommented, setOnlyCommented] = useState(false);
   const sourceFile = (path: string) => review.files.find((file) => file.path === path);
+  const targetFile = commentLine && files.find(file => file.path === commentLine.path);
+  const hasTarget = commentLine && targetFile?.kind === "text" &&
+    targetFile.computed?.commentableLines[commentLine.side === "LEFT" ? "original" : "modified"].includes(commentLine.line);
+  const targetReady = targetFile?.kind === "text" && targetFile.computed?.state === "ready" && !sourceFile(targetFile.path)?.patchUnavailable;
+  const missing = !targetFile || (targetReady && !hasTarget);
   const commentCount = (path: string) => [...threads.entries()].filter(([key]) => key.startsWith(`${path}:`)).reduce((sum, [, list]) => sum + list.filter((thread) => !thread.resolved).length, 0);
   const openThreads = files.reduce((sum, file) => sum + commentCount(file.path), 0);
   const visibleFiles = files.filter((file) => file.path === linked?.path || (!(preferences.hideReviewed && reviewed.has(file.path)) && (!onlyCommented || commentCount(file.path) > 0)));
@@ -180,29 +193,34 @@ export function DiffView({
     });
   });
 
-  const startComment = useCallback((target: DiffCommentTarget) => {
-    setCommentLine(target);
-    setCommentBody("");
-  }, []);
+  const startComment = useStableCallback(async (target: DiffCommentTarget) => {
+    if (commentLine?.path === target.path && commentLine.side === target.side && commentLine.line === target.line) return;
+    if (draft?.body.current && !(await confirmDiscard())) return;
+    replace(createDraft(target));
+  });
   const editLine = useCallback(({ path, line, content }: { path: string; line: DiffLine; content: string }) => {
     onEditLine?.({ path, lineNumber: line.newNumber ?? line.oldNumber ?? 0, content });
   }, [onEditLine]);
 
-  const submitInlineComment = async () => {
-    if (!commentLine || !commentBody.trim()) return;
-    setCommentBusy(true);
+  const submitInlineComment = async (body: string) => {
+    if (!draft || draft.busy || !body.trim() || !hasTarget || !targetReady) return;
+    replace({ ...draft, busy: true });
     try {
-      await commentOnReview(review.id, commentBody.trim(), commentLine);
+      await commentOnReview(review.id, body.trim(), draft.target);
       refreshAfterConfirmedWrite(onReload);
-      setCommentBody("");
-      setCommentLine(null);
+      replace(draft.body.current === body ? undefined : { ...draft, busy: false });
       toast.success(t("Comment added"));
     } catch (error) {
+      replace({ ...draft, busy: false });
       toast.error(error instanceof Error ? error.message : t("Could not submit comment"));
-    } finally {
-      setCommentBusy(false);
     }
   };
+
+  const composer = draft && (
+    <DiffInlineComposer line={draft.target.line} side={draft.target.side} inputRef={draft.inputRef}
+      readDraft={() => draft.body.current} onBodyChange={draft.setBody}
+      busy={draft.busy || !targetReady || !hasTarget} onCancel={clearComment} onSubmit={submitInlineComment} />
+  );
 
   return (
     <div className={`review-changes${editable ? " is-editable" : ""}${preferences.wrap ? " is-wrapped" : ""}`}>
@@ -306,6 +324,17 @@ export function DiffView({
           </aside>
         )}
         <div className="review-changes-files">
+          {draft?.body.current && missing && (
+            <section className="review-inline-comment review-missing-file">
+              <strong>{t("File no longer in this diff")}</strong>
+              <code data-i18n-ignore>{draft.target.path}</code>
+              <div data-i18n-ignore>{draft.body.current}</div>
+              <footer>
+                <button type="button" className="review-toolbar-pill" onClick={() => void copy(draft.body.current, t("Copied to clipboard"))}><Copy/>{t("Copy")}</button>
+                <button type="button" className="review-toolbar-pill" onClick={clearComment}>{t("Discard")}</button>
+              </footer>
+            </section>
+          )}
           {visibleFiles.length === 0 ? (
             <div className="review-diff-empty">{t(files.length ? "All files are reviewed" : "No files changed")}</div>
           ) : (
@@ -386,25 +415,13 @@ export function DiffView({
                                 } : undefined}
                               />
                             ))}
-                            {composing && (
-                              <DiffInlineComposer
-                                line={line}
-                                side={side}
-                                body={commentBody}
-                                busy={commentBusy}
-                                onBodyChange={setCommentBody}
-                                onCancel={() => {
-                                  setCommentLine(null);
-                                  setCommentBody("");
-                                }}
-                                onSubmit={() => void submitInlineComment()}
-                              />
-                            )}
+                            {composing && composer}
                           </>
                         );
                       }}
                     />
                   )}
+                  {!isCollapsed && file === targetFile && !hasTarget && !missing && composer}
                 </article>
               );
             })
@@ -415,16 +432,21 @@ export function DiffView({
   );
 }
 
-function FileActions({ path, url }: { path: string; url: string }) {
+function useCopyReviewText() {
   const { t } = useI18n();
-  const copy = async () => {
+  return async (value: string, message: string) => {
     try {
-      await navigator.clipboard.writeText(path);
-      toast.success(t("Copied file path to clipboard"));
+      await navigator.clipboard.writeText(value);
+      toast.success(message);
     } catch {
       toast.error(t("Could not copy to clipboard"));
     }
   };
+}
+
+function FileActions({ path, url }: { path: string; url: string }) {
+  const { t } = useI18n();
+  const copy = useCopyReviewText();
   return (
     <RadixMenu.Root>
       <RadixMenu.Trigger asChild>
@@ -434,7 +456,7 @@ function FileActions({ path, url }: { path: string; url: string }) {
       </RadixMenu.Trigger>
       <RadixMenu.Portal>
         <RadixMenu.Content data-flow-motion="floating" className="project-action-menu" align="end" sideOffset={4} collisionPadding={16}>
-          <RadixMenu.Item onSelect={() => void copy()}>
+          <RadixMenu.Item onSelect={() => void copy(path, t("Copied file path to clipboard"))}>
             <span className="project-menu-icon">
               <Copy />
             </span>

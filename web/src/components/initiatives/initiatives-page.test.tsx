@@ -4,6 +4,7 @@ import { Editor } from '@tiptap/core'
 import { editorViewport } from '@/test/editor-viewport'
 import { I18nProvider } from '@/i18n/i18n'
 import type { Initiative, InitiativeUpdate, User } from '@/types/flow'
+import * as menus from './initiative-row-menu'
 import { InitiativesPage } from './initiatives-page'
 
 const viewer = { id: 'u1', displayName: 'Ada', name: 'Ada' } as User
@@ -13,6 +14,45 @@ function page(displayDefault: { properties: string[] }, updates: InitiativeUpdat
   return <I18nProvider><InitiativesPage initiatives={[initiative]} initiativeUpdates={{ [initiative.id]: updates }} projects={[]} projectUpdates={{}} users={[viewer]} teams={[]} labels={[]} viewer={viewer} view="all" displayDefault={displayDefault}
     onViewChange={vi.fn()} onOpen={vi.fn()} onCreate={vi.fn()} onCreateLabel={vi.fn()} onCreateUpdate={vi.fn()} onUpdate={vi.fn()} onDelete={vi.fn()} onCreateReminder={vi.fn()} onSetDefault={vi.fn()}/></I18nProvider>
 }
+
+function listPage() {
+  const props = {
+    initiatives: [initiative, { ...initiative, id: 'init-2', name: 'Platform' }], initiativeUpdates: {}, projects: [], projectUpdates: {},
+    users: [viewer], teams: [], labels: [], viewer, view: 'all' as const, displayDefault: { properties: ['status'] },
+    onViewChange: vi.fn(), onOpen: vi.fn(), onCreate: vi.fn(), onCreateLabel: vi.fn(), onCreateUpdate: vi.fn(), onUpdate: vi.fn(),
+    onDelete: vi.fn(), onCreateReminder: vi.fn(), onSetDefault: vi.fn(),
+  }
+  return (changes: Partial<Parameters<typeof InitiativesPage>[0]> = {}) =>
+    <I18nProvider><InitiativesPage {...props} labels={[]} labelGroups={[]} {...changes}/></I18nProvider>
+}
+
+it('repeats no unchanged initiative menus on refresh or selection', () => {
+  const renders = vi.spyOn(menus, 'InitiativeRowMenu')
+  try {
+    const list = listPage()
+    const view = render(list())
+    expect(renders).toHaveBeenCalledTimes(2)
+    renders.mockClear()
+    view.rerender(list({ initiatives: structuredClone([initiative, { ...initiative, id: 'init-2', name: 'Platform' }]),
+      users: [structuredClone(viewer)], projects: [], teams: [], projectUpdates: {}, onOpen: vi.fn(), onUpdate: vi.fn() }))
+    expect(renders).not.toHaveBeenCalled()
+    fireEvent.click(screen.getAllByRole('button', { name: 'Select initiative' })[0])
+    expect(renders.mock.calls.map(([props]) => props.initiative.id)).toEqual([initiative.id])
+  } finally { renders.mockRestore() }
+})
+
+it('opens the first row menu with the latest name and edit action', async () => {
+  const list = listPage()
+  const view = render(list())
+  const initiatives = [{ ...initiative, name: 'Renamed' }]
+  view.rerender(list({ initiatives }))
+  const onOpen = vi.fn()
+  view.rerender(list({ initiatives, onOpen }))
+  expect(screen.getByText('Renamed')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Initiative actions' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+  expect(onOpen).toHaveBeenCalledWith(initiatives[0])
+})
 
 it('mounts only the visible update editors in the initiative list panel', () => {
   localStorage.clear()

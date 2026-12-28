@@ -66,8 +66,14 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, a
 
   // A hidden React tree can resume effects before useEditor publishes its replacement.
   useEffect(() => {
-    if (!editor || editor.isDestroyed || editor.getText() === value || editor.isFocused) return
-    editor.commands.setContent(titleDocument(value), { emitUpdate: false })
+    if (!editor || editor.isDestroyed || editor.getText() === value) return
+    const doc = editor.state.doc
+    const sync = () => {
+      if (!editor.isDestroyed && editor.state.doc === doc) editor.chain().setMeta('addToHistory', false).setContent(titleDocument(value), { emitUpdate: false }).run()
+    }
+    if (!editor.isFocused) return sync()
+    editor.on('blur', sync)
+    return () => { editor.off('blur', sync) }
   }, [editor, value])
 
   useEffect(() => {

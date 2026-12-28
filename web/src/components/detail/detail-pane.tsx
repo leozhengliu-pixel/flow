@@ -59,7 +59,7 @@ import { IssueReleasePicker } from '@/components/issue/issue-release-picker'
 import { IssueSubscriberPicker } from '@/components/issue/issue-subscriber-picker'
 import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey, watchTitleRecovery } from '@/lib/issue-title-recovery'
+import { keepTitleRecovery, readTitleRecovery, titleRecoveryKey, titleRecoveryOnSave, watchTitleRecovery } from '@/lib/issue-title-recovery'
 import type { Editor } from '@tiptap/core'
 import { insertImageFiles } from '@/components/issue/editor/image-extension'
 import { insertEmbedFiles } from '@/components/issue/editor/file-extension'
@@ -99,9 +99,9 @@ export { IssueLoadingPreview } from '@/components/issue/issue-loading-preview'
 
 const commentDraftMetadata = { resourceType: 'issue' }
 
-export function DetailPane({issue,data,descriptionFallback,titlePending,comments,activities,historyLoading=false,historyError,onRetryHistory,highlightTarget,presence=[],workspacePresence,full=false,embedded=false,triageView=false,issueOptionsActions,onClose,onNavigateIssue,onNavigateRoot,breadcrumbsCleared,returnPath,navigationTrail,navigationIssueIds,navigationCursor,onUpdate,onIssueUpdated,onDelete,onCreateSubIssue,onCreateProject,onCreateProjectMilestone,onCreateLabel,onReactIssue,onComment,onEditComment,onDeleteComment,onReactComment,onResolveComment,onRelation,onDeleteRelation,onUpload,onDeleteAttachment,onIssueAccessLost}:{issue:Issue;data:BootstrapData;descriptionFallback?:React.ReactNode;titlePending?:boolean;comments:Comment[];activities:ActivityEvent[];historyLoading?:boolean;historyError?:string;onRetryHistory?:()=>void;highlightTarget?:ActivityHighlightTarget;presence?:Presence[];workspacePresence?:Presence[];full?:boolean;embedded?:boolean;/** The reference app's triage issue view beside the triage list: compact header, single column. */triageView?:boolean;issueOptionsActions?:IssueOptionsActions;onClose:()=>void;onExpand?:()=>void;/** `sibling`: J / K stepped through the list (the list stays the origin); otherwise a link drilled into the issue. */onNavigateIssue?:(issue:Issue,options?:{ancestor?:boolean;sibling?:boolean;cursor?:IssueNavigationCursor;ids?:string[]})=>void;onNavigateRoot?:()=>void;returnPath?:string;/** The pages this issue was opened from, oldest first: the header's breadcrumb. */navigationTrail?:string[];/** The issue was reached through its parent link: no breadcrumbs. */breadcrumbsCleared?:boolean;navigationIssueIds?:string[];navigationCursor?:IssueNavigationCursor;onUpdate:(input:IssueUpdateInput)=>Promise<void>;onIssueUpdated?:(issue:Issue)=>void;onDelete:()=>Promise<void>;onCreateSubIssue:(input:SubIssueInput)=>Promise<void>;onCreateProject?:(draft:NewProjectDraft)=>Promise<Project>;onCreateProjectMilestone?:(projectId:string,input:{name:string})=>Promise<ProjectMilestone>;onCreateLabel?:(name:string,groupId?:string)=>Promise<IssueLabel>;onReactIssue:(emoji:string)=>Promise<void>;onComment:(body:string,bodyData?:Record<string,unknown>,parentId?:string)=>Promise<void>;onEditComment:(id:string,body:string,bodyData?:Record<string,unknown>)=>Promise<void>;onDeleteComment:(id:string)=>Promise<void>;onReactComment:(id:string,emoji:string)=>Promise<void>;onResolveComment?:(id:string,resolved:boolean)=>Promise<void>;onRelation:(type:IssueRelationType,relatedIssueId:string)=>Promise<void>;onDeleteRelation:(relationId:string)=>Promise<void>;onUpload:(file:File, options?:AttachmentUploadOptions)=>Promise<Attachment|void>;onDeleteAttachment:(attachmentId:string)=>Promise<void>;/** The viewer can no longer open the issue (found when its description editor lost access). */onIssueAccessLost?:(issueId:string)=>void}){
+export function DetailPane({issue,data,descriptionFallback,titlePending,comments,activities,historyLoading=false,historyError,onRetryHistory,highlightTarget,presence=[],workspacePresence,full=false,embedded=false,triageView=false,issueOptionsActions,onClose,onNavigateIssue,onNavigateRoot,breadcrumbsCleared,returnPath,navigationTrail,navigationIssueIds,navigationCursor,onUpdate,onIssueUpdated,onDelete,onCreateSubIssue,onCreateProject,onCreateProjectMilestone,onCreateLabel,onReactIssue,onComment,onEditComment,onDeleteComment,onReactComment,onResolveComment,onRelation,onDeleteRelation,onUpload,onDeleteAttachment,onIssueAccessLost}:{issue:Issue;data:BootstrapData;descriptionFallback?:React.ReactNode;titlePending?:boolean;comments:Comment[];activities:ActivityEvent[];historyLoading?:boolean;historyError?:string;onRetryHistory?:()=>void;highlightTarget?:ActivityHighlightTarget;presence?:Presence[];workspacePresence?:Presence[];full?:boolean;embedded?:boolean;/** The reference app's triage issue view beside the triage list: compact header, single column. */triageView?:boolean;issueOptionsActions?:IssueOptionsActions;onClose:()=>void;onExpand?:()=>void;/** `sibling`: J / K stepped through the list (the list stays the origin); otherwise a link drilled into the issue. */onNavigateIssue?:(issue:Issue,options?:{ancestor?:boolean;sibling?:boolean;cursor?:IssueNavigationCursor;ids?:string[]})=>void;onNavigateRoot?:()=>void;returnPath?:string;/** The pages this issue was opened from, oldest first: the header's breadcrumb. */navigationTrail?:string[];/** The issue was reached through its parent link: no breadcrumbs. */breadcrumbsCleared?:boolean;navigationIssueIds?:string[];navigationCursor?:IssueNavigationCursor;onUpdate:(input:IssueUpdateInput)=>Promise<void>;onIssueUpdated?:(issue:Issue)=>void;onDelete:()=>Promise<void>;onCreateSubIssue:(input:SubIssueInput)=>Promise<void>;onCreateProject?:(draft:NewProjectDraft)=>Promise<Project>;onCreateProjectMilestone?:(projectId:string,input:{name:string})=>Promise<ProjectMilestone>;onCreateLabel?:(name:string,groupId?:string)=>Promise<IssueLabel>;onReactIssue:(emoji:string)=>Promise<void>;onComment:(body:string,bodyData?:Record<string,unknown>,parentId?:string,creationKey?:string)=>Promise<void>;onEditComment:(id:string,body:string,bodyData?:Record<string,unknown>)=>Promise<void>;onDeleteComment:(id:string)=>Promise<void>;onReactComment:(id:string,emoji:string)=>Promise<void>;onResolveComment?:(id:string,resolved:boolean)=>Promise<void>;onRelation:(type:IssueRelationType,relatedIssueId:string)=>Promise<void>;onDeleteRelation:(relationId:string)=>Promise<void>;onUpload:(file:File, options?:AttachmentUploadOptions)=>Promise<Attachment|void>;onDeleteAttachment:(attachmentId:string)=>Promise<void>;/** The viewer can no longer open the issue (found when its description editor lost access). */onIssueAccessLost?:(issueId:string)=>void}){
   const display = currentIssueDisplay(issue, data)
-  const{t}=useI18n(),phoneLayout=usePhoneLayout(),[title,setTitle]=useState(issue.title),[subOpen,setSubOpen]=useState(false),[subEditorKey,setSubEditorKey]=useState(0),[linkOpen,setLinkOpen]=useState(false),[subCollapsed,setSubCollapsed]=useState(false),[subSelected,setSubSelected]=useState(new Set<string>()),[subDisplay,setSubDisplay]=useState<SubIssueDisplay>({ordering:'priority',direction:'asc',completed:'all',nested:true,properties:new Set(['status','labels','assignee'])}),[relationType,setRelationType]=useState<IssueRelationType|null>(null),[uploadState,setUploadState]=useState<AttachmentUploadState>()
+  const{t}=useI18n(),phoneLayout=usePhoneLayout(),[subOpen,setSubOpen]=useState(false),[subEditorKey,setSubEditorKey]=useState(0),[linkOpen,setLinkOpen]=useState(false),[subCollapsed,setSubCollapsed]=useState(false),[subSelected,setSubSelected]=useState(new Set<string>()),[subDisplay,setSubDisplay]=useState<SubIssueDisplay>({ordering:'priority',direction:'asc',completed:'all',nested:true,properties:new Set(['status','labels','assignee'])}),[relationType,setRelationType]=useState<IssueRelationType|null>(null),[uploadState,setUploadState]=useState<AttachmentUploadState>()
   const peoplePresence=workspacePresence??presence
   const desktopLayout=useDesktopLayout()
   const deferEditors = phoneLayout && full && !embedded && !triageView
@@ -141,27 +141,12 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
   const descriptionSelection = useDescriptionSelectionActions(issue, data, onComment, uploadCommentFile)
   const [titleEditor, setTitleEditor] = useState<Editor | null>(null)
   const recoveryKey = titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id)
-  const recovered = useSyncExternalStore(watchTitleRecovery, () => readTitleRecovery(recoveryKey))
-  const {state:saveState,schedule,flush,retry}=useIssueAutosave(async input => {
+  const autosave = useIssueAutosave(async input => {
+    const clearRecovery = !full && input.title !== undefined ? titleRecoveryOnSave(recoveryKey, input.title) : undefined
     await onUpdate(input)
-    if (!full && input.title !== undefined) keepTitleRecovery(recoveryKey)
+    clearRecovery?.()
   }, undefined, recoveryKey, () => titleEditor?.getText())
-  useEffect(() => {
-    if (recovered === issue.title && !titlePending && saveState !== 'saving') keepTitleRecovery(recoveryKey)
-  }, [recovered, issue.title, titlePending, saveState, recoveryKey])
-  const[titleSource,setTitleSource]=useState({id:issue.id,title:issue.title})
-  const savingTitle = saveState === 'saving' || saveState === 'error'
-  if (titleSource.id !== issue.id || (!savingTitle && titleSource.title !== issue.title)) {
-    setTitleSource({ id: issue.id, title: issue.title })
-    if (!titleEditor?.isFocused) setTitle(issue.title)
-  }
-  // A conflict can arrive before blur or from the save that blur starts.
-  const refusedTitle = recovered === title && title !== issue.title && !titlePending && !savingTitle
-  if (refusedTitle && !titleEditor?.isFocused) setTitle(issue.title)
-  const blurTitle = () => {
-    if (refusedTitle) setTitle(issue.title)
-    void flush()
-  }
+  const { state: saveState, flush, retry } = autosave
   const subIssues=useMemo(()=>flattenSubIssues(issue,data.issues,subDisplay.nested).filter(({issue:child})=>subDisplay.completed==='all'||(child.state.type!=='completed'&&child.state.type!=='canceled')).sort((a,b)=>(subDisplay.ordering==='created'?b.issue.createdAt.localeCompare(a.issue.createdAt):subDisplay.ordering==='updated'?b.issue.updatedAt.localeCompare(a.issue.updatedAt):a.issue.priority-b.issue.priority||a.issue.sortOrder-b.issue.sortOrder)*(subDisplay.direction==='asc'?1:-1)), [issue,data.issues,subDisplay])
   const subCompleted=subIssues.filter(({issue:child})=>child.state.type==='completed'||child.state.type==='canceled').length
   const sequence=navigationIssueIds?.includes(issue.id)?navigationIssueIds:[issue.id]
@@ -227,16 +212,14 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
     />}
     <div className="issue-scroll"><div className="issue-layout">
       <IssueAgentTasksProvider key={`${data.workspace.id}:${issue.id}`} issue={issue} data={data} onUpload={uploadCommentFile}><article className="issue-document">
-        <IssueTitleEditor editorRef={setTitleEditor} immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={blurTitle} onEnter={()=>void flush()}/>
-        {recovered && recovered !== issue.title && recovered !== title && saveState !== 'saving' && <div role="alert" className="issue-description-save-error">
-          <span>{t('Unsaved local changes are available to download.')}</span>
-          <a download="issue-title.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(recovered)}`}>{t('Download local changes')}</a>
-          <button type="button" onClick={() => keepTitleRecovery(recoveryKey)}>{t('Discard changes')}</button>
-        </div>}
-        {parentIssue&&<IssueParentContext parent={parentIssue} issues={data.issues} workspaceKey={data.workspace.urlKey} onOpen={()=>openIssue(parentIssue,{ancestor:true})}/>}
-        {embedded&&triageActions&&<div className="issue-triage-embedded-actions"><span>{t('Triage')}</span>{triageActions}</div>}
-        {!triageView&&<TriageIntelligenceSuggestions issue={issue} data={data} inTriage={inTriage} onIssueUpdated={onIssueUpdated}/>}
-        {(!desktopLayout || embedded || triageView) && <PhoneSheetRecordProvider value={{ key: issue.identifier, title }}><fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-mobile-properties" aria-label={t('Issue properties')}>
+        <IssueTitleSection issue={issue} titlePending={titlePending} deferEditors={deferEditors}
+          titleEditor={titleEditor} setTitleEditor={setTitleEditor} recoveryKey={recoveryKey} autosave={autosave}
+          beforeProperties={<>
+            {parentIssue&&<IssueParentContext parent={parentIssue} issues={data.issues} workspaceKey={data.workspace.urlKey} onOpen={()=>openIssue(parentIssue,{ancestor:true})}/>}
+            {embedded&&triageActions&&<div className="issue-triage-embedded-actions"><span>{t('Triage')}</span>{triageActions}</div>}
+            {!triageView&&<TriageIntelligenceSuggestions issue={issue} data={data} inTriage={inTriage} onIssueUpdated={onIssueUpdated}/>}
+          </>}>
+        {(!desktopLayout || embedded || triageView) && <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-mobile-properties" aria-label={t('Issue properties')}>
           <StatusPicker value={display.state} states={availableStates} triage={inTriage} onChange={stateId=>onUpdate({stateId})}/>
           <div className="issue-mobile-priority" data-empty={issue.priority===0}><PriorityPicker value={issue.priority} emptyTriggerLabel={t('Priority')} onChange={priority=>onUpdate({priority})}/></div>
           <div className="issue-mobile-assignee" data-empty={!issue.assignee&&!issue.delegate}><AssigneePicker value={display.assignee} delegate={display.delegate} emptyTriggerLabel="Assignee" allowAgents={agentsAvailable(data)} users={data.users} teamId={issue.team.id} hoverContext={{ member: issue.assignee ? data.members.find(item=>item.user.id===issue.assignee?.id) : undefined, online: Boolean(issue.assignee && (issue.assignee.id===data.viewer.id || peoplePresence.some(item=>item.user.id===issue.assignee?.id))), workspaceName: issue.team.name }} onChange={assigneeId=>onUpdate({assigneeId})} onDelegate={delegateId=>onUpdate({delegateId})}/></div>
@@ -248,7 +231,8 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
           <IssueRecurrenceProperty issue={issue} timeZone={data.teamSettings?.[issue.team.id]?.timezone} onUpdate={onUpdate}/>
           <IssueMobileRelations issue={issue} data={data} activities={activities} onOpenIssue={openIssue}/>
           {releasesEnabled&&data.releases.some(release=>release.issueIds.includes(issue.id))&&<IssueReleasePicker data={data} issue={issue}/>}
-        </div></fieldset></PhoneSheetRecordProvider>}
+        </div></fieldset>}
+        </IssueTitleSection>
         {triageView&&<TriageIntelligenceSuggestions issue={issue} data={data} inTriage={inTriage} onIssueUpdated={onIssueUpdated}/>}
         <IssueDescriptionEditor
           editorRef={editor=>{descriptionEditor.current=editor}}
@@ -290,20 +274,64 @@ export function DetailPane({issue,data,descriptionFallback,titlePending,comments
         {descriptionSelection.panels}
         {embedded&&phoneLayout&&subIssues.length===0?<div className="flow-inbox-detail__divider" aria-hidden="true" />:null}
         <div className="activity-heading"><span>Activity</span><div><Button className="issue-subscribe-toggle" variant="ghost" size="sm" disabled={Boolean(issue.archivedAt)||issue.assignee?.id===data.viewer.id} title={issue.assignee?.id===data.viewer.id?t('Assignees are subscribed automatically'):undefined} onClick={()=>toggleSubscriber(data.viewer.id)}>{subscriberIds.includes(data.viewer.id)?'Unsubscribe':'Subscribe'}</Button><IssueSubscriberPicker issue={{...issue,subscriberIds}} users={data.users} onToggle={toggleSubscriber}/></div></div>
-        {historyLoading&&<div className="sr-only" role="status">{t('Loading activity...')}</div>}
+        {historyLoading&&<div className={full ? "sr-only" : "issue-history-state"} role="status">{t('Loading activity...')}</div>}
         {historyError&&!historyLoading&&<div className="issue-history-state" role="alert"><span>{t('Could not load activity')}: {historyError}</span>{onRetryHistory&&<Button variant="ghost" size="sm" onClick={onRetryHistory}><RotateCw size={14}/>{t('Retry')}</Button>}</div>}
         {/* An issue made from a comment's selection is a sub-issue of this one, in its team and project. */}
         <SelectionIssueProvider value={{ teamId: issue.team.id, projectId: issue.project?.id, parentId: issue.id }}>
-        <IssueActivityContent phone={phoneLayout} composer={showSecondaryEditors && <Composer mobileIssue={phoneLayout} drafts={data.drafts} draftMetadata={commentDraftMetadata} draftResourceId={issue.id} draftTitle={issue.title} draftType="comment" onSubmit={onComment} onUpload={uploadCommentFile}/>}><div className="detail-pane__activity"><ClientEditorProvider issueId={issue.id} onUploadFile={onUpload}><PagedActivityTimeline issueId={issue.id} parentId={issue.id} parentType="issue" cursors={data.issueHistoryCursors?.[issue.id]} highlightTarget={highlightTarget} events={activities} comments={comments} viewerId={data.viewer.id} canModerate={data.viewerRole === 'admin' || data.viewerRole === 'owner'} context={phoneLayout ? {...data,issues:[...data.issues,...relatedIssues.values()]} : data} threadSummariesEnabled={threadSummariesEnabled} renderAgentThread={(_comment,controls,threadIds)=><IssueAgentTasks issue={issue} data={data} commentId={threadIds} threadControls={controls} teamId={issue.team.id}/>} renderAgentSession={taskId=><IssueAgentTasks issue={issue} data={data} taskId={taskId} teamId={issue.team.id}/>} onReply={(body,bodyData,parentId)=>onComment(body,bodyData,parentId)} onEdit={onEditComment} onDelete={onDeleteComment} onReaction={onReactComment} onResolve={onResolveComment} onUpload={uploadCommentFile} threadSubscriptions={data.threadSubscriptions} onThreadSubscription={async (commentId, state) => { await setThreadSubscription(issue.id, commentId, state); toast.success(state === 'muted' ? t('Thread muted') : state ? t('Subscribed to thread') : t('Thread subscription removed')) }}/></ClientEditorProvider></div></IssueActivityContent>
+        <IssueActivityContent phone={phoneLayout} composer={showSecondaryEditors && <Composer mobileIssue={phoneLayout} drafts={data.drafts} draftMetadata={commentDraftMetadata} draftResourceId={issue.id} draftTitle={issue.title} draftType="comment" onCreateComment={(body,data,key)=>onComment(body,data,undefined,key)} onUpload={uploadCommentFile}/>}><div className="detail-pane__activity"><ClientEditorProvider issueId={issue.id} onUploadFile={onUpload}><PagedActivityTimeline onNewest={onRetryHistory} onAccessLost={onIssueAccessLost} issueId={issue.id} parentId={issue.id} parentType="issue" cursors={data.issueHistoryCursors?.[issue.id]} highlightTarget={highlightTarget} events={activities} comments={comments} viewerId={data.viewer.id} canModerate={data.viewerRole === 'admin' || data.viewerRole === 'owner'} context={phoneLayout ? {...data,issues:[...data.issues,...relatedIssues.values()]} : data} threadSummariesEnabled={threadSummariesEnabled} renderAgentThread={(_comment,controls,threadIds)=><IssueAgentTasks issue={issue} data={data} commentId={threadIds} threadControls={controls} teamId={issue.team.id}/>} renderAgentSession={taskId=><IssueAgentTasks issue={issue} data={data} taskId={taskId} teamId={issue.team.id}/>} onReply={onComment} onEdit={onEditComment} onDelete={onDeleteComment} onReaction={onReactComment} onResolve={onResolveComment} onUpload={uploadCommentFile} threadSubscriptions={data.threadSubscriptions} onThreadSubscription={async (commentId, state) => { await setThreadSubscription(issue.id, commentId, state); toast.success(state === 'muted' ? t('Thread muted') : state ? t('Subscribed to thread') : t('Thread subscription removed')) }}/></ClientEditorProvider></div></IssueActivityContent>
         </SelectionIssueProvider>
       </article></IssueAgentTasksProvider>
       {/* The issue page has no docked agent: the floating chat (⌘J) is the agent, with this issue as context. */}
-      {!phoneLayout && <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-properties-rail">
+      {!phoneLayout && !triageView && <fieldset disabled={Boolean(issue.archivedAt)} className="issue-property-fields"><div className="issue-properties-rail">
         <IssueProperties issue={display} data={data} activities={activities} onOpenIssue={openIssue} onDeleteRelation={onDeleteRelation} presence={peoplePresence} releasesEnabled={releasesEnabled} onCreateMilestone={onCreateProjectMilestone} onCreateProject={onCreateProject} onCreateLabel={createLabel} onUpdate={onUpdate} onToggleLabel={toggleLabel}/>
       </div></fieldset>}
     </div></div>
     {relationType&&<RelationPicker open onOpenChange={open=>!open&&setRelationType(null)} type={relationType} issueId={issue.id} issues={data.issues} data={data} onSelect={id=>onRelation(relationType,id)}/>}
   </section>
+}
+
+// Keep typing local to the editor and the phone sheet heading. The pane still owns save status and navigation.
+function IssueTitleSection({ issue, titlePending, deferEditors, titleEditor, setTitleEditor, recoveryKey, autosave, beforeProperties, children }: {
+  issue: Issue
+  titlePending?: boolean
+  deferEditors: boolean
+  titleEditor: Editor | null
+  setTitleEditor: (editor: Editor | null) => void
+  recoveryKey: string
+  autosave: ReturnType<typeof useIssueAutosave>
+  beforeProperties: React.ReactNode
+  children: React.ReactNode
+}) {
+  const { t } = useI18n()
+  const [title, setTitle] = useState(issue.title)
+  const { state: saveState, schedule, flush } = autosave
+  const recovered = useSyncExternalStore(watchTitleRecovery, () => readTitleRecovery(recoveryKey))
+  useEffect(() => {
+    if (recovered === issue.title && !titlePending && saveState !== 'saving') keepTitleRecovery(recoveryKey)
+  }, [recovered, issue.title, titlePending, saveState, recoveryKey])
+  const[titleSource,setTitleSource]=useState({id:issue.id,title:issue.title})
+  const savingTitle = saveState === 'saving' || saveState === 'error'
+  if (titleSource.id !== issue.id || (!savingTitle && titleSource.title !== issue.title)) {
+    setTitleSource({ id: issue.id, title: issue.title })
+    if (!titleEditor?.isFocused || title === titleSource.title) setTitle(issue.title)
+  }
+  // A conflict can arrive before blur or from the save that blur starts.
+  const refusedTitle = recovered === title && title !== issue.title && !titlePending && !savingTitle
+  if (refusedTitle && !titleEditor?.isFocused) setTitle(issue.title)
+  const blurTitle = () => {
+    if (refusedTitle) setTitle(issue.title)
+    void flush()
+  }
+  return <>
+    <IssueTitleEditor editorRef={setTitleEditor} immediatelyRender={deferEditors} readOnly={Boolean(issue.archivedAt)} value={title} onChange={value=>{setTitle(value);schedule({title:value})}} onBlur={blurTitle} onEnter={()=>void flush()}/>
+    {recovered && recovered !== issue.title && recovered !== title && saveState !== 'saving' && <div role="alert" className="issue-description-save-error">
+      <span>{t('Unsaved local changes are available to download.')}</span>
+      <a download="issue-title.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(recovered)}`}>{t('Download local changes')}</a>
+      <button type="button" onClick={() => keepTitleRecovery(recoveryKey)}>{t('Discard changes')}</button>
+    </div>}
+    {beforeProperties}
+    {children && <PhoneSheetRecordProvider value={{ key: issue.identifier, title }}>{children}</PhoneSheetRecordProvider>}
+  </>
 }
 
 const PREVIEW_STATE_LABEL:Record<DeployPreview['state'],string>={ready:'Ready',building:'Building',pending:'Pending',failed:'Failed',inactive:'Inactive'}

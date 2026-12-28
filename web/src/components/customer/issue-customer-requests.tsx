@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { DisclosureTriangle } from '@/components/ui/disclosure-triangle'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n/i18n'
@@ -86,17 +87,19 @@ export function IssueCustomerRequests({ data, issueId, requests, onLocalCreated 
   }, [startRequest, open, visible.length, composer]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // A `#customerRequest-{id}` link opens the section and reveals the request.
-  const hashRevealsRequest = hash.startsWith(CUSTOMER_REQUEST_HASH) && visible.some(request => request.id === hash.slice(CUSTOMER_REQUEST_HASH.length))
-  const [seenReveal, setSeenReveal] = useState<{ hash: string; count: number }>()
-  if (seenReveal?.hash !== hash || seenReveal.count !== visible.length) {
-    setSeenReveal({ hash, count: visible.length })
-    if (hashRevealsRequest) setOpenState(true)
+  const target = hash.startsWith(CUSTOMER_REQUEST_HASH) && groups.find(group =>
+    [group.primary, ...group.additional].some(request => hash === `${CUSTOMER_REQUEST_HASH}${request.id}`))?.key
+  const navigation = JSON.stringify([useLocation().key, issueId, hash])
+  const [seenReveal, setSeenReveal] = useState<{ navigation: string; group?: string; collapsed?: boolean }>()
+  if (seenReveal?.navigation !== navigation || (!seenReveal.group && target)) {
+    setSeenReveal({ navigation, group: target || undefined })
+    if (target) setOpenState(true)
   }
   useEffect(() => {
-    if (!hashRevealsRequest) return
+    if (!seenReveal?.group || seenReveal.collapsed) return
     try { localStorage.setItem(OPEN_KEY, 'open') } catch { /* storage unavailable */ }
     requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: 'center' }))
-  }, [hash, visible.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hash, seenReveal])
 
   const changed = (request: CustomerRequest) => {
     setOverlay(current => ({ upserts: new Map(current.upserts).set(request.id, request), removed: current.removed }))
@@ -107,7 +110,6 @@ export function IssueCustomerRequests({ data, issueId, requests, onLocalCreated 
 
   const picker = <CustomerRequestPickerHost customers={workspace.customers}/>
   if (!visible.length && !composer) return picker
-  const pendingFor = (group: { primary: CustomerRequest; additional: CustomerRequest[] }) => [group.primary, ...group.additional].some(request => hash === `${CUSTOMER_REQUEST_HASH}${request.id}`)
   return <>
     {picker}
     <section ref={sectionRef} className="issue-customer-requests" aria-label={t('Customers')}>
@@ -146,7 +148,9 @@ export function IssueCustomerRequests({ data, issueId, requests, onLocalCreated 
           }}
         />}
         <div className="issue-customer-requests__list">
-          {groups.map(group => <EmbeddedCustomerNeedRow key={group.key} data={workspace} group={group} variant="issuePage" defaultExpanded={pendingFor(group)} onChanged={changed} onDeleted={deleted}/>)}
+          {groups.map(group => <EmbeddedCustomerNeedRow key={group.key} data={workspace} group={group} variant="issuePage"
+            defaultExpanded={seenReveal?.group === group.key && !seenReveal.collapsed}
+            onCollapse={seenReveal?.group === group.key ? () => setSeenReveal({ ...seenReveal, collapsed: true }) : undefined} onChanged={changed} onDeleted={deleted}/>)}
         </div>
       </>}
     </section>

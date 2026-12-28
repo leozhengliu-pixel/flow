@@ -269,7 +269,7 @@ export function InlineCommentGutter({ comments, viewer, users, editor, shell, dr
   }, [editor, shell])
 
   /** Popover placement: under the text of the range, 12px left of it, kept inside the page. */
-  const popoverStyle = useCallback((range: AnchorRange | undefined): React.CSSProperties => {
+  const popoverStyle = useCallback((range: AnchorRange | undefined) => {
     if (!editor || editor.isDestroyed || !shell || !range) return { top: 0, left: 0 }
     try {
       const position = Math.min(Math.max(range.from, 0), editor.state.doc.content.size)
@@ -376,9 +376,9 @@ export function InlineCommentGutter({ comments, viewer, users, editor, shell, dr
       canModerate={canModerate}
       muted={muted(thread)}
       actions={threadActions}
-      onActivate={() => setActive(thread.root.id)}
+      onActivate={setActive}
       renderAgentThread={renderAgentThread}
-      style={popover ? popoverStyle(thread.anchorId ? anchors.get(thread.anchorId) : undefined) : { top: tops.get(threadKey(thread)) ?? 0 }}
+      {...popover ? popoverStyle(thread.anchorId ? anchors.get(thread.anchorId) : undefined) : { top: tops.get(threadKey(thread)) ?? 0 }}
     />)}
   </div></TooltipProvider>
 }

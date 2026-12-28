@@ -14,9 +14,10 @@ export interface LabelHoverPreviewData {
   resourceType?: LabelResourceType
 }
 
+type LabelDirectory = readonly Pick<IssueLabel, 'id' | 'issueCount' | 'description'>[]
 type LabelPreviewProps =
   | { label: LabelHoverPreviewData; directory?: undefined }
-  | { label: LabelHoverPreviewData & { id: string }; directory: readonly Pick<IssueLabel, 'id' | 'issueCount'>[] }
+  | { label: LabelHoverPreviewData & { id: string }; directory: LabelDirectory | (() => LabelDirectory) }
 
 export function LabelHoverPreview(props: LabelPreviewProps & { children: ReactElement; side?:'top'|'right'|'bottom'|'left'; align?:'start'|'center'|'end' }) {
   const { children, side = 'left', align = 'start' } = props
@@ -36,16 +37,19 @@ export function LabelHoverPreviewContent({ label, directory }: LabelPreviewProps
   const { t } = useI18n()
   // Only mounted previews look up embedded labels. Standalone pickers use their own directory.
   const store = useContext(EntityStoreContext)
-  const issueCount = directory
-    ? (store ? store.entities.label.get(label.id) : directory.find(item => item.id === label.id))?.issueCount
-    : label.issueCount
+  const current = directory
+    ? (store ? store.entities.label.get(label.id) : (typeof directory === 'function' ? directory() : directory).find(item => item.id === label.id))
+    : label
+  const issueCount = current?.issueCount
+  // A label missing from the directory keeps the text saved with the issue.
+  const description = (current ?? label).description
   const resource = label.resourceType === 'project' ? 'project' : label.resourceType === 'initiative' ? 'initiative' : 'issue'
   const unverifiedZero = directory && resource === 'issue' && issueCount === 0 && (!store?.data || store.data.issueCollectionPaged)
   const issueCountLabel = issueCount === undefined || unverifiedZero ? undefined : t(`${issueCount} labeled ${resource}${issueCount === 1 ? '' : 's'}`)
   return <div className="label-hover-preview-inner">
             <div className="label-hover-preview-summary">
               <div className="label-hover-preview-title"><i style={{ backgroundColor: label.color }}/><strong data-i18n-ignore>{label.name}</strong></div>
-              <span data-i18n-ignore={label.description?true:undefined}>{label.description || 'No description'}</span>
+              <span data-i18n-ignore={description ? true : undefined}>{description || 'No description'}</span>
             </div>
             <div className="label-hover-preview-footer">
               <span>{issueCountLabel && <><Copy size={12}/>{issueCountLabel}</>}</span>

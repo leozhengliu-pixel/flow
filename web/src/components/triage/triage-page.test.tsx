@@ -1,4 +1,12 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { TriageHeaderActions } from './triage-actions'
+import { ActivityTimeline } from '@/components/activity/activity-timeline'
+import { editorViewport } from '@/test/editor-viewport'
+import type { Comment } from '@/types/flow'
+import { ApiError } from '@/lib/api-client'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import * as filters from '@/components/my-issues/my-issues-filter-menu'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import * as avatars from '@/components/ui/user-avatar'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -8,7 +16,7 @@ import { backlog, makeBootstrap, makeIssue, started, teammate } from '@/test/fix
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { BootstrapData, Issue, WorkflowState } from '@/types/flow'
 import { TriagePage, type TriagePageProps } from './triage-page'
-import { readTriageDisplay, triageDisplayKey, triageState } from './triage-model'
+import { readTriageDisplay, triageDisplayKey, triageState, writeTriageDisplay } from './triage-model'
 
 const api = vi.hoisted(() => ({
   listIssueRecords: vi.fn(),
@@ -54,9 +62,282 @@ describe('TriagePage', () => {
     api.updateIssue.mockImplementation(async (id: string, input: object) => makeIssue({ id, ...input }))
     api.createRelation.mockResolvedValue({})
     api.createComment.mockResolvedValue({})
-    api.listIssueRecords.mockResolvedValue({ items: [], hasMore: false, total: 0 })
+    api.listIssueRecords.mockReset().mockResolvedValue({ items: [], hasMore: false, total: 0 })
   })
-  afterEach(() => { localStorage.clear(); vi.unstubAllGlobals() })
+  afterEach(() => { localStorage.clear(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers() })
+
+  it('keeps closed triage controls idle and shows a new favorite on first interaction', async () => {
+    const menu = vi.spyOn(filters, 'MyIssuesFilterMenu')
+    try {
+      const data = setup([triageIssue(1)])
+      const page = (next: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider><TriagePage data={next} team={next.teams[0]}/></TooltipProvider></I18nProvider></MemoryRouter>
+      const view = render(page(data))
+      expect(menu).toHaveBeenCalled()
+      menu.mockClear()
+      view.rerender(page({ ...data, issues: [data.issues[0], makeIssue({ title: 'Other change', state: started })] }))
+      expect.soft(menu).not.toHaveBeenCalled()
+      view.rerender(page({ ...data, issues: [triageIssue(1, { title: 'Updated in triage' })],
+        favorites: [{ userId: data.viewer.id, resourceType: 'triage', resourceId: data.teams[0].id } as BootstrapData['favorites'][number]] }))
+      expect(screen.getByLabelText('Remove from favorites')).toBeVisible()
+      fireEvent.contextMenu(screen.getByText('Updated in triage').closest('a')!)
+      fireEvent.click(await screen.findByRole('menuitem', { name: /Decline/ }))
+      expect(await screen.findByText('TST-1 · Updated in triage')).toBeVisible()
+    } finally { menu.mockRestore() }
+  })
+
+  it('scrolls on first appearance and selection changes, once per selected ID', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const data = setup([])
+    const first = triageIssue(1), second = triageIssue(2)
+    const select = vi.fn()
+    const page = (rows: Issue[], id = first.identifier) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage team={data.teams[0]} data={{ ...data, issues: rows }} selectedIdentifier={id} onSelectIssue={select}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const { rerender } = render(page([]))
+    expect(scroll).not.toHaveBeenCalled()
+    rerender(page([first, second]))
+    expect(scroll.mock.contexts).toEqual([screen.getAllByRole('listitem')[0]])
+    scroll.mockClear()
+    const edit = { ...first, description: 'Edited elsewhere', version: first.version + 1 }
+    rerender(page([edit, second]))
+    expect(scroll).not.toHaveBeenCalled()
+    rerender(page([edit, second], second.identifier))
+    expect(scroll.mock.contexts).toEqual([screen.getAllByRole('listitem')[1]])
+  })
+
+  it('redraws only the new selection through a queue refresh and removal', () => {
+    const draws = vi.spyOn(avatars, 'UserAvatar')
+    const issues = Array.from({ length: 20 }, (_, i) => triageIssue(i + 1))
+    const data = setup(issues)
+    const page = (rows: Issue[]) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage data={{ ...data, issues: rows }} team={data.teams[0]}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const { rerender } = render(page(issues))
+    expect(draws).toHaveBeenCalledTimes(20)
+    draws.mockClear()
+    const first = screen.getAllByRole('listitem')[0]
+    act(() => first.focus())
+    fireEvent.click(first)
+    expect(first).toHaveAttribute('aria-current', 'page')
+    expect(draws).toHaveBeenCalledTimes(1)
+    draws.mockClear()
+    rerender(page(structuredClone(issues.slice(1))))
+    expect(screen.getAllByRole('listitem')[0]).toHaveAttribute('aria-current', 'page')
+    expect(draws).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByRole('listitem')[0]).toHaveFocus()
+  })
+
+  it('redraws only the renamed creator’s row in a queue of 500', () => {
+    const draws = vi.spyOn(avatars, 'UserAvatar')
+    const { viewer } = makeBootstrap()
+    const data = setup(Array.from({ length: 500 }, (_, i) => triageIssue(i + 1, { creator: i ? viewer : teammate })))
+    const { rerender, container } = renderPage({ data })
+    expect(draws).toHaveBeenCalledTimes(500)
+    draws.mockClear()
+    const users = [viewer, { ...teammate, displayName: 'Fresh name', avatarUrl: '/fresh.png' }]
+    rerender(<MemoryRouter><I18nProvider><TooltipProvider><TriagePage data={{ ...data, users }} team={data.teams[0]}/></TooltipProvider></I18nProvider></MemoryRouter>)
+    const row = container.querySelector('.flow-triage-row__avatar-slot')!.closest('a')!
+    expect.soft(draws).toHaveBeenCalledTimes(1)
+    expect.soft(row).toHaveTextContent('Fresh name')
+    expect(row.querySelector('img')).toHaveAttribute('src', '/fresh.png')
+  })
+
+  it('uses a remote edit and the latest selection order on first interaction', async () => {
+    const first = triageIssue(1), second = triageIssue(2)
+    const data = setup([first, second])
+    const { rerender } = renderPage({ data })
+    const edited = { ...first, title: 'New title', creator: { ...teammate, displayName: 'New name', avatarUrl: '/new.png' } }
+    const latest = { ...second, version: 42, description: 'Updated elsewhere' }
+    const onSelectIssue = vi.fn()
+    rerender(<MemoryRouter><I18nProvider><TooltipProvider><TriagePage team={data.teams[0]} data={{ ...data, issues: [edited, latest, triageIssue(3)] }} onSelectIssue={onSelectIssue}/></TooltipProvider></I18nProvider></MemoryRouter>)
+    fireEvent.click(screen.getByText(second.title))
+    expect(onSelectIssue).toHaveBeenCalledWith(latest, { replace: false, sequence: [first.id, second.id, 'issue-3'] })
+    const row = screen.getByText('New title').closest('a')!
+    expect(row).toHaveAttribute('href', '/workspace/issue/TST-1/new-title')
+    expect(within(row).getByText('New name')).toBeVisible()
+    expect(row.querySelector('img')).toHaveAttribute('src', '/new.png')
+    fireEvent.contextMenu(row)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Decline/ }))
+    expect(await screen.findByText('TST-1 · New title')).toBeVisible()
+  })
+
+  it('updates the added label while idle and computes snooze dates when the submenu opens', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    renderPage({ data: setup([triageIssue(1, { statusChangedAt: new Date().toISOString() })]) })
+    const row = screen.getByRole('listitem')
+    fireEvent.pointerEnter(row)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(within(row).getByText('1m ago')).toBeVisible()
+    fireEvent.contextMenu(row)
+    vi.setSystemTime(Date.now() + day)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /Snooze/ }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: /An hour from now/ }))
+    expect(api.updateIssue).toHaveBeenCalledWith('issue-1', { snoozedUntil: new Date(Date.now() + 3_600_000).toISOString() })
+  })
+
+  it('keeps Accept open and lets the user cancel it before retrying a failed queue read', async () => {
+    const first = triageIssue(1)
+    const data = setup([], { issueCollectionPaged: true })
+    api.listIssueRecords.mockResolvedValue({ items: [first] })
+    renderPage({ data, selectedIdentifier: first.identifier, onSelectIssue: vi.fn(),
+      detail: <TriageHeaderActions issue={first} data={data} onDone={vi.fn()}/> })
+    await screen.findByText(first.title)
+    const user = userEvent.setup()
+    await user.keyboard('1')
+    const dialog = await screen.findByRole('dialog', { name: /Accept issue/ })
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    expect(dialog).toBeVisible()
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(dialog).not.toBeInTheDocument()
+    await user.click(await within(screen.getByRole('list', { name: 'Triage issues' })).findByRole('button', { name: 'Try again' }))
+    await screen.findByText(first.title)
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(3)
+    expect(api.updateIssue).not.toHaveBeenCalled()
+  })
+
+  it('preserves an unsent comment edit, menu and scroll through a queue retry', async () => {
+    const first = triageIssue(1)
+    const data = setup([], { issueCollectionPaged: true })
+    const show = editorViewport()
+    const user = userEvent.setup()
+    const save = vi.fn().mockResolvedValue(undefined)
+    const comment = { id: '250', body: 'Original', version: 1, user: data.viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
+    const detail = <div data-testid="scroller"><ActivityTimeline events={[]} comments={[comment]} viewerId={data.viewer.id}
+      onReply={vi.fn()} onEdit={save} onDelete={vi.fn()} onReaction={vi.fn()}/></div>
+    api.listIssueRecords.mockResolvedValue({ items: [first] })
+    const select = vi.fn()
+    const page = (next: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage team={next.teams[0]} data={next} selectedIdentifier={first.identifier} onSelectIssue={select} detail={detail}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView')
+    const { rerender } = render(page(data))
+    const pane = await screen.findByTestId('scroller')
+    show([document.getElementById('comment-250')!])
+    const options = screen.getByRole('button', { name: 'Comment options' })
+    await user.click(options)
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit comment' }))
+    const box = await screen.findByRole('textbox')
+    await user.click(box)
+    await user.keyboard('unsent')
+    const submit = screen.getByLabelText('Submit comment')
+    await user.click(options)
+    const menu = await screen.findByRole('menu')
+    pane.scrollTop = 331
+    scroll.mockClear()
+    const force = () => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+    force()
+    expect(pane).toBeInTheDocument()
+    expect(pane.closest('[inert]')).toBeNull()
+    expect(save).not.toHaveBeenCalled()
+    await within(screen.getByRole('list', { name: 'Triage issues', hidden: true })).findByText('Try again')
+    expect(menu).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await user.click(await within(screen.getByRole('list', { name: 'Triage issues' })).findByRole('button', { name: 'Try again' }))
+    await screen.findByText(first.title)
+    expect(pane.closest('[inert]')).toBeNull()
+    expect(pane.scrollTop).toBe(331)
+    expect(box).toHaveTextContent('unsent')
+    expect(scroll.mock.contexts.filter(el => el instanceof Element && el.hasAttribute('data-triage-row'))).toHaveLength(0)
+    expect(select).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    await user.click(box)
+    force()
+    expect(box).toHaveFocus()
+    await screen.findByText(first.title)
+    await user.keyboard('j')
+    expect(box).toHaveTextContent('j')
+    expect(select).not.toHaveBeenCalled()
+    await user.click(submit)
+    await waitFor(() => expect(save).toHaveBeenCalledOnce())
+    force()
+    rerender(page({ ...data, viewer: teammate }))
+    expect(pane).not.toBeInTheDocument()
+  })
+
+  it('keeps the selection through a resync and advances only after confirmed removal', async () => {
+    const data = setup([], { issueCollectionPaged: true })
+    const first = triageIssue(1), second = triageIssue(2), third = triageIssue(3)
+    const select = vi.fn()
+    const page = (id: string, next = data) => <MemoryRouter><I18nProvider><TooltipProvider>
+      <TriagePage team={next.teams[0]} data={next} selectedIdentifier={id} onSelectIssue={select} detail={<div>Current detail</div>}/>
+    </TooltipProvider></I18nProvider></MemoryRouter>
+    const force = () => act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first, second, third] })
+    const { rerender } = render(page(second.identifier))
+    await screen.findByText(second.title)
+    expect(screen.getByText('Current detail')).toBeVisible()
+    let finish!: (value: unknown) => void
+    api.listIssueRecords.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    force()
+    expect.soft(select).not.toHaveBeenCalled()
+    expect(screen.getByText('Current detail').closest('[inert]')).toBeNull()
+    finish({ items: [first, { ...second, title: 'Updated title' }, third] })
+    await screen.findByText('Updated title')
+    expect(screen.getByText('Current detail')).toBeVisible()
+    expect(select).not.toHaveBeenCalled()
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+    force()
+    await within(screen.getByRole('list', { name: 'Triage issues' })).findByRole('button', { name: 'Try again' })
+    expect(select).not.toHaveBeenCalled()
+    const edited = { ...third, title: 'Next title' }
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first, edited] })
+    force()
+    await screen.findByText(edited.title)
+    expect(select).toHaveBeenCalledExactlyOnceWith(edited, { replace: true, sequence: [first.id, third.id] })
+    rerender(page(third.identifier))
+    select.mockClear()
+    api.listIssueRecords.mockRejectedValueOnce(new ApiError('Forbidden', 403))
+    force()
+    await screen.findByRole('button', { name: 'Try again' })
+    expect(select).toHaveBeenCalledExactlyOnceWith(null, { replace: true, sequence: [] })
+    expect(screen.queryByText('Current detail')).toBeNull()
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first] })
+    rerender(page(third.identifier, { ...data, viewer: teammate }))
+    await screen.findByText(first.title)
+    expect(screen.queryByText('Current detail')).toBeNull()
+  })
+
+  it('shows the queue alert and retry in the phone layout without dropping the route', async () => {
+    const first = triageIssue(1)
+    const select = vi.fn()
+    const data = setup([], { issueCollectionPaged: true })
+    api.listIssueRecords.mockResolvedValueOnce({ items: [first] })
+      .mockRejectedValueOnce(new ApiError('Read failed', 500))
+      .mockResolvedValueOnce({ items: [first] })
+    renderPage({ data, selectedIdentifier: first.identifier, onSelectIssue: select, detail: <div>Issue details</div> })
+    const detail = await screen.findByText('Issue details')
+    const page = detail.closest('[data-triage-selected]')!
+    expect(page).toHaveAttribute('data-triage-selected', 'true')
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+    // Styles show these only where the narrow layout hides the list.
+    const notice = page.querySelector<HTMLElement>('.flow-triage-refresh')!
+    expect(within(notice).getByRole('status')).toHaveTextContent('Loading triage')
+    const alert = await within(notice).findByRole('alert')
+    expect(notice.closest('[data-split-view-list]')).toBeNull()
+    expect(page).toHaveAttribute('data-triage-selected', 'true')
+    expect(select).not.toHaveBeenCalled()
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    await screen.findByText(first.title)
+    expect(page).toHaveAttribute('data-triage-selected', 'true')
+    expect(detail).toBeInTheDocument()
+    expect(select).not.toHaveBeenCalled()
+    expect(api.listIssueRecords).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['absent', 'refused'])('replaces an initially %s triage route only after the answer', async reason => {
+    const data = setup([], { issueCollectionPaged: true })
+    const select = vi.fn()
+    const other = triageIssue(2)
+    if (reason === 'refused') api.listIssueRecords.mockRejectedValueOnce(new ApiError('Denied', 403))
+    else api.listIssueRecords.mockResolvedValueOnce({ items: [other] })
+    renderPage({ data, selectedIdentifier: 'TST-1', onSelectIssue: select, detail: <div>Missing detail</div> })
+    expect(select).not.toHaveBeenCalled()
+    await screen.findByText(reason === 'refused' ? 'Try again' : other.title)
+    expect(screen.queryByText('Missing detail')).toBeNull()
+    await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith(null, { replace: true, sequence: reason === 'refused' ? [] : [other.id] }))
+  })
 
   it('offers a retry instead of an empty queue after a failed read', async () => {
     api.listIssueRecords.mockRejectedValueOnce(new Error('failed')).mockResolvedValue({ items: [triageIssue(1)], hasMore: false })
@@ -124,6 +405,21 @@ describe('TriagePage', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(2)
   })
 
+  it('clears a visible snooze at the queue deadline before the next minute tick', () => {
+    vi.useFakeTimers()
+    const data = setup([triageIssue(1, { snoozedUntil: new Date(Date.now() + 5_000).toISOString() }), triageIssue(2)])
+    const key = triageDisplayKey(data.workspace.id, data.viewer.id, 'team-1')
+    writeTriageDisplay(key, { ...readTriageDisplay(key), showSnoozed: true })
+    const draws = vi.spyOn(avatars, 'UserAvatar')
+    renderPage({ data })
+    expect(document.querySelector('.flow-triage-row__snoozed')).toBeVisible()
+    draws.mockClear()
+    act(() => vi.advanceTimersByTime(5_000))
+    expect(document.querySelector('.flow-triage-row__snoozed')).toBeNull()
+    expect(screen.getByText('2 issues to triage')).toBeVisible()
+    expect(draws).toHaveBeenCalledTimes(1)
+  })
+
   it('moves with J/K (selecting the first issue first) and returns with Escape', async () => {
     const onSelectIssue = vi.fn()
     const data = setup([triageIssue(1), triageIssue(2)])
@@ -142,14 +438,20 @@ describe('TriagePage', () => {
     expect(onSelectIssue).toHaveBeenLastCalledWith(null, expect.anything())
   })
 
-  it('selects the next issue once the selected one leaves triage', () => {
+  it.each([
+    ['accept', { state: started, triagedAt: new Date().toISOString() }],
+    ['decline', { state: canceled }],
+    ['duplicate', { state: canceled, triagedAt: new Date().toISOString() }],
+    ['snooze', { snoozedUntil: new Date(Date.now() + day).toISOString() }],
+  ] as const)('selects the next issue once the selected one leaves triage on %s', (_, change) => {
     const onSelectIssue = vi.fn()
     const first = triageIssue(1), second = triageIssue(2)
     const data = setup([first, second])
     const view = (next: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider><TriagePage data={next} team={next.teams[0]} onSelectIssue={onSelectIssue} selectedIdentifier="TST-1" detail={<div/>}/></TooltipProvider></I18nProvider></MemoryRouter>
     const { rerender } = render(view(data))
-    rerender(view({ ...data, issues: data.issues.map(issue => issue.id === first.id ? { ...issue, state: started, triagedAt: new Date().toISOString() } : issue) }))
-    expect(onSelectIssue).toHaveBeenLastCalledWith(expect.objectContaining({ id: second.id }), expect.objectContaining({ replace: true }))
+    const edited = { ...second, title: 'Edited while accepting' }
+    rerender(view({ ...data, issues: [{ ...first, ...change }, edited] }))
+    expect(onSelectIssue).toHaveBeenLastCalledWith(edited, { replace: true, sequence: [second.id] })
   })
 
   it('offers Accept / Decline / Mark as duplicate / Snooze / Copy URL in the row menu', async () => {

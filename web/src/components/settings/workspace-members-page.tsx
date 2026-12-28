@@ -1,11 +1,12 @@
+import { canInviteMembers } from "@/lib/invite-navigation";
 import { indexMemberships } from '@/lib/directory-lookups';
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { SettingsRows } from "./settings-rows";
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
 import { usePhoneLayout } from '@/hooks/use-phone-layout';
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Command, MoreHorizontal, Search, UserRound, X } from "lucide-react";
 import { useI18n } from "@/i18n/i18n";
@@ -24,7 +25,8 @@ import {
   updateMemberIdentity,
   updateMemberRole,
 } from "@/lib/api";
-import { AppLink } from "@/components/ui/app-link";
+import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
+import { useStableCallback } from "@/hooks/use-latest-ref";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   DropdownMenu,
@@ -70,6 +72,14 @@ type ConfirmKind = "suspend" | "activate" | "remove" | "revoke";
 const ASSIGNABLE_ROLES: AssignableRole[] = ["admin", "member", "guest"];
 const ONLINE_WINDOW_MS = 5 * 60 * 1000;
 const FILTER_STORAGE_KEY = "flow:settings-members-filter";
+
+type RowProps<T> = { item: T; rowKey: string; render: (item: T, key: string) => ReactNode };
+const MemberRow = memo(function MemberRow({ item, rowKey, render }: RowProps<WorkspaceMember>) {
+  return render(item, rowKey);
+});
+const InvitationRow = memo(function InvitationRow({ item, rowKey, render }: RowProps<Invitation>) {
+  return render(item, rowKey);
+});
 
 function MembersSortGlyph({ descending }: { descending: boolean }) {
   return (
@@ -145,7 +155,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const [filter, setFilterState] = useState<MemberFilter>(readStoredFilter);
   const [sort, setSort] = useState<MemberSort>("name");
   const [descending, setDescending] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const inviteScope = canInviteMembers(data) ? JSON.stringify([data.workspace.id, data.viewer.id]) : undefined;
+  const [inviteFor, setInviteFor] = useState<string>();
   const [identityTarget, setIdentityTarget] = useState<{ member: WorkspaceMember; field: "displayName" | "username" | "email"; value: string }>();
   const [roleTarget, setRoleTarget] = useState<{ members: WorkspaceMember[]; role: AssignableRole }>();
   const [teamsTarget, setTeamsTarget] = useState<{ mode: "add" | "manage"; members: WorkspaceMember[] }>();
@@ -155,17 +166,15 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedScope, setSelectedScope] = useState({ membershipScope, authzEpoch });
   const membershipChanged = selectedScope.membershipScope !== membershipScope;
+  if (inviteFor && (inviteFor !== inviteScope || (!data.members.length && selectedScope.authzEpoch !== authzEpoch))) setInviteFor(undefined);
   if (membershipChanged || selectedScope.authzEpoch !== authzEpoch) {
     setSelectedScope({ membershipScope, authzEpoch });
-    setSelectedIds([]);
     setIdentityTarget(undefined);
     setRoleTarget(undefined);
     setTeamsTarget(undefined);
     setTeamDraft([]);
     setConfirmTarget(undefined);
     setEraseTarget(undefined);
-    // The same viewer can start an invite before the directory's first epoch arrives.
-    if (membershipChanged || selectedScope.authzEpoch !== undefined) setInviteOpen(false);
   }
   const [busy, setBusy] = useState(false);
   const now = useCurrentTimeMs();
@@ -205,7 +214,9 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     ([, items]) => items.length > 0,
   );
 
-  const selectedMembers = allMembers.filter((member) => selectedIds.includes(member.user.id));
+  const [activeSelection, setActiveSelection] = useState<boolean>();
+  const selectedMembers = membershipChanged ? [] : allMembers.filter(member => selectedIds.includes(member.user.id) && memberSelectable(member, admin, activeSelection));
+  if (selectedMembers.length !== selectedIds.length) setSelectedIds(selectedMembers.map(member => member.user.id));
   const selecting = selectedMembers.length > 0;
   const selectionActive = selecting ? selectedMembers[0].status === "active" : undefined;
   useEffect(() => {
@@ -223,7 +234,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const toggleSelected = (userId: string, checked: boolean) =>
     setSelectedIds((current) => (checked ? [...new Set([...current, userId])] : current.filter((id) => id !== userId)));
 
-  const change = async (action: () => Promise<unknown>, success: string) => {
+  const change = useStableCallback(async (action: () => Promise<unknown>, success: string) => {
     setBusy(true);
     try {
       await action();
@@ -236,7 +247,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     } finally {
       setBusy(false);
     }
-  };
+  });
   const order = (key: MemberSort) => {
     if (sort === key) setDescending((value) => !value);
     else {
@@ -278,6 +289,8 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   // Who the viewer may act on (the reference app's member management rules; owners are managed by owners).
   const manageable = (member: WorkspaceMember) =>
     admin && member.user.id !== data.viewer.id && !isApplicationMember(member) && member.status !== "departed" && (member.role !== "owner" || viewerOwner);
+  const editable = (member: WorkspaceMember) => manageable(member) && !isSCIMManaged(member);
+  const former = (member: WorkspaceMember) => member.status === "departed" && !member.user.deleted && !member.user.app && member.role !== "app";
   const teamsFor = (member: WorkspaceMember) => data.teams.filter((team) => isMemberOfTeam(member.user.id, team.id));
   const openIdentity = (member: WorkspaceMember, field: "displayName" | "username" | "email") =>
     setIdentityTarget({ member, field, value: field === "displayName" ? member.user.displayName : field === "username" ? personUsername(member.user) : member.user.email });
@@ -314,7 +327,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
         {t("Erase personal data…")}
       </DropdownMenuItem>
     );
-    if (member.status === "departed") return !member.user.deleted && !member.user.app && member.role !== "app" ? [[erase()]] : [];
+    if (member.status === "departed") return former(member) ? [[erase()]] : [];
     if (!manageable(member)) return [];
     const suspended = member.status === "suspended";
     // SCIM-managed members: role, name, email and status change in the identity provider.
@@ -347,7 +360,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   /** Actions on the selection (the reference app's bulk actions), shown in the bulk bar and in a selected row's menu. */
   const bulkActions = (targets: WorkspaceMember[]): ReactNode[][] => {
     if (!targets.length) return [];
-    const others = targets.every(manageable) && !targets.some(isSCIMManaged);
+    const others = targets.every(editable);
     const allActive = targets.every((member) => member.status === "active");
     const items: ReactNode[] = [];
     if (allActive) {
@@ -456,7 +469,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
               className="settings-member-check"
               aria-label={`${t("Select")} ${personUsername(member.user) || member.user.name}`}
               checked={selected}
-              onChange={(event) => toggleSelected(member.user.id, event.target.checked)}
+              onChange={(event) => { setActiveSelection(!inactive); toggleSelected(member.user.id, event.target.checked); }}
             />
           )}
           <UserAvatar
@@ -467,9 +480,9 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
           />
           <i>
             {linked ? (
-              <AppLink className="settings-member-link" href={memberProfilePath(workspace, personUsername(member.user) || member.user.id)}>
+              <Link className="settings-member-link" to={memberProfilePath(workspace, personUsername(member.user) || member.user.id)}>
                 <strong data-i18n-ignore>{member.user.displayName}</strong>
-              </AppLink>
+              </Link>
             ) : (
               <strong data-i18n-ignore>{member.user.displayName}</strong>
             )}
@@ -518,7 +531,31 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
     );
   };
 
-  const renderRow = (entry: MemberEntry) => entry.kind === "invitation" ? invitationRow(entry.invitation, entry.key) : memberRow(entry.member, entry.key);
+  // Search and sort rebuild entries. Pass the underlying records and keep the
+  // row functions stable until a shared display or menu input changes.
+  const renderMember = useDepsSnapshot([
+    workspace, admin, viewerOwner, data.viewer.id, navigate, memberTeams, data.teams,
+    selectedIds, selecting ? allMembers : null, now, t, shortDate, fullDateTime, fullDate,
+  ], () => memberRow);
+  const renderInvitation = useDepsSnapshot([workspace, admin, change, t, shortDate, fullDateTime], () => invitationRow);
+  const renderRow = (entry: MemberEntry) => entry.kind === "invitation"
+    ? <InvitationRow key={entry.key} rowKey={entry.key} item={entry.invitation} render={renderInvitation} />
+    : <MemberRow key={entry.key} rowKey={entry.key} item={entry.member} render={renderMember} />;
+
+  const directoryChanged = () => {
+    toast.error(t("The member or team changed. Review the selection and try again."));
+    setConfirmTarget(undefined);
+    setIdentityTarget(undefined);
+    setEraseTarget(undefined);
+    setTeamsTarget(undefined);
+    setRoleTarget(undefined);
+  };
+  const resolve = (targets: WorkspaceMember[], eligible: (member: WorkspaceMember) => boolean) => {
+    const byId = new Map(allMembers.map(member => [member.user.id, member]));
+    const current = targets.map(target => byId.get(target.user.id));
+    if (admin && current.every((member): member is WorkspaceMember => !!member && eligible(member))) return current;
+    directoryChanged();
+  };
 
   const confirmMembers = confirmTarget?.members ?? [];
   const confirmSubject = confirmMembers.length === 1 ? confirmMembers[0].user.displayName : `${confirmMembers.length} ${t("members")}`;
@@ -531,7 +568,12 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const confirmText = confirmTarget ? confirmCopy[confirmTarget.action] : undefined;
   const runConfirm = () => {
     if (!confirmTarget) return;
-    const { action, members } = confirmTarget;
+    const { action } = confirmTarget;
+    const members = resolve(confirmTarget.members, member => {
+      if (action === "revoke") return isApplicationMember(member) && !member.user.builtinAgent && member.status === "active";
+      return editable(member) && (action === "remove" || member.status === (action === "activate" ? "suspended" : "active"));
+    });
+    if (!members) return;
     const run = (member: WorkspaceMember) =>
       action === "suspend"
         ? suspendMember(workspace, member.user.id)
@@ -553,7 +595,10 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const runErase = () => {
     const target = eraseTarget;
     if (!target || !eraseConfirmed) return;
-    void change(() => eraseMemberPersonalData(workspace, target.member.user.id, target.value.trim()), "Personal data erased").then((ok) => {
+    const member = resolve([target.member], item => (editable(item) || former(item)) &&
+      (item.user.email || item.user.displayName) === eraseConfirmation)?.[0];
+    if (!member) return;
+    void change(() => eraseMemberPersonalData(workspace, member.user.id, target.value.trim()), "Personal data erased").then((ok) => {
       if (!ok) return;
       setEraseTarget(undefined);
       setSelectedIds((current) => current.filter((id) => id !== target.member.user.id));
@@ -563,13 +608,18 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
   const saveTeams = () => {
     const target = teamsTarget;
     if (!target) return;
+    const members = resolve(target.members, member => target.mode === "add"
+      ? memberSelectable(member, admin, true) : manageable(member) && member.status === "active");
+    if (!members) return;
+    const active = data.teams.filter(team => !team.retiredAt && !team.archivedAt);
+    if (teamDraft.some(id => !active.some(team => team.id === id))) return directoryChanged();
     const changes =
       target.mode === "add"
         ? teamDraft.flatMap((teamId) =>
-            target.members.filter((member) => !isMemberOfTeam(member.user.id, teamId)).map((member) => ({ teamId, userId: member.user.id, member: true })),
+            members.filter((member) => !isMemberOfTeam(member.user.id, teamId)).map((member) => ({ teamId, userId: member.user.id, member: true })),
           )
-        : data.teams.flatMap((team) => {
-            const userId = target.members[0].user.id;
+        : active.flatMap((team) => {
+            const userId = members[0].user.id;
             const wanted = teamDraft.includes(team.id);
             return wanted === isMemberOfTeam(userId, team.id) ? [] : [{ teamId: team.id, userId, member: wanted }];
           });
@@ -621,9 +671,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
         <button type="button" className="settings-action" onClick={exportCsv}>
           {t("Export CSV")}
         </button>
-        <button type="button" className="settings-action primary" onClick={() => setInviteOpen(true)}>
-          {t("Invite")}
-        </button>
+        {inviteScope && <button type="button" className="settings-action primary" onClick={() => setInviteFor(inviteScope)}>{t("Invite")}</button>}
       </div>
       <div className={`settings-members-directory${selecting ? " has-selection" : ""}`}>
         {groups.length > 0 ? (
@@ -691,7 +739,7 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
           </button>
         </div>
       )}
-      <InviteMembersDialog canInviteAdmin={admin} workspace={data.workspace} teams={data.teams} teamSettings={data.teamSettings} open={inviteOpen} onClose={() => setInviteOpen(false)} onInvited={onReload} />
+      {inviteScope && <InviteMembersDialog key={inviteScope} canInviteAdmin={admin} workspace={data.workspace} teams={data.teams} teamSettings={data.teamSettings} open={inviteFor === inviteScope} onClose={() => setInviteFor(undefined)} onInvited={onReload} />}
       <Dialog open={Boolean(identityTarget)} onOpenChange={(open) => !open && setIdentityTarget(undefined)}>
         <DialogContent className="settings-member-dialog">
           <DialogTitle>{t(identityTarget?.field === "displayName" ? "Update name" : identityTarget?.field === "username" ? "Update username" : "Update email")}</DialogTitle>
@@ -710,7 +758,9 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
               className="settings-action primary"
               disabled={busy || !identityTarget?.value.trim()}
               onClick={() =>
-                identityTarget &&
+                identityTarget && resolve([identityTarget.member], member => manageable(member) &&
+                  (identityTarget.field === "username" || !isSCIMManaged(member)) &&
+                  (identityTarget.field !== "email" || member.status === "active")) &&
                 void change(
                   () => updateMemberIdentity(workspace, identityTarget.member.user.id, { [identityTarget.field]: identityTarget.value.trim() }),
                   "Member updated",
@@ -742,8 +792,10 @@ export function WorkspaceMembersPage({ data, onReload }: { data: BootstrapData; 
               onClick={() => {
                 const target = roleTarget;
                 if (!target) return;
+                const members = resolve(target.members, member => editable(member) && member.status === "active");
+                if (!members) return;
                 void change(
-                  () => Promise.all(target.members.filter((member) => member.role !== target.role).map((member) => updateMemberRole(workspace, member.user.id, target.role))),
+                  () => Promise.all(members.filter((member) => member.role !== target.role).map((member) => updateMemberRole(workspace, member.user.id, target.role))),
                   "Role updated",
                 ).then((ok) => ok && setRoleTarget(undefined));
               }}

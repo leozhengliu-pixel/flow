@@ -156,6 +156,33 @@ describe('real Tiptap description collaboration', () => {
     })
   })
 
+  it('keeps continued typing through a description refusal, blur and Retry', async () => {
+    let refuse!: () => void
+    const persist = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('offline')) }))
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+    let editor: Editor | null = null
+    render(<IssueDescriptionEditor value="Original" editorRef={value => { editor = value }} collaboration={{ ...collab, onPersist: persist }}/>)
+    await waitFor(() => expect(Socket.instances).toHaveLength(1))
+    act(() => Socket.instances[0].sync())
+    vi.useFakeTimers()
+    const field = screen.getByRole('textbox')
+    await act(async () => {
+      editor!.commands.insertContent('First ')
+      fireEvent.blur(field)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(persist).toHaveBeenCalledOnce()
+    await act(async () => {
+      fireEvent.focus(field)
+      editor!.commands.insertContent('Second ')
+      refuse()
+    })
+    await act(async () => { fireEvent.blur(field) })
+    expect(field).toHaveTextContent('First Second Original')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry save' })) })
+    expect(persist.mock.calls.map(([snapshot]) => snapshot.markdown)).toEqual(['First Original', 'First Second Original', 'First Second Original'])
+  })
+
   it('offers Retry for a refused description', async () => {
     const persist = vi.fn().mockResolvedValue(undefined)
     let editor: Editor | null = null

@@ -335,3 +335,19 @@ describe('Agent chat panel after a dropped stream', () => {
     expect(api.getAgentSession).not.toHaveBeenCalled()
   })
 })
+
+it('shares only the new rating from a panel feedback response', async () => {
+  const feedback = { rating: 'positive', updatedAt: session.updatedAt }
+  const onSessionChange = vi.fn()
+  api.fetchAgentStatus.mockResolvedValue({ enabled: true, model: 'model' })
+  api.getAgentSession.mockResolvedValue(session)
+  api.updateAgentMessageFeedback.mockResolvedValueOnce({
+    ...session, title: 'Earlier title', messages: [{ ...session.messages[1], feedback, content: 'Earlier text' }],
+  })
+  render(<I18nProvider><AgentChatPanel initialSession={session} issues={[]} onClose={vi.fn()} onSessionChange={onSessionChange} open/></I18nProvider>)
+  await userEvent.click(await screen.findByRole('button', { name: 'This was helpful' }))
+  expect(onSessionChange.mock.calls.at(-1)?.[0]).toEqual({
+    ...session, messages: [session.messages[0], { ...session.messages[1], feedback }],
+  })
+  expect(screen.getByText('Summary')).toBeVisible()
+})

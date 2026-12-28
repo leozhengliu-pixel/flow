@@ -1,7 +1,8 @@
 import { useLocalDraftSave } from "@/hooks/use-local-draft-save";
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createContext, Fragment, memo, useContext, useSyncExternalStore, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import * as Popover from "@radix-ui/react-popover";
 import { AlertCircle, Box, Plus, Search, X } from "lucide-react";
+import { useDepsSnapshot } from "@/hooks/use-deps-snapshot";
 import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import {
@@ -51,6 +52,7 @@ import { AgentStaleLabel } from './agent-stale-reply'
 import { clearLiveAgentSession, liveAgentSession, setLiveAgentSession, useLiveAgentSessionsVersion } from './agent-live-sessions'
 import { AGENT_CHAT_GONE_NOTICE, agentShownParts, useAgentApprovalAnswer, useAgentReplyFollow } from './use-agent-reply-follow'
 import { agentSessionDetailNotice, useAgentSessionDetail } from './use-agent-session-detail'
+import { sameJsonValue } from '@/lib/same-json-value'
 import { agentSessionNeedsDetail, mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { AgentElicitation } from './agent-elicitation';
 import { AgentElicitationResponseQueue } from './agent-elicitation-response-queue';
@@ -81,6 +83,7 @@ export function AgentPage({
   onNavigate,
   onOpenSidebar,
   onSessionChange,
+  onMessageFeedback,
 }: {
   chatSlug?: string;
   data: BootstrapData;
@@ -88,6 +91,7 @@ export function AgentPage({
   onOpenSidebar: () => void;
   /** Saves a chat the page changed into the workspace data (no session removes it), without reloading the workspace. */
   onSessionChange: (id: string, session?: AgentSession) => void;
+  onMessageFeedback?: (next: AgentSession, messageId: string) => void;
 }) {
   const { t } = useI18n();
   const [sessions, setSessions] = useState(data.agentSessions ?? []),
@@ -256,6 +260,17 @@ export function AgentPage({
     setInput(value);
     writeInputToEditor(editorRef, value);
   };
+  const latestChat = useLatestRef(current);
+  const streamFeedback = useRef<((session: AgentSession, id: string) => void) | null>(null);
+  const mergeSessionChange = (next: AgentSession, ratedMessageId?: string) => {
+    if (ratedMessageId && (!mountedRef.current || latestChat.current?.id !== next.id)) return;
+    setSessions(list => list.map(item => item.id === next.id ? mergeAgentSession(item, next, ratedMessageId) : item));
+    if (!ratedMessageId) return onSessionChange(next.id, next);
+    streamFeedback.current?.(next, ratedMessageId);
+    if (onMessageFeedback) return onMessageFeedback(next, ratedMessageId);
+    const { messagesOmitted, needsDetailRefresh, ...full } = mergeAgentSession(latestChat.current, next, ratedMessageId);
+    if (!messagesOmitted && !needsDetailRefresh) onSessionChange(next.id, full);
+  };
   const saveSession = (next: AgentSession) => {
     setSessions((list) => [
       next,
@@ -293,6 +308,18 @@ export function AgentPage({
     // Picking a question's option shows it as the chosen pill straight away, not as a message bubble.
     setPending(optimisticAgentTurn(current, message, retrying ? retryOf!.id : editingId, retrying ? retryOf!.mentions : mentions, answer, retrying ? retryOf!.attachments : attachments.length ? attachments.map(({ name, type, size }) => ({ name, contentType: type, size })) : current?.messages.find((item) => item.id === editingId)?.attachments));
     let streamed = current, started = false, failedInChat = false;
+    // Deltas extend the in-memory turn. A full snapshot may predate a rating or its removal.
+    const ratings = new Map<string, AgentMessage["feedback"]>();
+    const recordFeedback = (session: AgentSession, id: string) => {
+      if (streamed?.id !== session.id) return;
+      const reply = session.messages.find(item => item.id === id);
+      if (!reply) return;
+      ratings.set(id, reply.feedback);
+      streamed = mergeAgentSession(streamed, session, id);
+      if (started) setLiveAgentSession(streamed);
+      else setPending(turn => turn?.id === session.id ? mergeAgentSession(turn, session, id) : turn);
+    };
+    streamFeedback.current = recordFeedback;
     let coalescer: ReturnType<typeof createAgentStreamEventCoalescer> | undefined;
     try {
       // Files go with the message for the server to keep; a retry resends the text alone and the server keeps its files.
@@ -300,6 +327,16 @@ export function AgentPage({
       const controller = new AbortController();
       streamAbortRef.current = controller;
       const handleEvent = (event: AgentStreamEvent) => {
+          if (event.session && event.session.id === streamed?.id && ratings.size) {
+            const messages = event.session.messages.map(item => {
+              if (!ratings.has(item.id)) return item;
+              const feedback = ratings.get(item.id);
+              if (!sameJsonValue(item.feedback, feedback)) return { ...item, feedback };
+              ratings.delete(item.id);
+              return item;
+            });
+            event = { ...event, session: { ...event.session, messages } };
+          }
           // The server saved the failed turn with its error; show the same row now instead of only a banner.
           if (event.type === "error" && streamed && started) {
             failedInChat = true;
@@ -319,6 +356,7 @@ export function AgentPage({
             if (mountedRef.current) onNavigate(agentPath(data.workspace.urlKey, next.slugId));
           }
           if (event.type === "session.completed") {
+            if (streamFeedback.current === recordFeedback) streamFeedback.current = null;
             // The completion event contains the final answer. Stop the live chrome now;
             // the request can finish persisting metadata/title work in the background.
             setBusy(false);
@@ -385,6 +423,7 @@ export function AgentPage({
       );
     } finally {
       coalescer?.flush();
+      if (streamFeedback.current === recordFeedback) streamFeedback.current = null;
       clearLiveAgentSession(streamed?.id);
 	  streamAbortRef.current = undefined;
       setBusy(false);
@@ -707,10 +746,7 @@ export function AgentPage({
             onRetry={(message) => void send(message.content, message)}
             onToolApproval={decideToolApproval}
             approvalBusy={approvalBusy}
-            onSessionChange={(next) => {
-              setSessions((list) => list.map((item) => (item.id === next.id ? next : item)));
-              onSessionChange(next.id, next);
-            }}
+            onSessionChange={mergeSessionChange}
             onLatestChange={setAwayFromLatest}
             latestRef={scrollToLatestRef}
             scrollRequest={scrollRequest}
@@ -911,10 +947,7 @@ export function AgentPage({
           open={sessionFeedbackOpen}
           onOpenChange={setSessionFeedbackOpen}
           sessionId={current.id}
-          onSessionChange={(next) => {
-            setSessions((list) => list.map((item) => (item.id === next.id ? next : item)));
-            onSessionChange(next.id, next);
-          }}
+          onSessionChange={mergeSessionChange}
         />
       )}
       {current && (
@@ -950,7 +983,7 @@ type ConversationProps = {
   /** Incremented when a new user message is sent, even if the reader was scrolled up. */
   scrollRequest?: number;
   /** A reply's rating changed on the server. */
-  onSessionChange: (session: AgentSession) => void;
+  onSessionChange: (session: AgentSession, ratedMessageId?: string) => void;
   data: BootstrapData;
   /** Sends a follow-up suggestion chip as the next message. */
   onSuggestion?: (message: string) => void;
@@ -964,7 +997,30 @@ type ConversationProps = {
   session: AgentSession;
 };
 
-function Conversation({ session, onLatestChange, latestRef, scrollRequest, onSuggestion, onAnswer, onSessionChange, onEdit, onRetry, ...props }: ConversationProps) {
+const ConversationDay = createContext("");
+const localDay = () => new Date().toDateString();
+
+function subscribeToMidnight(refresh: () => void) {
+  let timer: number;
+  function schedule() {
+    const next = new Date();
+    next.setHours(24, 0, 0, 0);
+    timer = window.setTimeout(() => { refresh(); schedule(); }, next.getTime() - Date.now());
+  }
+  schedule();
+  return () => window.clearTimeout(timer);
+}
+
+function MessageTime({ value }: { value: string }) {
+  const { t } = useI18n();
+  const today = useContext(ConversationDay);
+  return <time className={styles.messageTime} dateTime={value}>{formatAgentTime(value, t("Today"), today)}</time>;
+}
+
+function Conversation({
+  session, onLatestChange, latestRef, scrollRequest, onSuggestion, onAnswer, onSessionChange, onEdit, onRetry,
+  data, busy, approvalBusy, editingId, draftContext, draftProject, onToolApproval,
+}: ConversationProps) {
   // Only event handlers need the current draft. A text delta replaces just its own message.
   const suggest = useStableCallback((text: string) => onSuggestion?.(text));
   const answer = useStableCallback((part: AgentMessagePart, choice: { label: string; value: string }) => onAnswer?.(part, choice));
@@ -972,30 +1028,25 @@ function Conversation({ session, onLatestChange, latestRef, scrollRequest, onSug
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const followLatestRef = useRef(true);
-  const newestIsUser = session.messages.at(-1)?.role === "user";
+  const previous = useRef({ id: session.id, scrollRequest });
   useEffect(() => {
     const viewport = scrollRef.current;
     if (!viewport) return;
-    if (newestIsUser) followLatestRef.current = true;
+    // Assigning the first server ID acknowledges a send in the same conversation.
+    const opened = previous.current.id !== session.id && !previous.current.id.startsWith("pending-");
+    if (opened || previous.current.scrollRequest !== scrollRequest) followLatestRef.current = true;
+    previous.current = { id: session.id, scrollRequest };
     if (!followLatestRef.current) return;
-    requestAnimationFrame(() => {
+    const frame = requestAnimationFrame(() => {
+      if (!followLatestRef.current) return;
       // Phones keep the top of a conversation in view when its overflow is only the transcript's bottom padding,
       // like the reference app; a longer transcript still opens at the newest message.
       if (window.matchMedia?.("(max-width: 767px)").matches && viewport.scrollHeight - viewport.clientHeight <= 48) return;
       if (typeof viewport.scrollTo === "function") viewport.scrollTo({ top: viewport.scrollHeight });
       else viewport.scrollTop = viewport.scrollHeight;
     });
-  }, [newestIsUser, session.messages.length, session.updatedAt, scrollRequest]);
-  useEffect(() => {
-    if (!scrollRequest) return;
-    // A send is an explicit request to follow the new bubble and its reply;
-    // streaming updates after this still respect a later manual scroll.
-    followLatestRef.current = true;
-    const viewport = scrollRef.current;
-    if (!viewport) return;
-    const frame = requestAnimationFrame(() => { viewport.scrollTop = viewport.scrollHeight; });
     return () => cancelAnimationFrame(frame);
-  }, [scrollRequest]);
+  }, [session.id, session.messages, session.updatedAt, scrollRequest]);
   // The reference app's "Latest" pill shows once the newest message is out of view.
   useEffect(() => {
     const viewport = scrollRef.current;
@@ -1010,7 +1061,6 @@ function Conversation({ session, onLatestChange, latestRef, scrollRequest, onSug
       viewport.scrollTop = viewport.scrollHeight;
     };
     update();
-    trackFollow();
     viewport.addEventListener("scroll", update, { passive: true });
     viewport.addEventListener("scroll", trackFollow, { passive: true });
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(() => { update(); grow(); }) : undefined;
@@ -1032,7 +1082,11 @@ function Conversation({ session, onLatestChange, latestRef, scrollRequest, onSug
     };
     return () => { latestRef.current = undefined; };
   }, [latestRef]);
+  const today = useSyncExternalStore(subscribeToMidnight, localDay);
   const latestAssistantIndex = session.messages.findLastIndex((message) => message.role === "assistant");
+  // Saving a chat replaces the session list. Links, hovers and cards read the rest of the workspace.
+  const entityDeps = useMemo(() => Object.entries(data).filter(([key]) => key !== "agentSessions").flat(), [data]);
+  const entityData = useDepsSnapshot(entityDeps, () => data);
   // The files a reply's read_file / transcribe_media rows name, collected once per conversation update.
   const files = useMemo(() => session.messages.flatMap((item) => item.attachments ?? []), [session.messages]);
   const [sessionAttachments, setSessionAttachments] = useState(files);
@@ -1044,42 +1098,57 @@ function Conversation({ session, onLatestChange, latestRef, scrollRequest, onSug
       className={styles.conversation}
       role="group"
     >
-      <div className={styles.conversationInner}>
-        {visibleAgentMessages(session.messages, props.editingId).map((savedMessage, index) => (
-          <ConversationMessage key={savedMessage.id} {...props} savedMessage={savedMessage}
-            onSuggestion={onSuggestion && suggest} onAnswer={onAnswer && answer} onSessionChange={update} onEdit={edit} onRetry={retry}
+      <ConversationDay.Provider value={today}><div className={styles.conversationInner}>
+        {visibleAgentMessages(session.messages, editingId).map((savedMessage, index) => {
+          const last = index === session.messages.length - 1, latest = index === latestAssistantIndex;
+          const { content, parts } = savedMessage;
+          const draft = content.includes("```update") || parts?.some(part => part.text?.includes("`"));
+          return <ConversationMessage key={savedMessage.id} savedMessage={savedMessage}
+            data={usesAgentEntities(savedMessage) ? entityData : undefined}
+            busy={busy && (last || latest || !!parts?.some(part => part.type === "question" && part.status === "pending"))}
+            onToolApproval={onToolApproval} approvalBusy={approvalBusy && parts?.some(part => part.toolCall?.approvalId === approvalBusy) ? approvalBusy : undefined}
+            draftContext={draft ? draftContext : ""} draftProject={draft ? draftProject : undefined}
+            onSuggestion={latest && onSuggestion ? suggest : undefined} onAnswer={latest && onAnswer ? answer : undefined}
+            onSessionChange={update} onEdit={edit} onRetry={retry}
             sessionId={session.id.startsWith("pending-") ? undefined : session.id} createdAt={session.createdAt}
-            last={index === session.messages.length - 1} latest={index === latestAssistantIndex}
-            showTime={shouldShowAgentTime(session.messages, index)} sessionAttachments={sessionAttachments}
-            retryTarget={index === session.messages.length - 1 ? lastUserMessage(session.messages, index) : undefined}/>
-        ))}
-      </div>
+            last={last} latest={latest} showTime={shouldShowAgentTime(session.messages, index)}
+            sessionAttachments={parts?.some(part => part.toolCall) ? sessionAttachments : undefined}
+            retryTarget={last ? lastUserMessage(session.messages, index) : undefined}/>;
+        })}
+      </div></ConversationDay.Provider>
     </div>
   );
 }
 
-type MessageProps = Omit<ConversationProps, "session" | "onLatestChange" | "latestRef" | "scrollRequest"> & {
+// Possible issue IDs, mentions, links and shortcodes. Check individual markers even across text part boundaries.
+function usesAgentEntities(message: AgentMessage) {
+  const marker = /[@[/-]/;
+  return message.role === "assistant" && (marker.test(message.content) ||
+    message.parts?.some(part => part.toolCall || part.question || (part.type === "text" && marker.test(part.text ?? ""))));
+}
+
+type MessageProps = Omit<ConversationProps, "data" | "editingId" | "session" | "onLatestChange" | "latestRef" | "scrollRequest"> & {
   savedMessage: AgentMessage; sessionId?: string; createdAt: string; last: boolean; latest: boolean;
-  showTime: boolean; sessionAttachments: AgentMessageAttachment[]; retryTarget?: AgentMessage;
+  data?: BootstrapData; showTime: boolean; sessionAttachments?: AgentMessageAttachment[]; retryTarget?: AgentMessage;
 };
 
 const ConversationMessage = memo(function ConversationMessage({
   savedMessage, sessionId, createdAt, last, latest, showTime, sessionAttachments, retryTarget, busy, data,
-  onSuggestion, draftContext, draftProject, editingId, onEdit, onRetry, onToolApproval, approvalBusy, onAnswer, onSessionChange,
+  onSuggestion, draftContext, draftProject, onEdit, onRetry, onToolApproval, approvalBusy, onAnswer, onSessionChange,
 }: MessageProps) {
   const { t } = useI18n();
   const message = settleStoppedAgentReply(savedMessage);
   const waiting = busy && last && message.role === "assistant" && !message.content && !message.parts?.length;
-  const answer: AnswerProps = message.role === "assistant" ? { data, onSuggestion: latest && !busy ? onSuggestion : undefined, streaming: busy && last } : {};
+  const answer: AnswerProps = message.role === "assistant" ? { assistant: true, data, onSuggestion: busy ? undefined : onSuggestion, streaming: busy && last } : {};
   if (message.role === "user" ? message.answerTo : isBlankStoppedReply(savedMessage)) return null;
   return <>
-    {showTime && <time className={styles.messageTime} dateTime={message.createdAt}>{formatAgentTime(message.createdAt || createdAt, t("Today"))}</time>}
-    <article data-message-id={message.id} className={`${message.role === "user" ? styles.user : styles.assistant}${editingId === message.id ? ` ${styles.isEditing}` : ""}`}>
+    {showTime && <MessageTime value={message.createdAt || createdAt}/>}
+    <article data-message-id={message.id} className={message.role === "user" ? styles.user : styles.assistant}>
       <div className={styles.messageContent}>
         {waiting
           ? <div aria-live="polite" className={styles.thinkingPlaceholder}><span className={styles.workShimmer}>{t("Thinking…")}</span></div>
           : message.parts?.length
-            ? <AgentMessageParts {...answer} attachments={sessionAttachments} changes={{ sessionId, onSessionChange }} onAnswer={latest ? onAnswer : undefined} answerDisabled={busy} draftContext={draftContext} draftProject={draftProject} message={message} onRetry={retryTarget && !busy && last ? () => onRetry(retryTarget) : undefined} onToolApproval={onToolApproval} approvalBusy={approvalBusy}/>
+            ? <AgentMessageParts {...answer} attachments={sessionAttachments} changes={{ sessionId, onSessionChange }} onAnswer={onAnswer} answerDisabled={busy} draftContext={draftContext} draftProject={draftProject} message={message} onRetry={retryTarget && !busy && last ? () => onRetry(retryTarget) : undefined} onToolApproval={onToolApproval} approvalBusy={approvalBusy}/>
             : message.role === "user"
               ? <AgentContentWithBlocks content={message.content} renderText={(text) => <AgentMessageText {...answer} autoLinkEmails={false} content={text} draftContext={draftContext} draftProject={draftProject}/>}/>
               : <AgentMessageText {...answer} content={message.content} draftContext={draftContext} draftProject={draftProject}/>}
@@ -1098,7 +1167,7 @@ const ConversationMessage = memo(function ConversationMessage({
 });
 
 /** Answer chrome for an assistant reply: entity chips need `data`; suggestion chips show only when `onSuggestion` is set. */
-type AnswerProps = { data?: BootstrapData; onSuggestion?: (message: string) => void; streaming?: boolean };
+type AnswerProps = { assistant?: boolean; data?: BootstrapData; onSuggestion?: (message: string) => void; streaming?: boolean };
 
 function AgentMessageParts({ attachments, changes, draftContext, draftProject, message, onRetry, onToolApproval, approvalBusy, onAnswer, answerDisabled, ...answer }: AnswerProps & { attachments?: AgentMessageAttachment[]; changes?: { sessionId?: string; onSessionChange?: (session: AgentSession) => void }; draftContext: string; draftProject?: Project; message: AgentMessage; onRetry?: () => void; onToolApproval: (call: AgentToolCall | undefined, decision: "approve" | "reject") => void; approvalBusy?: string; onAnswer?: (part: AgentMessagePart, choice: { label: string; value: string }) => void; answerDisabled?: boolean }) {
   const { t } = useI18n();
@@ -1130,11 +1199,11 @@ function AgentMessageParts({ attachments, changes, draftContext, draftProject, m
 
 /**
  * Message text with any ```update block shown as the reference app's "Created draft" card instead of raw code. Assistant replies
- * (`data` set) also get the reference app's answer chrome: inline entity chips, referenced issues and follow-up suggestions.
+ * also get the reference app's answer chrome: inline entity chips, referenced issues and follow-up suggestions.
  */
-function AgentMessageText({ autoLinkEmails = true, changeCards, changedKeys, content, data, draftContext, draftProject, onSuggestion, streaming = false }: AnswerProps & { autoLinkEmails?: boolean; changeCards?: ReactNode; changedKeys?: string[]; content: string; draftContext: string; draftProject?: Project }) {
+function AgentMessageText({ assistant, autoLinkEmails = true, changeCards, changedKeys, content, data, draftContext, draftProject, onSuggestion, streaming = false }: AnswerProps & { autoLinkEmails?: boolean; changeCards?: ReactNode; changedKeys?: string[]; content: string; draftContext: string; draftProject?: Project }) {
   const { prose, draft } = splitAgentDraft(content, "update");
-  const answer = useMemo(() => data ? parseAgentAnswer(prose, data) : undefined, [data, prose]);
+  const answer = useMemo(() => assistant ? parseAgentAnswer(prose, data) : undefined, [assistant, data, prose]);
   const draftCard = draft && <AgentDraftCard context={draftContext} draft={draft} icon={draftProject ? <span style={{ color: healthColor(draftProject.health), display: "inline-flex" }}><HealthGlyph health={draftProject.health}/></span> : undefined} title="Update draft"/>;
   if (!answer) return <>
     {prose && <AgentRichText autoLinkEmails={autoLinkEmails} className={`${styles.messageDocument} agent-chat-document`} content={prose}/>}

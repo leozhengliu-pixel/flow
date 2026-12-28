@@ -22,7 +22,7 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { toast } from '@/lib/toast'
 import type { FlowDocument, Team, User } from '@/types/flow'
 import { copyDocumentUrl, moveDocument, viewerTeams, type DocumentActionContext } from './document-actions'
-import { personName, searchPeople } from './document-share-people'
+import { activeDocumentMembers, personName, searchPeople } from './document-share-people'
 import { useDocumentAccess } from './use-document-access'
 import { useShareRoleLabel } from './use-share-role-label'
 import './document-share.css'
@@ -100,21 +100,24 @@ function SharePanel({ access, ctx, document, status, onChange, onRetry }: Panel)
   const guestIds = useMemo(() => new Set((data.members ?? []).filter(member => member.role === 'guest').map(member => member.user.id)), [data.members])
   const people = useMemo(() => {
     const byId = new Map(data.users.map(user => [user.id, user] as const))
+    const eligible = activeDocumentMembers({ users: data.users, members: data.members })
     const grants = (access?.permissions ?? []).filter(permission => permission.subjectType === 'user')
     const owner = grants.find(permission => permission.role === 'owner')
     return {
+      byId, eligible, candidates: new Map(eligible.map(user => [user.id, user])),
       owner: owner ? byId.get(String(owner.subjectId)) ?? (String(owner.subjectId) === document.creator.id ? document.creator : undefined) : undefined,
       others: grants.filter(permission => permission.role !== 'owner').flatMap(permission => { const user = byId.get(String(permission.subjectId)); return user ? [{ permission, user }] : [] }),
     }
-  }, [access, data.users, document.creator])
+  }, [access, data.members, data.users, document.creator])
   const accessIds = useMemo(() => {
     const map = new Map<string, string>()
     for (const row of people.others) map.set(row.user.id, t('Already has access'))
     if (people.owner) map.set(people.owner.id, t('Owner'))
     return map
   }, [people, t])
+  const invalid = new Set(picked.filter(({ id }) => !people.candidates.has(id) || guestIds.has(id) || accessIds.has(id)).map(user => user.id))
   const typing = query.trim() !== ''
-  const results = useMemo(() => searchPeople(data.users, guestIds, accessIds, new Set(picked.map(user => user.id)), query), [accessIds, data.users, guestIds, picked, query])
+  const results = useMemo(() => searchPeople(people.eligible, guestIds, accessIds, new Set(picked.map(user => user.id)), query), [accessIds, people.eligible, guestIds, picked, query])
   const anyResult = results.members.length + results.invited.length + results.guests.length > 0
   const activeUser = results.members.find(user => user.id === activeId) ?? results.members[0]
   const loading = status === 'loading' && !access
@@ -132,8 +135,8 @@ function SharePanel({ access, ctx, document, status, onChange, onRetry }: Panel)
     } finally { setBusy(false) }
   }
   const share = async () => {
-    if (!picked.length) return
-    const names = picked.map(personName).join(', ')
+    if (!canManage || !picked.length || invalid.size) return
+    const names = picked.map(user => personName(people.candidates.get(user.id)!)).join(', ')
     const ok = await write({ grants: picked.map(user => ({ subjectType: 'user', subjectId: user.id, role })) }, 'Couldn’t share document', t('Shared with {names}').replace('{names}', () => names))
     if (ok) { setPicked([]); setQuery(''); setLockedHeight(undefined) }
   }
@@ -197,16 +200,17 @@ function SharePanel({ access, ctx, document, status, onChange, onRetry }: Panel)
     {canManage || !access ? <div className="document-share-add">
       <div className={`document-share-field${picked.length ? ' has-chips' : ''}`} onMouseDown={event => { if (event.target === event.currentTarget) { event.preventDefault(); (event.currentTarget.querySelector('input') as HTMLInputElement | null)?.focus() } }}>
         <div className="document-share-entries">
-          {picked.map(user => <span className="document-share-chip" key={user.id} title={`${personName(user)} (${user.email})`}>
+          {picked.map(user => people.byId.get(user.id) ?? user).map(user => <span className="document-share-chip" key={user.id} title={`${personName(user)} (${user.email})`}>
             <UserAvatar avatarUrl={user.avatarUrl} className="document-share-avatar" color={avatarColor(user.id)} name={personName(user)}/>
             <span>{personName(user)}</span>
+            {invalid.has(user.id) && <strong role="alert">{t('Can’t add')}</strong>}
             <button aria-label={t('Remove {name}').replace('{name}', () => personName(user))} onClick={() => setPicked(current => current.filter(item => item.id !== user.id))} type="button"><X aria-hidden="true" size={12}/></button>
           </span>)}
           <input aria-activedescendant={activeUser && typing ? `document-share-person-${activeUser.id}` : undefined} aria-autocomplete="list" aria-controls={anyResult && typing ? 'document-share-people' : undefined} aria-expanded={anyResult && typing} aria-label={t('Add people')} autoComplete="off" autoFocus disabled={!access} id="document-share-add-people" onChange={event => onQuery(event.target.value)} onKeyDown={onKeyDown} placeholder={picked.length ? '' : t('Add people…')} role="combobox" spellCheck={false} type="text" value={query}/>
         </div>
         {picked.length ? <RoleSelect label={t('Role for added people')} onChange={value => setRole(value as DocumentShareRole)} value={role}/> : null}
       </div>
-      {picked.length ? <button className="document-share-submit" disabled={busy} onClick={() => void share()} type="button">{t('Share')}</button> : null}
+      {picked.length ? <button className="document-share-submit" disabled={busy || invalid.size > 0} onClick={() => void share()} type="button">{t('Share')}</button> : null}
     </div> : null}
     <div className="document-share-body" ref={listRef} style={lockedHeight !== undefined ? { minHeight: lockedHeight } : undefined}>
       {typing

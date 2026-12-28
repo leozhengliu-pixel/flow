@@ -1,13 +1,17 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import * as tips from '@/components/ui/tooltip'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { Editor } from '@tiptap/react'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { makeBootstrap, project } from '@/test/fixtures'
+import { ProjectOverview } from './project-overview'
 import { ProjectDetailPage } from './project-detail-page'
 
-vi.mock('./project-overview', () => ({ ProjectOverview: ({ pickerRequest }: { pickerRequest?: { kind: string } }) => <div data-picker={pickerRequest?.kind}>overview body</div> }))
+vi.mock('./project-overview', () => ({ ProjectOverview: vi.fn(({ pickerRequest }: { pickerRequest?: { kind: string } }) => <div data-picker={pickerRequest?.kind}>overview body</div>) }))
 vi.mock('./project-activity', () => ({ ProjectActivity: () => <div>activity body</div> }))
 vi.mock('./project-details-sidebar', () => ({ ProjectDetailsSidebar: ({ pickerRequest }: { pickerRequest?: { kind: string } }) => <aside data-picker={pickerRequest?.kind}>details sidebar</aside> }))
 vi.mock('./project-insights', () => ({ ProjectInsights: () => <aside>insights panel</aside> }))
@@ -53,6 +57,41 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('project detail header and tabs', () => {
+  it('retries a refused project description on the next blur', async () => {
+    stubEditorEnvironment()
+    const real = await vi.importActual<typeof import('./project-overview')>('./project-overview')
+    await vi.mocked(ProjectOverview).withImplementation(real.ProjectOverview, async () => {
+      const onUpdate = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+      renderPage({ onUpdate })
+      const box = await screen.findByLabelText('Project description') as HTMLElement & { editor: Editor }
+      act(() => { box.focus(); box.editor.commands.setContent('Mine') })
+      await act(async () => box.blur())
+      expect(box).toHaveTextContent('Mine')
+      await act(async () => { box.focus(); box.blur() })
+      expect(onUpdate.mock.calls).toEqual([[project.id, { description: 'Mine' }], [project.id, { description: 'Mine' }]])
+    })
+  })
+
+  it('commits the latest project name on blur after a previous save is refused', async () => {
+    const real = await vi.importActual<typeof import('./project-overview')>('./project-overview')
+    await vi.mocked(ProjectOverview).withImplementation(real.ProjectOverview, async () => {
+      let refuse!: () => void
+      const onUpdate = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('offline')) }))
+        .mockResolvedValue(undefined)
+      renderPage({ onUpdate })
+      const name = screen.getByLabelText('Project name')
+      fireEvent.change(name, { target: { value: 'First' } })
+      fireEvent.blur(name)
+      expect(onUpdate).toHaveBeenCalledExactlyOnceWith(project.id, { name: 'First' })
+      fireEvent.focus(name)
+      fireEvent.change(name, { target: { value: 'Second' } })
+      await act(async () => { refuse() })
+      await act(async () => { fireEvent.blur(name) })
+      expect(name).toHaveValue('Second')
+      expect(onUpdate).toHaveBeenLastCalledWith(project.id, { name: 'Second' })
+    })
+  })
+
   it('shows the Projects crumb only when opened from a projects list', async () => {
     const user = userEvent.setup()
     const { unmount } = renderPage()
@@ -104,6 +143,27 @@ describe('project detail header and tabs', () => {
     expect(container.querySelector('.project-overview__mobile-icon rect')?.getAttribute('x')).toBe('7')
     await user.click(screen.getByRole('button', { name: 'Close project details' }))
     expect(container.querySelector('.project-overview__mobile-icon rect')?.getAttribute('x')).toBe('10')
+  })
+
+  it('keeps project navigation idle and follows the latest project and tab on the first click', async () => {
+    const tip = vi.spyOn(tips, 'FlowTooltip')
+    try {
+      const { props, rerender } = renderPage()
+      const labels = () => tip.mock.calls.map(([props]) => props.label)
+      expect(labels()).toContain('View Overview')
+      tip.mockClear()
+      const change = vi.fn()
+      const page = (next: Partial<Props>) => <I18nProvider><TooltipProvider delayDuration={0}><ProjectDetailPage {...props} {...next}/></TooltipProvider></I18nProvider>
+      rerender(page({ issueData: makeBootstrap(), onTabChange: vi.fn() }))
+      expect.soft(labels()).not.toContain('View Overview')
+      expect.soft(labels()).not.toContain('Open project insights')
+      rerender(page({ project: { ...props.project, name: 'New project name' }, tab: 'activity', onTabChange: change }))
+      expect(screen.getByRole('link', { name: 'Activity' })).toHaveAttribute('aria-current', 'page')
+      await userEvent.click(screen.getByRole('link', { name: 'Overview' }))
+      expect(change).toHaveBeenCalledWith('overview')
+      await userEvent.click(screen.getByLabelText('Open project insights'))
+      expect(screen.getByLabelText('Close project insights')).toBeVisible()
+    } finally { tip.mockRestore() }
   })
 
   it('shows shortcut tooltips on the project tabs', async () => {

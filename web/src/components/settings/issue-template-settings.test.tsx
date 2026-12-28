@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { Link } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapData, IssueTemplate } from '@/types/flow'
@@ -14,8 +15,8 @@ vi.mock('./template-confirm', () => confirm)
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import { IssueTemplateEditor, IssueTemplateSettings, IssueTemplateTypeDialog } from './issue-template-settings'
-import { Shell } from './mention-field-shell'
+import { IssueTemplateEditor, IssueTemplateSettings, IssueTemplateTypeDialog, TeamIssueTemplateList } from './issue-template-settings'
+import { EditorShell as Shell } from './mention-field-shell'
 import { stubEditorDom } from './mention-field-test-kit'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 
@@ -25,7 +26,7 @@ const data = (issueTemplates: IssueTemplate[] = []) => makeBootstrap({ issueTemp
 
 function editor(props: Partial<React.ComponentProps<typeof IssueTemplateEditor>> = {}, value = data()) {
   const handlers = { onClose: vi.fn(), onReload: vi.fn().mockResolvedValue(undefined) }
-  render(<Shell data={value}><IssueTemplateEditor data={value} templateType="standard" backLabel="Issue templates" {...handlers} {...props}/></Shell>)
+  render(<Shell data={value}><Link to="/other">Leave editor</Link><IssueTemplateEditor data={value} templateType="standard" backLabel="Issue templates" {...handlers} {...props}/></Shell>)
   return handlers
 }
 
@@ -56,6 +57,27 @@ describe('workspace issue template list', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Choose issue template type' })
     await user.click(within(dialog).getByRole('button', { name: /Custom Form/ }))
     expect(onCreate).toHaveBeenCalledWith(true)
+  })
+
+  it('refreshes inherited ownership, edit rights and relative dates on a mounted row', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-10-01T23:59:30Z'))
+      const value = data()
+      const list = (teamId: string, name: string) =>
+        <Shell data={value}><TeamIssueTemplateList data={{ ...value, teams: [{ ...value.teams[0], name }] }}
+          teamId="child" items={[template({ scope: 'team', teamId })]} onCreate={noop} onOpen={noop} onDeleted={noop}/></Shell>
+      const view = render(list(value.teams[0].id, 'Parent'))
+      expect(screen.getByText('Parent')).toBeVisible()
+      expect(screen.queryByLabelText('Open menu')).toBeNull()
+      view.rerender(list(value.teams[0].id, 'Renamed'))
+      expect(screen.getByText('Renamed')).toBeVisible()
+      view.rerender(list('child', 'Renamed'))
+      expect(screen.getByLabelText('Open menu')).toBeVisible()
+      expect(screen.getByText(/today/)).toBeVisible()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(screen.getByText(/yesterday/)).toBeVisible()
+    } finally { vi.useRealTimers() }
   })
 
   it('says there are no templates', () => {
@@ -90,6 +112,17 @@ describe('type chooser', () => {
 })
 
 describe('issue template editor', () => {
+  it('keeps an edited template when route navigation is canceled', async () => {
+    const user = userEvent.setup()
+    confirm.confirmTemplateAction.mockResolvedValue(false)
+    editor()
+    const name = screen.getByPlaceholderText('Template name')
+    await user.type(name, 'Example')
+    await user.click(screen.getByText('Leave editor'))
+    expect(confirm.confirmTemplateAction).toHaveBeenCalledOnce()
+    expect(name).toHaveValue('Example')
+  })
+
   it('lays out the name, description, issue card and default property pills', async () => {
     editor()
     expect(screen.getByRole('button', { name: 'Issue templates' })).toBeInTheDocument()
@@ -138,6 +171,16 @@ describe('issue template editor', () => {
     await user.click(screen.getByRole('button', { name: 'Create' }))
     expect(api.createWorkspaceIssueTemplate).not.toHaveBeenCalled()
     expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveFocus()
+  })
+
+  it('keeps the sub-issue shortcut inside the active dialog', () => {
+    editor()
+    render(<div role="dialog"><input aria-label="Command menu"/></div>)
+    const shortcut = { key: 'o', metaKey: true, shiftKey: true }
+    fireEvent.keyDown(screen.getByLabelText('Command menu'), shortcut)
+    expect(screen.queryByRole('region', { name: 'Create sub-issue' })).toBeNull()
+    fireEvent.keyDown(screen.getByLabelText('Template name'), shortcut)
+    expect(screen.getByRole('region', { name: 'Create sub-issue' })).toBeVisible()
   })
 
   it('adds sub-issues from the "…" menu and keeps the composer open with Create more', async () => {

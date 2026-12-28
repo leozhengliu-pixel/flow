@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { test } from './workspace-fixture'
 
-test.use({ colorScheme: 'dark', reducedMotion: 'reduce' })
+test.use({ colorScheme: 'dark', contextOptions: { reducedMotion: 'reduce' } })
 
 test('uses the same boundary in the HTML shell before JavaScript loads', async ({ browser, workspaceKey }) => {
   const context = await browser.newContext({ javaScriptEnabled: false })

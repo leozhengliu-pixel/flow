@@ -26,7 +26,9 @@ describe('search date drafts',()=>{
     expect(weekdays).toHaveAttribute('data-calendar-weekdays','true')
     expect(weekdays.nextElementSibling).toHaveAttribute('role','grid')
   })
-  it('applies the suggested current day without changing it while browsing other months',()=>{
+  it('applies the suggested current day without changing it while browsing other months',({onTestFinished})=>{
+    vi.useFakeTimers({toFake:['Date'],now:new Date(2026,11,31,12)})
+    onTestFinished(()=>{vi.useRealTimers()})
     const onApply=vi.fn(),today=new Date()
     render(<I18nProvider><SearchDateFilter label="Updated date" onApply={onApply} onCancel={vi.fn()}/></I18nProvider>)
     fireEvent.click(screen.getByRole('button',{name:'Next month'}))

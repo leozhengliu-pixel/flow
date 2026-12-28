@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { liveReads } from '@/lib/live-reads'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { realtimeClientId, updatePresence } from '@/lib/api'
 import { DOCUMENT_ACCESS_CHANGED_EVENT } from '@/lib/document-access-api'
@@ -25,12 +26,13 @@ import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/componen
 /** Events whose apply drops a paged list's rows and reloads it: they may revoke rows the viewer could see. */
 const forcedInvalidation = /^(resync$|workspace\.resync_required$|issue\.(permissions_updated|permission_updated|permission_deleted|shared|unshared)$|issue_permission\.|team_member\.|workspace_member\.|membership\.)/
 
-export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, localBaseline, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
+export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId, route, remoteRoute = false, syncV2 = false, syncCursor, baselineCursor, committedCursor, resourceWindow = false, localWorkspaceId, localBaseline, onStoreOwner, onReplayError, onPendingEdits, onJournalActivity, onRemoteSync }: {
   workspaceKey?: string
   /** Tabs share one stream only with other tabs of the same user. */
   viewerId?: string
   issueId?: string
   route: string
+  remoteRoute?: boolean
   snapshot?: BootstrapData | null
   syncV2?: boolean
   syncCursor?: string
@@ -47,7 +49,14 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   /** A successful resync can return the cursor covered by this tab's reload. */
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
-  const [presence, setPresence] = useState<Presence[]>([])
+  const presenceVersion = useRef(0)
+  const [presence, publishPresence] = useState<Presence[]>([])
+  const roster = useRef(presence)
+  function setPresence(rows: Presence[]) {
+    if (!rows.length && !roster.current.length) return
+    roster.current = rows
+    publishPresence(rows)
+  }
   const [connected, setConnected] = useState(false)
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
@@ -107,6 +116,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     let timer: number | undefined
     let syncing = false
     const queue = new RealtimeEventQueue()
+    const updateRoster = (rows: Presence[]) => { presenceVersion.current++; setPresence(rows) }
     // The forced event last announced on arrival and not yet applied. Its apply, or that of a resync it was folded
     // into, repeats the announcement under the same id, so a list that already restarted for it does not again.
     let announcedForce: string | undefined
@@ -151,7 +161,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
             // Both local and paged lists read the same badge independently of row recovery.
             if (serverBadgeRef.current && viewerId && (inboxRealtimeRelevant(event, viewerId) || inboxAccessChanged(event, viewerId))) {
               if (inboxAccessChanged(event, viewerId)) inboxUnread.accessChanged(workspaceKey)
-              else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 2000)
+              else inboxUnread.schedule(workspaceKey, /^notifications?\./.test(event.type) ? 300 : 'activity')
               window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: event }))
             }
             if (event.type === 'resync' || event.type === 'workspace.resync_required') {
@@ -247,7 +257,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       if (event.type === 'project.updated' && event.payload?.progressHistory === true && event.aggregateId) {
         announceProjectProgress({ workspaceKey, projectId: event.aggregateId })
       }
-      if (event.payload?.presence) setPresence(event.payload.presence)
+      if (event.payload?.presence) (event.type === 'connected' ? setPresence : updateRoster)(event.payload.presence)
       if (event.type === 'connected') {
         acknowledge()
         return
@@ -295,7 +305,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       },
       cursor: () => syncV2 ? syncCursor : scope ? committedRef.current?.() ?? baselineRef.current : legacyBaseline,
       onAppliedCursor: checkpoint,
-      onStatus: connected => { if (!disposed) setConnected(connected) },
+      onStatus: connected => { if (!disposed) { setConnected(connected); if (!connected) updateRoster([]) } },
       onMessage,
     })
     return () => {
@@ -304,24 +314,42 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       window.clearTimeout(timer)
       window.clearTimeout(cursorTimer)
       setConnected(false)
-      setPresence([])
+      updateRoster([])
     }
   }, [workspaceKey, workspaceId, viewerId, syncRef, journalRef, detailRef, serverBadgeRef, ownerRef, baselineRef, committedRef, cursorSchema, surface, authzEpoch, windowClient, syncV2, syncCursor, legacyBaseline, resourceWindow, issueView, localWorkspaceId])
 
+  // A title can change the path without the viewer leaving the issue.
+  const page = issueId ? undefined : route
+  const path = useLatestRef(route)
+  const publish = useRef<(remote: boolean) => void>(undefined)
   useEffect(() => {
     if (!workspaceKey) return
     const clientId = realtimeClientId()
-    let active = true
-    const heartbeat = () => void updatePresence(clientId, issueId, route).then(rows => { if (active && Array.isArray(rows)) setPresence(rows) }).catch(() => undefined)
-    heartbeat()
-    const timer = window.setInterval(heartbeat, 20_000)
+    let requested = path.current, active = true
+    const heartbeat = (signal?: AbortSignal) => {
+      const run = ++presenceVersion.current
+      return updatePresence(clientId, issueId, requested).then(rows => {
+        if (active && run === presenceVersion.current && !signal?.aborted && Array.isArray(rows)) setPresence(rows)
+      }).catch(() => undefined)
+    }
+    const routes = liveReads(heartbeat)
+    publish.current = remote => {
+      if (requested === path.current) return
+      requested = path.current
+      routes.refresh(remote)
+    }
+    void heartbeat()
+    const timer = window.setInterval(() => void heartbeat(), 20_000)
     return () => {
       active = false
+      routes.cancel()
+      publish.current = undefined
       window.clearInterval(timer)
-      const body = new Blob([JSON.stringify({ clientId, issueId, route, active: false })], { type: 'application/json' })
+      const body = new Blob([JSON.stringify({ clientId, issueId, route: requested, active: false })], { type: 'application/json' })
       navigator.sendBeacon(`/api/realtime/presence?workspace=${encodeURIComponent(workspaceKey)}&issues=paged`, body)
     }
-  }, [issueId, route, workspaceKey, viewerId])
+  }, [issueId, page, path, workspaceKey, viewerId])
+  useEffect(() => publish.current?.(remoteRoute), [route, remoteRoute])
 
   return { connected, presence, localIssues, clientId: realtimeClientId() }
 }

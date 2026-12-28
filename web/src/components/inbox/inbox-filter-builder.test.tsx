@@ -138,11 +138,13 @@ describe('InboxFilterBuilder', () => {
   })
 
   it('keeps a property submenu open when it is clicked before the search takes focus', async () => {
+    const nextFrame = controlAnimationFrames()
     const user = userEvent.setup()
     render(<I18nProvider><InboxFilterBuilder filters={[]} onFiltersChange={vi.fn()} /></I18nProvider>)
     await user.click(screen.getByRole('button',{name:'Add filter'}))
     await user.click(screen.getByRole('option',{name:'Issue priority'}))
-    await new Promise(resolve => setTimeout(resolve, 60))
+    nextFrame()
+    expect(within(screen.getByRole('dialog',{name:'Filter Issue priority'})).getByRole('searchbox')).toHaveFocus()
     expect(screen.getByRole('dialog',{name:'Filter Issue priority'})).toBeInTheDocument()
     expect(screen.getByRole('option',{name:'Issue priority'})).toHaveAttribute('aria-expanded','true')
   })

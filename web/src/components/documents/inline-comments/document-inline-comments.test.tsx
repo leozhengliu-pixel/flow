@@ -1,9 +1,10 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Editor } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ActivityComment } from '@/components/activity/rich-comment'
 import { InlineCommentMark } from '@/components/issue/editor/inline-comment-mark'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
@@ -31,7 +32,7 @@ vi.mock('@/components/editor/composer', () => ({
     </form>
   },
 }))
-vi.mock('@/components/activity/rich-comment', () => ({ ActivityComment: ({ body }: { body: string }) => <p>{body}</p> }))
+vi.mock('@/components/activity/rich-comment', () => ({ ActivityComment: vi.fn(({ body }: { body: string }) => <p>{body}</p>) }))
 
 import { buildThreads, findMarkRanges, findQuoteRange, layoutGutter } from './inline-comments-model'
 import { createInlineCommentsPlugin, inlineCommentsPluginKey } from './inline-comments-plugin'
@@ -146,6 +147,45 @@ describe('DocumentInlineComments', () => {
     editor.chain().setTextSelection(rangeOf(editor, 'launch plan')).setMark('inlineComment', { commentId: 'cmt_b' }).run()
     return editor
   }
+
+  it('skips unchanged comment bodies during editor transactions and moves a shifted anchor', () => {
+    const editor = markedEditor()
+    let top = 100
+    vi.spyOn(editor.view, 'coordsAtPos').mockImplementation(pos => {
+      const y = pos < 30 ? 3 : top + 3
+      return { top: y, bottom: y + 20, left: 0, right: 10 }
+    })
+    renderComments({ editor, comments: threads })
+    const card = screen.getByText('Is this final?').closest<HTMLElement>('[data-thread-id]')!
+    vi.mocked(ActivityComment).mockClear()
+    for (let i = 0; i < 5; i++) act(() => { editor.commands.insertContentAt(1, 'x') })
+    top = 300
+    act(() => { editor.commands.insertContentAt(1, 'y') })
+    expect(card.style.top).toBe('300px')
+    expect(ActivityComment).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a focused reply through edits and a teammate update and resolves the latest version on first menu use', async () => {
+    const editor = markedEditor()
+    const { data, rerender, onReload } = renderComments({ editor, comments: [threads[0]] })
+    await userEvent.click(screen.getByRole('button', { name: 'Reply…' }))
+    const reply = screen.getByRole('textbox', { name: 'Reply…' })
+    await userEvent.type(reply, 'unsent')
+    act(() => { editor.commands.insertContentAt(1, 'x') })
+    fireEvent(window, new Event('resize'))
+    const root = { ...threads[0], version: 2, body: 'Updated question', reactions: { '👍': [teammate.id] } }
+    const comments = [root, comment({ parentId: root.id, body: 'New reply' })]
+    rerender(<I18nProvider><DocumentInlineComments data={data} document={flowDocument} comments={comments} editor={editor}
+      shell={null} onDraftChange={vi.fn()} canComment canEdit onReload={onReload} railOpen/></I18nProvider>)
+    expect(screen.getByText('New reply')).toBeVisible()
+    expect(reply).toHaveFocus()
+    expect(reply).toHaveValue('unsent')
+    const updated = within(screen.getByText('Updated question').closest<HTMLElement>('.document-thread-comment')!)
+    expect(updated.getByRole('button', { name: /1/ })).toBeVisible()
+    await userEvent.click(updated.getByRole('button', { name: 'Comment options' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Resolve thread/ }))
+    expect(api.resolveDocumentComment).toHaveBeenCalledWith(flowDocument.id, root.id, true, 2)
+  })
 
   it('opens a document without threads without dispatching empty decoration updates', () => {
     const editor = makeEditor()

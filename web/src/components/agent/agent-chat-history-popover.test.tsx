@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRef } from 'react'
@@ -103,6 +103,7 @@ describe('AgentChatHistoryPopover', () => {
     const signal = api.listAgentSessions.mock.calls[0][1]
     expect(signal?.aborted).toBe(false)
     update({ open: false })
+    expect(api.listAgentSessions).toHaveBeenCalledOnce()
     expect(signal.aborted).toBe(true)
   })
 
@@ -158,7 +159,7 @@ describe('AgentChatHistoryPopover', () => {
     const user = userEvent.setup()
     renderPopover()
     await user.type(screen.getByRole('combobox'), 'zzzq')
-    expect(screen.getByText('No matching history')).toBeInTheDocument()
+    expect(await screen.findByText('No matching history')).toBeInTheDocument()
     expect(screen.queryByRole('option')).not.toBeInTheDocument()
   })
 
@@ -250,9 +251,10 @@ describe('AgentChatHistoryPopover', () => {
     renderPopover({ sessions: [], related: related ? { type: 'document', id: 'doc-1' } : undefined })
     const view = screen.getByRole('listbox').parentElement!
     Object.defineProperties(view, { clientHeight: { value: 300 }, scrollHeight: { value: related ? 600 : 300 } })
-    await act(async () => {})
+    await waitFor(() => expect(api.listAgentSessions).toHaveBeenCalledTimes(related ? 3 : 2))
     expect(api.listAgentSessions.mock.calls).toEqual(related ? [['', expect.any(AbortSignal)], ['two', expect.any(AbortSignal)], ['three', expect.any(AbortSignal)]] : [['', expect.any(AbortSignal)], ['two', expect.any(AbortSignal)]])
-    if (!related) await act(async () => { fireEvent.wheel(view, { deltaY: 1 }) })
+    if (!related) fireEvent.wheel(view, { deltaY: 1 })
+    await screen.findByText(older.title)
     expect(screen.getAllByRole('option')[related ? 0 : 3]).toHaveTextContent(older.title)
   })
 
@@ -267,20 +269,21 @@ describe('AgentChatHistoryPopover', () => {
     })
     const { onSelect } = renderPopover({ sessions: [sessions[5]], toolbarSessionIds: [sessions[5].id] })
     Object.defineProperties(screen.getByRole('listbox').parentElement!, { clientHeight: { value: 200 }, scrollHeight: { get: () => 328 + rows * 2 } })
-    await act(async () => {})
+    await screen.findByText('History 199')
     const cost = { requests: api.listAgentSessions.mock.calls.length, rows }
     console.info('history open', cost)
     expect(cost).toEqual({ requests: 1, rows: 200 })
     const open = screen.getByText('Toolbar').closest('[role=option]')
     expect(open).toHaveAttribute('data-unread', 'true')
     const viewport = screen.getByRole('listbox').parentElement!
-    await act(async () => { fireEvent.scroll(viewport, { target: { scrollTop: 400 } }) })
-    expect(screen.getByText('History 399')).toBeVisible()
+    fireEvent.scroll(viewport, { target: { scrollTop: 400 } })
+    expect(await screen.findByText('History 399')).toBeVisible()
     expect(screen.getByText('Toolbar').closest('[role=option]')).toBe(open)
     expect(viewport.scrollTop).toBe(400)
     expect(api.listAgentSessions).toHaveBeenCalledTimes(2)
     const input = screen.getByRole('combobox')
-    await act(async () => { fireEvent.change(input, { target: { value: 'History 999' } }) })
+    fireEvent.change(input, { target: { value: 'History 999' } })
+    await screen.findByText('History 999')
     expect(api.listAgentSessions.mock.calls).toEqual([['', expect.any(AbortSignal)], ['200', expect.any(AbortSignal)], ['400', expect.any(AbortSignal)], ['600', expect.any(AbortSignal)], ['800', expect.any(AbortSignal)]])
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSelect).toHaveBeenCalledWith(chats[999])
@@ -317,6 +320,7 @@ describe('AgentChatHistoryPopover', () => {
     expect(await screen.findByText('History 0')).toBeVisible()
     expect(screen.queryByText('Load more')).toBeNull()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'History 59' } })
+    await waitFor(() => expect(api.listAgentSessions).toHaveBeenCalledTimes(2))
     expect(screen.queryByText('No matching history')).toBeNull()
     await act(async () => finish())
     expect(screen.getByText('History 59')).toBeVisible()
@@ -332,11 +336,14 @@ describe('AgentChatHistoryPopover', () => {
 
   it('keeps live edits and deletions when a stale page arrives', async () => {
     let finish!: () => void
-    api.listAgentSessions.mockResolvedValueOnce({ items: [sessions[0]], nextCursor: 'older' })
+    const first = Promise.resolve({ items: [sessions[0]], nextCursor: 'older' })
+    api.listAgentSessions.mockReturnValueOnce(first)
       .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ items: sessions.slice(0, 3), nextCursor: '' }) }))
     const { update } = renderPopover({ sessions: sessions.slice(0, 2) })
+    await act(async () => { await first })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
     fireEvent.scroll(screen.getByRole('listbox').parentElement!)
+    await waitFor(() => expect(api.listAgentSessions).toHaveBeenCalledTimes(2))
     const edited = session('a', 'Renamed', MINUTE)
     update({ sessions: [edited] })
     await act(async () => finish())
@@ -352,6 +359,7 @@ describe('AgentChatHistoryPopover', () => {
     const { update } = renderPopover({ sessions: [] })
     expect(await screen.findByText(sessions[0].title)).toBeVisible()
     fireEvent.scroll(screen.getByRole('listbox').parentElement!)
+    await waitFor(() => expect(api.listAgentSessions).toHaveBeenCalledTimes(2))
     update({ sessions: [], removed: new Set([sessions[0].id]) })
     expect(screen.queryByText(sessions[0].title)).toBeNull()
     update({ open: false })

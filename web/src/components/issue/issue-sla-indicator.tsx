@@ -1,11 +1,11 @@
 import { Clock3, Flame } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
-import type { IssueSLA } from '@/types/flow'
+import type { IssueListSLA } from '@/types/flow'
 
 import './issue-sla-indicator.css'
 
-export function IssueSLAIndicator({ sla, ruleName, compact = false }: { sla: IssueSLA; ruleName?: string; compact?: boolean }) {
+export function IssueSLAIndicator({ sla, ruleName, compact = false }: { sla: IssueListSLA; ruleName?: string; compact?: boolean }) {
   const [, refresh] = useState(0)
   useEffect(() => {
     if (sla.status !== 'active') return
@@ -20,7 +20,7 @@ export function IssueSLAIndicator({ sla, ruleName, compact = false }: { sla: Iss
   </span>
 }
 
-function slaLabel(sla: IssueSLA) {
+function slaLabel(sla: IssueListSLA) {
   if (sla.status === 'breached') return 'Breached'
   if (sla.status === 'completed') return 'Met'
   if (sla.status === 'removed') return 'Removed'

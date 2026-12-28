@@ -94,8 +94,10 @@ function subscribeToPrint(notify: () => void) {
   }
 }
 
-export function useEditorPrinting() {
-  return useSyncExternalStore(subscribeToPrint, () => printing)
+const skipPrintSubscription = () => () => {}
+
+export function useEditorPrinting(enabled = true) {
+  return useSyncExternalStore(enabled ? subscribeToPrint : skipPrintSubscription, () => enabled && printing)
 }
 
 export function observe(element: HTMLElement, setLive: Slot['setLive'], live: boolean, eager: boolean) {

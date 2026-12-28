@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -36,7 +37,58 @@ beforeEach(() => {
   api.restoreTrashEntry.mockReset().mockResolvedValue(undefined)
   confirm.mockReset().mockResolvedValue(true)
 })
-afterEach(() => { vi.useRealTimers(); localStorage.clear() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear() })
+
+function issueTrash(count: number) {
+  return Array.from({ length: count }, (_, i): TrashEntry => ({
+    id: `trash-${i}`, resourceId: `issue-${i}`, resourceType: 'issue', teamIds: ['team-1'],
+    title: `Issue ${i}`, deletedBy: viewer, deletedAt: minutesAgo(i), expiresAt: minutesAgo(-60),
+  }))
+}
+
+function issueArchive(trash: TrashEntry[], onReload = vi.fn().mockResolvedValue(undefined)) {
+  const data = makeBootstrap({ trash })
+  return <I18nProvider><VirtuosoMockContext.Provider value={{ itemHeight: 45, viewportHeight: 450 }}>
+    <TeamArchivePage data={data} team={data.teams[0]} tab="recently-deleted" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+}
+
+it('windows only lists over 80 entries and keeps the full count', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const { container, rerender } = render(issueArchive(issueTrash(80)))
+  const size = () => container.querySelectorAll('[data-trash-id]').length
+  expect(size()).toBe(80)
+  rerender(issueArchive(issueTrash(81)))
+  expect(size()).toBeLessThan(40)
+  rerender(issueArchive(issueTrash(500)))
+  expect(container.querySelector('.archive-count')).toHaveTextContent('500')
+  expect(screen.getByText('Issue 0')).toBeVisible()
+  expect(size()).toBeLessThan(40)
+})
+
+it('keeps a remote edit, focus and the first open menu on the same trash entry as rows move', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const rows = issueTrash(100)
+  const { container, rerender } = render(issueArchive(rows))
+  const edited = { ...rows[2], title: 'Edited elsewhere', deletedBy: { ...viewer, displayName: 'New name' } }
+  const onReload = vi.fn().mockResolvedValue(undefined)
+  rerender(issueArchive(rows.with(2, edited), onReload))
+  const row = screen.getByText(edited.title).closest<HTMLElement>('[data-trash-id]')!
+  expect(within(row).getByText('New name')).toBeVisible()
+  const button = within(row).getByRole('button')
+  act(() => button.focus())
+  const list = container.querySelector('.archive-list')!
+  fireEvent.scroll(list, { target: { scrollTop: 1800 } })
+  expect(button).toHaveFocus()
+  fireEvent.contextMenu(row)
+  await screen.findByRole('menuitem', { name: 'Restore' })
+  rerender(issueArchive([...rows.slice(3, 75), edited, ...rows.slice(75)], onReload))
+  expect(row).toBeInTheDocument()
+  expect(list.scrollTop).toBe(1800)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' }))
+  await waitFor(() => expect(api.restoreTrashEntry).toHaveBeenCalledWith(edited.id))
+  await waitFor(() => expect(onReload).toHaveBeenCalledWith([edited.resourceId]))
+})
 
 it('lists deleted documents like the documents list: glyph, title, muted parent and a relative date', () => {
   const base = makeBootstrap()
@@ -107,4 +159,59 @@ it('says when trash rows are deleted permanently, using the server retention', (
 it('falls back to 30 days when the server does not say', () => {
   const { container } = renderArchive([entry('trash-1', documentPayload({ id: 'doc-1' }), minutesAgo(5))])
   expect(container.querySelector('time.archive-doc-date')?.getAttribute('title')).toMatch(/deleted permanently after 30 days$/)
+})
+
+function action(index: number) {
+  return within(screen.getByText(`Issue ${index}`).closest('[data-trash-id]')!).getByRole('button')
+}
+
+it('prints all Trash entries, then restores the window, position and focused action', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const { container } = render(issueArchive(issueTrash(100)))
+  const list = container.querySelector('.archive-list')!
+  act(() => action(2).focus())
+  fireEvent.scroll(list, { target: { scrollTop: 1800 } })
+  const ids = () => [...list.querySelectorAll<HTMLElement>('[data-trash-id]')].map(row => row.dataset.trashId)
+  expect(ids().length).toBeLessThan(40)
+  act(() => { window.dispatchEvent(new Event('beforeprint')) })
+  const printed = ids()
+  list.scrollTop = 0
+  act(() => { window.dispatchEvent(new Event('afterprint')) })
+  expect(printed).toEqual(issueTrash(100).map(row => row.id))
+  expect(ids().length).toBeLessThan(40)
+  expect(list.scrollTop).toBe(1800)
+  expect(action(2)).toHaveFocus()
+})
+
+it.each([[100, 2, 3], [100, 99, 98], [3, 1, 2], [1, 0, undefined]] as const)(
+  'returns focus in a list of %i Trash entries after removing index %i', async (count, index, next) => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    const rows = issueTrash(count)
+    const { rerender } = render(issueArchive(rows))
+    act(() => action(index).focus())
+    await act(async () => rerender(issueArchive(rows.filter((_, i) => i !== index))))
+    expect(next === undefined ? screen.getByRole('link', { current: 'page' }) : action(next)).toHaveFocus()
+  },
+)
+
+it('leaves focus on a different control when a Trash entry goes away', () => {
+  const rows = issueTrash(3)
+  const { rerender } = render(issueArchive(rows))
+  act(() => action(1).focus())
+  const link = screen.getByRole('link', { name: 'Projects' })
+  act(() => link.focus())
+  rerender(issueArchive(rows.slice(2)))
+  expect(link).toHaveFocus()
+})
+
+it('moves to the next action after the focused entry moved outside the visible window', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const rows = issueTrash(100)
+  const { rerender } = render(issueArchive(rows))
+  act(() => action(2).focus())
+  const remaining = rows.filter((_, index) => index !== 2)
+  rerender(issueArchive(remaining.toSpliced(60, 0, rows[2])))
+  expect(action(2)).toHaveFocus()
+  await act(async () => rerender(issueArchive(remaining)))
+  expect(action(61)).toHaveFocus()
 })

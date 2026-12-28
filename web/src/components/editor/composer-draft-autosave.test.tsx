@@ -561,6 +561,69 @@ describe('comment draft autosave', () => {
     }
   })
 
+  it.each(['independent', 'kept'])('uses the %s draft key when the previous editor reports a late failure', async mode => {
+    let fail!: (error: Error) => void
+    const create = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject })).mockResolvedValue(undefined)
+    const props = issueProps({ onCreateComment: create })
+    const send = () => fireEvent.click(screen.getByLabelText('Submit comment'))
+    const first = await mount(props)
+    typeText('Same words')
+    send()
+    first.unmount()
+    await tick(10)
+    if (mode === 'independent') {
+      vi.useRealTimers()
+      await mount(props)
+      expect(editor().isEmpty).toBe(true)
+      typeText('Same words')
+    }
+    await act(async () => fail(networkDown()))
+    await tick()
+    if (mode === 'kept') {
+      vi.useRealTimers()
+      await mount(props)
+    }
+    expect(editor().getText()).toBe('Same words')
+    send()
+    await tick()
+    expect(create.mock.calls[1][2] === create.mock.calls[0][2]).toBe(mode === 'kept')
+    await settle()
+  })
+
+  it.each(['kept', 'discarded', 'changed', 'formatted'])('scopes a failed comment key to the %s draft after remount', async mode => {
+    const create = vi.fn().mockRejectedValueOnce(networkDown()).mockResolvedValue(undefined)
+    const props = issueProps({ onCreateComment: create })
+    const send = () => fireEvent.click(screen.getByLabelText('Submit comment'))
+    const view = await mount(props)
+    typeText('First')
+    send()
+    await tick()
+    await settle()
+    expect(editor().getText()).toBe('First')
+    expect(recordsFor(issueId)).toHaveLength(1)
+    if (mode === 'discarded') act(() => { editor().commands.clearContent() })
+    if (mode === 'changed') typeText(' version')
+    if (mode === 'formatted') act(() => { editor().chain().selectAll().toggleBold().run() })
+    await settle()
+    view.unmount()
+    vi.useRealTimers()
+    await mount({ ...props, drafts: recordsFor(issueId) })
+    if (mode === 'discarded') {
+      expect(editor().isEmpty).toBe(true)
+      typeText('First')
+    }
+    send()
+    await tick()
+    expect(create.mock.calls[1][0]).toBe(mode === 'changed' ? 'First version' : 'First')
+    expect(create.mock.calls[1][2] === create.mock.calls[0][2]).toBe(mode === 'kept')
+    await settle()
+    typeText('First')
+    send()
+    await tick()
+    expect(create.mock.calls[2][2]).not.toBe(create.mock.calls[0][2])
+    await settle()
+  })
+
   it('6. a failed send restores the body, its mention and its attachment, and keeps the one draft', async () => {
     const bodyData = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see ' }, { type: 'mention', attrs: { id: 'app-restore', label: 'Build agent' } }, { type: 'text', text: ' here' }] }, { type: 'image', attrs: { src: 'https://files.example.test/shot.png', alt: 'shot' } }] }
     const draft = seeded(issueId, 'see @Build agent here', bodyData)

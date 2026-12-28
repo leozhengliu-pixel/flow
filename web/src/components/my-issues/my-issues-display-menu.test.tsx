@@ -1,4 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { useState } from 'react'
+import * as hints from '@/components/ui/tooltip'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -11,6 +13,64 @@ vi.mock('@/hooks/use-phone-layout',()=>({usePhoneLayout:()=>layout.phone}))
 
 describe('display options: nested sub-issues', () => {
   beforeEach(()=>{layout.desktop=false;layout.phone=false})
+  it('shows the Display hint when keyboard focus is the first input on a phone', async () => {
+    layout.phone = true
+    render(<I18nProvider><MyIssuesDisplayMenu phoneIssueMenu open={false} onOpenChange={vi.fn()} options={createIssueDisplayOptions()} onChange={vi.fn()}/></I18nProvider>)
+    await userEvent.tab()
+    expect(screen.getByRole('button', { name: 'Display options' })).toHaveFocus()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Show display options')
+  })
+  it('keeps the Display hint for keyboard focus without opening it between touch release and click', async () => {
+    layout.phone = true
+    render(<I18nProvider><MyIssuesDisplayMenu phoneIssueMenu open={false} onOpenChange={vi.fn()} options={createIssueDisplayOptions()} onChange={vi.fn()}/></I18nProvider>)
+    const button = screen.getByRole('button', { name: 'Display options' })
+    fireEvent.pointerOver(button, { pointerType: 'touch' })
+    fireEvent.pointerDown(button, { pointerType: 'touch' })
+    fireEvent.pointerUp(button, { pointerType: 'touch' })
+    fireEvent.focusIn(button)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    fireEvent.focusOut(button)
+    await userEvent.tab()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Show display options')
+  })
+  it('shows phone Display values without mounting the closed option lists on the first tap', async () => {
+    layout.phone = true
+    const onChange = vi.fn()
+    function View() {
+      const [open, setOpen] = useState(false)
+      return <I18nProvider><MyIssuesDisplayMenu phoneIssueMenu open={open} onOpenChange={setOpen} options={createIssueDisplayOptions({ grouping: 'status' })} onChange={onChange}/></I18nProvider>
+    }
+    render(<View/>)
+    // Closed selects can mount options in detached fragments, outside screen queries.
+    const attributes = vi.spyOn(Element.prototype, 'setAttribute')
+    try {
+      await userEvent.click(screen.getByRole('button', { name: 'Display options' }))
+      expect(screen.getByRole('tab', { name: 'Board' })).toBeEnabled()
+      const grouping = screen.getByRole('combobox', { name: 'Grouping' })
+      expect(grouping).toHaveTextContent('Status')
+      expect.soft(grouping).toHaveAttribute('dir', 'ltr')
+      expect.soft(grouping.firstElementChild).toHaveStyle({ pointerEvents: 'none' })
+      expect(attributes.mock.calls.filter(([key, value]) => key === 'role' && value === 'option')).toHaveLength(0)
+      await userEvent.click(grouping)
+      await userEvent.click(screen.getByRole('option', { name: 'Priority' }))
+      expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ grouping: 'priority' }))
+    } finally {
+      attributes.mockRestore()
+    }
+  })
+  it('waits for the first Display interaction and shows the updated layout', async () => {
+    const hint = vi.spyOn(hints, 'FlowTooltip')
+    function View({ board }: { board: boolean }) {
+      const [open, setOpen] = useState(false)
+      return <I18nProvider><MyIssuesDisplayMenu open={open} onOpenChange={setOpen} options={createIssueDisplayOptions({ layout: board ? 'board' : 'list' })} onChange={vi.fn()}/></I18nProvider>
+    }
+    const view = render(<View board={false}/>)
+    view.rerender(<View board/>)
+    expect(hint).toHaveBeenCalledTimes(0)
+    hint.mockRestore()
+    await userEvent.click(screen.getByRole('button', { name: 'Display options' }))
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
+  })
   it('compares saved defaults independently of property insertion order and absent optional values', () => {
     const left = createIssueDisplayOptions({ properties: ['id', 'status'] })
     expect(issueDisplayEqual(left, createIssueDisplayOptions({ properties: ['status', 'id'], showArchived: undefined }))).toBe(true)
