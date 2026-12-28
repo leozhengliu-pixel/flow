@@ -56,17 +56,21 @@ func (f referenceFixture) versionSQL(t *testing.T, q string, args ...any) {
 	}
 }
 
-func (f referenceFixture) syncState(t *testing.T) any {
+type referenceSyncState struct {
+	Issues, Versions, History, CollectionCounts, ScopeCounts, Events [][]any
+}
+
+func (f referenceFixture) syncState(t *testing.T) referenceSyncState {
 	t.Helper()
 	reader := &scaleTriageWriterFixture{reader: &scaleDatabase{config: store.DatabaseConfig{Driver: f.db.driver}, reader: f.db.DB}}
 	ws := f.data.Workspace
-	return []any{
-		reader.rows(t, "SELECT id,version,data FROM issue_records WHERE workspace_key=? ORDER BY id", ws.URLKey),
-		reader.rows(t, "SELECT record_key,version,deleted FROM record_versions WHERE workspace_key=? AND field='issues' ORDER BY record_key", ws.URLKey),
-		reader.rows(t, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' ORDER BY resource_id", ws.URLKey),
-		reader.rows(t, "SELECT total FROM issue_collection_counts WHERE workspace_key=?", ws.URLKey),
-		reader.rows(t, "SELECT scope_type,scope_id,state_id,state_type,priority,archived,total FROM issue_scope_counts WHERE workspace_key=? ORDER BY scope_type,scope_id,state_id,state_type,priority,archived", ws.URLKey),
-		reader.rows(t, "SELECT id,event_type,aggregate_id,payload FROM domain_events WHERE workspace_id=? ORDER BY id", ws.ID),
+	return referenceSyncState{
+		Issues:           reader.rows(t, "SELECT id,version,data FROM issue_records WHERE workspace_key=? ORDER BY id", ws.URLKey),
+		Versions:         reader.rows(t, "SELECT record_key,version,deleted FROM record_versions WHERE workspace_key=? AND field='issues' ORDER BY record_key", ws.URLKey),
+		History:          reader.rows(t, "SELECT resource_id,data FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' ORDER BY resource_id", ws.URLKey),
+		CollectionCounts: reader.rows(t, "SELECT total FROM issue_collection_counts WHERE workspace_key=?", ws.URLKey),
+		ScopeCounts:      reader.rows(t, "SELECT scope_type,scope_id,state_id,state_type,priority,archived,total FROM issue_scope_counts WHERE workspace_key=? ORDER BY scope_type,scope_id,state_id,state_type,priority,archived", ws.URLKey),
+		Events:           reader.rows(t, "SELECT id,event_type,aggregate_id,payload FROM domain_events WHERE workspace_id=? ORDER BY id", ws.ID),
 	}
 }
 

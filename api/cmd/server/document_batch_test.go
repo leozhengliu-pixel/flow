@@ -331,9 +331,10 @@ func TestProjectAddressCandidates(t *testing.T) {
 		t.Run(tc.ref, func(t *testing.T) {
 			path := "/api/projects/" + tc.ref
 			r := scaleSmallReadRequest(f.scalePlatformFixture, path)
-			w, count, _ := f.readResources(t, rec, r, true)
+			r.Header.Set("X-Request-ID", "project-address-comparison")
+			w, count, _ := f.readResources(t, rec, r.Clone(r.Context()), true)
 			want := httptest.NewRecorder()
-			f.host.Config.Handler.ServeHTTP(want, scaleSmallReadRequest(f.scalePlatformFixture, path))
+			f.host.Config.Handler.ServeHTTP(want, r)
 			if w.Code != want.Code || !bytes.Equal(w.Body.Bytes(), want.Body.Bytes()) {
 				t.Fatalf("SQL and installed responses differ: %d vs %d", w.Code, want.Code)
 			}

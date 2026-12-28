@@ -95,6 +95,9 @@ func TestStaleSweepDifferential(t *testing.T) {
 	for _, original := range []bool{true, false} {
 		var head int64
 		got, started := f.run(t, "warm", func(s *server) *httptest.ResponseRecorder {
+			// Restoring the fixture adds counter deltas. Start both runs
+			// without empty buckets left by an earlier set of issues.
+			f.exec(t, `DELETE FROM issue_scope_counts WHERE workspace_key=? AND total=0`, ws)
 			head = issueGoldenHead(t, s.store, ws)
 			edit := func() {
 				priority := 3

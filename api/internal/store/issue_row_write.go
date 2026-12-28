@@ -462,7 +462,7 @@ func (w *issueRowWrite) loadPoints(ctx context.Context, rows *issueRowInputs, ta
 			return err
 		}
 		for _, key := range documents {
-			var document domain.Document
+			var document documentScopeLinks
 			if row, found := rows.rows[key]; found {
 				if err := json.Unmarshal(row.Data, &document); err != nil {
 					return err

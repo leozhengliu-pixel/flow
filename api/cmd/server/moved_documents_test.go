@@ -145,8 +145,14 @@ func measureMovedDocuments(t *testing.T, f referenceFixture, rec *telemetry.Reco
 		mu.Lock()
 		defer mu.Unlock()
 		mark()
-		if locked.IsZero() && strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (") && len(args) > 2 && args[1] == "documents" {
-			locking = true
+		if locked.IsZero() && len(args) > 2 && args[1] == "documents" && strings.Contains(q, "record_key IN (") {
+			// The standalone SQLite writer already holds the write lock
+			// when it reads the attached rows' orders and sizes.
+			if f.db.driver == "sqlite" {
+				locking = strings.HasPrefix(q, "SELECT record_key,collection_order,LENGTH(CAST(data AS BLOB)) FROM workspace_metadata_records ")
+			} else {
+				locking = strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.HasSuffix(q, " FOR UPDATE")
+			}
 		}
 		split()
 		group = stats.observe(q, args)

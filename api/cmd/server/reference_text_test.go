@@ -445,7 +445,9 @@ func TestReferenceTextDifferential(t *testing.T) {
 				}
 			}
 			w := httptest.NewRecorder()
-			f.host.Config.Handler.ServeHTTP(w, f.request(t, http.MethodPost, "/api/agent/sessions", map[string]any{"message": "Summarize", kind + "Ids": ids}))
+			r := f.request(t, http.MethodPost, "/api/agent/sessions", map[string]any{"message": "Summarize", kind + "Ids": ids})
+			r.Header.Set("X-Request-ID", "reference-refusal-comparison")
+			f.host.Config.Handler.ServeHTTP(w, r)
 			if w.Code != http.StatusBadRequest || n > 1 && w.Body.String() != prior {
 				t.Fatalf("different refusal for %s, HTTP %d", kind, w.Code)
 			}
