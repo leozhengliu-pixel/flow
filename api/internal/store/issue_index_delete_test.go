@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"flow/api/internal/domain"
 )
 
 func TestIssueIndexDeleteDifferential(t *testing.T) {
@@ -136,31 +138,11 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 		})
 	}
 	t.Run("identity", func(t *testing.T) {
-		// Seed the retained key first. Only distinct owners can both
-		// store "keep" under the table's primary key collation.
-		for _, other := range []string{"Case", "cáse", "case "} {
-			tx, err := f.db.BeginTx(t.Context(), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			syncRows := func(ids []string, rows [][]string) {
-				if err := syncIssueIndexRows(t.Context(), tx, ws, "issue_subscriber_records", []string{"issue_id", "user_id"}, 2, ids, rows); err != nil {
-					tx.Rollback()
-					t.Fatal(err)
-				}
-			}
-			syncRows([]string{"case", other}, [][]string{{"case", "drop1"}, {"case", "drop2"}, {other, "keep"}})
-			if _, err := tx.ExecContext(t.Context(), "INSERT INTO issue_subscriber_records(workspace_key,issue_id,user_id) VALUES(?,?,?) ON CONFLICT DO NOTHING", ws, "case", "keep"); err != nil {
-				tx.Rollback()
-				t.Fatal(err)
-			}
-			syncRows([]string{"case"}, nil)
-			var id, user string
-			var count int
-			err = tx.QueryRowContext(t.Context(), "SELECT COUNT(*),MIN(issue_id),MIN(user_id) FROM issue_subscriber_records WHERE workspace_key=?", ws).Scan(&count, &id, &user)
-			tx.Rollback()
-			if err != nil || count != 1 || id != other || user != "keep" {
-				t.Fatalf("retained %q/%q for %q: %v", id, user, other, err)
+		for _, owner := range [][2]string{{ws, "Case"}, {ws, "cáse"}, {ws, "case "}, {strings.ToUpper(ws), "case"}, {ws + " ", "case"}} {
+			base := indexOwnerOutcome(t, f, owner, true)
+			got := indexOwnerOutcome(t, f, owner, false)
+			if !reflect.DeepEqual(got, base) {
+				t.Fatalf("owner %q: grouped %v, base %v", owner, got, base)
 			}
 		}
 	})
@@ -323,5 +305,77 @@ func checkIndexDeletePlan(t *testing.T, f scaleFixture) {
 				}
 			}
 		})
+	}
+}
+
+// The point control uses the original unfiltered owner lookup independently
+// of the writer. The database decides which spellings compare equal.
+func indexOwnerOutcome(t *testing.T, f scaleFixture, owner [2]string, base bool) []any {
+	t.Helper()
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	issue := domain.Issue{ID: "case", Identifier: "INDEX-1", Number: 1, Title: "Index", Version: 1, Creator: f.data.Viewer, Team: f.data.Teams[0], State: f.data.States[0]}
+	if err := f.writeIssueRecord(ctx, tx, ws, issue); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := tx.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(q string, args ...any) []string {
+		t.Helper()
+		got, err := queryStrings(ctx, tx, q, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// Include a shared suffix where both physical tuples fit.
+	for _, key := range [][3]string{{owner[0], owner[1], "shared"}, {ws, "case", "shared"}, {ws, "case", "first"}, {ws, "case", "second"}, {owner[0], owner[1], "other"}} {
+		exec("INSERT INTO issue_subscriber_records(workspace_key,issue_id,user_id) VALUES(?,?,?) ON CONFLICT DO NOTHING", key[0], key[1], key[2])
+	}
+	exec("INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,?,'user','reader','viewer')", owner[0], owner[1])
+	if base {
+		rows, err := tx.QueryContext(ctx, "SELECT issue_id,user_id FROM issue_subscriber_records WHERE workspace_key=? AND issue_id IN (?)", ws, "case")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keys [][2]string
+		for rows.Next() {
+			var pair [2]string
+			if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+				rows.Close()
+				t.Fatal(err)
+			}
+			keys = append(keys, pair)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			t.Fatal(err)
+		}
+		for _, pair := range keys {
+			exec("DELETE FROM issue_subscriber_records WHERE workspace_key=? AND issue_id=? AND user_id=?", ws, pair[0], pair[1])
+		}
+		for _, id := range read("SELECT issue_id FROM issue_permission_records WHERE workspace_key=? AND issue_id IN (?)", ws, "case") {
+			exec("DELETE FROM issue_permission_records WHERE workspace_key=? AND issue_id=? AND subject_type=? AND subject_id=?", ws, id, "user", "reader")
+		}
+	} else if err := syncIssueIndexes(ctx, tx, ws, []domain.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := readAuthzEpoch(ctx, tx, f.data.Workspace.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []any{
+		epoch,
+		read("SELECT user_id FROM issue_subscriber_records WHERE workspace_key IN (?,?) ORDER BY issue_id,user_id", ws, owner[0]),
+		read("SELECT issue_id FROM issue_permission_records WHERE workspace_key IN (?,?)", ws, owner[0]),
+		read("SELECT p.subject_id FROM issue_records i JOIN issue_permission_records p ON p.issue_id=i.id AND p.workspace_key=i.workspace_key WHERE i.workspace_key=? AND i.id=?", ws, "case"),
+		read("SELECT record_key FROM record_journal_dirty WHERE tx_id=? AND field='@authz' ORDER BY record_key", tx.journalToken),
 	}
 }

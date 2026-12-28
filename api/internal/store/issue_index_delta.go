@@ -130,14 +130,7 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	preimage, _ := ctx.Value(emptyIssueIndexesKey{}).(emptyIssueIndexes)
 	empty := len(ids) == 1 && preimage.tx == tx && preimage.workspace == workspace && preimage.id == ids[0] && slices.Contains(issueIndexTables[:], table)
 	for start := 0; !empty && start < len(ids); start += 250 {
-		batch := ids[start:min(start+250, len(ids))]
-		where, args := bindList("issue_id", batch)
-		if tx.dialect == "mysql" {
-			// Retain the indexed lookup and restrict the diff to byte-identical owners.
-			exact, values := bindList("CAST(issue_id AS BINARY)", batch)
-			where += " AND workspace_key=CAST(? AS BINARY) AND " + exact
-			args = append(append(args, workspace), values...)
-		}
+		where, args := bindList("issue_id", ids[start:min(start+250, len(ids))])
 		rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+from+" WHERE workspace_key=? AND "+where+lock, append([]any{workspace}, args...)...)
 		if err != nil {
 			return err
