@@ -375,6 +375,29 @@ it.each([true, false])('requires new typing after losing a match and blocks exit
   expect(choose).not.toHaveBeenCalled()
 })
 
+it.each([false, true])('activates workspace Create after the last match disappears, phone %s', async phone => {
+  const media = window.matchMedia
+  const mock = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: phone && query === '(max-width: 767px)' }))
+  onTestFinished(() => { mock.mockRestore() })
+  const user = userEvent.setup()
+  const create = vi.fn()
+  const menu = (options: PropertyOption[]) => <I18nProvider><PropertyMenu multiple label="Labels" options={options} onCreate={create}/></I18nProvider>
+  const view = render(menu([{ id: 'launch', label: 'Launch' }]))
+  const trigger = screen.getByRole('combobox')
+  await user.click(trigger)
+  await user.type(screen.getByRole('textbox'), 'Launch')
+  expect(screen.getByRole('option', { name: 'Launch' })).toBeVisible()
+  view.rerender(menu([]))
+  await user.keyboard('{Enter}')
+  expect(create).not.toHaveBeenCalled()
+  await user.tab()
+  expect(screen.getByRole('option', { name: /Create new workspace label/ })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(create).toHaveBeenCalledExactlyOnceWith('Launch')
+  await user.click(trigger)
+  expect(screen.getByRole('textbox')).toHaveValue('')
+})
+
 it('activates the focused Create button after a group match disappears', async () => {
   const user = userEvent.setup()
   const create = vi.fn()

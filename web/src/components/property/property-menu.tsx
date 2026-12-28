@@ -422,7 +422,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
     }
     // Losing the last match must not turn Enter into a create or first-row action.
-    if (event.key === 'Enter' && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
+    if (event.key === 'Enter' && event.target === commandInputRef.current && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
     if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
     if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) {
       event.preventDefault()
