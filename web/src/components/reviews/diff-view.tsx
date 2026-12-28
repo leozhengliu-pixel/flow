@@ -7,13 +7,11 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Popover from "@radix-ui/react-popover";
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { ArrowRight, Columns2, Copy, ExternalLink, GitCommitHorizontal, ListTree, MessageSquare, MoreHorizontal, Rows2, Search } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiffContentRows, DiffInlineComposer, type DiffCommentTarget } from "@/components/reviews/diff-content";
-import { UNSAFE_DataRouterContext } from "react-router-dom";
-import { confirmAction } from "@/components/ui/action-dialog-service";
-import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
-import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
+import { ReviewDraftHost, useReviewDraft } from "./review-drafts";
+import { useStableCallback } from "@/hooks/use-latest-ref";
 import { Toggle } from "@/components/ui/toggle";
 import { DisplayIcon } from "@/components/ui/view-action-icons";
 import { useDiffFilesQuery } from "@/hooks/use-diff-files-query";
@@ -54,7 +52,11 @@ function readPreferences(): { mode: DiffViewMode; wrap: boolean; hideReviewed: b
   }
 }
 
-export function DiffView({
+export function DiffView(props: Parameters<typeof ReviewDiff>[0]) {
+  return <ReviewDraftHost><ReviewDiff {...props}/></ReviewDraftHost>;
+}
+
+function ReviewDiff({
   review,
   onReload,
   editable = false,
@@ -111,17 +113,9 @@ export function DiffView({
     }
   }
   const [hovered, setHovered] = useState<string | null>(null);
-  // The composer can unmount while its file is collapsed or the layout changes.
-  const [commentLine, setCommentLine] = useState<DiffCommentTarget | null>(null);
-  const latestLine = useLatestRef(commentLine);
-  const draft = useRef("");
-  const clearComment = () => {
-    draft.current = "";
-    setCommentLine(null);
-  };
-  const hasRouter = useContext(UNSAFE_DataRouterContext) !== null;
-  const confirmDiscard = () => confirmAction(t("Discard changes?"), { confirmLabel: t("Discard"), danger: true });
-  const [commentBusy, setCommentBusy] = useState(false);
+  const { draft, replace, confirmDiscard } = useReviewDraft(review.id);
+  const commentLine = draft?.target;
+  const clearComment = () => replace();
   const filterInput = useRef<HTMLInputElement>(null);
   const largeReview = useMemo(() => review.files.reduce((sum, file) => sum + file.additions + file.deletions, 0) >= 1000, [review.files]);
   const { files, ready } = useDiffFilesQuery(review, { variant: "basic", enableAgentContext: true });
@@ -194,32 +188,29 @@ export function DiffView({
 
   const startComment = useStableCallback(async (target: DiffCommentTarget) => {
     if (commentLine?.path === target.path && commentLine.side === target.side && commentLine.line === target.line) return;
-    if (draft.current && !(await confirmDiscard())) return;
-    draft.current = "";
-    setCommentLine(target);
+    if (draft?.body.current && !(await confirmDiscard())) return;
+    replace({ target, body: { current: "" }, busy: false });
   });
   const editLine = useCallback(({ path, line, content }: { path: string; line: DiffLine; content: string }) => {
     onEditLine?.({ path, lineNumber: line.newNumber ?? line.oldNumber ?? 0, content });
   }, [onEditLine]);
 
   const submitInlineComment = async (body: string) => {
-    if (!commentLine || commentBusy || !body.trim()) return;
-    setCommentBusy(true);
+    if (!draft || draft.busy || !body.trim()) return;
+    replace({ ...draft, busy: true });
     try {
-      await commentOnReview(review.id, body.trim(), commentLine);
+      await commentOnReview(review.id, body.trim(), draft.target);
       refreshAfterConfirmedWrite(onReload);
-      if (latestLine.current === commentLine && draft.current === body) clearComment();
+      replace(draft.body.current === body ? undefined : { ...draft, busy: false });
       toast.success(t("Comment added"));
     } catch (error) {
+      replace({ ...draft, busy: false });
       toast.error(error instanceof Error ? error.message : t("Could not submit comment"));
-    } finally {
-      setCommentBusy(false);
     }
   };
 
   return (
     <div className={`review-changes${editable ? " is-editable" : ""}${preferences.wrap ? " is-wrapped" : ""}`}>
-      {commentLine && hasRouter && <DraftNavigation dirty={() => Boolean(draft.current)} confirm={confirmDiscard} />}
       <header className="review-changes-toolbar">
         <button type="button" className="review-toolbar-pill" aria-pressed={treeOpen} onClick={() => setTreeOpen((value) => !value)}>
           <ListTree />
@@ -283,9 +274,7 @@ export function DiffView({
                 {onEditableChange && (
                   <div className="review-list-options__row">
                     <span>{t("Edit diff")}</span>
-                    <Toggle label={t("Edit diff")} checked={editable} onChange={async value => {
-                      if (!draft.current || await confirmDiscard()) onEditableChange(value);
-                    }} />
+                    <Toggle label={t("Edit diff")} checked={editable} onChange={onEditableChange} />
                   </div>
                 )}
               </div>
@@ -402,13 +391,13 @@ export function DiffView({
                                 } : undefined}
                               />
                             ))}
-                            {composing && (
+                            {composing && draft && (
                               <DiffInlineComposer
                                 line={line}
                                 side={side}
-                                readDraft={() => draft.current}
-                                onBodyChange={value => { draft.current = value; }}
-                                busy={commentBusy}
+                                readDraft={() => draft.body.current}
+                                onBodyChange={value => { draft.body.current = value; }}
+                                busy={draft.busy}
                                 onCancel={clearComment}
                                 onSubmit={submitInlineComment}
                               />
@@ -426,11 +415,6 @@ export function DiffView({
       </div>
     </div>
   );
-}
-
-function DraftNavigation({ dirty, confirm }: { dirty: () => boolean; confirm: () => Promise<boolean> }) {
-  useUnsavedNavigation(dirty, confirm);
-  return null;
 }
 
 function FileActions({ path, url }: { path: string; url: string }) {
