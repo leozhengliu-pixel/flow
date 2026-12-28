@@ -41,10 +41,21 @@ func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFix
 func seedReferenceIssueIDs(t *testing.T, issues, projects, people int, issueID func(int) string) referenceFixture {
 	t.Helper()
 	enableLocalStoreShadowTest(t)
-	return seedReferenceDatabase(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people)
+	return seedReferenceRows(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people, issueID, nil)
+}
+
+func seedReferenceIssues(t *testing.T, issues, projects, people int, edit func(int, *domain.Issue, []domain.User)) referenceFixture {
+	t.Helper()
+	enableLocalStoreShadowTest(t)
+	return seedReferenceRows(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people, referenceIssue, edit)
 }
 
 func seedReferenceDatabase(t *testing.T, cfg store.DatabaseConfig, issues, projects, people int) referenceFixture {
+	t.Helper()
+	return seedReferenceRows(t, cfg, issues, projects, people, referenceIssue, nil)
+}
+
+func seedReferenceRows(t *testing.T, cfg store.DatabaseConfig, issues, projects, people int, issueID func(int) string, edit func(int, *domain.Issue, []domain.User)) referenceFixture {
 	t.Helper()
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
@@ -86,6 +97,9 @@ func seedReferenceDatabase(t *testing.T, cfg store.DatabaseConfig, issues, proje
 			when := at.Add(time.Duration(n) * time.Second)
 			part[i] = domain.Issue{ID: issueID(n), Title: referenceIssue(n), Number: n + 1, Identifier: fmt.Sprintf("%s-%d", team.Key, n+1),
 				Version: 1, Team: team, State: f.data.States[0], Creator: f.data.Viewer, CreatedAt: when, UpdatedAt: when}
+			if edit != nil {
+				edit(n, &part[i], users)
+			}
 		}
 		if err := repo.ImportIssues(ctx, ws.URLKey, part); err != nil {
 			t.Fatal(err)
