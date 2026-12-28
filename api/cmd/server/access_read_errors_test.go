@@ -12,6 +12,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/store"
 )
 
 func codingRoleForTesting(t *testing.T, s *server, workspace, userID string) string {
@@ -33,10 +34,14 @@ func failInstalledRead(ctx context.Context, method string) *settingsReadFault {
 const installedFieldsRead = ".waitLegacyViewLane"
 
 // unreadPasskeys refuses the passkeys of every workspace.
-type unreadPasskeys struct{ context.Context }
+type unreadPasskeys struct {
+	context.Context
+	fired atomic.Bool
+}
 
-func (c unreadPasskeys) Err() error {
+func (c *unreadPasskeys) Err() error {
 	if calledFrom(".BeginInstalledMetadataRead") && outageInWriter("accountPasskeys") {
+		c.fired.Store(true)
 		return context.DeadlineExceeded
 	}
 	return c.Context.Err()
@@ -101,16 +106,25 @@ func TestUnreadPasskeyKeepsSecondFactor(t *testing.T) {
 				t.Errorf("%s: allowed %v, status %d", name, allowed, w.Code)
 			}
 		}
-		fault, w := unreadPasskeys{t.Context()}, httptest.NewRecorder()
+		fault, w := &unreadPasskeys{Context: t.Context()}, httptest.NewRecorder()
+		checkRead := func(name string) {
+			t.Helper()
+			if !fault.fired.Swap(false) {
+				t.Errorf("%s did not reach the passkey read", name)
+			}
+		}
 		check("policy", f.service.authorizeAuthenticationPolicy(w, request(fault, "POST", start), data, "admin"), w, 503)
+		checkRead("policy")
 		w = httptest.NewRecorder()
 		check("policy after recovery", f.service.authorizeAuthenticationPolicy(w, request(t.Context(), "POST", start), data, "admin"), w, 403)
 		if passkeys, err := f.service.accountPasskeys(fault, user.ID); err == nil || len(passkeys) != 0 {
 			t.Errorf("expected a read error, got %d passkeys", len(passkeys))
 		}
+		checkRead("account")
 		w = httptest.NewRecorder()
 		f.service.beginMFA(w, request(fault, "POST", "/api/account/mfa/start"))
 		check("start", false, w, 503)
+		checkRead("start")
 	}
 }
 
@@ -191,7 +205,7 @@ func TestUnreadAuthorizerKeepsChatEvent(t *testing.T) {
 		}
 		team := domain.ChatBinding{TeamID: f.data.Teams[0].ID, Authorization: &domain.ChatBindingAuthorization{UserID: viewer, PrivateTeam: true}}
 		fault = failRoleRead(t.Context(), "TeamRole")
-		if err := f.service.checkChatBindingAuthorizer(fault, f.data.Workspace.URLKey, team); !accessReadFailed(err) {
+		if err := f.service.checkChatBindingAuthorizer(fault, f.data.Workspace.URLKey, team); !accessReadFailed(err) || !fault.fired.Load() {
 			t.Errorf("failed read answered %v", err)
 		}
 		team.Authorization.UserID = "nobody"
@@ -210,7 +224,7 @@ func TestUnreadWorkspaceKeepsTriageJob(t *testing.T) {
 	if query, err := f.service.triageIssueQuery(ctx, actor); err != nil || len(query.AllowedTeamIDs) != 1 {
 		t.Fatalf("query %+v: %v", query.AllowedTeamIDs, err)
 	}
-	if _, err := (&server{store: peer}).triageIssueQuery(ctx, actor); err == nil || postCommitTriageObsolete(err) {
+	if _, err := (&server{store: peer}).triageIssueQuery(ctx, actor); err != store.ErrWorkspaceReloadRace || postCommitTriageObsolete(err) {
 		t.Errorf("an unread workspace ended the job: %v", err)
 	}
 	actor.WorkspaceKey = "missing-workspace"
@@ -248,6 +262,16 @@ func TestUnreadIssueLeavesPresenceOpen(t *testing.T) {
 			}
 		}
 	}
+}
+
+type unreadLoopPolicy struct {
+	error
+	fired atomic.Bool
+}
+
+func (e *unreadLoopPolicy) Unwrap() error {
+	e.fired.Store(true)
+	return e.error
 }
 
 func TestLoopLookupPropagatesReadErrors(t *testing.T) {
@@ -290,8 +314,12 @@ func TestLoopLookupPropagatesReadErrors(t *testing.T) {
 			if !fault.fired.Load() {
 				t.Errorf("%s did not reach team policy", method)
 			}
-			unexpected := context.WithValue(ctx, issueRequestAccessKey{}, issueRequestAccess{workspace: key, userID: f.data.Viewer.ID, err: io.ErrUnexpectedEOF})
+			failure := &unreadLoopPolicy{error: io.ErrUnexpectedEOF}
+			unexpected := context.WithValue(ctx, issueRequestAccessKey{}, issueRequestAccess{workspace: key, userID: f.data.Viewer.ID, err: failure})
 			serve(unexpected, method, id, 500)
+			if !failure.fired.Load() {
+				t.Errorf("%s did not check the cached policy error", method)
+			}
 		}
 		read := failInstalledRead(ctx, installedFieldsRead)
 		serve(read, "POST", loop.ID, 503)

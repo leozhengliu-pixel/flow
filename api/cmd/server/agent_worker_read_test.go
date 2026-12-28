@@ -19,18 +19,21 @@ import (
 
 type workerReplyObjects struct {
 	flatObjects
-	refused atomic.Bool
-	missing atomic.Bool
-	corrupt atomic.Bool
-	short   atomic.Bool
-	unknown atomic.Bool
+	refused     atomic.Bool
+	missing     atomic.Bool
+	corrupt     atomic.Bool
+	short       atomic.Bool
+	unknown     atomic.Bool
+	failedReads atomic.Int32
 }
 
 func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadCloser, string, int64, error) {
 	if o.unknown.Load() {
+		o.failedReads.Add(1)
 		return nil, "", 0, io.ErrUnexpectedEOF
 	}
 	if o.short.Load() {
+		o.failedReads.Add(1)
 		return io.NopCloser(strings.NewReader("part")), "", 8, nil
 	}
 	if o.corrupt.Load() {

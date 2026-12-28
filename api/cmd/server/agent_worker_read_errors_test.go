@@ -172,6 +172,9 @@ func TestWorkerCompletionRetriesShortReply(t *testing.T) {
 	objects.short.Store(true)
 	postWorkerAnswer(t, s, run, info, true, 503)
 	objects.short.Store(false)
+	if objects.failedReads.Load() == 0 {
+		t.Fatal("completion did not read the short object")
+	}
 	current, err := repo.AgentRun(t.Context(), run.ID)
 	if err != nil || current.Status != run.Status || current.LeaseOwner != run.LeaseOwner || current.LeaseUntil != run.LeaseUntil {
 		t.Fatal("completion changed the claim", err)
@@ -188,20 +191,38 @@ func TestWorkerCompletionUnreadableLastAttempt(t *testing.T) {
 	repo, objects := workerReplyBodyStore(t)
 	h, data := workerRunFixture(t, repo)
 	for _, status := range []string{store.AgentRunFailed, store.AgentRunCanceled} {
-		first := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		s, first, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
 		reclaimWorkerLoop(t, repo, first)
 		run, err := repo.AgentRun(t.Context(), first.ID)
 		if err != nil || run.Attempts != agentRuntimeMaxAttempts {
 			t.Fatal("expected the final attempt", err)
 		}
+		owned, closeReply := beginIndependentMetadataOutputReads(t.Context())
+		message, streaming, err := s.workerChatStoredReply(owned, run.WorkspaceKey, run.SessionID, data.Viewer.ID, info.MessageID)
+		offloaded := len(message.Parts) == 1 && message.Parts[0].Offloaded["text"].Key != ""
+		closeReply()
+		if err != nil || !streaming || !offloaded {
+			t.Fatalf("%s: streaming %v, offloaded %v, error %v", status, streaming, offloaded, err)
+		}
+		complete := func(state string) *httptest.ResponseRecorder {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("POST", "/complete", strings.NewReader(`{"status":"`+state+`"}`))
+			s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+			return w
+		}
 		objects.unknown.Store(true)
-		postWorkerAnswer(t, h.s, run, workerChatRunInfo{}, true, 500)
+		w := complete(store.AgentRunDone)
 		objects.unknown.Store(false)
+		if objects.failedReads.Swap(0) == 0 {
+			t.Fatalf("%s: completion did not read the object", status)
+		}
+		checkSettingsFailure(t, w, 500, "The chat reply could not be read")
 		run.Principal = nil
-		postWorkerAnswer(t, h.s, run, workerChatRunInfo{}, true, 500)
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "/complete", strings.NewReader(`{"status":"`+status+`"}`))
-		h.s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+		if _, err := s.workerChatReplyFor(t.Context(), run, info); err != store.ErrAuthForbidden {
+			t.Fatalf("%s: expected the missing principal to stop the reply read, got %v", status, err)
+		}
+		checkSettingsFailure(t, complete(store.AgentRunDone), 500, "The chat reply could not be read")
+		w = complete(status)
 		current, err := repo.AgentRun(t.Context(), run.ID)
 		if w.Code != 200 || err != nil || current.Status != status {
 			t.Fatalf("end as %s: HTTP %d, status %s, %v", status, w.Code, current.Status, err)
