@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"go/ast"
 	"go/parser"
@@ -16,6 +17,7 @@ import (
 	"unicode"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
 )
 
 // chatOutboundFixture records the committed domain events and runs the
@@ -578,4 +580,62 @@ func chatCheckLiteral(t *testing.T, file, function string, node ast.Node, exempt
 		t.Errorf("%s %s: untranslated IM text %q; add it to chatIMTexts", file, function, text)
 	}
 	return true
+}
+
+func TestChatCursorRetriesOnlyMatchingBinding(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		key, private := f.data.Workspace.URLKey, idgen.New("private-")
+		personalCheck(t, repo.EnsureChatIntegrationsSchema(ctx))
+		personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(ctx), key, "team.created", private, nil, func(data *domain.Bootstrap) error {
+			data.Teams = append(data.Teams, domain.Team{ID: private, Key: "PVT", Name: "Private", Private: true})
+			data.TeamSettings[private] = domain.TeamSettings{TeamID: private, Access: "private"}
+			return nil
+		}))
+		personalCheck(t, repo.SetTeamMembership(ctx, f.data.Workspace.ID, private, f.data.Viewer.ID, "owner", true))
+		record := domain.ChatIntegrationRecord{WorkspaceKey: key, ConnectionID: idgen.New("conn-"), AppID: idgen.New("app-"), Provider: "feishu", Connected: true}
+		personalCheck(t, repo.PutChatIntegration(ctx, record))
+		t.Cleanup(func() { personalCheck(t, repo.DeleteChatIntegration(context.Background(), key, record.ConnectionID)) })
+		public := domain.ChatBinding{ID: idgen.New("b-"), ChatID: "public", TeamID: f.data.Teams[0].ID, Enabled: true, ConnectionID: record.ConnectionID, Events: []string{"issue.created"}}
+		first := public
+		first.ID, first.ChatID, first.TeamID = idgen.New("a-"), "private", private
+		first.Authorization = &domain.ChatBindingAuthorization{UserID: f.data.Viewer.ID, PrivateTeam: true, Role: domain.ChatBindingRoleTeamOwner}
+		personalCheck(t, repo.PutChatBinding(ctx, key, first))
+		personalCheck(t, repo.PutChatBinding(ctx, key, public))
+		chat := &chatWorkflowFixture{s: f.service, record: record}
+		chat.followEvents(t)
+		create := func(team string) string {
+			return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Notify", "teamId": team}, key, http.StatusCreated).ID
+		}
+		claim := func(binding, issue string) {
+			t.Helper()
+			jobs, err := repo.ClaimChatJobs(ctx, key, "notification", 10, time.Now().Add(time.Second))
+			var payload chatNotificationJob
+			if err != nil || len(jobs) != 1 || json.Unmarshal(jobs[0].Payload, &payload) != nil || payload.BindingID != binding || payload.IssueID != issue {
+				t.Fatalf("expected one matching job, got %d: %v", len(jobs), err)
+			}
+			personalCheck(t, repo.FinishChatJob(ctx, jobs[0], "completed", time.Time{}, ""))
+		}
+		one := create(public.TeamID)
+		fault := failRoleRead(ctx, "TeamRole")
+		if err := f.service.queueCommittedChatEvents(fault, key); err != nil || fault.fired.Load() || len(chat.pendingEvents(t)) != 0 {
+			t.Fatal("unrelated binding delayed delivery", err)
+		}
+		claim(public.ID, one)
+		two := create(private)
+		err := f.service.queueCommittedChatEvents(fault, key)
+		pending := chat.pendingEvents(t)
+		if !accessReadFailed(err) || !fault.fired.Load() || len(pending) == 0 || pending[0].AggregateID != two {
+			t.Fatal("expected pending private event", err)
+		}
+		if jobs, err := repo.ClaimChatJobs(ctx, key, "notification", 10, time.Now().Add(time.Second)); err != nil || len(jobs) != 0 {
+			t.Fatal("unexpected jobs before recovery", len(jobs), err)
+		}
+		personalCheck(t, f.service.queueCommittedChatEvents(ctx, key))
+		if len(chat.pendingEvents(t)) != 0 {
+			t.Fatal("cursor did not advance")
+		}
+		claim(first.ID, two)
+	}
 }
