@@ -16,7 +16,7 @@ import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
 import * as activity from '@/components/activity/paged-activity-timeline'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
-import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
+import { cyclePath, issuePath, myIssuesPath, teamIssuesPath, teamTriagePath } from '@/lib/app-routes'
 import { INBOX_STATE_CAPABILITY, inboxUnread } from '@/lib/inbox-unread'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import * as store from '@/lib/local-store-db'
@@ -28,9 +28,9 @@ import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import { clearNavigationCache } from '@/lib/navigation-cache'
-import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
+import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage, WorkspaceSecondaryPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
-import { completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
+import { backlog, completed, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from '@/types/flow'
 
 vi.mock('@/lib/route-pages', async original => ({
@@ -56,7 +56,7 @@ vi.mock('react-virtuoso', async original => ({
 }))
 
 beforeAll(async () => {
-  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage].map(page => page.preload()))
+  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage, WorkspaceSecondaryPage].map(page => page.preload()))
 })
 
 afterEach(() => {
@@ -133,6 +133,7 @@ type Probe = {
   switched?: boolean
   versionReadStatus?: number
   refreshSignal?: AbortSignal | null
+  triage?: boolean
   preview?: boolean | 'split'
   initialComments?: Comment[]
   initialActivities?: ActivityEvent[]
@@ -146,7 +147,7 @@ type Probe = {
   previewCycles?: boolean
   holdClosed?: Promise<number>
   singles?: string[]
-  batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
+  batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -181,6 +182,11 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
+  if (probe.triage) {
+    data.teamSettings[issue.team.id] = { triageEnabled: true } as BootstrapData['teamSettings'][string]
+    data.states.push(backlog)
+    issue = { ...issue, state: backlog, triagedAt: undefined }
+  }
   if (probe.previewCycles) data.cycleSettings[cycle.teamId] = { enabled: true } as BootstrapData['cycleSettings'][string]
   const workspaceKey = data.workspace.urlKey
   const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
@@ -284,7 +290,6 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === history) {
       if (probe.historyStatus) return Response.json({}, { status: probe.historyStatus })
       if (params.get('commentsCursor') === 'more' && probe.older) return Response.json({ comments: [probe.older], activities })
-      if (probe.failHistory) return Response.json({}, { status: 404 })
       probe.historySignal = init.signal
       if (probe.historyReply) return probe.historyReply
       if (probe.holdHistory) await probe.holdHistory
@@ -334,7 +339,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[route]}>
+    render(<MemoryRouter initialEntries={[probe.triage ? { pathname: route, state: { returnTo: teamTriagePath(workspaceKey, team) } } : route]}>
       <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
@@ -837,6 +842,10 @@ it.each([false, true])('bounds foreign history reads and cancels on access loss 
   revoke()
   await advance(1200)
   expect(reads(history)).toBe(5)
+  expect(document.querySelector('.issue-view')).toBeNull()
+  fireEvent.click(screen.getByText('Return to page'))
+  await advance(500)
+  expect(document.querySelector('.issue-view')).toBeInTheDocument()
   await change()
   await change()
   expect((await measure('comment'))[history]).toBe(1)
@@ -1145,19 +1154,25 @@ it('refreshes the cycle graph on status confirmation', async () => {
   expect(reads(graph)).toBe(2)
 })
 
-it('offers retry after a failed comment refresh', async () => {
+it.each([400, 404])('offers retry only for a recoverable comment refresh failure (%s)', async status => {
   let release!: () => void
   const { probe, send, history, reads } = await openPage({ page: 'issue', local: false, inbox: 'none' },
     { holdHistory: new Promise<void>(resolve => { release = resolve }) })
   expect(probe.historySignal?.aborted).toBe(false)
-  probe.failHistory = true
+  probe.historyStatus = status
   send('comment.created', { entity: makeIssue(), commentId: 'reply' })
   await advance(100)
   expect(reads(history)).toBe(1)
   release()
   await advance(100)
+  if (status === 404) {
+    expect(document.querySelector('.issue-view')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(reads(history)).toBe(1)
+    return
+  }
   expect(document.body.textContent).toContain('Could not load issue history')
-  probe.failHistory = false
+  probe.historyStatus = undefined
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await advance(100)
   expect(reads(history)).toBe(2)
@@ -1933,3 +1948,18 @@ it.each(historyPages)('posts once without another history read on the %s', async
   expect(reads(history)).toBe(before)
   expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
 })
+
+it.each(['issue', 'triage'].flatMap(view => ['refresh', 'older'].map(source => ({ view, source }))))(
+  'clears the $view discussion after a refused $source history read', async ({ view, source }) => {
+    const current = observeWorkspace()
+    const { probe, send } = await openDiscussion('issue', firstComment, { triage: view === 'triage', older: myPost })
+    if (view === 'triage') expect(document.querySelector('.flow-triage-issue-panel')).toBeInTheDocument()
+    expect(current().comments['issue-1']).toHaveLength(1)
+    probe.historyStatus = source === 'refresh' ? 403 : 404
+    if (source === 'older') fireEvent.click(screen.getByText('Older activity'))
+    else send('comment.updated', { entity: makeIssue(), commentId: firstComment.id })
+    await advance(1500)
+    expect(document.querySelector('.comment-card')).toBeNull()
+    for (const map of [current().comments, current().activities, current().issueHistoryCursors]) expect(map ?? {}).not.toHaveProperty('issue-1')
+  },
+)

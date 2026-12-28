@@ -97,13 +97,14 @@ export class IssueHistoryRequests {
   }
 }
 
-export function useIssueHistory({ requests, data, issue, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
+export function useIssueHistory({ requests, data, issue, enabled, accessPending, checkpoint, visit, preview, access, onAccessLost }: {
   requests: IssueHistoryRequests
   data: BootstrapData | null
   issue?: Issue | null
   enabled: boolean
   accessPending?: boolean
   checkpoint?: boolean
+  preview?: boolean
   visit?: RefObject<IssueVisit | undefined>
   access?: RefObject<AbortController | undefined>
   onAccessLost?: () => void
@@ -122,7 +123,7 @@ export function useIssueHistory({ requests, data, issue, enabled, accessPending,
   const loaded = Boolean(id && Object.hasOwn(data?.issueHistoryCursors ?? {}, id))
   // Preview rows can stay summaries in the list cache even after the detail read.
   const needed = retained ? historyUnverified || !loaded :
-    !loaded && (!issue?.isSummary || Boolean(onAccessLost)) && (data?.issueCollectionPaged || checkpoint)
+    !loaded && (!issue?.isSummary || preview) && (data?.issueCollectionPaged || checkpoint)
   const [state, setIssueHistoryState] = useState<{ key: string; loading: boolean; error: boolean }>()
   const initial = useRef<AbortController | undefined>(undefined)
   const active = useRef<AbortController | undefined>(undefined)
@@ -194,7 +195,7 @@ export function useIssueHistory({ requests, data, issue, enabled, accessPending,
     })
   })
   useEffect(() => {
-    if (onAccessLost || !workspace) return
+    if (preview || !workspace) return
     const changed = (event: Event) => expire((event as CustomEvent<string>).detail)
     const forced = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
@@ -206,7 +207,7 @@ export function useIssueHistory({ requests, data, issue, enabled, accessPending,
       window.removeEventListener('flow-issue-history-changed', changed)
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, forced)
     }
-  }, [expire, onAccessLost, workspace])
+  }, [expire, preview, workspace])
 
   useEffect(() => {
     if (!id || !enabled) return
