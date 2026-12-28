@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { MyIssuesFilterMenu } from './my-issues-filter-menu'
@@ -29,6 +30,39 @@ it.each([['assignee', 'Assignee'], ['labels', 'Labels'], ['project', 'Project']]
     expect(list.querySelectorAll('[role=option]').length).toBeLessThan(40)
   },
 )
+
+it.each([3, 240])('toggles the focused label and picks again after reopening among %i choices', async count => {
+  const user = userEvent.setup()
+  const { list, toggle } = await open('labels', 'Labels', choices.slice(0, count))
+  act(() => screen.getByRole('searchbox').focus())
+  await user.tab()
+  await user.tab()
+  expect(within(list).getByText('Choice 1').closest('button')).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveBeenCalledExactlyOnceWith('labels', choices[1])
+  fireEvent.mouseMove(screen.getByText('Labels'))
+  const search = await screen.findByRole('searchbox', { name: 'Filter Labels' })
+  act(() => search.focus())
+  await user.keyboard('{End}{Enter}')
+  expect(toggle).toHaveBeenCalledTimes(2)
+  expect(toggle).toHaveBeenLastCalledWith('labels', choices[count - 1])
+})
+
+it('opens the focused category and toggles only the focused child with Enter', async () => {
+  const user = userEvent.setup()
+  const category = { id: 'leads', label: 'Leads', children: choices }
+  const { list, toggle } = await open('projectProperties', 'Project properties', [category])
+  act(() => within(list).getByRole('option').focus())
+  await user.keyboard('{Enter}')
+  expect(toggle).not.toHaveBeenCalled()
+  const search = await screen.findByRole('searchbox', { name: 'Filter Leads' })
+  act(() => search.focus())
+  await user.tab()
+  await user.tab()
+  expect(screen.getByText('Choice 1').closest('button')).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveBeenCalledExactlyOnceWith('projectProperties', choices[1])
+})
 
 it('keeps a short list intact', async () => {
   const { list } = await open('project', 'Project', choices.slice(0, 79))

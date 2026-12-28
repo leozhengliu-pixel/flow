@@ -10,6 +10,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Document and project comments keep text you type while an earlier edit is saving.
 - Older issue activity shows other people’s changes even when you save or delete a comment during reconnect.
 - Reconnecting keeps saved replies and their open edits with the older issue comments they answer.
+- Tabbing back to an issue’s status restores the preview after a cancelled press or a switch to another window.
+- Escape keeps a clicked label group closed until you open it again or hover over it again.
+- After Tab, Enter activates the focused filter or menu option. Arrow keys still let you choose a different row.
+- Enter activates the focused Create button in property menus and label groups even when search results remain.
+- After the last matching label disappears, Tab to Create and press Enter to create the workspace label.
 - A delayed comment failure restores the text without moving focus or the caret in a newer comment.
 - Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
 - Each failed comment keeps its own Retry action while you send other comments.

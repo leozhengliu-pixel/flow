@@ -188,7 +188,6 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     if (hoverOpen && onPreviewEnd) return releasePreview
   }, [hoverOpen, onPreviewEnd, releasePreview])
   const press = () => {
-    if (!hoverOpen || !onPreviewEnd) return
     pressing.current?.abort()
     const { signal } = pressing.current = new AbortController()
     const finish = () => {
@@ -293,7 +292,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const chooseLabel = useStableCallback((option: PropertyOption) => command.choose(option))
   const activateLabel = useStableCallback((id: string) => { setOpenLabelGroupId(undefined); command.setActiveId(id) })
   const labelEntry = (entry: LabelMenuEntry, section: string) => entry.type === 'group'
-    ? <LabelGroupOption returnToSearch={() => commandInputRef.current?.focus({ preventScroll: true })} key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
+    ? <LabelGroupOption returnToSearch={() => commandInputRef.current?.focus({ preventScroll: true })} key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpenLabelGroupId(undefined); setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
     : <LabelChoice key={`${section}:${entry.option.id}`} {...entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={section === 'selected'} listboxId={listboxId} menuLabel={label} choose={chooseLabel} activate={activateLabel}/>
   const projectOptions = present && kind === 'project' ? command.filteredOptions : []
   const longList = !tree && !roundWidth && (projectOptions.length >= 200 || labelRowCount >= 200)
@@ -421,15 +420,17 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
     }
-    // Losing the last match must not turn Enter into a create or first-row action.
-    if (event.key === 'Enter' && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
-    if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
-    if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) {
-      event.preventDefault()
-      if (event.target !== commandInputRef.current || lostMilestoneQuery.current === undefined) createMilestone()
-      return
+    if (event.key === 'Enter' && event.target === commandInputRef.current) {
+      // Losing the last match must not turn Enter into a create or first-row action.
+      if (labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
+      if (!command.filteredOptions.length && (canCreateLabel || canCreateMilestone || canCreateStandard)) {
+        event.preventDefault()
+        if (canCreateLabel) createLabel()
+        else if (canCreateStandard) createStandard()
+        else if (lostMilestoneQuery.current === undefined) createMilestone()
+        return
+      }
     }
-    if (event.key === 'Enter' && canCreateStandard && !command.filteredOptions.length) { event.preventDefault(); createStandard(); return }
     if (event.key === 'ArrowRight' && !command.query) {
       const submenuOption = command.filteredOptions.find(option => option.id === command.activeId && option.submenu)
       if (submenuOption) { event.preventDefault(); setOpenSubmenuId(submenuOption.id); return }
@@ -440,7 +441,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // The sheet's title is the search prompt without its ellipsis, translated whole when the prompt has an entry ("Set priority to…").
   const translatedPlaceholder = t(placeholder)
   const sheetLabel = (translatedPlaceholder === placeholder ? t(placeholder.replace(/…$/, '')) : translatedPlaceholder).replace(/…$/, '')
-  const triggerButton = <button onPointerDownCapture={onPreviewEnd ? press : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+  const triggerButton = <button type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
     // Escape can arrive before focus moves from the trigger into the menu.
     if (onPreviewEnd && open && event.key === 'Escape') setHoverOpen(true)
     if (triggerRole === 'combobox' && !open && event.key === 'ArrowDown') {
@@ -498,7 +499,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     const popoverTrigger = <Popover.Trigger asChild>{button}</Popover.Trigger>
     const menuTrigger = customTrigger
       ? <Popover.Anchor asChild>{customTrigger({ open, activeTrigger, openMenu: triggerId => { setActiveTrigger(triggerId); setHoverOpen(false); setOpen(true) } })}</Popover.Anchor>
-      : tooltipContent ? <Tooltip.Trigger asChild>{popoverTrigger}</Tooltip.Trigger> : popoverTrigger
+      : tooltipContent ? <Tooltip.Trigger asChild onPointerDown={onPreviewEnd ? press : undefined} onFocus={() => {
+          // A cancelled press can leave the tooltip waiting for a pointerup.
+          if (onPreviewEnd && !pressing.current && !open) setHoverOpen(true)
+        }}>{popoverTrigger}</Tooltip.Trigger> : popoverTrigger
     return <TooltipProviderFallback><Tooltip.Root open={Boolean(tooltipContent) && !open && hoverOpen} onOpenChange={setHoverOpen}><Popover.Root open={open} onOpenChange={next => { setOpen(next); if (next) setHoverOpen(false); else { setActiveTrigger(undefined); setOpenLabelGroupId(undefined); setOpenSubmenuId(undefined) } }}>
       {menuTrigger}
       <Popover.Portal>
@@ -555,7 +559,7 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
     // During exit the group still receives document events before the parent search.
     if (!open) return
     event.stopPropagation()
-    onOpenChange(false)
+    changeOpen(false)
     returnToSearch()
   }
   const [query, setQuery] = useState('')
@@ -576,6 +580,7 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
   if (open && enabled.length && !enabled.some(option => option.id === activeId)) setActiveId(enabled[0].id)
   useEffect(() => () => { if (openTimer.current) clearTimeout(openTimer.current) }, [])
   const changeOpen = (next: boolean) => {
+    cancelHoverOpen()
     onOpenChange(next)
     if (!next) return
     setQuery('')
@@ -600,12 +605,14 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
       const current = enabled.findIndex(option => option.id === activeId)
       const offset = event.key === 'ArrowDown' ? 1 : -1
       const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : (current + offset + enabled.length) % enabled.length
-      if (enabled[next]) setActiveId(enabled[next].id)
+      if (enabled[next]) {
+        inputRef.current?.focus({ preventScroll: true })
+        setActiveId(enabled[next].id)
+      }
       return
     }
     if (event.key === 'Enter') {
-      // With no matches, let the focused Create button handle its own activation.
-      if (!filtered.length && canCreate && event.target instanceof HTMLButtonElement) return
+      if (event.target instanceof HTMLButtonElement) return
       event.preventDefault()
       const option = enabled.find(item => item.id === activeId)
       if (option) choose(option)

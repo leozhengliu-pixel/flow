@@ -314,6 +314,28 @@ const area = [
   { id: 'blue', label: 'Blue', groupId: 'area', groupLabel: 'Area' },
 ]
 
+it('keeps a clicked group closed after Escape until the next hover', () => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  const search = screen.getByRole('textbox')
+  const group = screen.getByRole('option', { name: 'Area' })
+  fireEvent.pointerEnter(group)
+  fireEvent.click(group)
+  const child = screen.getByRole('textbox', { name: 'Area' })
+  act(() => child.focus())
+  fireEvent.keyDown(child, { key: 'Escape' })
+  expect(search).toHaveFocus()
+  act(() => vi.advanceTimersByTime(350))
+  expect(group).toHaveAttribute('aria-expanded', 'false')
+  expect(search).toHaveFocus()
+  fireEvent.pointerLeave(group)
+  fireEvent.pointerEnter(group)
+  act(() => vi.advanceTimersByTime(300))
+  expect(screen.getByRole('textbox', { name: 'Area' })).toBeVisible()
+})
+
 it.each(['focus', 'Escape'])('handles Escape in the parent while the group exits after %s', action => {
   const styles = simulateMenuExit()
   onTestFinished(() => { styles.mockRestore() })
@@ -373,6 +395,85 @@ it.each([true, false])('requires new typing after losing a match and blocks exit
   for (const key of ['Enter', 'ArrowDown', '1', ' ']) expect(fireEvent.keyDown(input, { key })).toBe(false)
   expect(create).not.toHaveBeenCalled()
   expect(choose).not.toHaveBeenCalled()
+})
+
+it.each([false, true])('activates workspace Create after the last match disappears, phone %s', async phone => {
+  const media = window.matchMedia
+  const mock = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: phone && query === '(max-width: 767px)' }))
+  onTestFinished(() => { mock.mockRestore() })
+  const user = userEvent.setup()
+  const create = vi.fn()
+  const menu = (options: PropertyOption[]) => <I18nProvider><PropertyMenu multiple label="Labels" options={options} onCreate={create}/></I18nProvider>
+  const view = render(menu([{ id: 'launch', label: 'Launch' }]))
+  const trigger = screen.getByRole('combobox')
+  await user.click(trigger)
+  await user.type(screen.getByRole('textbox'), 'Launch')
+  expect(screen.getByRole('option', { name: 'Launch' })).toBeVisible()
+  view.rerender(menu([]))
+  await user.keyboard('{Enter}')
+  expect(create).not.toHaveBeenCalled()
+  await user.tab()
+  expect(screen.getByRole('option', { name: /Create new workspace label/ })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(create).toHaveBeenCalledExactlyOnceWith('Launch')
+  await user.click(trigger)
+  expect(screen.getByRole('textbox')).toHaveValue('')
+})
+
+it.each(['labels', 'milestone', 'project', 'standard'] as const)('creates from the focused %s button with a match still visible', async kind => {
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const user = userEvent.setup()
+  const create = vi.fn(), choose = vi.fn()
+  const triggerLabel = kind === 'labels' ? 'Labels' : kind
+  render(<I18nProvider><PropertyMenu label={triggerLabel} kind={kind} multiple={kind === 'labels'}
+    options={[{ id: 'launch', label: 'Launch' }]} onChange={choose} onCreate={create}
+    createOptionLabel={name => 'Create ' + name}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  await user.click(trigger)
+  await user.type(screen.getByRole('textbox'), 'Lau')
+  await user.tab()
+  await user.tab()
+  expect(screen.getByRole('option', { name: /^Create/ })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(choose).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledExactlyOnceWith(kind === 'project' ? '' : 'Lau')
+  await user.click(trigger)
+  await user.type(screen.getByRole('textbox'), 'Lau{Enter}')
+  expect(choose).toHaveBeenCalledExactlyOnceWith('launch')
+})
+
+it('continues arrow navigation after tabbing into a label group', async () => {
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const user = userEvent.setup()
+  const choose = vi.fn()
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area} onChange={choose}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  act(() => screen.getByRole('textbox', { name: 'Area' }).focus())
+  await user.tab()
+  expect(screen.getByRole('option', { name: 'Red' })).toHaveFocus()
+  await user.keyboard('{ArrowDown}{Enter}')
+  expect(choose).toHaveBeenCalledExactlyOnceWith('blue')
+})
+
+it('creates from the focused group button with a match still visible', async () => {
+  const user = userEvent.setup()
+  const create = vi.fn(), choose = vi.fn()
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area} onChange={choose} onCreate={create}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByText('Area'))
+  const input = screen.getByRole('textbox', { name: 'Area' })
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Re' } })
+  await user.tab()
+  await user.tab()
+  expect(screen.getByRole('option', { name: /Create label in group/ })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(choose).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledExactlyOnceWith('Re', 'area')
+  await user.click(trigger)
+  expect(screen.getByRole('textbox')).toHaveValue('')
 })
 
 it('activates the focused Create button after a group match disappears', async () => {
