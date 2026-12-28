@@ -4,6 +4,9 @@ import { Fragment, type ReactNode } from 'react'
 import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
+import * as api from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
+import * as historyReader from '@/hooks/use-issue-history'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { linkRemoteIssues } from '@/store/apply-realtime-patch'
@@ -31,6 +34,8 @@ import type { ActivityEvent, BootstrapData, Comment, Issue, WorkflowState } from
 
 vi.mock('@/lib/route-pages', async original => ({
   ...await original<typeof import('@/lib/route-pages')>(),
+  CommandMenu: ({ onCreateRelation }: React.ComponentProps<typeof import('@/lib/route-pages').CommandMenu>) =>
+    <button onClick={() => void onCreateRelation?.('issue-1', 'related', 'issue-2')}>Link issues</button>,
   AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
     <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
 }))
@@ -80,7 +85,7 @@ function stubLocalStore(data: BootstrapData, authority: LocalStoreAuthority, loc
   let slice: LocalSlice<unknown> | undefined
   const shadowWrites: unknown[] = []
   const db = {
-    readSlice: async () => ({ meta, slice }),
+    readSlice: async (_kind: string, key: string) => ({ meta, slice: slice?.key === key ? slice : undefined }),
     writeSlice: async (value: LocalSlice<unknown>) => { slice = value },
     valid: true, close() {}, shareSliceReads() {}, rememberHead() {},
     pendingEdits: async () => [], appendEdit: async () => true,
@@ -132,6 +137,8 @@ type Probe = {
   older?: Comment
   post?: Promise<Comment>
   historyStatus?: number
+  recordReply?: Promise<Response>
+  historyReply?: Promise<Response>
   many?: boolean
   previewCycles?: boolean
   holdClosed?: Promise<number>
@@ -256,6 +263,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       issue = probe.editReply(issue, JSON.parse(String(init.body)))
       return Response.json(issue)
     }
+    if (path === record && probe.recordReply) return probe.recordReply
     if (path === record && probe.versionReadStatus) {
       if (probe.versionReadStatus === 404) probe.deletedId = issue.id
       return Response.json({}, { status: probe.versionReadStatus })
@@ -274,6 +282,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       if (params.get('commentsCursor') === 'more' && probe.older) return Response.json({ comments: [probe.older], activities })
       if (probe.failHistory) return Response.json({}, { status: 404 })
       probe.historySignal = init.signal
+      if (probe.historyReply) return probe.historyReply
       if (probe.holdHistory) await probe.holdHistory
       return Response.json({ comments, activities, commentsCursor: probe.older && 'more' })
     }
@@ -1153,6 +1162,147 @@ it('offers retry after a failed comment refresh', async () => {
 
 const firstComment = { id: 'existing', version: 1, body: 'Before opening the issue', createdAt: '2026-08-02T18:00:00Z', reactions: {}, user: teammate }
 
+function pending<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+function observeWorkspace() {
+  const hook = vi.spyOn(historyReader, 'useIssueHistory')
+  return () => hook.mock.calls.at(-1)![0].data!
+}
+
+const previewList = { page: 'list', local: false, inbox: 'none' } as const
+
+it('keeps a refused preview closed when a summary finishes in the same update', async () => {
+  const current = observeWorkspace()
+  await openPage(previewList, { preview: true, recordLabels: [label] })
+  const record = pending<Issue>()
+  let refuse!: (error: ApiError) => void
+  vi.spyOn(api, 'fetchIssueRecord').mockReturnValue(record.promise)
+  vi.spyOn(api, 'fetchIssueHistory').mockReturnValue(new Promise((_, reject) => { refuse = reject }))
+  await openPreview(1)
+  await act(async () => {
+    refuse(new ApiError('Forbidden', 403))
+    record.resolve(makeIssue())
+  })
+  await advance(200)
+  expect(document.querySelector('.issue-view')).toBeNull()
+  expect(current().issues.map(row => row.id)).not.toContain('issue-1')
+})
+
+it.each(['record', 'older'])('clears preview history on a refused %s read', async source => {
+  const current = observeWorkspace()
+  const record = pending<Response>()
+  const { probe } = await openPage(previewList, { preview: true, initialComments: [firstComment], older: firstComment,
+    recordLabels: [label], recordReply: record.promise })
+  await openPreview(1)
+  expect(current().comments['issue-1']).toHaveLength(1)
+  if (source === 'record') record.resolve(Response.json({}, { status: 404 }))
+  else {
+    probe.historyStatus = 403
+    fireEvent.click(screen.getByText('Older activity'))
+  }
+  await advance(200)
+  expect(document.querySelector('.issue-view')).toBeNull()
+  for (const map of [current().comments, current().activities, current().issueHistoryCursors]) expect(map ?? {}).not.toHaveProperty('issue-1')
+})
+
+it('honors a preview refusal while a newer live read is running', async () => {
+  const head = pending<Response>()
+  const { probe, send, reads, history } = await openPage(previewList, { preview: true, historyReply: head.promise })
+  await openPreview(1)
+  const initial = probe.historySignal
+  probe.historyReply = pending<Response>().promise
+  send('comment.created', { entity: makeIssue() })
+  await advance(100)
+  expect(reads(history)).toBe(2)
+  expect(initial?.aborted).toBe(false)
+  head.resolve(Response.json({}, { status: 403 }))
+  await advance(100)
+  expect(Boolean(document.querySelector('.issue-view'))).toBe(false)
+  expect(probe.historySignal?.aborted).toBe(true)
+})
+
+it.each(['closed', 'opening', 'force', 'retained'])('refreshes missed preview history on return (%s)', async stage => {
+  const { send, comments, reads, history, revoke } = await openPage({ ...previewList, local: stage === 'retained' }, { preview: true, visible: true })
+  await openPreview(1)
+  fireEvent.click(screen.getByLabelText('Close issue preview'))
+  const open = () => fireEvent.click(document.querySelector('[data-issue-row-id="issue-1"]')!)
+  if (stage === 'opening' || stage === 'force') open()
+  comments.push(firstComment)
+  if (stage === 'force') revoke()
+  else send('comment.created', { entity: makeIssue(), commentId: firstComment.id })
+  await advance(80)
+  expect(reads(history)).toBe(1)
+  if (stage === 'closed' || stage === 'retained') open()
+  await advance(300)
+  expect(reads(history)).toBe(2)
+  expect(document.querySelector('.issue-view')).toHaveTextContent(firstComment.body)
+})
+
+it('keeps newer preview history when a relation command finishes reading records', async () => {
+  const current = observeWorkspace()
+  const { probe, send, comments, reads, history } = await openPage(previewList, { preview: true, initialComments: [firstComment] })
+  await openPreview(1)
+  const record = pending<Response>()
+  probe.recordReply = record.promise
+  fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
+  fireEvent.click(screen.getByText('Link issues'))
+  await advance(200)
+  expect(reads(history)).toBe(2)
+  comments[0] = { ...firstComment, version: 2, body: 'Edited by teammate' }
+  send('comment.updated', { entity: makeIssue(), commentId: firstComment.id })
+  await advance(200)
+  expect(document.querySelector('.issue-view')).toHaveTextContent(comments[0].body)
+  record.resolve(Response.json(makeIssue({ title: 'Linked task', version: 3 })))
+  await advance(200)
+  expect(current().issues.find(row => row.id === 'issue-1')?.title).toBe('Linked task')
+  expect(document.querySelector('.issue-view')).toHaveTextContent(comments[0].body)
+})
+
+const myPost = { ...firstComment, id: 'saved', user: viewer, body: 'Posted today' }
+function submitPost() {
+  const box = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+  act(() => { box.editor.commands.insertContent(myPost.body) })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+}
+
+it('keeps list activity and a pending post when another retained preview loads', async () => {
+  const current = observeWorkspace()
+  const post = pending<Comment>()
+  const activity = { id: 'first', type: 'issue.created', createdAt: firstComment.createdAt, actor: viewer, metadata: {} }
+  await openPage({ ...previewList, local: true }, { preview: true, post: post.promise, initialActivities: [activity] })
+  await openPreview(1)
+  submitPost()
+  await advance(50)
+  expect(current().comments['issue-1'][0].body).toBe(myPost.body)
+  await openPreview(2)
+  expect(current().issueHistoryCursors).toHaveProperty('issue-2')
+  post.resolve(myPost)
+  await advance(100)
+  expect.soft(current().activities['issue-1']).toEqual([activity])
+  expect(current().comments['issue-1']).toEqual([myPost])
+})
+
+it.each(['issue', 'list'] as const)('shows a pending comment once before its server ID arrives on the %s', async page => {
+  const post = pending<Comment>()
+  const { comments, send, reads, history } = await openPage({ ...previewList, page }, { preview: page === 'list', post: post.promise })
+  if (page === 'list') await openPreview(1)
+  submitPost()
+  await advance(50)
+  comments.push(myPost, { ...myPost, id: 'other-tab' })
+  send('comment.created', { entity: makeIssue(), commentId: myPost.id })
+  await advance(200)
+  expect(reads(history)).toBe(page === 'list' ? 2 : 1)
+  expect.soft(document.querySelectorAll('.comment-card').length).toBe(1)
+  post.resolve(myPost)
+  await advance(200)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(2)
+  for (const id of ['saved', 'other-tab']) expect(document.querySelector('[data-activity-anchor="comment-' + id + '"]')).toHaveTextContent(myPost.body)
+})
+
 it('shows existing comments on a first visit to a paged split list', async () => {
   await openPage({ page: 'list', local: false, inbox: 'none' },
     { preview: 'split', recordLabels: [label], initialComments: [firstComment],
@@ -1165,10 +1315,11 @@ it('shows existing comments on a first visit to a paged split list', async () =>
 
 it('reads only the last record and history after ten fast split selections and cancels the first read', async () => {
   let release!: () => void
-  const { probe, counts } = await openPage({ page: 'list', local: false, inbox: 'none' },
+  const { probe, counts, opening, history } = await openPage({ page: 'list', local: false, inbox: 'none' },
     { preview: 'split', many: true, initialComments: [firstComment], holdHistory: new Promise<void>(resolve => { release = resolve }) })
   expect(probe.historySignal?.aborted).toBe(false)
   expect(document.querySelector('.issue-view [role=status].issue-history-state')).toHaveTextContent('Loading activity...')
+  expect(opening[history]).toBe(1)
   for (let i = 2; i <= 11; i++) {
     fireEvent.keyDown(document.body, { key: 'ArrowDown' })
     await advance(35)
