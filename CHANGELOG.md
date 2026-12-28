@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Chat keeps ratings you add or remove while a new answer is arriving.
 - Inline review comments keep their text and selection while a diff reloads or is unavailable. Sending waits for the line to be confirmed.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
