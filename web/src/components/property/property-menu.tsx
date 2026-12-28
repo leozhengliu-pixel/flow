@@ -251,6 +251,20 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       command.filteredOptions.some(option => option.id === command.activeId)) {
     command.setActiveId(labelRows.find(row => !row.disabled)?.id)
   }
+  // Keep a surviving neighbour highlighted when another editor removes a label.
+  const labelCursor = useRef<{ id: string; index: number; query: string } | null>(null)
+  useLayoutEffect(() => {
+    const previous = labelCursor.current
+    if (!open || !labelRows || previous?.query !== command.query) labelCursor.current = null
+    if (!open || !labelRows || command.activeId === undefined) return
+    const index = labelRows.findIndex(row => row.id === command.activeId)
+    if (index >= 0) labelCursor.current = { id: command.activeId, index, query: command.query }
+    else if (previous?.id === command.activeId && previous.query === command.query) {
+      const next = labelRows.slice(previous.index).find(row => !row.disabled)
+        ?? labelRows.slice(0, previous.index).findLast(row => !row.disabled)
+      command.setActiveId(next?.id)
+    }
+  })
   const showLabelHeadings = showGroupHeadings && (Boolean(groupHeading) || !command.query)
   const chooseLabel = useStableCallback((option: PropertyOption) => command.choose(option))
   const activateLabel = useStableCallback((id: string) => { setOpenLabelGroupId(undefined); command.setActiveId(id) })
@@ -361,6 +375,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
     }
+    // Losing the last match must not turn Enter into a create or first-row action.
+    if (event.key === 'Enter' && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
     if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
     if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) { event.preventDefault(); createMilestone(); return }
     if (event.key === 'Enter' && canCreateStandard && !command.filteredOptions.length) { event.preventDefault(); createStandard(); return }

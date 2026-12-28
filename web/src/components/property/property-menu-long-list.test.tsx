@@ -428,3 +428,28 @@ it('restores a moved pointer choice without scrolling before the second pick', (
   fireEvent.click(screen.getByText('Project 91'))
   expect(choose.mock.calls).toEqual([['p90'], ['p91']])
 })
+
+it('highlights the nearest enabled label after deletion and waits for Enter', () => {
+  const choose = vi.fn(), create = vi.fn()
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const menu = (count: number) => <I18nProvider><PropertyMenu embedded multiple label="Labels" onChange={choose} onCreate={create}
+    options={projects.slice(0, count).map((row, i) => ({ ...row, disabled: i === 158 }))}/></I18nProvider>
+  const { rerender } = render(menu(160))
+  const input = screen.getByRole('textbox')
+  fireEvent.keyDown(input, { key: 'End' })
+  rerender(menu(159))
+  const current = document.getElementById(input.getAttribute('aria-activedescendant')!)
+  expect(current).toHaveTextContent('Project 157')
+  expect(current).toHaveAttribute('aria-selected', 'true')
+  expect(choose).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(choose).toHaveBeenCalledExactlyOnceWith('p157')
+  fireEvent.change(input, { target: { value: 'Project 157' } })
+  rerender(menu(0))
+  expect(input).not.toHaveAttribute('aria-activedescendant')
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(create).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'New name' } })
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(create).toHaveBeenCalledExactlyOnceWith('New name')
+})
