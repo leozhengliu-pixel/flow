@@ -8,7 +8,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Team Documents skips redrawing the list when a teammate edits an unrelated issue.
-- A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.
