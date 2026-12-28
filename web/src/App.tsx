@@ -8,6 +8,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -1520,12 +1521,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         loadedBootstrapRequestKey.current === `${bootstrapRequestKey(account.viewer.id, requestedWorkspaceKey)}:local-store`) return reuse();
     // Reuse keeps the loaded request key so Back can keep the same directory.
     if (requestKey !== baseRequestKey && dataRef.current?.workspace.urlKey === requestedWorkspaceKey && dataRef.current.viewer.id === account.viewer.id && loadedBootstrapRequestKey.current === requestKey) return reuse();
+    // The paged fallback has no retained journal to catch up a disconnected directory.
+    const refreshDirectory = bootstrapProjection === 'issue-detail' && loadedBootstrapRequestKey.current.endsWith(':local-store') && !directoryConnected();
     const navigation = bootstrapNavigationDecision({
       current: dataRef.current,
       requestedWorkspaceKey,
       viewerId: account.viewer.id,
       projection: bootstrapProjection,
-      loadedRequestKey: loadedBootstrapRequestKey.current,
+      loadedRequestKey: refreshDirectory ? undefined : loadedBootstrapRequestKey.current,
       inFlightKey: bootstrapRequest.current?.key,
     });
     if (navigation === 'reuse' || navigation === 'skip' && requestKey === baseRequestKey && !(dataRef.current?.sync && dataRef.current.sync.surface !== syncSurface)) return reuse();
@@ -2830,6 +2833,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (resync && applies(dataRef.current)) return changeCursor;
     },
   });
+  const directoryConnected = useEffectEvent(() => realtime.connected);
   useEffect(() => {
     // A resumed workspace has already checked the journal. Its stream starts
     // at the confirmed domain cursor and wakes the store for subsequent events.

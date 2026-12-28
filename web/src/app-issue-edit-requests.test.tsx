@@ -404,11 +404,22 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue })
   }
-  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, connected: (value: boolean) => act(() => stream.onStatus(value)), probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
+
+it.each([false, true])('reuses the paged fallback on issue navigation only with a live stream (connected=%s)', async live => {
+  const { data, reads, connected } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  connected(true)
+  if (!live) connected(false)
+  data.teams = [{ ...data.teams[0], name: 'Renamed team' }]
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  expect(reads('/api/issue-records/bootstrap')).toBe(live ? 0 : 1)
+  expect(document.body).toHaveTextContent(live ? 'Test team' : 'Renamed team')
+})
 
 it('keeps newer names from an edit until the matching directory entries change', async () => {
   const editReply = vi.fn((issue: Issue) => ({
