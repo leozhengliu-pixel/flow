@@ -326,6 +326,30 @@ describe('ProjectActivity', () => {
       expect(field()).toHaveTextContent(/^$/)
     })
 
+    it.for([false, true])('clears only the opened device draft before its first save (replaced %s)', (replaced, { onTestFinished }) => {
+      vi.useFakeTimers()
+      announceSessionChange(viewer.id)
+      onTestFinished(() => { vi.useRealTimers(); announceSessionChange() })
+      const data = makeBootstrap()
+      const local = { ...draft, id: undefined }
+      writeComposerDraft(local, data.workspace.id)
+      const mount = () => render(<I18nProvider><ProjectActivity {...activityProps()} issueData={data}/></I18nProvider>)
+      const page = mount()
+      expect(field()).toHaveTextContent(draft.body)
+      if (replaced) writeComposerDraft({ ...local, body: 'Another edit' }, data.workspace.id)
+      vi.clearAllMocks()
+      write('')
+      window.dispatchEvent(new PageTransitionEvent('pagehide'))
+      page.unmount()
+      resetDraftAutosaves()
+      mount()
+      tab(current)
+      expect(apiMocks.createDraft).not.toHaveBeenCalled()
+      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
+      expect(field()).toHaveTextContent(replaced ? 'Another edit' : /^$/)
+    })
+
     it('leaves an untouched whitespace draft alone on mount', () => {
       apiMocks.deleteDraft.mockClear()
       open([{ ...draft, body: '   ' }]).unmount()

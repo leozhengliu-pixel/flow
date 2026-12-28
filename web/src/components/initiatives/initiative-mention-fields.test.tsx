@@ -84,6 +84,25 @@ describe('initiative activity composer', () => {
     expect(field()).toHaveTextContent(/^$/)
   })
 
+  it.for(['comment', 'initiative_update'] as const)('clears a device-only %s before the first save', (type, { onTestFinished }) => {
+    announceSessionChange(viewer.id)
+    onTestFinished(() => { announceSessionChange() })
+    writeComposerDraft({ ...first, id: undefined, type, userId: viewer.id }, data.workspace.id)
+    const field = () => screen.getByLabelText(type === 'comment' ? 'Initiative comment' : 'Initiative update') as HTMLElement & { editor: Editor }
+    const page = render(activity([]))
+    expect(field()).toHaveTextContent(first.body)
+    act(() => { field().editor.commands.clearContent() })
+    window.dispatchEvent(new PageTransitionEvent('pagehide'))
+    page.unmount()
+    resetDraftAutosaves()
+    render(activity([]))
+    if (type === 'comment') fireEvent.click(screen.getByRole('tab', { name: 'Comment' }))
+    expect(api.createDraft).not.toHaveBeenCalled()
+    expect(api.updateDraft).not.toHaveBeenCalled()
+    expect(api.deleteDraft).not.toHaveBeenCalled()
+    expect(field()).toHaveTextContent(/^$/)
+  })
+
   it.for(['comment', 'initiative_update'])('clears the %s after its first save answers', async (type, { onTestFinished }) => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })
