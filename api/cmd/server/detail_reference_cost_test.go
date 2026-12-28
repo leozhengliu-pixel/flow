@@ -133,10 +133,6 @@ func seedDetailReferences(t *testing.T, issues, projects, members int) detailRef
 	return detailReferenceFixture{f, handler, links}
 }
 
-func (f detailReferenceFixture) batch(t *testing.T, n int) *http.Request {
-	return f.batchRequest(t, detailBatchKeys("projects", n))
-}
-
 func (f detailReferenceFixture) batchRequest(t *testing.T, keys []store.RecordKey) *http.Request {
 	const path = "/api/sync/batch"
 	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(mustJSON(t, map[string]any{"projection": "detail", "keys": keys})))
@@ -177,7 +173,7 @@ func detailGroup(q string, args []any) string {
 	return "other"
 }
 
-func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recorder, r *http.Request, observe bool, keys ...store.RecordKey) (detailSQL, time.Duration, time.Duration, time.Duration) {
+func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recorder, r *http.Request, observe bool, keys []store.RecordKey) (detailSQL, time.Duration, time.Duration, time.Duration) {
 	t.Helper()
 	ctx := rec.BeginRequest(t.Context(), r.URL.Path, r.Method)
 	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
@@ -371,7 +367,7 @@ func (f detailReferenceFixture) samples(t *testing.T, rec *telemetry.Recorder, r
 		} else {
 			r = f.batchRequest(t, keys)
 		}
-		_, wall, held, sqlHeld := f.measureDetail(t, rec, r, i == 0, keys...)
+		_, wall, held, sqlHeld := f.measureDetail(t, rec, r, i == 0, keys)
 		if i > 0 {
 			walls = append(walls, wall)
 			locks = append(locks, held)

@@ -7,7 +7,7 @@ func TestDetailReferenceStatements(t *testing.T) {
 	f := seedDetailReferences(t, 10, 202, 4)
 	rec := detailRecorder(t)
 	for path, ids := range f.links {
-		stats, _, _, _ := f.measureDetail(t, rec, scaleSmallReadRequest(f.scalePlatformFixture, path), true)
+		stats, _, _, _ := f.measureDetail(t, rec, scaleSmallReadRequest(f.scalePlatformFixture, path), true, nil)
 		for _, group := range []string{"preflight", "links"} {
 			pages := (len(ids) + 99) / 100
 			if stats.count[group] != pages || stats.keys[group] > 100 || stats.keyBytes[group] > 16<<10 {
@@ -15,7 +15,5 @@ func TestDetailReferenceStatements(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []int{5, 50} {
-		f.measureDetail(t, rec, f.batch(t, n), true)
-	}
+	f.measureBatches(t, rec, 0)
 }
