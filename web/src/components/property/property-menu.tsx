@@ -364,11 +364,11 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     }
   })
   const optionRow = (option: PropertyOption) => <CommandOption key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>
-  useLayoutEffect(() => {
-    if (measureList || (kind === 'standard' && standard.windowed) || !command.revealOption.current) return
-    command.revealOption.current = false
+  const reveal = useStableCallback(() => {
+    if (!open || measureList || (kind === 'standard' && standard.windowed)) return
     if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
   })
+  useLayoutEffect(reveal, [reveal, open, measureList, command.navigation, command.query])
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || (event.defaultPrevented && event.key !== 'Escape') || !event.currentTarget.contains(event.target as Node)) return
     if (embedded) {
@@ -413,7 +413,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
             {(searchShortcut ?? (kind === 'labels' ? 'L' : kind === 'project' ? 'Shift P' : undefined)) && <SearchShortcut value={searchShortcut ?? (kind === 'labels' ? 'L' : 'Shift P')}/>}
           </div>
           {measureList ? <div className="property-command-options" style={{ height: 454 }}/> :
-            kind === 'standard' && standard.windowed && !printing ? <VirtualStandardOptions revealOption={command.revealOption} openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div ref={kind === 'standard' ? undefined : listRef} id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
+            kind === 'standard' && standard.windowed && !printing ? <VirtualStandardOptions navigation={command.navigation} query={command.query} openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div style={windowed ? { overflowAnchor: 'none' } : undefined} ref={kind === 'standard' ? undefined : listRef} id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
             onScroll={kind !== 'standard' ? event => setScrollRow(Math.floor(event.currentTarget.scrollTop / rowHeight)) : undefined}
             onFocusCapture={event => {
               if (kind === 'standard' || !event.currentTarget.contains(event.target)) return
@@ -457,8 +457,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     : renderMenu(triggerButton)
 }
 
-function VirtualStandardOptions({ revealOption, openSubmenuId, setOpenSubmenuId, close, options, activeId, selected, label, multiple, listboxId, onChoose, onActive }: {
-  revealOption: { current: boolean }; openSubmenuId?: string; setOpenSubmenuId: (id?: string) => void; close: () => void
+function VirtualStandardOptions({ navigation, query, openSubmenuId, setOpenSubmenuId, close, options, activeId, selected, label, multiple, listboxId, onChoose, onActive }: {
+  navigation: number; query: string; openSubmenuId?: string; setOpenSubmenuId: (id?: string) => void; close: () => void
   options: PropertyOption[]; activeId?: string; selected: Set<string>; label: string; multiple: boolean; listboxId: string; onChoose: (option: PropertyOption) => void; onActive: (id: string) => void
 }) {
   const { t } = useI18n()
@@ -478,10 +478,10 @@ function VirtualStandardOptions({ revealOption, openSubmenuId, setOpenSubmenuId,
   }, [sections, options.length])
   const indices = useMemo(() => new Map(rows.flatMap((row, index) => row.option ? [[row.option.id, index] as const] : [])), [rows])
   const activeIndex = activeId === undefined ? 0 : indices.get(activeId) ?? 0
-  useEffect(() => {
-    if (revealOption.current && activeId !== undefined) ref.current?.scrollIntoView({ index: activeIndex })
-    revealOption.current = false
+  const reveal = useStableCallback(() => {
+    if (activeId !== undefined) ref.current?.scrollIntoView({ index: activeIndex })
   })
+  useEffect(reveal, [reveal, navigation, query])
   return <Virtuoso ref={ref} id={listboxId} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="property-command-options virtual-property-options" data={rows} fixedItemHeight={phone ? undefined : 32} defaultItemHeight={phone ? 46 : 32} initialTopMostItemIndex={activeIndex} increaseViewportBy={64} computeItemKey={(_index, row) => row.key} style={{height:Math.min(phone ? 369 : 319, rows.length*(phone ? 46 : 32))}} itemContent={(_index,row) => row.option ? <CommandOption position={row.position} option={row.option} submenuOpen={openSubmenuId === row.option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? row.option?.id : undefined)} onSubmenuChosen={close} treeThrough={row.through} active={row.option.id===activeId} checked={selected.has(row.option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} onChoose={()=>onChoose(row.option!)} onActive={()=>onActive(row.option!.id)}/> : <div className="property-command-group" style={{height:phone ? 30 : 32}}>{t(row.heading)}</div>}/>
 }
 

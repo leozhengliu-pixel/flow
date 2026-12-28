@@ -1,3 +1,4 @@
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { WindowedRows } from '@/components/ui/windowed-rows'
 import { useRowInput } from '@/components/initiatives/use-row-input'
@@ -363,7 +364,7 @@ function useFilterMenuHeight(element: HTMLDivElement | null, enabled: boolean, q
 }
 
 // The search and keyboard cursor always refer to the full filtered list, including offscreen rows.
-function useValueList(field: MyIssuesFilterKey, total: number, command: { revealOption: { current: boolean }; activeId?: string; filteredOptions: MyIssuesFilterOption[]; query: string }) {
+function useValueList(field: MyIssuesFilterKey, total: number, command: { navigation: number; activeId?: string; filteredOptions: MyIssuesFilterOption[]; query: string }) {
   const id = useId()
   const ref = useRef<HTMLDivElement>(null)
   const desktop = useDesktopLayout()
@@ -375,9 +376,7 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { reveal
   useLayoutEffect(() => {
     if (ref.current) ref.current.scrollTop = 0
   }, [command.query])
-  useLayoutEffect(() => {
-    if (!command.revealOption.current) return
-    command.revealOption.current = false
+  const reveal = useStableCallback(() => {
     const list = ref.current
     if (!list || index < 0) return
     // The target can still be outside the mounted range when a key moves the cursor.
@@ -385,6 +384,7 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { reveal
     if (top < list.scrollTop) list.scrollTop = index === 0 ? 0 : top
     else if (top + height > list.scrollTop + list.clientHeight) list.scrollTop = top + height - list.clientHeight
   })
+  useLayoutEffect(reveal, [reveal, command.navigation, command.query])
   // Size once from all matches. A newly mounted row must never move the submenu under the pointer.
   useLayoutEffect(() => {
     const menu = ref.current?.parentElement
