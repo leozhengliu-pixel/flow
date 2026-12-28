@@ -24,8 +24,8 @@ func TestTriageRecoveryProbe(t *testing.T) {
 		t.Fatalf("fresh sweep: statements=%v probe entries=%d", m.counts, m.probeEntries)
 	}
 	checkRecoveryVisits(t, f.db, m)
-	// Only the last field is now due. A full probe must run the pages.
-	now := f.at.Add(f.s.triageIntelligenceTimeout())
+	// Put the last field exactly on the inclusive pending cutoff.
+	now := f.at.Add(-time.Minute).Add(f.s.triageIntelligenceTimeout() + 30*time.Second)
 	ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
 	if err := f.s.queueTriageRecovery(ctx, key, f.enabled(5), now); err != nil {
 		t.Fatal(err)
