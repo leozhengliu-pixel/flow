@@ -252,7 +252,7 @@ describe('ProjectsPage integration', () => {
     expect(projectWindowsFellBack(client)).toBe(false)
   })
 
-  it('shows the restarted first page before Next when a sync refresh arrives during cursor recovery', async () => {
+  it('finishes the requested page when a sync refresh arrives during cursor recovery', async () => {
     const { data, client } = scope()
     const mounted = render(page(data))
     const next = screen.getByRole<HTMLButtonElement>('button', { name: 'Next page' })
@@ -278,13 +278,7 @@ describe('ProjectsPage integration', () => {
     }))
     mounted.rerender(page(client.adapt(data)))
     expect(recoverySignal?.aborted).toBe(false)
-    api.listProjectRecords.mockResolvedValueOnce({ items: [{ ...project, id: 'moved-to-first' }], total: 101, hasMore: true, nextCursor: '100' })
     await act(async () => resume())
-    await waitFor(() => expect(next).toBeEnabled())
-    expect(ids()).toEqual(['moved-to-first'])
-    expect(api.readQueryWindow.mock.calls.map(call => call[3])).toEqual([undefined, '100', undefined])
-    expect(screen.getByRole('button', { name: 'Previous page' })).toBeDisabled()
-    await act(async () => next.click())
     await waitFor(() => expect(ids()[0]).toBe('p-100'))
     expect(captured.data!.loadingMore).toBe(false)
     expect(client.disposed).toBe(false)

@@ -221,11 +221,6 @@ export function useProjectQueryWindow(workspace: string, query: ProjectWindowQue
           break
         } catch (error) {
           if (signal.aborted || !(error instanceof ApiError) || error.status !== 409) throw error
-          // A changed order can move unseen rows onto the first page.
-          if (stableQuery.window) {
-            index = 0
-            requestedPage.current = 0
-          }
           // Rebuild once immediately. If the revision keeps changing, space out fresh reads.
           if (attempt > 0) await abortableDelay(projectWindowRetryDelay(attempt - 1), signal)
           window.restartCursors()
