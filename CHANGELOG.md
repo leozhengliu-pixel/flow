@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue boards keep existing cards in place as other columns load and update estimates when inherited settings change.
 - Issue lists load and scroll with less work by preparing property menus when you first use them.
 - Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
 - Long label menus scroll to the highlighted label when you use the keyboard.

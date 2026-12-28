@@ -34,6 +34,11 @@ export function useIssueRowShortcuts(enabled = true) {
  * for every team when the list is rendered outside an issue page provider.
  */
 export function useTeamEstimateSettings() {
-  const teamSettings = useIssueRowActions()?.data.teamSettings
+  return useEstimateResolver(useIssueRowActions()?.data.teamSettings)
+}
+
+export const IssueEstimateContext = createContext<ReturnType<typeof useEstimateResolver> | undefined>(undefined)
+
+export function useEstimateResolver(teamSettings?: BootstrapData['teamSettings']) {
   return useCallback((teamId?: string): TeamSettings | undefined => teamId && teamSettings ? resolvedTeamSettings(teamSettings, teamId) : undefined, [teamSettings])
 }

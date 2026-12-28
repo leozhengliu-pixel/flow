@@ -20,7 +20,7 @@ import { useIssueCandidates } from '@/components/issue/use-issue-candidates'
 import { useIssuesById, useLinkedIssue } from '@/components/issue/use-issues-by-id'
 import type { BootstrapData, Issue, IssueRelation, IssueRelationType, IssueUpdateInput } from '@/types/flow'
 import type { MyIssuesCreateContext, MyIssuesRowData } from './my-issues-list'
-import { IssueRowActionContext, useIssueRowActions, useTeamEstimateSettings, type IssueRowActionContextValue } from './use-issue-row-actions'
+import { IssueEstimateContext, useEstimateResolver, IssueRowActionContext, useIssueRowActions, useTeamEstimateSettings, type IssueRowActionContextValue } from './use-issue-row-actions'
 import styles from './my-issues-list.module.css'
 import { ContextMenuIcon } from './context-menu-icon'
 import { SubmenuChevron } from '@/components/ui/submenu-chevron'
@@ -30,7 +30,10 @@ import { MenuSubmenu } from '@/components/ui/menu-submenu'
 import '@/components/issue/issue-team-picker.css'
 
 export function IssueRowActionsProvider({ value, children }: { value: IssueRowActionContextValue; children: ReactNode }) {
-  return <IssueRowActionContext.Provider value={value}>{children}</IssueRowActionContext.Provider>
+  const estimates = useEstimateResolver(value.data.teamSettings)
+  return <IssueRowActionContext.Provider value={value}>
+    <IssueEstimateContext.Provider value={estimates}>{children}</IssueEstimateContext.Provider>
+  </IssueRowActionContext.Provider>
 }
 
 type MarkAs = { id: string; label: string; shortcut?: string; relation?: IssueRelationType }
