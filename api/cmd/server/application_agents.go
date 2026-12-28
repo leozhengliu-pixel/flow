@@ -583,16 +583,21 @@ func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.R
 	role := "guest"
 	if task.CodingSessionID != "" && input.Type == "prompt" && input.Signal != "stop" {
 		if _, decision := codingApprovalAnswer(input.Body); decision != "" {
-			role, err = s.codingMemberRoleOf(r.Context(), task.WorkspaceKey, activity.ActorID)
-			for retry := 1; err != nil && retry <= 3 && store.WaitForAccessRetry(r.Context(), retry) == nil; retry++ {
+			// Task authorization resolves the signed-in viewer's active membership.
+			// Without sign-in the workspace supplies its own member list.
+			role = data.ViewerRole
+			if s.authDisabled {
 				role, err = s.codingMemberRoleOf(r.Context(), task.WorkspaceKey, activity.ActorID)
+				for retry := 1; err != nil && retry <= 3 && store.WaitForAccessRetry(r.Context(), retry) == nil; retry++ {
+					role, err = s.codingMemberRoleOf(r.Context(), task.WorkspaceKey, activity.ActorID)
+				}
+				if err != nil {
+					markCreateReceiptRefused(w)
+					writeCodingReadFailure(w, err)
+					return
+				}
 			}
-			if err != nil {
-				markCreateReceiptRefused(w)
-				writeCodingReadFailure(w, err)
-				return
-			}
-			if !codingMemberRole(role) {
+			if role == "" || !codingMemberRole(role) {
 				writeError(w, http.StatusForbidden, "Only workspace members can decide coding approvals")
 				return
 			}
