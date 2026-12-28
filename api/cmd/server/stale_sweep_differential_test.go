@@ -116,7 +116,8 @@ func TestStaleSweepDifferential(t *testing.T) {
 					if staleSweepSQL(q) == "candidates" {
 						page = true
 					}
-					if page && !edited && strings.HasPrefix(q, "SELECT p.kind,p.record_key,p.size_bytes,") {
+					if page && !edited && (strings.HasPrefix(q, "SELECT p.kind,p.record_key,p.size_bytes,") ||
+						strings.HasPrefix(q, "SELECT p.field,p.record_key,p.size_bytes,m.data FROM (")) {
 						edited = true
 						edit()
 					}
