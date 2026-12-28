@@ -180,9 +180,8 @@ type captureRow struct {
 func (r captureRow) id() string { return strings.Join(r.pk, "\x00") }
 
 type capturePlan struct {
-	groupedPermissions bool
-	table              *captureTable
-	st                 captureStatement
+	table *captureTable
+	st    captureStatement
 	// pre: rows read (locked) before the statement, by stored key.
 	pre      map[string]captureRow
 	preOrder []captureRow
@@ -203,7 +202,6 @@ type captureMember struct{ workspaceID, workspaceKey, user string }
 
 // captureEffects collects the journal inputs one statement produces.
 type captureEffects struct {
-	permissionRows  int
 	versions        [][4]any
 	fieldBumps      map[[2]string]int
 	dirty           [][4]string
@@ -351,7 +349,6 @@ func (tx *sqlTx) captureBefore(ctx context.Context, query string, args []any) (*
 		}
 		return plan, tx.capturePreFilter(ctx, plan)
 	case captureDelete:
-		plan.groupedPermissions = table.name == "issue_permission_records" && ctx.Value(groupedIndexDeleteKey{}) != nil
 		if table.name == "domain_events" {
 			return nil, nil
 		}
@@ -456,10 +453,7 @@ func (tx *sqlTx) capturePreFilter(ctx context.Context, plan *capturePlan) error 
 	query += " FOR UPDATE"
 	return tx.captureQuery(ctx, query, st.filterArgs, func(rows *sql.Rows) error {
 		row, err := scanCaptureRow(rows, plan.table)
-		if err == nil && plan.groupedPermissions {
-			// A single-table tuple lookup returns each physical row once.
-			plan.preOrder = append(plan.preOrder, row)
-		} else if err == nil && plan.pre[row.id()].pk == nil {
+		if err == nil && plan.pre[row.id()].pk == nil {
 			plan.pre[row.id()] = row
 			plan.preOrder = append(plan.preOrder, row)
 		}
@@ -570,11 +564,6 @@ func (tx *sqlTx) captureAfter(ctx context.Context, plan *capturePlan, result sql
 				effects.authz(member.workspaceID, member.workspaceKey, member.user, table.name)
 			}
 			break
-		}
-		// A grouped issue index delete covers one workspace. Preserve the
-		// epoch increment of each point delete in application capture.
-		if plan.groupedPermissions {
-			effects.permissionRows = int(affected)
 		}
 		if err := tx.captureDeleted(ctx, plan, effects); err != nil {
 			return err
@@ -1053,9 +1042,6 @@ func (tx *sqlTx) applyCaptureEffects(ctx context.Context, effects *captureEffect
 		}
 	}
 	slices.Sort(epochs)
-	if len(epochs) == 1 && effects.permissionRows > 1 {
-		epochs = slices.Repeat(epochs, effects.permissionRows)
-	}
 	if len(epochs) > 0 {
 		args := make([]any, len(epochs))
 		for i, id := range epochs {

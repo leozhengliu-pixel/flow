@@ -92,7 +92,7 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 				syncRows(observe, want)
 				cost := tx.writtenBytes - before
 				expect := 1
-				if point {
+				if point || spec.table == "issue_permission_records" {
 					expect = 2
 				}
 				var keys []any
@@ -355,45 +355,26 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 			t.Fatal(err)
 		}
 	}
-	var statement, capture string
-	var values, captured []any
-	observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-		if strings.HasPrefix(q, "DELETE FROM "+table+" ") {
-			if statement != "" {
-				t.Error("expected one group")
-			}
-			statement, values = q, slices.Clone(args)
-		}
-		if strings.Contains(q, " FROM issue_permission_records WHERE ") && strings.HasSuffix(q, " FOR UPDATE") {
-			capture, captured = q, slices.Clone(args)
-		}
-	})
-	if err := syncIssueIndexRows(observe, tx, ws, table, columns, arity, ids, keep); err != nil {
-		t.Fatal(err)
-	}
-	if len(values) != width*(arity+1) {
-		t.Fatalf("delete binds=%d", len(values))
-	}
-	if f.dialect == "sqlite" {
-		lines, err := sharedLookupRead(ctx, tx, "EXPLAIN QUERY PLAN "+statement, values)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Log(lines)
-		for _, line := range lines {
-			if strings.HasPrefix(line, "SEARCH "+table+" ") && strings.Contains(line, "workspace_key=?") &&
-				strings.Contains(line, "issue_id=?") && strings.Contains(line, "user_id=?") {
-				return
-			}
-		}
-		t.Fatal("expected a composite key search of the target")
-	}
 	index := table + "_pkey"
 	if f.dialect == "mysql" {
 		index = "PRIMARY"
 	}
 	explain := func(q string, args []any) {
 		t.Helper()
+		if f.dialect == "sqlite" {
+			lines, err := sharedLookupRead(ctx, tx, "EXPLAIN QUERY PLAN "+q, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Log(lines)
+			for _, line := range lines {
+				if strings.HasPrefix(line, "SEARCH "+table+" ") && strings.Contains(line, "workspace_key=?") &&
+					strings.Contains(line, "issue_id=?") && strings.Contains(line, "user_id=?") {
+					return
+				}
+			}
+			t.Fatal("expected a composite key search of the target")
+		}
 		plan := scaleAssertServerPlan(t, f.SQLiteStore, tx, q, args, index)
 		if f.dialect == "mysql" {
 			var parts []any
@@ -407,12 +388,40 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 			}
 		}
 	}
-	explain(statement, values)
-	if arity == 3 {
-		if capture == "" || !reflect.DeepEqual(captured, values) {
-			t.Fatal("permission pre-read did not lock the delete tuples")
+	// Explain the first instance of each shape while the target still exists.
+	var values, captured []any
+	deletes, reads := 0, 0
+	observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.Contains(q, " FROM issue_permission_records WHERE ") && strings.HasSuffix(q, " FOR UPDATE") {
+			if reads == 0 {
+				explain(q, args)
+			}
+			reads++
+			captured = append(captured, args...)
 		}
-		explain(capture, captured)
+		if strings.HasPrefix(q, "DELETE FROM "+table+" ") {
+			if deletes == 0 {
+				explain(q, args)
+			}
+			deletes++
+			values = append(values, args...)
+		}
+	})
+	if err := syncIssueIndexRows(observe, tx, ws, table, columns, arity, ids, keep); err != nil {
+		t.Fatal(err)
+	}
+	want := 1
+	if table == "issue_permission_records" {
+		want = width
+		if reads != width || !reflect.DeepEqual(captured, values) {
+			t.Fatalf("permission point reads=%d, expected the %d delete keys", reads, width)
+		}
+	}
+	if deletes != want || len(values) != width*(arity+1) {
+		t.Fatalf("deletes=%d want=%d binds=%d", deletes, want, len(values))
+	}
+	if f.dialect == "sqlite" {
+		return
 	}
 	for _, r := range neighbours {
 		if err := lock(r[0], r[1]); err != nil {
@@ -618,23 +627,28 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 		tx := begin()
 		defer tx.Rollback()
 		before := epoch(tx)
-		work := ctx
-		if point {
-			work = WithSingleIssueIndexDeletesForTesting(work)
-		}
 		deletes := 0
-		work = WithSQLStatementObserver(work, func(q string) {
+		work := WithSQLStatementObserver(ctx, func(q string) {
+			if q == "SELECT @@SESSION.max_allowed_packet" {
+				t.Error("permission deletes probed the packet limit")
+			}
 			if strings.HasPrefix(q, "DELETE FROM issue_permission_records ") {
 				deletes++
 			}
 		})
-		if err := syncIssueIndexRows(work, tx, ws.URLKey, "issue_permission_records", []string{"issue_id", "subject_type", "subject_id", "role"}, 3, ids, [][]string{{ids[0], "user", "keep", "viewer"}}); err != nil {
+		if point {
+			for _, key := range [][2]string{{ids[0], "b\x00user\x00c"}, {ids[0], "second"}, {ids[1], "c"}} {
+				if _, err := tx.ExecContext(work, "DELETE FROM issue_permission_records WHERE workspace_key=? AND issue_id=? AND subject_type=? AND subject_id=?", ws.URLKey, key[0], "user", key[1]); err != nil {
+					t.Fatal(err)
+				}
+			}
+		} else if err := syncIssueIndexRows(work, tx, ws.URLKey, "issue_permission_records", []string{"issue_id", "subject_type", "subject_id", "role"}, 3, ids, [][]string{{ids[0], "user", "keep", "viewer"}}); err != nil {
 			t.Fatal(err)
 		}
 		step := epoch(tx) - before
 		dirty, err := queryStrings(ctx, tx, "SELECT record_key FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field='@authz'", tx.journalToken, ws.URLKey)
 		slices.Sort(dirty)
-		if err != nil || !slices.Equal(dirty, ids) || step < 3 || point && deletes != 3 || !point && deletes != 1 {
+		if err != nil || !slices.Equal(dirty, ids) || step < 3 || deletes != 3 {
 			t.Fatalf("dirty=%q epoch step=%d deletes=%d err=%v", dirty, step, deletes, err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -651,9 +665,9 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 		}
 		return step
 	}
-	point, group := run(true), run(false)
-	if group != point {
-		t.Fatalf("epoch step grouped=%d point=%d", group, point)
+	point, actual := run(true), run(false)
+	if actual != point {
+		t.Fatalf("epoch step writer=%d point=%d", actual, point)
 	}
 	if f.RecordJournalCapture() != RecordJournalCaptureApplication {
 		return

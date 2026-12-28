@@ -98,7 +98,6 @@ func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string,
 }
 
 type singleIndexDeleteKey struct{}
-type groupedIndexDeleteKey struct{}
 
 // WithSingleIssueIndexDeletesForTesting runs the point statements for comparison.
 func WithSingleIssueIndexDeletesForTesting(ctx context.Context) context.Context {
@@ -193,13 +192,15 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	if len(previous) > 0 {
 		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(columns[:keyColumns], "=? AND ") + "=?"
 		keys := slices.SortedFunc(maps.Values(previous), slices.Compare[[]string])
-		limit, point := 200, testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil
+		// Keep one journal capture and epoch change per permission.
+		limit := 200
+		point := table == "issue_permission_records" || testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil
 		if len(keys) > 1 && !point {
 			if err := tx.readImportPacket(ctx); err != nil {
 				return err
 			}
 		}
-		// Leave room for escaped keys and the derived journal rows.
+		// Leave room for escaped keys.
 		if point || tx.dialect == "mysql" && tx.importPacket < 1<<20 {
 			limit = 1
 		}
@@ -222,14 +223,13 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 					args = append(args, v)
 				}
 			}
-			query, execCtx := single, ctx
+			query := single
 			if n > 1 {
-				execCtx = context.WithValue(ctx, groupedIndexDeleteKey{}, true)
 				tuple := "(?" + strings.Repeat(",?", keyColumns) + ")"
 				query = "DELETE FROM " + table + " WHERE (workspace_key," + strings.Join(columns[:keyColumns], ",") +
 					") IN (" + strings.Repeat(tuple+",", n-1) + tuple + ")"
 			}
-			if _, err := tx.ExecContext(execCtx, query, args...); err != nil {
+			if _, err := tx.ExecContext(ctx, query, args...); err != nil {
 				return err
 			}
 			// Charge the remaining point SQL after Exec checks first-write errors.
