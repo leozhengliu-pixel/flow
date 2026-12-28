@@ -766,8 +766,10 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 		switch {
 		case errors.Is(err, store.ErrIssueQuery):
 			writeError(w, http.StatusBadRequest, "Invalid activity")
-		case errors.Is(err, store.ErrIssueVersion):
-			writeError(w, http.StatusConflict, "The session no longer accepts this activity (it was stopped or is waiting for the person)")
+		case errors.Is(err, store.ErrAgentRunLeaseLost):
+			writeError(w, http.StatusConflict, "This worker does not hold the run")
+		case errors.Is(err, store.ErrIssueVersion), errors.Is(err, store.ErrAgentTaskArchived):
+			writeError(w, http.StatusConflict, "The session no longer accepts this activity (it was stopped, archived or is waiting for the person)")
 		case err != nil:
 			writeReceiverFailure(w, err, "the activity could not be saved")
 		default:

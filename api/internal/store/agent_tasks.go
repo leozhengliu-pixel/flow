@@ -445,16 +445,19 @@ func (s *SQLiteStore) appendAgentActivity(ctx context.Context, stored storedAgen
 		args = append(args, deliveryLease, formatStoredTime(time.Now()))
 	}
 	if run != nil {
-		if s.dialect == "mysql" {
-			// Lock the run before its session, as workspace rename does.
-			query = `UPDATE agent_runs r STRAIGHT_JOIN application_agent_tasks t ON t.id=r.session_id
-				SET t.status=?,t.version=?,t.data=?,t.next_attempt='',t.lease_until=?,t.stale_at=?
-				WHERE t.workspace_key=? AND t.id=? AND t.version=? AND t.archived_at='' AND t.data=?
-				AND r.id=? AND r.attempts=? AND r.lease_owner=? AND r.status IN ('leased','running')`
-		} else {
-			query += " AND EXISTS (" + heldAgentRunSQL + fenceLock(tx, false) + ")"
+		// Hold the claim before updating its session, in workspace rename order.
+		if s.dialect == "sqlite" && s.db.Stats().MaxOpenConnections != 1 {
+			if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+				return task, err
+			}
 		}
-		args = append(args, run.ID, run.Attempts, run.LeaseOwner)
+		err := tx.QueryRowContext(ctx, heldAgentRunSQL+fenceLock(tx, false), run.ID, run.Attempts, run.LeaseOwner).Scan(new(int))
+		if errors.Is(err, sql.ErrNoRows) {
+			return task, ErrAgentRunLeaseLost
+		}
+		if err != nil {
+			return task, err
+		}
 	}
 	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {

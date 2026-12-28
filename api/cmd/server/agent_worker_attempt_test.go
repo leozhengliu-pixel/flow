@@ -770,11 +770,12 @@ func TestWorkerRunChecksClaimAttempt(t *testing.T) {
 
 func TestWorkerThreadChecksAttemptAtWrite(t *testing.T) {
 	s, handler, first, task := workerRunReadFixture(t)
-	ctx := t.Context()
+	ctx, closeReads := beginMetadataOutputReads(t.Context())
+	defer closeReads()
 	appendProgress := s.agentRunActivityAppender(ctx, first)
 	// Keep the accepted attempt while the same worker claims the retry.
 	current := reclaimWorkerLoop(t, s.store, first)
-	if err := appendProgress(domain.AgentActivity{Type: "action", Body: "Earlier call"}); !errors.Is(err, store.ErrIssueVersion) {
+	if err := appendProgress(domain.AgentActivity{Type: "action", Body: "Earlier call"}); !errors.Is(err, store.ErrAgentRunLeaseLost) {
 		t.Errorf("late connector progress: %v", err)
 	}
 	path := "/internal/agent-runtime/runs/" + first.ID
@@ -784,11 +785,25 @@ func TestWorkerThreadChecksAttemptAtWrite(t *testing.T) {
 			s.completeAgentRun(w, r, caller, first)
 			return
 		}
-		s.postAgentRunActivity(w, r, caller, first)
+		r, closeReads := beginRequestResourceReads(r)
+		defer closeReads()
+		var checks, writes int
+		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+			if strings.HasPrefix(q, "SELECT 1 FROM agent_runs WHERE id=") {
+				checks++
+			}
+			if strings.HasPrefix(q, "UPDATE application_agent_tasks") || strings.HasPrefix(q, "UPDATE agent_runs") {
+				writes++
+			}
+		})
+		s.postAgentRunActivity(w, r.WithContext(ctx), caller, first)
+		if checks != 1 || writes != 0 {
+			t.Errorf("late activity: claim checks=%d writes=%d", checks, writes)
+		}
 	})
 	for _, kind := range []string{"output", "response"} {
 		call := runtimeCall{method: "POST", path: path + "/activities", body: map[string]string{"type": kind, "activityId": "1:1:" + kind, "body": "Earlier attempt"}}
-		if status, _, _ := runtimeDo(t, late, call); status != http.StatusConflict {
+		if status, body, _ := runtimeDo(t, late, call); status != http.StatusConflict || !strings.Contains(string(body), "does not hold the run") {
 			t.Errorf("late %s status=%d", kind, status)
 		}
 	}
@@ -805,6 +820,11 @@ func TestWorkerThreadChecksAttemptAtWrite(t *testing.T) {
 	if err != nil || saved.Version != task.Version+1 {
 		t.Fatalf("current session version=%d err=%v", saved.Version, err)
 	}
+	if _, err := s.store.ArchiveAgentTask(ctx, task.WorkspaceKey, task.ID, task.CreatorID); err != nil {
+		t.Fatal(err)
+	}
+	runtimeJSON[map[string]any](t, handler, runtimeCall{method: "POST", path: path + "/activities", worker: current.LeaseOwner,
+		headers: map[string]string{"Flow-Run-Attempt": strconv.Itoa(current.Attempts)}, body: map[string]string{"type": "output", "body": "After archive"}}, http.StatusConflict)
 }
 
 // Reconcile after the runtime route accepts the request, before the handler finishes it.
