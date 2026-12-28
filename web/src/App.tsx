@@ -1779,10 +1779,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     cancelWorkspaceRead.current = cancel;
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
   }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
-  const changeCommandOpen = useCallback((open: boolean) => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }, []);
   const navigationType = useNavigationType();
   const commandLocation = useRef({ location, pathRoute });
   const commandShortcutKey = useRef<string | undefined>(undefined);
+  const changeCommandOpen = useCallback((open: boolean | "toggle") => {
+    commandShortcutKey.current = open ? window.history.state?.key : undefined;
+    setCommandOpen(open === "toggle" ? current => !current : open);
+    if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); }
+  }, []);
   useLayoutEffect(() => {
     const previous = commandLocation.current;
     commandLocation.current = { location, pathRoute };
@@ -1801,10 +1805,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [changeCommandOpen, location, navigationType, pathRoute]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
-    const open = () => setCommandOpen(true);
+    const open = () => changeCommandOpen(true);
     window.addEventListener(OPEN_COMMAND_MENU_EVENT, open);
     return () => window.removeEventListener(OPEN_COMMAND_MENU_EVENT, open);
-  }, []);
+  }, [changeCommandOpen]);
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || !session || projectLoadFailed || surfaceLoadFailed || (error && !data)) return;
@@ -1812,8 +1816,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const targetEditable = inComposer ? !(e.metaKey || e.ctrlKey || e.altKey) : isEditableTarget(e.target);
       if ((e.metaKey || e.ctrlKey) && !targetEditable && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        commandShortcutKey.current = window.history.state?.key;
-        setCommandOpen((open) => !open);
+        changeCommandOpen("toggle");
         return;
       }
       // "Ask Flow" (⌘J, the reference app's "Ask the reference app"): open or close the floating agent chat. The Agent page is the chat already.
@@ -1879,7 +1882,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             e.preventDefault();
             shortcutSequence.current = { key: '', at: 0 };
             setCommandPage({ id, label: navigationPageLabels[id] });
-            setCommandOpen(true);
+            changeCommandOpen(true);
             return;
           }
         }
@@ -1900,7 +1903,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           // On a scheduled pipeline's page (or one of its releases) the composer opens for it; elsewhere pick a pipeline first.
           const open = routePipeline(data, window.location.pathname)?.pipeline;
           if (open?.type === "scheduled") setReleaseComposer(open);
-          else if (creatablePipelines(data).length) { setCommandReleasePicker(true); setCommandOpen(true); }
+          else if (creatablePipelines(data).length) { setCommandReleasePicker(true); changeCommandOpen(true); }
         }
         return;
       }
@@ -1997,7 +2000,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         shortcutSequence.current = { key: "", at: 0 };
         if (data.viewerRole !== "guest" && workspaceFeatureEnabled(data.workspaceSettings.featureFlags, "customer-requests")) {
           setCommandCustomerPicker(true);
-          setCommandOpen(true);
+          changeCommandOpen(true);
         }
         return;
       }
@@ -2011,14 +2014,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         e.preventDefault();
         shortcutSequence.current = { key: "", at: 0 };
         setCommandDocumentPicker(true);
-        setCommandOpen(true);
+        changeCommandOpen(true);
         return;
       }
       if (inSequence && sequence.key === "o" && pressed === "i" && data) {
         e.preventDefault();
         shortcutSequence.current = { key: "", at: 0 };
         setCommandIssuePicker(true);
-        setCommandOpen(true);
+        changeCommandOpen(true);
         return;
       }
       if (inSequence && sequence.key === "g" && pressed === "s" && data) {
@@ -2054,7 +2057,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     addEventListener("keydown", key);
     return () => removeEventListener("keydown", key);
-  }, [account, data, error, navigateTo, openCreateIssue, projectLoadFailed, requestedWorkspaceKey, route, session, surfaceLoadFailed]);
+  }, [account, changeCommandOpen, data, error, navigateTo, openCreateIssue, projectLoadFailed, requestedWorkspaceKey, route, session, surfaceLoadFailed]);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (

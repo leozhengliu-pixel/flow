@@ -4,6 +4,9 @@ import { createBrowserRouter, createMemoryRouter, Link, MemoryRouter, RouterProv
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { CommandMenu } from '@/components/command/command-menu'
+import { openCommandMenu } from '@/components/command/command-context'
+import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import * as streams from '@/lib/agent-stream'
 import * as api from '@/lib/api'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
@@ -63,7 +66,7 @@ vi.mock('@/lib/route-pages', () => {
     }, { preload: page.preload }),
     AgentChatPanel: (props: React.ComponentProps<ChatPanel>) => RealChat ? <RealChat {...props}/> : props.open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    WorkspaceSearchPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
+    WorkspaceSearchPage: page, ProjectDetailPage: page, CycleDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
     ProjectsPage: Object.assign(({ createOnMount, onCloseCreate }: { createOnMount: boolean; onCloseCreate: () => void }) =>
       createOnMount ? <button onClick={onCloseCreate}>Close New project</button> : null, { preload: page.preload }),
     CommandMenu: (props: MenuProps) => DeferredMenu ? <DeferredMenu {...props}/> : customerCommands ? <>
@@ -287,8 +290,8 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
   } finally { error.mockRestore() }
 })
 
-function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member') {
-  const data = makeBootstrap({ viewerRole, favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member', overrides: Partial<BootstrapData> = {}) {
+  const data = makeBootstrap({ viewerRole, favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [], ...overrides })
   stubEditorDom()
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
@@ -343,6 +346,51 @@ it('keeps a new command query typed while returning from Settings', async () => 
     expect(menu).toHaveFocus()
     expect(menu).toHaveValue('Create view')
     expect(screen.getByRole('option', { name: /^Create view…/ })).toBeVisible()
+  } finally {
+    router.dispose()
+    history.replaceState(null, '', original)
+  }
+})
+
+it.each([
+  ['oc', 'Open a cycle'], ['op', 'Open project…'], ['ot', 'Open a team'], ['ou', 'Open a user'],
+  ['ov', 'Open view'], ['on', 'Open initiative'], ['of', 'Open a favorite'], ['oq', 'Open customer…'],
+  ['od', 'Open document…'], ['oi', 'Open issue…'], ['nr', 'Create new release…'], ['event', 'Type a command or search...'],
+])('keeps the %s menu opened while the upcoming cycle loads until navigating away', async (keys, placeholder) => {
+  const { cycles, releasePipelines, documents, customers, savedViews } = mentionFixture()
+  settingsWorkspace('member', { cycles: [...cycles, { ...cycles[0], id: 'next', status: 'upcoming', number: 4, name: 'Cycle 4' }], releasePipelines, documents, customers, savedViews })
+  const media = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY }))
+  const original = location.href
+  const active = '/workspace/team/TST/cycle/active'
+  const upcoming = '/workspace/team/TST/cycle/upcoming'
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let loading = true
+  function Route() {
+    if (useLocation().pathname === upcoming && loading) throw pending
+    return <I18nProvider><App/></I18nProvider>
+  }
+  history.replaceState(null, '', active)
+  const router = createBrowserRouter([{ path: '*', element: <Route/> }])
+  const press = (key: string) => fireEvent.keyDown(document.body, { key })
+  try {
+    await act(async () => { render(<Suspense><RouterProvider router={router}/></Suspense>) })
+    await act(async () => { press('g'); press('w') })
+    expect(location.pathname).toBe(upcoming)
+    const destination = history.state.key
+    expect(screen.getByRole('status')).toHaveTextContent(active)
+    if (keys === 'event') act(openCommandMenu)
+    else for (const key of keys) press(key)
+    const menu = screen.getByPlaceholderText(placeholder)
+    expect(menu).toHaveFocus()
+    await act(async () => { loading = false; finish() })
+    expect(screen.getByText(/^\/workspace\/team\/TST\/cycle\/upcoming /)).toBeInTheDocument()
+    expect(history.state.key).toBe(destination)
+    expect(menu).toHaveFocus()
+    if (keys === 'oc') expect(screen.getByRole('option', { name: 'Cycle 4' })).toBeVisible()
+    await act(async () => { await router.navigate(active) })
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
   } finally {
     router.dispose()
     history.replaceState(null, '', original)
