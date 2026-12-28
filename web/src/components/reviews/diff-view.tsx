@@ -113,6 +113,7 @@ function ReviewDiff({
     }
   }
   const [hovered, setHovered] = useState<string | null>(null);
+  const copy = useCopyReviewText();
   const { draft, replace, confirmDiscard } = useReviewDraft(review.id);
   const commentLine = draft?.target;
   const clearComment = () => replace();
@@ -196,7 +197,7 @@ function ReviewDiff({
   }, [onEditLine]);
 
   const submitInlineComment = async (body: string) => {
-    if (!draft || draft.busy || !body.trim()) return;
+    if (!draft || draft.busy || !body.trim() || !sourceFile(draft.target.path)) return;
     replace({ ...draft, busy: true });
     try {
       await commentOnReview(review.id, body.trim(), draft.target);
@@ -311,6 +312,17 @@ function ReviewDiff({
           </aside>
         )}
         <div className="review-changes-files">
+          {draft?.body.current && !sourceFile(draft.target.path) && (
+            <section className="review-inline-comment review-missing-file">
+              <strong>{t("File no longer in this diff")}</strong>
+              <code data-i18n-ignore>{draft.target.path}</code>
+              <div data-i18n-ignore>{draft.body.current}</div>
+              <footer>
+                <button type="button" className="review-toolbar-pill" onClick={() => void copy(draft.body.current, t("Copied to clipboard"))}><Copy/>{t("Copy")}</button>
+                <button type="button" className="review-toolbar-pill" onClick={clearComment}>{t("Discard")}</button>
+              </footer>
+            </section>
+          )}
           {visibleFiles.length === 0 ? (
             <div className="review-diff-empty">{t(files.length ? "All files are reviewed" : "No files changed")}</div>
           ) : (
@@ -417,16 +429,21 @@ function ReviewDiff({
   );
 }
 
-function FileActions({ path, url }: { path: string; url: string }) {
+function useCopyReviewText() {
   const { t } = useI18n();
-  const copy = async () => {
+  return async (value: string, message: string) => {
     try {
-      await navigator.clipboard.writeText(path);
-      toast.success(t("Copied file path to clipboard"));
+      await navigator.clipboard.writeText(value);
+      toast.success(message);
     } catch {
       toast.error(t("Could not copy to clipboard"));
     }
   };
+}
+
+function FileActions({ path, url }: { path: string; url: string }) {
+  const { t } = useI18n();
+  const copy = useCopyReviewText();
   return (
     <RadixMenu.Root>
       <RadixMenu.Trigger asChild>
@@ -436,7 +453,7 @@ function FileActions({ path, url }: { path: string; url: string }) {
       </RadixMenu.Trigger>
       <RadixMenu.Portal>
         <RadixMenu.Content data-flow-motion="floating" className="project-action-menu" align="end" sideOffset={4} collisionPadding={16}>
-          <RadixMenu.Item onSelect={() => void copy()}>
+          <RadixMenu.Item onSelect={() => void copy(path, t("Copied file path to clipboard"))}>
             <span className="project-menu-icon">
               <Copy />
             </span>

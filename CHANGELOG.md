@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- If a file leaves a review, you can copy or discard your unsent comment beside its original path.
 - Chat time headers switch from Today to the date at local midnight without redrawing message bodies.
 - Inbox keeps unsent line comments with their reviews across tabs and notifications, and asks before leaving with drafts.
 - Long chats display ordinary sentences without loading a rich text editor for each message.

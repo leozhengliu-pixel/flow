@@ -1,4 +1,6 @@
 import { InboxAppPage } from "@/components/inbox/inbox-app-page";
+import { DiffView } from "./diff-view";
+import { useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { onTestFinished } from "vitest";
 import * as dialogs from "@/components/ui/action-dialog-service";
@@ -1271,5 +1273,41 @@ it("keeps separate drafts while switching Inbox notifications", async () => {
   await open("First review");
   expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
   fireEvent.click(screen.getByLabelText("Cancel"));
+  expect(blocksUnload()).toBe(false);
+});
+
+it("leaves a recoverable draft if the file vanishes", async () => {
+  const ask = vi.spyOn(dialogs, "confirmAction").mockResolvedValue(false);
+  onTestFinished(() => ask.mockRestore());
+  const item = { ...review, files: changedFiles(1) };
+  function Remote() {
+    const [current, set] = useState<CodeReview>({ ...item, events: [{
+      id: "thread", type: "commented", path: item.files[0].path, line: 2, side: "RIGHT",
+      actor: teammate, createdAt: item.createdAt, body: "Another thread",
+    }] });
+    return <>
+      <button onClick={() => set(item)}>remove thread</button>
+      <button onClick={() => set({ ...item, files: [] })}>remove file</button>
+      <DiffView review={current} onReload={vi.fn()}/>
+    </>;
+  }
+  const user = userEvent.setup();
+  const router = mountDraftPage(<Remote/>);
+  await typeDraft();
+  expect(screen.getByText("Another thread")).toBeVisible();
+  fireEvent.click(screen.getByText("remove thread"));
+  expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
+  fireEvent.click(screen.getByText("remove file"));
+  expect(screen.getByText("No files changed")).toBeVisible();
+  expect(blocksUnload()).toBe(true);
+  await act(() => router.navigate(-1));
+  expect(ask).toHaveBeenCalledOnce();
+  expect(screen.getByText("Keep this")).toBeVisible();
+  expect(screen.getByText(item.files[0].path)).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Copy" }));
+  expect(await navigator.clipboard.readText()).toBe("Keep this");
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  expect(screen.queryByText("Keep this")).toBeNull();
   expect(blocksUnload()).toBe(false);
 });
