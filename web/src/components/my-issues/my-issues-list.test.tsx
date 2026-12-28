@@ -371,6 +371,7 @@ describe('MyIssuesList label preview', () => {
     expect(screen.getByText('Bug')).toBeVisible()
     await user.click(screen.getByText('Bug'))
     await screen.findByRole('listbox')
+    await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
     await user.keyboard('Bug{Enter}')
     expect(option()).toHaveAttribute('aria-checked', 'false')
     await user.keyboard('{Escape}')
