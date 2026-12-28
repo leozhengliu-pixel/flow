@@ -244,15 +244,14 @@ func (s *SQLiteStore) AgentActivities(ctx context.Context, workspace, id, after 
 }
 
 func (s *SQLiteStore) AppendAgentActivity(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity) (domain.AgentTask, error) {
-	return s.appendTaskActivity(ctx, workspace, id, expected, activity, nil)
+	return s.AppendAgentActivityForRun(ctx, workspace, id, expected, activity, nil)
 }
 
-// AppendWorkerThreadActivity checks the accepted attempt in the session write.
-func (s *SQLiteStore) AppendWorkerThreadActivity(ctx context.Context, run AgentRun, expected int64, activity domain.AgentActivity) (domain.AgentTask, error) {
-	return s.appendTaskActivity(ctx, run.WorkspaceKey, run.SessionID, expected, activity, &run)
-}
-
-func (s *SQLiteStore) appendTaskActivity(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, run *AgentRun) (domain.AgentTask, error) {
+// AppendAgentActivityForRun checks the accepted attempt in the session write when a worker posts the activity.
+func (s *SQLiteStore) AppendAgentActivityForRun(ctx context.Context, workspace, id string, expected int64, activity domain.AgentActivity, run *AgentRun) (domain.AgentTask, error) {
+	if run != nil && (run.WorkspaceKey != workspace || run.SessionID != id) {
+		return domain.AgentTask{}, ErrIssueVersion
+	}
 	for range 5 {
 		stored, err := s.storedAgentTask(ctx, workspace, id)
 		if err != nil {

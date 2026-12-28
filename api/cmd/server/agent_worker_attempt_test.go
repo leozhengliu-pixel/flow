@@ -771,8 +771,12 @@ func TestWorkerRunChecksClaimAttempt(t *testing.T) {
 func TestWorkerThreadChecksAttemptAtWrite(t *testing.T) {
 	s, handler, first, task := workerRunReadFixture(t)
 	ctx := t.Context()
+	appendProgress := s.agentRunActivityAppender(ctx, first)
 	// Keep the accepted attempt while the same worker claims the retry.
 	current := reclaimWorkerLoop(t, s.store, first)
+	if err := appendProgress(domain.AgentActivity{Type: "action", Body: "Earlier call"}); !errors.Is(err, store.ErrIssueVersion) {
+		t.Errorf("late connector progress: %v", err)
+	}
 	path := "/internal/agent-runtime/runs/" + first.ID
 	caller := agentRuntimeCaller{worker: first.LeaseOwner}
 	late := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

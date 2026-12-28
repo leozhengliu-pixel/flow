@@ -797,7 +797,11 @@ func (s *server) deliverApplicationTask(ctx context.Context, task domain.AgentTa
 // as well, so the agent's later activities — its final reply — are appended at
 // the current version instead of being dropped as a conflict.
 func appendBuiltinActivity(ctx context.Context, repo *store.SQLiteStore, task domain.AgentTask, activity domain.AgentActivity) (domain.AgentTask, error) {
-	next, err := repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, task.Version, activity)
+	return appendBuiltinActivityForRun(ctx, repo, task, activity, nil)
+}
+
+func appendBuiltinActivityForRun(ctx context.Context, repo *store.SQLiteStore, task domain.AgentTask, activity domain.AgentActivity, run *store.AgentRun) (domain.AgentTask, error) {
+	next, err := repo.AppendAgentActivityForRun(ctx, task.WorkspaceKey, task.ID, task.Version, activity, run)
 	if !errors.Is(err, store.ErrIssueVersion) {
 		return next, err
 	}
@@ -805,7 +809,7 @@ func appendBuiltinActivity(ctx context.Context, repo *store.SQLiteStore, task do
 	if readErr != nil || current.CodingSessionID == "" || current.Version == task.Version {
 		return next, err
 	}
-	return repo.AppendAgentActivity(ctx, task.WorkspaceKey, task.ID, current.Version, activity)
+	return repo.AppendAgentActivityForRun(ctx, task.WorkspaceKey, task.ID, current.Version, activity, run)
 }
 
 func (s *server) executeBuiltinApplication(r *http.Request, app domain.ApplicationInstallation, task domain.AgentTask, data domain.Bootstrap) {
