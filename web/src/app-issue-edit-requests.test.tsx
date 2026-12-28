@@ -9,6 +9,7 @@ import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { CycleTimelineCard } from '@/components/cycles/cycle-timeline'
 import { cycleStats } from '@/components/cycles/cycle-model'
 import { useCycleGraph } from '@/components/cycles/use-cycle-graph'
+import * as activity from '@/components/activity/paged-activity-timeline'
 import { ActivityTimeline } from '@/components/activity/activity-timeline'
 import { I18nProvider } from '@/i18n/i18n'
 import { cyclePath, issuePath, myIssuesPath, teamIssuesPath } from '@/lib/app-routes'
@@ -125,6 +126,8 @@ type Probe = {
   versionReadStatus?: number
   refreshSignal?: AbortSignal | null
   preview?: boolean
+  previewCycles?: boolean
+  holdClosed?: Promise<number>
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
@@ -160,6 +163,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     favorites: [], documents: [], reviews: [], drafts: [], savedViews: [], notifications: [],
     integrationConnections: [], comments: {}, userSettings: {}, customers: [], customerRequests: [],
   })
+  if (probe.previewCycles) data.cycleSettings[cycle.teamId] = { enabled: true } as BootstrapData['cycleSettings'][string]
   const workspaceKey = data.workspace.urlKey
   const other = { ...data.workspace, id: 'other-id', urlKey: 'other' }
   const team = issue.team.key
@@ -247,6 +251,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       return Response.json({}, { status: probe.versionReadStatus })
     }
     if (path === records + '/' + issue.identifier || path === record) return probe.visible === false ? Response.json({}, { status: 404 }) : Response.json(probe.recordLabels ? { ...issue, labels: probe.recordLabels } : issue)
+    if (probe.previewCycles && path === records + '/' + rest[0].id) return Response.json(rest[0])
     if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.visible ? [issue.id] : [] })
@@ -282,6 +287,11 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       if (probe.recordLabels && rows[0]) rows[0] = { ...rows[0], isSummary: true }
       if (probe.missingVersion && rows[0]?.id === issue.id) rows[0] = { ...rows[0], version: 0 }
       const by = params.get('groupBy')
+      if (path === groups && by === 'cycle') {
+        const count = params.has('filter') && probe.holdClosed ? await probe.holdClosed
+          : rows.filter(row => row.cycleId === cycle.id && (!params.has('filter') || row.state.type === 'completed')).length
+        return Response.json({ groups: [{ value: cycle.id, count }] })
+      }
       const group = (item: Issue) => by === 'cases' ? item.priority === 1 ? 'focus-urgent' : 'focus-active'
         : by === 'none' ? 'all' : item.state.id
       const result = new Map<string, Issue[]>()
@@ -416,6 +426,54 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
 }
+
+const cycleGroups = '/api/issue-records/groups?groupBy=cycle'
+async function openPreview(n: number) {
+  fireEvent.click(document.querySelector(`[data-issue-row-id="issue-${n}"]`)!)
+  await advance(500)
+  expect(document.querySelector('.issue-view')).toHaveTextContent(`TST-${n}`)
+}
+
+it('shares cycle reads across keyed issue previews', async () => {
+  const { reads } = await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true })
+  await openPreview(1)
+  await openPreview(2)
+  expect(reads(cycleGroups)).toBe(2)
+})
+
+it('updates late cycle counts without redrawing the preview activity', async () => {
+  const timeline = vi.spyOn(activity, 'PagedActivityTimeline')
+  let finish!: (count: number) => void
+  const holdClosed = new Promise<number>(resolve => { finish = resolve })
+  await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true, holdClosed })
+  await openPreview(2)
+  expect(timeline).toHaveBeenCalled()
+  timeline.mockClear()
+  await act(async () => finish(1))
+  const ring = document.querySelector('.issue-view .cycle-picker .cycle-progress-icon__value')!
+  expect(parseFloat(ring.getAttribute('stroke-dashoffset')!)).toBeCloseTo(26.95, 2)
+  expect(timeline).not.toHaveBeenCalled()
+})
+
+it('updates the first preview cycle menu after a teammate completes another issue', async () => {
+  const { edit, reads, changeDates, revoke } = await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, previewCycles: true })
+  await openPreview(2)
+  const ring = '.cycle-progress-icon__value'
+  const offset = (selector: string) => parseFloat(document.querySelector(selector + ' ' + ring)!.getAttribute('stroke-dashoffset')!)
+  expect(offset('.issue-view .cycle-picker')).toBeCloseTo(39.91, 2)
+  edit(teammate.id, completed)
+  await advance(1500)
+  expect(offset('.issue-view .cycle-picker')).toBeCloseTo(26.95, 2)
+  changeDates({ endsAt: '2026-08-15T00:00:00Z' })
+  await advance(2000)
+  expect(reads(cycleGroups)).toBe(6)
+  revoke()
+  await advance(500)
+  expect(reads(cycleGroups)).toBe(8)
+  fireEvent.click(screen.getAllByLabelText('Change cycle. Current cycle is Sprint')[0])
+  await advance(100)
+  expect(offset('[role="option"]')).toBeCloseTo(26.95, 2)
+})
 
 it.each([false, true])('reuses the paged fallback on issue navigation only with a live stream (connected=%s)', async live => {
   const { data, reads, connected } = await openPage({ page: 'list', local: false, inbox: 'none' })

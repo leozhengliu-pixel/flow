@@ -35,6 +35,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue lists skip redrawing unchanged rows when only their action handlers change.
 - Connecting to a workspace with no other viewers skips redundant presence updates.
 - Issue lists keep the toolbar in place while waiting for the first page.
+- Release and loop lists skip redrawing unchanged rows when fresh data arrives.
+- Split view reuses cycle progress as you move between issues on the same team.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.

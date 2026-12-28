@@ -436,6 +436,7 @@ import { noSyncResets, noteSyncReset, syncResetKey, syncResetWait, type SyncRese
 import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
+import { CycleProgressContext, usePreviewCycleProgress } from '@/components/cycles/use-cycle-issue-progress'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
@@ -5465,7 +5466,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       const issues = await Promise.all([issue.id, relatedIssueId].filter((id): id is string => Boolean(id)).map(id => fetchIssueRecord(id, undefined, data?.workspace.urlKey)));
       issues.forEach(replaceIssue);
     };
-    return (
+    const details = (
       <IssueDetails
         key={issue.id}
         issue={issue}
@@ -5587,6 +5588,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }}
       />
     );
+    return <PreviewCycleProgress data={data!} issue={issue}>{details}</PreviewCycleProgress>;
   };
   const addWorkspace = async (input: {
     name: string;
@@ -9080,6 +9082,12 @@ function triageOrigin(state: unknown, workspace: string) {
   const parsed = parseAppRoute(url.pathname, url.search);
   return parsed.kind === "team-triage" ? parsed : undefined;
 }
+// Keep the detail element stable when a group read finishes. Only the pickers consume it.
+function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; issue: Issue; children: React.ReactNode }) {
+  const progress = usePreviewCycleProgress(data, issue);
+  return <CycleProgressContext.Provider value={progress}>{children}</CycleProgressContext.Provider>;
+}
+
 function IssueDetails(
   props: Omit<
     React.ComponentProps<typeof DetailPane>,

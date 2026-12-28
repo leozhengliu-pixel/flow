@@ -53,15 +53,15 @@ type FilterCounts = { reading: React.RefObject<boolean>; scope: string; issues: 
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>
 
-export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput, retryKey?: string) {
-  return useIssueRecordGroupBatch(data, query && [query], undefined, retryKey)?.[0]
+export function useIssueRecordGroups(data: IssueGroupScope | undefined, query?: IssueRecordGroupsInput, retryKey?: string, refreshKey?: string) {
+  return useIssueRecordGroupBatch(data, query && [query], undefined, retryKey, undefined, refreshKey)?.[0]
 }
 
 export function useIssueFilterGroups(data: BootstrapData | undefined, query?: IssueRecordGroupsInput) {
   return useIssueRecordGroupBatch(data, query && [query], undefined, undefined, data?.issues)?.[0]
 }
 
-export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }, retryKey?: string, filterIssues?: BootstrapData['issues']) {
+export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, queries?: IssueRecordGroupsInput[], windowRefresh?: { revision: number; onError: (error: unknown) => void }, retryKey?: string, filterIssues?: BootstrapData['issues'], refreshKey?: string) {
   const workspaceKey = data?.workspace.urlKey ?? ''
   const queryKey = data?.issueCollectionPaged && queries ? JSON.stringify(queries) : undefined
   const failed = useRef(false)
@@ -112,7 +112,7 @@ export function useIssueRecordGroupBatch(data: IssueGroupScope | undefined, quer
       if (!windowRefresh || error instanceof ApiError && [401, 403].includes(error.status)) setResult(undefined)
     }).finally(() => { if (!abort.signal.aborted) reading.current = false })
     return () => abort.abort()
-  }, [readController, scope, workspaceKey, queryKey, refresh, revision, windowRefresh, retry])
+  }, [readController, scope, workspaceKey, queryKey, refresh, revision, refreshKey, windowRefresh, retry])
   useEffect(() => {
     if (failed.current && retryKey) setRetry(count => count + 1)
   }, [retryKey])
