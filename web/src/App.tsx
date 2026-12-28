@@ -439,7 +439,7 @@ import { teamWorkflowStateOfType } from '@/lib/team-workflow'
 import type { WorkspaceSecondaryKind } from '@/components/workspace/workspace-secondary-page'
 import { applyLabelUpdate, archiveProjectUpdateReminders, mergeRefreshedIssues, mergeScopedIssues, mergeWorkspaceMetadata, metadataOnlyRealtimeEvent, newlyReleasedIssueIds, syncIssueProjectSummaries, teamIssueScope, type IssueRefreshScope } from '@/lib/workspace-metadata-refresh'
 import { CycleProgressContext, usePreviewCycleProgress } from '@/components/cycles/use-cycle-issue-progress'
-import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { LabelGroupIcon } from '@/components/issue/issue-icons'
 import { canInviteMembers, setViewerCanInvite } from '@/lib/invite-navigation'
 import { canEditInitiatives, setViewerCanEditInitiatives } from '@/lib/initiative-permission'
@@ -837,7 +837,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
         const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !removed.has(id) && !selectionVersions.has(id));
         if (check) for (const id of removedIssueIds) check.expected.delete(id);
-        if (!check || removedIssueIds.length) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
+        if (check) for (const [id, version] of selectionVersions) if (!(version >= (check.expected.get(id)?.version ?? Infinity))) selectionVersions.delete(id);
+        window.dispatchEvent(new CustomEvent(check && !removedIssueIds.length ? ISSUE_SELECTION_VERSIONS : ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
       }
       if (check) {
         page.items = page.items.filter(row => row.version >= (check.expected.get(row.id)?.version ?? Infinity));
