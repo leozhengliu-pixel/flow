@@ -497,7 +497,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
   }, [cache, cancelLocalTotal, data.issues, invalidateSelection, readBaseTotal, requestRefresh, rowProps.selectedIds])
   const acceptPage = useCallback((request: ListRequest, group: string, index: number, cursor: string | undefined,
-    { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean) => {
+    { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean, publish = true) => {
     request.removals.delete(removed)
     const key = cache.key(group, index)
     if (!cache.hasCursor(group, index) || cursor !== cache.cursors.get(key)) return
@@ -523,7 +523,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         refreshed ? new Set([...mounted].map(row => row.id)) : undefined)
       const end = start + page.items.length
       if (count && end >= count) rebuilt.current.delete(group)
-      recordsRef.current?.(cache.records(), refreshed)
+      if (publish) recordsRef.current?.(cache.records(), refreshed)
       updateGroups(current => current.map(item => item.value !== group ? item : {
         ...item, loaded: page.hasMore ? Math.max(item.loaded, end) : end, hasMore: page.hasMore && (end >= item.loaded || item.hasMore),
       }))
@@ -578,10 +578,19 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const signal = AbortSignal.any([request.abort.signal])
     const part = request.pageParts.get(key) ?? readParts()
-    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)).then(result => {
-      if (request.abort.signal.aborted) return
+    const read = (cursor?: string) => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)
+    void singleReadAttempt(signal, async () => {
+      const result = await read(cursor)
+      const next = result.page.nextCursor
+      // Publish a changed boundary together so a checked row can move between mounted pages.
+      const adjacent = next && next !== cache.cursors.get(cache.key(group, pageIndex + 1)) && cache.peek(group, pageIndex + 1)
+      const following = adjacent && [...mounted].some(row => adjacent.items.some(issue => issue.id === row.id)) ? await read(next) : undefined
+      return { result, following, next }
+    }).then(({ result, following, next }) => {
+      if (signal.aborted || key !== cache.readKey(group, pageIndex)) return
       request.pageParts.delete(key)
-      acceptPage(request, group, pageIndex, cursor, result, true)
+      acceptPage(request, group, pageIndex, cursor, result, true, !following)
+      if (following) acceptPage(request, group, pageIndex + 1, next, following, true)
     }).catch(error => {
       // One wake-up for all stale pages. Only mounted probes read again.
       if (request.abort.signal.aborted) return
@@ -596,7 +605,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         setRevision(value => value + 1)
       }, () => undefined)
     }).finally(() => { request.pending.delete(key); settle(request) })
-  }, [cache, signature, acceptPage, setRevision, readFailed, workspaceKey, settle])
+  }, [cache, mounted, signature, acceptPage, setRevision, readFailed, workspaceKey, settle])
   const milestoneById = useMemo(() => {
     if (query.groupBy !== 'milestone') return
     const index = new Map<string, ProjectMilestone>()

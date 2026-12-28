@@ -22,7 +22,7 @@ import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
-const viewport = vi.hoisted(() => ({ cards: 10, draw: vi.fn(), row: vi.fn() }))
+const viewport = vi.hoisted(() => ({ cards: 10, realRows: false, draw: vi.fn(), row: vi.fn() }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
@@ -31,19 +31,20 @@ vi.mock('react-virtuoso', async () => {
       const [start, setStart] = React.useState(0)
       return <><button onClick={refresh}>Refresh board viewport</button><button onClick={() => setStart(start + 100)}>Next card viewport</button>{Array.from({ length: Math.min(totalCount - start, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(start + index)}</React.Fragment>)}</>
     },
-    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style, id }: { id?: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
+    GroupedVirtuoso: ({ computeItemKey, groupCounts, groupContent, itemContent, style, id }: { computeItemKey: (index: number) => React.Key; id?: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     viewport.draw()
     const [start, setStart] = React.useState(0)
     let offset = 0
     return <div id={id} data-testid="paged-list" style={style}><button onClick={() => setStart(start + 100)}>Next page viewport</button><button onClick={() => setStart(95)}>Page boundary</button>{groupCounts.map((count, group) => {
       const base = offset; offset += count
-      return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={index}>{itemContent(base + start + index, group)}</div>)}</section>
+      return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={viewport.realRows ? computeItemKey(base + start + index + group + 1) : index}>{itemContent(base + start + index, group)}</div>)}</section>
     })}</div>
   } }
 })
 vi.mock('@/components/my-issues/my-issues-list', async importOriginal => {
   const actual = await importOriginal<typeof import('@/components/my-issues/my-issues-list')>()
   return { ...actual, MyIssuesRow: (props: React.ComponentProps<typeof actual.MyIssuesRow> & { showSubIssueProgress?: boolean }) => {
+    if (viewport.realRows) return <actual.MyIssuesRow {...props}/>
     viewport.row(props)
     const { issue, onOpen, nestedLines, showSubIssueProgress } = props
     return <button data-depth={nestedLines?.length ?? 0} data-parent={issue.parent?.title} data-progress={String(showSubIssueProgress ?? true)}
@@ -1924,7 +1925,7 @@ it('resolves milestone headings without flattening the catalog per group', async
 
 describe('manual order across page boundaries', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers() })
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => { viewport.realRows = false; vi.useRealTimers() })
   const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const cursors = () => vi.mocked(listIssueRecords).mock.calls.map(([query]) => query?.cursor)
   function mount(layout: 'list' | 'board', count = 101, nested = false, selectedIds?: Set<string>) {
@@ -1937,8 +1938,9 @@ describe('manual order across page boundaries', () => {
     })
     let data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {} })
     const prune = vi.fn()
+    const menu = viewport.realRows ? { onContextAction: vi.fn(), displayProperties: new Set(['id'] as const) } : {}
     const view = () => <I18nProvider><PagedIssueList data={data} layout={layout} nestedSubIssues={nested}
-      selectedIds={selectedIds} onSelectIssue={vi.fn()} onPruneIssue={prune}
+      {...menu} selectedIds={selectedIds} onSelectIssue={vi.fn()} onPruneIssue={prune}
       query={{ groupBy: 'status', sort: 'sortOrder', direction: 'asc' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
     const { rerender } = render(view())
     const next = () => fireEvent.click(screen.getByText(layout === 'list' ? 'Next page viewport' : 'Next card viewport'))
@@ -2001,6 +2003,57 @@ describe('manual order across page boundaries', () => {
     await advance(7000)
     expect(screen.getByText('Edit 20')).toBeVisible()
     expect(reads()).toEqual([1, 11])
+  })
+
+  it.each([0, 500])('keeps a checked row and its menu across the page boundary with a %i ms predecessor', async delay => {
+    viewport.realRows = true
+    const { next, move, prune } = mount('list', 110, false, new Set(['99']))
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    const row = screen.getByText('Row 99').closest('a')!
+    fireEvent.contextMenu(row)
+    const menu = screen.getByRole('menu')
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      const cursor = args[0]?.cursor
+      await new Promise(resolve => setTimeout(resolve, cursor === '98' ? 500 : cursor ? 250 : delay))
+      return read(...args)
+    })
+    move()
+    await advance(80)
+    await advance(300)
+    expect.soft(row).toBeInTheDocument()
+    await advance(1500)
+    expect(prune.mock.calls).toEqual([])
+    expect(screen.getByText('Row 99').closest('a')).toBe(row)
+    expect(within(row).getByRole('checkbox', { hidden: true })).toBeChecked()
+    expect(menu).toBeInTheDocument()
+  })
+
+  it('prunes an explicit removal while the adjacent page is pending', async () => {
+    const { next, move, prune } = mount('list', 110, false, new Set(['99']))
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      const page = read(...args)
+      if (args[0]?.cursor === '98') await new Promise(resolve => setTimeout(resolve, 500))
+      return page
+    })
+    move()
+    await advance(80)
+    expect(cursors().at(-1)).toBe('98')
+    expect(prune).not.toHaveBeenCalled()
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: 'workspace', removedIssueIds: ['99'] },
+    })))
+    expect(prune.mock.calls).toEqual([['99']])
+    await advance(500)
+    expect(screen.queryByText('Row 99')).toBeNull()
   })
 
   it('keeps a visible selection across a cursor change and prunes missing and removed rows', async () => {
