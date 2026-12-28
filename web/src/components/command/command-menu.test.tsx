@@ -304,10 +304,8 @@ describe('context-aware command menu', () => {
       expect(onUpdateIssue).not.toHaveBeenCalled()
     } else {
       await user.click(await screen.findByRole('option', { name: /Subscribe/ }))
-      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { subscriberIds: [viewer.id] })
-      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { subscriberIds: [teammate.id, viewer.id] })
-      expect(onUpdateIssue).toHaveBeenCalledTimes(2)
-      expect(onUpdateIssues).not.toHaveBeenCalled()
+      expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([a.id, b.id], { addedSubscriberIds: [viewer.id] })
+      expect(onUpdateIssue).not.toHaveBeenCalled()
     }
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })

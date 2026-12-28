@@ -1,4 +1,4 @@
-import { confirmedLabelEdits, useLabelPreview } from '@/lib/issue-label-choices'
+import { confirmedIssueChoices, useLabelPreview } from '@/lib/issue-label-choices'
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
@@ -401,7 +401,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
-      if (confirmedLabelEdits.has(issue) || selectionVersions.current.get(issue.id) === issue.version) {
+      if (confirmedIssueChoices.has(issue) || selectionVersions.current.get(issue.id) === issue.version) {
         const unchanged = () => !before || !issueQueryChanged(before, issue, queryRef.current, 'filter')
         if (!issueMayMatchQuery(issue, queryRef.current, dataRef.current, unchanged)) invalidateSelection.current(issue.id, true)
       } else if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)

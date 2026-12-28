@@ -1154,6 +1154,32 @@ it.each([204, 409])('omits a gone versionless issue and removes its rendered row
   }
 })
 
+it('shows pending subscribers in the issue picker and queues the opposite choice', async () => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const writes: IssueUpdateInput[] = []
+  await openPage({ page: 'issue', local: false, inbox: 'none' }, {
+    async edit(id, change) {
+      writes.push(change)
+      await gate
+      return Response.json(makeIssue({ id, version: writes.length + 2, subscriberIds: change.addedSubscriberIds
+        ? [viewer.id, 'peer', teammate.id] : [viewer.id, 'peer'] }))
+    },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Change subscribers' }))
+  const option = () => screen.getByRole('option', { name: /Teammate/ })
+  fireEvent.click(option())
+  await advance(200)
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  fireEvent.click(option())
+  expect(option()).toHaveAttribute('aria-checked', 'false')
+  expect(writes).toEqual([{ addedSubscriberIds: [teammate.id] }])
+  release()
+  await advance(300)
+  expect(writes).toEqual([{ addedSubscriberIds: [teammate.id] }, { removedSubscriberIds: [teammate.id] }])
+  expect(option()).toHaveAttribute('aria-checked', 'false')
+})
+
 it('shows pending detail chips across menu close and reopen, then settles each choice', async () => {
   let release!: () => void
   const labelGate = new Promise<void>(resolve => { release = resolve })

@@ -388,8 +388,8 @@ import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
 import { accessReadWindow, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
-import { confirmedLabelEdits, createLabelChoices, LabelChoices, sendLabelChoices, uncertainLabelWrite } from "@/lib/issue-label-choices";
-import { labelsForResource, registerLabelGroups, isLabelChoice, labelChoice } from "@/lib/labels";
+import { confirmedIssueChoices, createIssueChoices, IssueChoices, sendIssueChoices, uncertainIssueWrite } from "@/lib/issue-label-choices";
+import { labelsForResource, registerLabelGroups, isIssueChoice, labelChoice, subscriberChoice } from "@/lib/labels";
 import { applyAccountTheme, themeNeedsAccountSync } from "@/lib/theme";
 import { persistUserSettings } from "@/lib/settings-persistence";
 import { useExitPresence } from '@/components/ui/motion';
@@ -519,7 +519,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!baseData || !visibleEdits?.length) return baseData;
     const byIssue = new Map<string, Issue>();
     for (const edit of visibleEdits) {
-      if (isLabelChoice(edit.input)) continue;
+      if (isIssueChoice(edit.input)) continue;
       const issue = byIssue.get(edit.issueId) ?? baseData.issues.find(issue => issue.id === edit.issueId);
       if (issue) byIssue.set(edit.issueId, applyOptimisticIssue(issue, edit.input, baseData, new Date(edit.createdAt).toISOString()));
     }
@@ -3355,19 +3355,21 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     updateIssueAttachments(selectedIssue.id, attachments => attachments.filter(item => item.id !== id));
     refreshAfterConfirmedWrite(() => refreshActivity(selectedIssue.id));
   };
-  const choices = useMemo(createLabelChoices, [projectWorkspaceId, projectViewerId, session?.user.id, data?.sync?.authzEpoch]);
+  const choices = useMemo(createIssueChoices, [projectWorkspaceId, projectViewerId, session?.user.id, data?.sync?.authzEpoch]);
   useLayoutEffect(() => {
     const controller = new AbortController();
     choices.session = controller.signal;
     return () => controller.abort();
   }, [choices]);
   useLayoutEffect(() => choices.restore(visibleEdits), [choices, visibleEdits]);
-  const writeLabels = async (targets: string[], { sortOrder, ...input }: IssueUpdateInput, finish?: (keep: Set<string>) => void) => {
+  const writeChoices = async (targets: string[], { sortOrder, ...input }: IssueUpdateInput, finish?: (keep: Set<string>) => void) => {
     const ids = [...new Set(targets)], session = currentWriteSession(AbortSignal.any([currentReadSession(), choices.session]));
     const active = () => !session.aborted && sameWorkspace(dataRef.current) && sessionViewerRef.current === data?.viewer.id;
     if (!data || !active() || !ids.length) throw new Error("Workspace changed");
+    const errorTitle = input.addedSubscriberIds || input.removedSubscriberIds || input.clearSubscribers
+      ? "Could not update selected issues" : "Could not update selected issue labels";
     if (ids.length > 1000) {
-      toast.error(translateTitle("Could not update selected issue labels"));
+      toast.error(translateTitle(errorTitle));
       throw new Error("batch updates are limited to 1000 issues");
     }
     const mutationId = ids.length === 1 && localRealtimeScope ? crypto.randomUUID() : undefined;
@@ -3375,7 +3377,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const pending = new Set(ids), refresh: string[] = [];
     let uncertain = false;
     const saved = (rows: Issue[]) => {
-      rows.forEach(row => confirmedLabelEdits.add(row));
+      rows.forEach(row => confirmedIssueChoices.add(row));
       if (active()) setData(current => current?.issueCollectionPaged
         ? { ...current, issues: mergeIssueRecords(current.issues, rows) } : current && mergeRefreshedIssues(current, rows));
       settle(rows.map(row => row.id).filter(id => pending.delete(id)));
@@ -3383,14 +3385,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     let failure: unknown;
     const failed = (keys: string[], error: unknown) => {
       failure = error;
-      const unconfirmed = uncertainLabelWrite(error);
+      const unconfirmed = uncertainIssueWrite(error);
       uncertain ||= unconfirmed;
       if (unconfirmed || (error instanceof DOMException && error.name === "TimeoutError") ||
         (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };
     const workspace = data.workspace.urlKey;
-    const rows = await sendLabelChoices(ids, input, workspace, localRealtimeScope, session, saved, failed, mutationId)
+    const rows = await sendIssueChoices(ids, input, workspace, localRealtimeScope, session, saved, failed, mutationId)
       .catch(error => { failed([...pending], error); return []; });
     if (pending.size) failed([...pending], new Error("Could not update issue"));
     const keep = finishChoice();
@@ -3399,7 +3401,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (failure) {
       const conflict = failure instanceof ApiError && failure.status === 409 && failure.code === "VERSION_CONFLICT";
       toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved."
-        : conflict ? "Issue changed in another session" : "Could not update selected issue labels"));
+        : conflict ? "Issue changed in another session" : errorTitle));
       if (refresh.length) refreshAfterConfirmedWrite(() => refreshIssuesById(workspace, refresh, session));
       if (!rows.length) throw failure;
     }
@@ -3407,7 +3409,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return rows;
   };
   const updateIssueById = async (issue: Issue, input: IssueUpdateInput, waitForAcknowledgment = true): Promise<Issue> => {
-    if (isLabelChoice(input)) return (await writeLabels([issue.id], input))[0];
+    if (isIssueChoice(input)) return (await writeChoices([issue.id], input))[0];
     // Edits of one issue are sent one after another (see
     // issue-mutation-queue). While a burst of them is pending, each builds on
     // the optimistic issue of the one before, and only the last answer
@@ -5131,7 +5133,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!data) return;
     const rows = data.issues.filter(row => selected.has(row.id));
     const add = rows.length !== selected.size || !rows.every(row => choices.preview(row, data).some(item => item.id === labelId));
-    void writeLabels([...selected], labelChoice(labelId, add), keep => setSelected(current => current === selected ? keep : current)).catch(() => {});
+    void writeChoices([...selected], labelChoice(labelId, add), keep => setSelected(current => current === selected ? keep : current)).catch(() => {});
   };
   const batchDelete = async () => {
     const { title, description } = issueDeleteConfirmation({ title: `Delete ${selected.size} selected issues?`, issues: data?.issues.filter(issue => selected.has(issue.id)) ?? [], description: issueDeleteDescription() }, translateTitle, data);
@@ -5140,7 +5142,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       () => confirmAction(title, { description, confirmLabel: "Delete" })).then(result => { if (result !== null && sameWorkspace(dataRef.current)) setSelected(new Set()); }, () => {});
   };
   const updateIssueFromPage = async (id: string, input: IssueUpdateInput, record?: Issue) => {
-    if (isLabelChoice(input)) return (await writeLabels([id], input))[0];
+    if (isIssueChoice(input)) return (await writeChoices([id], input))[0];
     const issue = record ?? data?.issues.find((item) => item.id === id) ?? (data?.issueCollectionPaged ? await fetchIssueRecord(id) : undefined);
     if (!issue) throw new Error("Issue not found");
     return updateIssueById(issue, input);
@@ -5207,7 +5209,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return settings;
   };
   const updateIssuesFromPage = async (ids: string[], input: IssueUpdateInput, rows: Pick<Issue, "id" | "version">[] = data?.issues ?? [], message = "Could not update issues") => {
-    if (isLabelChoice(input)) return writeLabels(ids, input);
+    if (isIssueChoice(input)) return writeChoices(ids, input);
     const selection = new Set(ids);
     const pending = visibleEdits?.some(edit => selection.has(edit.issueId)) || (localRealtimeScope && hasPendingIssueEdit(localRealtimeScope, selection));
     const versions = pending ? undefined : Object.fromEntries(rows.filter(row => selection.has(row.id)).map(row => [row.id, row.version]));
@@ -6133,10 +6135,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     selectedSavedView,
     selectedReview,
   ]);
-  const latestLabels = useLatestRef(writeLabels);
+  const latestChoices = useLatestRef(writeChoices);
   const labels = data?.labels, labelGroups = data?.labelGroups;
-  const labelContext = useMemo(() => labels && labelGroups && { store: choices, directory: { labels, labelGroups },
-    write: (...args: Parameters<typeof writeLabels>) => latestLabels.current(...args) }, [choices, labels, labelGroups, latestLabels]);
+  const choiceContext = useMemo(() => labels && labelGroups && { store: choices, directory: { labels, labelGroups },
+    write: (...args: Parameters<typeof writeChoices>) => latestChoices.current(...args) }, [choices, labels, labelGroups, latestChoices]);
   const creatingFromRoute = (route.kind === "projects" || route.kind === "workspace-customers" || route.kind === "initiatives") &&
     new URLSearchParams(location.search).get("create") === "1";
   const closeRouteCreate = () => {
@@ -6198,7 +6200,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   );
   const withStore = (node: ReactNode) => (
     <WorkspaceStoreProvider data={data} session={session} account={account}>
-      <LabelChoices.Provider value={labelContext ?? undefined}><ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider></LabelChoices.Provider>
+      <IssueChoices.Provider value={choiceContext ?? undefined}><ProjectUpdateDates.Provider value={updateDates}>{node}</ProjectUpdateDates.Provider></IssueChoices.Provider>
     </WorkspaceStoreProvider>
   );
   const withWorkspaceFrame = (snapshot: BootstrapData | undefined, children: ReactNode) => withStore(
@@ -7785,11 +7787,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               navigateTo(sessionId ? reviewAgentPath(data.workspace.urlKey, review, sessionId) : reviewPath(data.workspace.urlKey, review))
             }
             onSubscriberChange={async (issue, subscribed) => {
-              await updateIssueById(issue, {
-                subscriberIds: subscribed
-                  ? [...new Set([...issue.subscriberIds, data.viewer.id])]
-                  : issue.subscriberIds.filter((id) => id !== data.viewer.id),
-              });
+              await updateIssueById(issue, subscriberChoice(data.viewer.id, subscribed));
             }}
             onUpdateIssue={updateInboxIssue}
             onDeleteIssue={deleteInboxIssue}

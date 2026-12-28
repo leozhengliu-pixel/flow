@@ -1,7 +1,6 @@
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
 import { abortableDelay, ApiError, currentReadSession } from '@/lib/api-client'
-import { issueCacheSummary } from '@/lib/issue-detail-cache'
 import { fetchIssueRecord } from '@/lib/api'
 import { toast } from '@/lib/toast'
 import { issuePath } from '@/lib/app-routes'
@@ -15,7 +14,7 @@ import type { TeamIssuesRouteView } from '@/lib/app-routes'
 import { defaultDateOperator, filterValues, isComparableDateValue, type AdvancedFilterGroup } from '@/components/my-issues/my-issues-filter-types'
 import { compareDateFilter, localDay, DATE_FILTER_FIELDS, dateFilterMenu, parseDateFilterValue, releasedDateFilterCategory, withDateFilterCounts, type DateFilterOperator } from './issue-date-filter'
 import { advancedFilterTree, conditionAsFilter, isAdvancedGroup } from './advanced-filter'
-import { labelsForResource, commonIssueLabels, labelChoice } from '@/lib/labels'
+import { labelsForResource, commonIssueLabels, labelChoice, bulkSubscriberChoice } from '@/lib/labels'
 import { teamStateChanges, teamWorkflowStates, workflowStatusOptions } from '@/lib/team-workflow'
 import { resolvedTeamSettings, teamHierarchy } from '@/lib/team-hierarchy'
 import { estimateOnTeamScale } from '@/lib/estimates'
@@ -509,9 +508,8 @@ export async function deleteIssueSelection(rows: { id: string; version?: number;
   ids.forEach(id => deleting.add(id))
   try { return await remove(ids, Object.fromEntries(versions)) } finally { ids.forEach(id => deleting.delete(id)) }
 }
-export async function executeExplorerBulkAction({ action, ids, value, deleteRows, subscribersLoaded, data, issuesById, onUpdateIssue, onUpdateIssues, onDeleteIssues }: {
+export async function executeExplorerBulkAction({ action, ids, value, deleteRows, data, issuesById, onUpdateIssues, onDeleteIssues }: {
   action: MyIssuesBulkAction
-  subscribersLoaded?: boolean
   ids: string[]
   value?: string
   data: BootstrapData
@@ -528,20 +526,8 @@ export async function executeExplorerBulkAction({ action, ids, value, deleteRows
   if (action.startsWith('copy')) return copyIssues(action, ids, issuesById, data)
   if (action === 'labels' && value != null)
     return onUpdateIssues(ids, labelChoice(value, !ids.every(id => issuesById.get(id)?.labels.some(label => label.id === value))))
-  if (action === 'subscribers' && value != null) {
-    const cached = (id: string) => { const row = issuesById.get(id); return subscribersLoaded || !row?.isSummary && !row?.needsDetailRefresh ? row : undefined }
-    const session = currentReadSession()
-    let rows: Issue[]
-    try {
-      rows = ids.every(cached) ? ids.map(id => issuesById.get(id)!) : await readBulkIssues(ids, data.workspace.urlKey, session, issueCacheSummary, cached)
-      session.throwIfAborted()
-    } catch { if (!session.aborted) toast.error('Could not load issue'); return null }
-    return Promise.all(rows.map(issue => {
-      const subscriberIds = issue.subscriberIds.includes(value) ? issue.subscriberIds : [...issue.subscriberIds, value]
-      return data.issueCollectionPaged || issue.isSummary ? onUpdateIssue(issue.id, { subscriberIds, expectedVersion: issue.version }, issue) : onUpdateIssue(issue.id, { subscriberIds })
-    }))
-  }
-  if (action === 'removeSubscribers') return Promise.all(ids.map(id => onUpdateIssue(id, { subscriberIds: [] })))
+  const choice = bulkSubscriberChoice(action, value)
+  if (choice) return onUpdateIssues(ids, choice)
   if (action === 'unassignMe') return onUpdateIssues(ids, { assigneeId: '' })
   if (action === 'estimate' && value != null && value !== '') {
     const changes = teamEstimateChanges(data, ids.map(id => ({ id, teamId: issuesById.get(id)?.team.id })), Number(value))
