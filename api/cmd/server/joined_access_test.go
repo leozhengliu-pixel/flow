@@ -15,9 +15,16 @@ import (
 	"flow/api/internal/store"
 )
 
+const (
+	joinedSessionProfile = "FROM auth_sessions s LEFT JOIN auth_users u ON u.id=s.user_id"
+	joinedSessionPolicy  = "FROM auth_sessions s LEFT JOIN auth_session_security p ON p.token_hash=s.token_hash"
+	joinedViewerTeams    = "FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY kind,team_id"
+	joinedRunActor       = "FROM auth_users u LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=u.id"
+)
+
 // Check the provider aggregate independently so the document count includes
 // the default favorite lookup on the same basis as the original measurement.
-func checkAccessReads(t *testing.T, name string, statements []string, want, wantProviders int) {
+func checkAccessReads(t *testing.T, name string, statements []string, want, wantProviders int, joins map[string]int) {
 	t.Helper()
 	var reads []string
 	providers := 0
@@ -38,6 +45,12 @@ func checkAccessReads(t *testing.T, name string, statements []string, want, want
 			}
 		}
 	}
+	sql := strings.Join(reads, "\n")
+	for fragment, count := range joins {
+		if got := strings.Count(sql, fragment); got != count {
+			t.Errorf("%s: %d reads matching %q, want %d", name, got, fragment, count)
+		}
+	}
 	if len(reads) != want || providers != wantProviders {
 		t.Errorf("%s: %d reads and %d provider queries, want %d and %d: %v", name, len(reads), providers, want, wantProviders, reads)
 	}
@@ -54,10 +67,14 @@ func TestJoinedAccessStatementCounts(t *testing.T) {
 			t.Fatal(err)
 		}
 		queries, _ := scaleSQLStatements(t, f, "/api/documents/"+doc+"?history=summary&checkpoint=latest")
-		checkAccessReads(t, "document", queries, 8, 1)
+		checkAccessReads(t, "document", queries, 8, 1, map[string]int{
+			joinedSessionProfile: 1, joinedSessionPolicy: 1,
+			"LEFT JOIN workspace_memberships m ON m.workspace_id=? AND m.user_id=?": 1,
+			"FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id":              1,
+		})
 		for _, path := range []string{"/api/issue-records/" + issue.ID, "/api/issue-records?projection=list&limit=25"} {
 			queries, _ = scaleSQLStatements(t, f, path)
-			checkAccessReads(t, path, queries, 3, 1)
+			checkAccessReads(t, path, queries, 3, 1, map[string]int{joinedSessionProfile: 1, joinedSessionPolicy: 1, joinedViewerTeams: 1})
 		}
 
 		s, handler := f.service, f.host.Config.Handler
@@ -73,7 +90,7 @@ func TestJoinedAccessStatementCounts(t *testing.T) {
 		})
 		mcpSuccessfulReceipt(t, callMCPReceipt(t, ctx, handler, token, "", "get_issue", map[string]any{"id": issue.ID}))
 		mu.Lock()
-		checkAccessReads(t, "get_issue", tool, 6, 0)
+		checkAccessReads(t, "get_issue", tool, 6, 0, map[string]int{joinedRunActor: 1, joinedViewerTeams: 3})
 		mu.Unlock()
 	}
 }
@@ -263,7 +280,7 @@ func TestJoinedReadFailuresHTTP(t *testing.T) {
 			t.Fatal("document did not reach role read")
 		}
 		for _, path := range []string{list, doc} {
-			check(refuseWorkerRead(t, "LEFT JOIN auth_session_security p", ""), path, http.StatusRequestTimeout, "Request canceled", "")
+			check(refuseWorkerRead(t, joinedSessionPolicy, ""), path, http.StatusRequestTimeout, "Request canceled", "")
 			scaleSQLStatements(t, f, path)
 		}
 	}

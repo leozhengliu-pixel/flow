@@ -160,7 +160,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 	}
 
 	revoke := wantStatus == http.StatusUnauthorized
-	credential := "SELECT user_id,expires_at,last_seen_at FROM auth_sessions"
+	credential := joinedSessionProfile + " WHERE s.token_hash=?"
 	if revoke {
 		credential = "FROM api_key_lookup locator"
 	}
