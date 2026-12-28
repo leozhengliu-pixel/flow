@@ -483,7 +483,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       rebuilt.current.add(group)
       cache.truncateAfter(group, index - 2)
     } else {
-      page = cache.put(group, index, page, cursor, removed, dataRef.current.issues)
+      page = cache.put(group, index, page, cursor, removed, dataRef.current.issues, staleKeys.current)
       const end = start + page.items.length
       if (count && end >= count) rebuilt.current.delete(group)
       recordsRef.current?.(cache.records(), refreshed)
@@ -532,7 +532,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       settle(request)
     })
   }, [cache, signature, acceptPage, setPageErrors, readFailed, workspaceKey, settle])
-  /** Re-fetches a stale page in place (same cursor). Its rows stay on screen meanwhile, so nothing flashes or moves. */
+  /** Re-fetches a stale page in place with its current cursor. */
   const revalidate = useCallback((group: string, pageIndex: number) => {
     const request = active.current, key = cache.readKey(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(cache.key(group, pageIndex))) return

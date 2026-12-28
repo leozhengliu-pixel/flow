@@ -1883,7 +1883,7 @@ describe('manual order across page boundaries', () => {
   afterEach(() => vi.useRealTimers())
   const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const cursors = () => vi.mocked(listIssueRecords).mock.calls.map(([query]) => query?.cursor)
-  function mount(layout: 'list' | 'board', count = 101, nested = false) {
+  function mount(layout: 'list' | 'board', count = 101, nested = false, selectedIds?: Set<string>) {
     const rows = Array.from({ length: count }, (_, i) => makeIssue({ id: String(i), title: 'Row ' + i, state: backlog, version: 1, sortOrder: i }))
     const server = { rows, count }
     vi.mocked(listIssueRecordGroups).mockImplementation(async () => ({ groups: [{ value: backlog.id, count: server.count }] }))
@@ -1892,7 +1892,9 @@ describe('manual order across page boundaries', () => {
       return { items: after.slice(0, 100), total: -1, hasMore: after.length > 100, nextCursor: after.length > 100 ? String(after[99].sortOrder) : undefined }
     })
     let data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {} })
+    const prune = vi.fn()
     const view = () => <I18nProvider><PagedIssueList data={data} layout={layout} nestedSubIssues={nested}
+      selectedIds={selectedIds} onSelectIssue={vi.fn()} onPruneIssue={prune}
       query={{ groupBy: 'status', sort: 'sortOrder', direction: 'asc' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
     const { rerender } = render(view())
     const next = () => fireEvent.click(screen.getByText(layout === 'list' ? 'Next page viewport' : 'Next card viewport'))
@@ -1908,7 +1910,7 @@ describe('manual order across page boundaries', () => {
       server.rows = [moved, ...rows.slice(0, 100), ...rows.slice(101)]
       edit(moved)
     }
-    return { server, edit, move, next }
+    return { server, edit, move, next, prune }
   }
 
   it.each(['list', 'board'] as const)('keeps the last %s viewport after a remote move', async layout => {
@@ -1955,6 +1957,51 @@ describe('manual order across page boundaries', () => {
     await advance(7000)
     expect(screen.getByText('Edit 20')).toBeVisible()
     expect(reads()).toEqual([1, 11])
+  })
+
+  it('keeps a visible selection across a cursor change and prunes missing and removed rows', async () => {
+    const { next, move, prune, server } = mount('list', 110, false, new Set(['102', '103']))
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    expect(screen.getByText('Row 102')).toBeVisible()
+    move()
+    server.rows[103] = makeIssue({ id: 'replacement', title: 'Replacement', state: backlog, sortOrder: 103 })
+    await advance(7000)
+    expect(screen.getByText('Row 102')).toBeVisible()
+    expect(screen.getByText('Replacement')).toBeVisible()
+    expect.soft(prune.mock.calls).toEqual([['103']])
+    prune.mockClear()
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: 'workspace', removedIssueIds: ['102'] },
+    })))
+    expect(prune.mock.calls).toEqual([['102']])
+    expect(screen.queryByText('Row 102')).toBeNull()
+  })
+
+  it('reads the next page again when it finished before its cursor changed', async () => {
+    const { next, move } = mount('list', 210)
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    let release!: () => void
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      if (args[0]?.cursor !== '99') await new Promise<void>(resolve => { release = resolve })
+      return read(...args)
+    })
+    move()
+    await advance(7000)
+    expect(screen.getByText('Row 101')).toBeVisible()
+    release()
+    await advance()
+    expect(cursors()).toEqual([undefined, '99', undefined, '99', '98'])
+    expect.soft(screen.queryByText('Row 101')).toBeInTheDocument()
+    release()
+    await advance()
+    expect(screen.getByText('Row 99')).toBeVisible()
   })
 
   it('drops a late reply after an equal-length page changes the next cursor', async () => {

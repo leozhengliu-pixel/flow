@@ -97,7 +97,7 @@ export class PagedIssueCache {
   }
   /** A cached page without marking it as recently used. */
   peek(group: string, page: number) { return this.pages.get(this.key(group, page)) }
-  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = []) {
+  put(group: string, page: number, value: IssuePageBlock, cursor?: string, removed?: ReadonlySet<string>, details: readonly Issue[] = [], staleKeys?: Set<string>) {
     if (removed?.size) {
       const keep = (issue: Issue) => !removed.has(issue.id)
       value = { ...value, items: value.items.filter(keep), related: value.related?.filter(keep) }
@@ -106,7 +106,7 @@ export class PagedIssueCache {
     const starts = this.starts.get(group) ?? [0]
     const next = this.key(group, page + 1)
     const end = starts[page] + value.items.length
-    const changed = this.cursors.has(next) && (!value.hasMore || this.cursors.get(next) !== value.nextCursor || starts[page + 1] !== end)
+    const resized = starts[page + 1] !== end
     starts[page + 1] = end
     this.starts.set(group, starts)
     const latest = new Map<string, Issue>()
@@ -151,7 +151,12 @@ export class PagedIssueCache {
       owners.add(key)
     }
     this.cursors.set(key, cursor)
-    if (changed) this.truncateAfter(group, page)
+    if (this.cursors.has(next)) {
+      const moved = this.cursors.get(next) !== value.nextCursor
+      // Readers without revalidation probes cannot refresh an old page in place.
+      if (resized || !value.hasMore || (moved && !staleKeys)) this.truncateAfter(group, page)
+      else if (moved && this.pages.has(next)) staleKeys?.add(next)
+    }
     if (value.hasMore) this.cursors.set(next, value.nextCursor)
     else this.cursors.delete(next)
     while (this.pages.size > this.capacity || this.bytes > this.maxBytes && this.pages.size > 1) {
