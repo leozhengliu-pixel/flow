@@ -48,9 +48,10 @@ export function IssueBoard(props: IssueBoardProps) {
 function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['canDrop'], onMove: IssueBoardProps['onMove']) {
   const { t } = useI18n()
   const preview = useLabelPreview(undefined, false)
-  const [draggingId, setDraggingId] = useState<string>()
+  const [dragging, setDragging] = useState<{ id: string; groupId: string }>()
+  const draggingId = dragging?.id
   const [over, setOver] = useState<{ groupId: string; index: number }>()
-  const sourceGroup = draggingId ? groups.find(group => group.issues.some(issue => issue.id === draggingId)) : undefined
+  const sourceGroup = dragging && groups.find(group => group.id === dragging.groupId)
   const rejectMove = (issue: MyIssuesRowData, sourceId: string, targetId: string) => {
     const reason = canDrop?.(issue, sourceId, targetId)
       ?? boardDropRejectReason(issue, groups.find(group => group.id === sourceId), groups.find(group => group.id === targetId))
@@ -65,17 +66,19 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
     const issue = sourceGroup?.issues.find(item => item.id === draggingId)
     if (issue && sourceGroup) {
       if (rejectMove(issue, sourceGroup.id, group.id)) {
-        setDraggingId(undefined); setOver(undefined)
+        setDragging(undefined); setOver(undefined)
         return
       }
       const sourceIndex = sourceGroup.issues.findIndex(item => item.id === issue.id)
       const targetIndex = sourceGroup.id === group.id && sourceIndex < index ? index - 1 : index
-      const clearGroup = sourceGroup.id !== group.id && group.id.split('::')[0] === 'labelgroup-none'
-      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(clearGroup ? { ...issue, labels: preview(issue) } : issue, sourceGroup.id, group.id, targetIndex)
+      // Cells in different rows of the same column share the column property.
+      const source = group.parentGroupId && group.parentGroupId === sourceGroup.parentGroupId ? group.id : sourceGroup.id
+      const clearGroup = source !== group.id && group.id.split('::')[0] === 'labelgroup-none'
+      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(clearGroup ? { ...issue, labels: preview(issue) } : issue, source, group.id, targetIndex)
     }
-    setDraggingId(undefined); setOver(undefined)
+    setDragging(undefined); setOver(undefined)
   }
-  return { draggingId, setDraggingId, over, setOver, drop }
+  return { draggingId, setDragging, over, setOver, drop }
 }
 
 /**
@@ -110,7 +113,7 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
   const isHidden = (column: MyIssuesGroupData) => hiddenGroupIds.includes(column.id) || (!showEmptyGroups && !column.issues.length && !revealedIds.includes(column.id))
   const visibleColumns = columns.filter(column => !isHidden(column))
   const hiddenColumns = columns.filter(isHidden)
-  const { draggingId, setDraggingId, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
+  const { draggingId, setDragging, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const toggle = (id: string) => setCollapsed(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next })
   // A row header spans the visible board (plus the reference's 4px), never the whole grid.
@@ -171,8 +174,8 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
               over={over}
               onCreateIssue={onCreateIssue}
               onSelectIssue={onSelectIssue}
-              onDragStart={id => setDraggingId(id)}
-              onDragEnd={() => { setDraggingId(undefined); setOver(undefined) }}
+              onDragStart={setDragging}
+              onDragEnd={() => { setDragging(undefined); setOver(undefined) }}
               onSetOver={setOver}
               onDrop={drop}
               onOpenIssue={onOpenIssue}
@@ -237,7 +240,7 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   onSelectIssue: (issueId: string, selected: boolean, range: boolean) => void
 }) {
   const { t } = useI18n()
-  const { draggingId, setDraggingId, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
+  const { draggingId, setDragging, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
   const [revealed, setRevealed] = useState<{ setting: boolean; ids: string[] }>({ setting: showEmptyGroups, ids: [] })
   const revealedIds = revealed.setting === showEmptyGroups ? revealed.ids : []
   if (revealed.setting !== showEmptyGroups) setRevealed({ setting: showEmptyGroups, ids: [] })
@@ -262,8 +265,8 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
       onCreateIssue={onCreateIssue}
       onHideGroup={onHideGroup}
       onSelectIssue={onSelectIssue}
-      onDragStart={id => setDraggingId(id)}
-      onDragEnd={() => { setDraggingId(undefined); setOver(undefined) }}
+      onDragStart={setDragging}
+      onDragEnd={() => { setDragging(undefined); setOver(undefined) }}
       onSetOver={setOver}
       onDrop={drop}
       onOpenIssue={onOpenIssue}
@@ -336,7 +339,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
   onCreateIssue?: (group: MyIssuesGroupData) => void
   onHideGroup?: (groupId: string) => void
   onSelectIssue: (issueId: string, selected: boolean, range: boolean) => void
-  onDragStart: (id: string) => void
+  onDragStart: (source: { id: string; groupId: string }) => void
   onDragEnd: () => void
   onSetOver: (value: { groupId: string; index: number } | undefined) => void
   onDrop: (event: DragEvent, group: MyIssuesGroupData, index: number) => void
@@ -351,7 +354,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
     <IssueBoardCard
       key={issue.id} issue={issue} properties={properties} propertyOptions={propertyOptions} selected={selectedIds.has(issue.id)} dragging={draggingId === issue.id}
       dropBefore={over?.groupId === group.id && over.index === index}
-      onDragStart={() => onDragStart(issue.id)} onDragEnd={onDragEnd}
+      onDragStart={() => onDragStart({ id: issue.id, groupId: group.id })} onDragEnd={onDragEnd}
       onDragOver={event => { event.preventDefault(); event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); onSetOver({ groupId: group.id, index: index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0) }) }}
       onDrop={event => { event.stopPropagation(); onDrop(event, group, over?.groupId === group.id ? over.index : index) }}
       onOpen={() => onOpenIssue(issue)} onOpenSubIssue={onOpenIssue} onPropertyChange={(property, value) => onPropertyChange?.(issue, property, value)} onSelect={(selected, range) => onSelectIssue(issue.id, selected, range)}

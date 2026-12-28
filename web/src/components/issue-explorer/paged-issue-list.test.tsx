@@ -48,6 +48,21 @@ afterEach(() => clearPagedIssueListCache())
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
 
+  it.each([['labels', label.id], ['labels', ''], ['labelGroup', label.id], ['labelGroup', '']])('only reorders within the same %s column "%s"', async (groupBy, value) => {
+    const labels = value ? [label] : []
+    const first = makeIssue({ title: 'First', labels, sortOrder: 10 })
+    const second = makeIssue({ id: 'second', title: 'Second', labels, sortOrder: 20 })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value, count: 2 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [first, second], hasMore: false, total: 2 })
+    const move = vi.fn().mockResolvedValue(second)
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy, labelGroupId: label.groupId }} layout="board" onMoveIssueRecord={move} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+    const event = { dataTransfer: { setData: vi.fn() } }
+    fireEvent.dragStart((await screen.findByText('Second')).closest('[data-board-card]')!, event)
+    fireEvent.drop(screen.getByText('First').closest('[data-board-card]')!, event)
+    expect(move).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: second.id }), { sortOrder: 9.5 })
+  })
+
   it('does not redraw retained board cards on viewport updates and still handles new selections', async () => {
     const card = vi.spyOn(board, 'IssueBoardCard')
     const issues = [makeIssue({ state: backlog }), makeIssue({ id: 'second', title: 'Second', state: backlog })]

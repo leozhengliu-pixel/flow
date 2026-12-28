@@ -762,13 +762,24 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const visibleBoardGroups = boardGroups.filter(group => !isHidden(group))
       const drop = (group: Group, before?: Issue) => {
         if (!dragging || !onMoveIssueRecord) return
+        const { issue } = dragging
+        setDragging(undefined)
+        const move = (input: IssueUpdateInput) => {
+          if (before) input.sortOrder = (before.sortOrder ?? 0) - .5
+          void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
+        }
+        if (dragging.group === group.value) {
+          if (before) return before.id === issue.id ? undefined : move({})
+          const last = !group.hasMore && cache.peek(group.value, cache.pageAt(group.value, group.loaded - 1))?.items.at(-1)
+          if (last && last.id !== issue.id) move({ sortOrder: (last.sortOrder ?? 0) + 1 })
+          return
+        }
         if (labelGrouping) {
           // A single-select group swaps the issue's label from that group; a multi-select group adds the label.
           const grouping = query.groupBy === 'labels' ? 'label' : 'labelGroup'
-          const row = { labels: previewLabels(dragging.issue) } as unknown as MyIssuesRowData
+          const row = { labels: previewLabels(issue) } as unknown as MyIssuesRowData
           const update = groupMoveUpdate(row, grouping, `${grouping === 'label' ? 'label' : 'labelgroup'}-${group.value || 'none'}`, { data, labelGroupId: query.labelGroupId })
-          const issue = dragging.issue; setDragging(undefined)
-          if (update) void onMoveIssueRecord(issue, { ...update, ...(before ? { sortOrder: (before.sortOrder ?? 0) - .5 } : {}) }).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
+          if (update) move(update)
           return
         }
         const property = query.groupBy === 'status' ? 'stateId' : query.groupBy === 'priority' ? 'priority' : query.groupBy === 'assignee' ? 'assigneeId' : query.groupBy === 'project' ? 'projectId' : query.groupBy === 'cycle' ? 'cycleId' : undefined
@@ -777,13 +788,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         // A status column of another team's workflow moves the issue to its own team's equivalent status.
         if (property === 'stateId') {
           const target = data.states.find(state => state.id === group.value)
-          const next = target ? teamEquivalentState(data, dragging.issue.team.id, target) : undefined
-          if (target && !next) { setDragging(undefined); return }
+          const next = target ? teamEquivalentState(data, issue.team.id, target) : undefined
+          if (target && !next) return
           if (next) input.stateId = next.id
         }
-        if (before) input.sortOrder = (before.sortOrder ?? 0) - .5
-        const issue = dragging.issue; setDragging(undefined)
-        void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
+        move(input)
       }
       return <div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
         {visibleBoardGroups.map(group => {
