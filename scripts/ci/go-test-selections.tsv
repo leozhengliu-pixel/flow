@@ -623,6 +623,8 @@ dialect	./cmd/server	TestDeleteRelationPreservesCurrentParent
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
 dialect	./cmd/server	TestDeletionIssuePages
+dialect	./cmd/server	TestDeletionTooLargeAnswer
+dialect	./cmd/server	TestDeletionTooLargeRefusedEarly
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryHistoryDifferential
 dialect	./cmd/server	TestDeliveryHistoryScope

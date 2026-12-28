@@ -28,7 +28,13 @@ type deletionFixture struct {
 
 func deletionSeed(t *testing.T, workflow bool, n int, measure bool, customize func([]domain.Issue) []domain.Issue) deletionFixture {
 	t.Helper()
+	return deletionSeedWithLimit(t, workflow, n, measure, customize, 0)
+}
+
+func deletionSeedWithLimit(t *testing.T, workflow bool, n int, measure bool, customize func([]domain.Issue) []domain.Issue, limit int) deletionFixture {
+	t.Helper()
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	cfg.MaxTransactionBytes = limit
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
@@ -111,7 +117,14 @@ func deletionSeed(t *testing.T, workflow bool, n int, measure bool, customize fu
 		}
 		issues = customize(issues)
 	}
-	for part := range slices.Chunk(issues, 1000) {
+	chunk := 1000
+	if limit != 0 {
+		chunk = 100
+		if customize != nil {
+			chunk = 8
+		}
+	}
+	for part := range slices.Chunk(issues, chunk) {
 		if err := repo.ImportIssues(ctx, ws.URLKey, part); err != nil {
 			t.Fatal(err)
 		}
@@ -233,46 +246,103 @@ func (f deletionFixture) rowCounts(t *testing.T) map[string]int {
 
 const deletionRollbackSize = 20000
 
-func (f deletionFixture) checkBudgetRefusal(t *testing.T, w *httptest.ResponseRecorder, logs *lockedBuffer) {
+func (f deletionFixture) checkBudgetRefusal(t *testing.T, w *httptest.ResponseRecorder) {
 	t.Helper()
-	if strings.HasPrefix(f.path, "/api/teams/") {
-		if w.Code != http.StatusRequestEntityTooLarge || decodeErrorBody(t, w)["code"] != "INVALID_INPUT" ||
-			!strings.Contains(w.Body.String(), "exceeds the configured transaction limit") {
-			t.Fatalf("expected workflow transaction limit refusal, got HTTP %d", w.Code)
-		}
-		return
+	body := decodeErrorBody(t, w)
+	message, _ := body["error"].(string)
+	if w.Code != http.StatusRequestEntityTooLarge || body["code"] != "INVALID_INPUT" ||
+		!strings.Contains(message, "exceeds the configured transaction limit") || !strings.Contains(message, "Nothing was changed") ||
+		!strings.Contains(message, "Move") || !strings.Contains(message, "issues") ||
+		(strings.HasPrefix(f.path, "/api/projects/") && !strings.Contains(message, "archive")) {
+		t.Fatalf("%s: HTTP %d, error %q", f.path, w.Code, message)
 	}
-	id := w.Header().Get("X-Request-ID")
-	if w.Code != http.StatusInternalServerError || id == "" || !slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
-		return strings.Contains(line, "request_id="+id) && strings.Contains(line, store.ErrTransactionWriteBudget.Error()+": maximum 33554432 bytes")
-	}) {
-		t.Fatalf("expected project transaction limit refusal, got HTTP %d", w.Code)
+}
+
+const deletionTestLimit = 1 << 20
+
+func TestDeletionTooLargeAnswer(t *testing.T) {
+	useProductionAggregateLookups(t)
+	for name, workflow := range map[string]bool{"project": false, "workflow": true} {
+		t.Run(name, func(t *testing.T) {
+			// Long descriptions exercise the transaction's own budget check.
+			f := deletionSeedWithLimit(t, workflow, 32, false, func(issues []domain.Issue) []domain.Issue {
+				for i := range issues {
+					issues[i].Description = strings.Repeat("x", 40<<10)
+				}
+				return issues
+			}, deletionTestLimit)
+			before := hotMutationRows(t, f.db)
+			w := httptest.NewRecorder()
+			holds, _ := deletionLockStats()
+			f.host.Config.Handler.ServeHTTP(w, f.request(t.Context()))
+			f.checkBudgetRefusal(t, w)
+			if after, _ := deletionLockStats(); after <= holds || !reflect.DeepEqual(before, hotMutationRows(t, f.db)) {
+				t.Fatal("expected a writer attempt with all changes rolled back")
+			}
+		})
+	}
+}
+
+func TestDeletionTooLargeRefusedEarly(t *testing.T) {
+	useProductionAggregateLookups(t)
+	// Keep the same issues per MiB as the 20,000-issue timing fixture.
+	const n = deletionRollbackSize / 32
+	for name, workflow := range map[string]bool{"project": false, "workflow": true} {
+		t.Run(name, func(t *testing.T) {
+			f := deletionSeedWithLimit(t, workflow, n, false, nil, deletionTestLimit)
+			var writes atomic.Int64
+			ctx := store.WithSQLStatementObserver(t.Context(), func(query string) {
+				switch strings.Fields(query)[0] {
+				case "INSERT", "UPDATE", "DELETE", "REPLACE":
+					writes.Add(1)
+				}
+			})
+			w := httptest.NewRecorder()
+			before, held := deletionLockStats()
+			f.host.Config.Handler.ServeHTTP(w, f.request(ctx))
+			after, total := deletionLockStats()
+			t.Logf("HTTP=%d statementsWritten=%d holds=%d workspaceLock=%s", w.Code, writes.Load(), after-before, total-held)
+			if writes.Load() != 0 || after != before || total != held {
+				t.Error("expected refusal before writes and workspace lock acquisition")
+			}
+			f.checkBudgetRefusal(t, w)
+			deletionLargestFit(t, name, workflow, n, deletionTestLimit)
+		})
 	}
 }
 
 // Find the last successful size with real requests. A page can fail admission
 // as a unit and commit work is charged too, so executed tuples are not a bound.
-func deletionLargestFit(t *testing.T, name string, workflow bool) int {
+func deletionLargestFit(t *testing.T, name string, workflow bool, high, limit int) int {
 	t.Helper()
-	low, high := 10, deletionRollbackSize
+	low := 0
+	var firstRefusalReachedWriter bool
 	for high-low > 1 {
 		n := (low + high) / 2
-		t.Logf("%s issues=%d projects=2500 members=800 probe", name, n)
+		t.Logf("%s issues=%d probe", name, n)
 		if !t.Run(fmt.Sprintf("%s-probe-%d", name, n), func(t *testing.T) {
-			f := deletionSeed(t, workflow, n, true, nil)
-			logs := captureServerLogs(t)
+			f := deletionSeedWithLimit(t, workflow, n, limit == 0, nil, limit)
+			holds, _ := deletionLockStats()
 			w := httptest.NewRecorder()
 			f.host.Config.Handler.ServeHTTP(w, f.request(t.Context()))
 			t.Logf("HTTP=%d", w.Code)
 			if w.Code == http.StatusNoContent && w.Body.Len() == 0 {
 				low = n
 			} else {
-				f.checkBudgetRefusal(t, w, logs)
+				f.checkBudgetRefusal(t, w)
 				high = n
+				after, _ := deletionLockStats()
+				firstRefusalReachedWriter = after > holds
 			}
 		}) {
 			t.Fatal("could not determine deletion limit")
 		}
+	}
+	if !firstRefusalReachedWriter {
+		t.Fatal("first refusal must come from the transaction budget")
+	}
+	if low == 0 {
+		t.Fatal("no successful deletion")
 	}
 	t.Logf("%s largestFit=%d firstRefusal=%d", name, low, high)
 	return low
@@ -289,11 +359,9 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 	t.Logf("sourceRows=%v", source)
 	var rows map[string][][]sql.NullString
 	var head string
-	var logs *lockedBuffer
 	if n == deletionRollbackSize {
 		rows = hotMutationRows(t, f.db)
 		head = journalHead(t, f.repository, f.db.workspaceID)
-		logs = captureServerLogs(t)
 	}
 	var txs atomic.Int64
 	ctx := store.WithSQLTransactionCountForTesting(t.Context(), &txs)
@@ -345,8 +413,15 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 		rec.EndRequest(ctx, w.Code, false, 0)
 		begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
 		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait)
-		t.Logf("HTTP=%d request=%s workspaceLock=%s holds=%d driverSQL=%v begin=%s commit=%s admissionWait=%s remainingServer=%s", w.Code, wall, hold, after-before, byGroup, begin, commit, wait, wall-previous-begin-commit-wait)
-		if after-before != 1 || hold <= 0 || previous <= 0 {
+		t.Logf("HTTP=%d request=%s workspaceLock=%s holds=%d begin=%s commit=%s admissionWait=%s remainingServer=%s", w.Code, wall, hold, after-before, begin, commit, wait, wall-previous-begin-commit-wait)
+		for group, duration := range byGroup {
+			t.Logf("driverSQL %s=%s", group, duration)
+		}
+		if n == deletionRollbackSize {
+			if after != before || hold != 0 || previous <= 0 {
+				t.Error("expected measured SQL without taking the deletion lock")
+			}
+		} else if after-before != 1 || hold <= 0 || previous <= 0 {
 			t.Error("expected one timed deletion writer and measured SQL")
 		}
 	}
@@ -356,7 +431,7 @@ func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n,
 	}
 	t.Logf("transactions=%d named=%d statements=%v keysOrTuples=%v distinctIssueWrites=%d", txs.Load(), named, statements, keys, len(written))
 	if n == deletionRollbackSize {
-		f.checkBudgetRefusal(t, w, logs)
+		f.checkBudgetRefusal(t, w)
 		current := hotMutationRows(t, f.db)
 		if len(rows["events"]) != len(current["events"]) || head != journalHead(t, f.repository, f.db.workspaceID) ||
 			!reflect.DeepEqual(rows, current) || !reflect.DeepEqual(source, f.rowCounts(t)) {
@@ -423,7 +498,7 @@ func TestDeletionIssuePages(t *testing.T) {
 			case "rollback":
 				n = deletionRollbackSize
 			case "largestFit":
-				n = deletionLargestFit(t, name, workflow)
+				n = deletionLargestFit(t, name, workflow, deletionRollbackSize, 0)
 			}
 			t.Logf("%s %s issues=%d projects=2500 members=800 n=7", name, sample, n)
 			var requests, locks []time.Duration
