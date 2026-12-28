@@ -2444,6 +2444,7 @@ dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopBeforeResponseRetry
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection
 dialect	./cmd/server	TestWorkerChatStopDuringCompletion
+dialect	./cmd/server	TestWorkerChatStopDuringResponseResolution
 dialect	./cmd/server	TestWorkerChatStopKeepsOtherApproval
 dialect	./cmd/server	TestWorkerChatStopKeepsRecordedWrite
 dialect	./cmd/server	TestWorkerChatStopRetriesRunRead

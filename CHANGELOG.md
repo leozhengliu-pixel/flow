@@ -34,7 +34,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow checks passkeys one workspace at a time and keeps only matching keys.
 - Chat notifications skip unrelated teams and projects. When required data is temporarily unavailable, affected notifications and triage jobs stay queued for retry.
 - Members who join by invitation can answer coding approvals right away. Flow checks membership again after saving the reply. Ordinary follow-ups skip the approval check.
-- Chat checks for Stop during startup, after saving an approval and when a late reply arrives. Actions already underway can finish.
+- Chat checks for Stop during startup, after saving an approval and when a late reply arrives. A final reply that sees Stop is saved and announced once as canceled. Actions already underway can finish.
 - When a worker takes over a thread, Flow checks that progress updates come from the current worker.
 - Agent chat keeps completed tool results and answered connector questions even without a final message. It reports a missing answer if the agent delivered neither text nor results.
 - Agent workers can retry temporary startup errors and report when they can’t start a session.
