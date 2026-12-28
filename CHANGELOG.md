@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- After Undo, formatted cycle descriptions use the latest saved text on blur and Save.
 - Undo and Redo in issue titles and overview descriptions start fresh when the editor adopts a teammate’s text.
 - Milestone names and descriptions keep pending and refused edits when you reopen them.
 - Saved issue and project lists keep edited view names and descriptions through refreshes. Both fields stay read-only while saving.

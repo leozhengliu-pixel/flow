@@ -461,12 +461,12 @@ it('keeps typing in a focused cycle description through a matching update and a 
   expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: 'Old draft' }))
 })
 
-async function cycleDraft() {
+async function cycleDraft(initial = 'Old') {
   const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
   const page = (name: string, description: string) => <MentionShell data={data}>
     <CycleActions cycle={{ ...data.cycles[0], name, description }} onUpdate={save} onReload={vi.fn()}/>
   </MentionShell>
-  const { rerender } = render(page('Original', 'Old'))
+  const { rerender } = render(page('Original', initial))
   const open = async () => {
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
     await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
@@ -546,4 +546,22 @@ it('keeps a reopened cycle draft when the previous save succeeds', async () => {
   expect(next).toHaveFocus()
   expect(next).toHaveValue('Latest')
   expect(save).toHaveBeenCalledOnce()
+})
+
+it.each([
+  ['- Old', 6, true], ['__Old__', 4, true], ['__Old__', 4, false],
+] as const)('releases undone formatting in %s at %i (blur %s)', async (original, end, blur) => {
+  const { name, box, user, save, refresh } = await cycleDraft(original)
+  fireEvent.change(name, { target: { value: 'Renamed' } })
+  act(() => { box.focus(); box.editor.commands.insertContentAt(end, ' suffix') })
+  expect(box).toHaveTextContent('Old suffix')
+  act(() => { box.editor.commands.undo() })
+  expect(box).toHaveTextContent(/^Old$/)
+  if (blur) await user.click(name)
+  refresh('Original', 'Peer')
+  if (blur) expect(screen.getByLabelText('Cycle description')).toHaveTextContent('Peer')
+  else expect(box).toHaveFocus()
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Renamed', description: 'Peer' })))
 })
