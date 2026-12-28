@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import * as streams from '@/lib/agent-stream'
 import * as api from '@/lib/api'
+import { CommandMenu } from '@/components/command/command-menu'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
 import { toast } from '@/lib/toast'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
@@ -47,8 +48,7 @@ const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')]
 const created = vi.fn()
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
-vi.mock('@/lib/route-pages', async () => {
-  const { CommandMenu } = await import('@/components/command/command-menu')
+vi.mock('@/lib/route-pages', () => {
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
     CreateIssueDialog: Object.assign((props: CreateIssueDialogProps) => {
