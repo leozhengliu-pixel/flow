@@ -655,7 +655,7 @@ it.each(['list', 'board'] as const)('groups remote summaries and opens the updat
   const issue = makeIssue({ id: 'issue-1', identifier: 'TST-1', title: 'New title', priority: 4, sortOrder: 99, isSummary: true, version: 2 })
   send('issue.updated', { issue })
   await advance(80)
-  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][data-place-id="issue-1"]')!
+  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][aria-label="TST-1 New title"]')!
   expect(row).toHaveTextContent('New title')
   fireEvent.contextMenu(row)
   expect(screen.getByText('Delete')).toBeVisible()
@@ -673,7 +673,7 @@ it.each(['list', 'board'] as const)('uses the latest %s row on the first menu ac
     await advance(920)
   }
   expect(reads(groups)).toBe(1)
-  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][data-place-id="issue-1"]')!
+  const row = document.querySelector(page === 'list' ? '[data-issue-row-id="issue-1"]' : '[data-board-card][aria-label="TST-3 Changed 3"]')!
   expect(row).toHaveTextContent('Changed 3')
   fireEvent.contextMenu(row)
   fireEvent.keyDown(screen.getByText('Copy').closest('[role=menuitem]')!, { key: 'ArrowRight' })
