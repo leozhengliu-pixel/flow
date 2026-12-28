@@ -901,6 +901,7 @@ dialect	./cmd/server	TestInsightCountAnswers
 dialect	./cmd/server	TestInsightCountBounds
 dialect	./cmd/server	TestInsightCountCost
 dialect	./cmd/server	TestInsightCountDifferential
+dialect	./cmd/server	TestInsightCountOrdinary
 dialect	./cmd/server	TestInstalledBootstrapDeliveryIdentity
 dialect	./cmd/server	TestInstalledDefaultTaskSourceDifferential
 dialect	./cmd/server	TestInstalledExportIdentityLifetime

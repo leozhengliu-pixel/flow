@@ -80,6 +80,42 @@ func TestInsightCountAnswers(t *testing.T) {
 	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records/groups", insightDefault, p.peer.listIssueRecordGroups, "insightCountsV1")
 }
 
+func TestInsightCountOrdinary(t *testing.T) {
+	for driver, repo := range scaleServerTestStores(t) {
+		checkInsightDriver(t, driver, repo)
+		f := resourceAccessScaleFixture(t, repo)
+		key, team := f.data.Workspace.URLKey, f.data.Teams[0]
+		member, _ := resourceAccessScaleJoin(t, f, "Member", idgen.New("member-")+"@example.test", "member", team.ID)
+		guest, _ := resourceAccessScaleJoin(t, f, "Guest", idgen.New("guest-")+"@example.test", "guest", team.ID)
+		token, _ := apiKeyScopeCredential(t, f, "user", "selected", []string{team.ID}, []string{"read"})
+		now := time.Now().UTC()
+		item := domain.Issue{ID: "ordinary", Identifier: team.Key + "-991", Number: 991, Title: "Ordinary", Team: team, Creator: f.data.Viewer, State: f.data.States[0], Priority: 2, CreatedAt: now, UpdatedAt: now, Version: 1}
+		if err := repo.ImportIssues(t.Context(), key, []domain.Issue{item}); err != nil {
+			t.Fatal(err)
+		}
+		check := func(name string, w *httptest.ResponseRecorder) {
+			got := decodeRecorder[insightReply](t, w, http.StatusOK)
+			if !got.Complete || got.IssueCount != 1 || len(got.States) != 1 || got.States[0].ID != item.State.ID || len(got.Cells) != 1 || got.Cells[0].Segment != "2" {
+				t.Fatalf("%s default chart: %+v", name, got)
+			}
+		}
+		for name, client := range map[string]*http.Client{"admin": f.admin, "member": member, "guest": guest} {
+			check(name, resourceAccessScaleRead(t, f, client, "", "GET", insightDefault, key))
+		}
+		check("selected team", resourceAccessScaleRead(t, f, nil, token, "GET", insightDefault, key))
+
+		dev := &server{store: repo, authDisabled: true}
+		req := httptest.NewRequestWithContext(t.Context(), "GET", insightDefault, nil)
+		req.Header.Set("X-Workspace-Key", key)
+		if _, q, err := dev.issueRecordsQuery(req); err != nil || q.Access != nil {
+			t.Fatalf("development scope: %+v, %v", q.Access, err)
+		}
+		w := httptest.NewRecorder()
+		dev.listIssueRecordGroups(w, req)
+		check("development", w)
+	}
+}
+
 func checkInsightDriver(t *testing.T, driver string, repo *store.SQLiteStore) {
 	t.Helper()
 	if driver == "postgresql" {
