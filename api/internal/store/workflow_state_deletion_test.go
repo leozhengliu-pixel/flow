@@ -132,9 +132,25 @@ func TestWorkflowDeletionDoesNotTouchAnotherTeamUsingSameStateID(t *testing.T) {
 }
 
 func TestWorkflowDeletionUsesTeamStateIndex(t *testing.T) {
-	repo, old, _ := workflowDeletionFixture(t, 1)
-	for _, query := range []string{`SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND team_id=? AND state_id=?`, `SELECT data,sort_order,id,typeof(id)='text' FROM issue_records WHERE workspace_key=? AND team_id=? AND state_id=? ORDER BY sort_order,id LIMIT 100`} {
-		rows, err := repo.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, "test-workspace", old.TeamID, old.ID)
+	repo, old, next := workflowDeletionFixture(t, 1)
+	args := []any{"test-workspace", old.ID, old.TeamID}
+	var count, firstPage string
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, values []any) {
+		switch {
+		case strings.HasPrefix(query, "SELECT COUNT(*) FROM issue_records ") && slices.Equal(values, args):
+			count = query
+		case strings.HasPrefix(query, "SELECT data,sort_order,id,typeof(id)='text' FROM issue_records ") && slices.Equal(values, args):
+			firstPage = query
+		}
+	})
+	if err := repo.DeleteWorkflowStateRecords(ctx, "test-workspace", old.TeamID, workflowDeletionPlan(old, next)); err != nil {
+		t.Fatal(err)
+	}
+	if count == "" || !strings.HasSuffix(firstPage, " ORDER BY sort_order,id LIMIT 100") {
+		t.Fatalf("expected scoped workflow count and first page, got %q and %q", count, firstPage)
+	}
+	for _, query := range []string{count, firstPage} {
+		rows, err := repo.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
