@@ -1,5 +1,5 @@
 import { RowMenuContext, useReloadMenus } from '@/components/property/use-property-command'
-import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
+import { onlyRemoteListIssues } from '@/store/apply-realtime-patch'
 import { confirmedIssueChoices, useLabelPreview } from '@/lib/issue-label-choices'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
@@ -377,7 +377,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     if (collectionRevision.current === data.issueCollectionRevision) return
     collectionRevision.current = data.issueCollectionRevision
     // Local deletions also replace the issue array. Remote refetch revisions leave it intact.
-    if (observedIssues.current !== data.issues && !onlyRemoteIssues(observedIssues.current, data.issues)) {
+    if (observedIssues.current !== data.issues && !onlyRemoteListIssues(observedIssues.current, data.issues)) {
       edits.current.cancel()
       requestRefresh()
     } else remoteRefresh()
@@ -451,7 +451,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
   useEffect(() => {
     if (observedIssues.current === data.issues) return
     // Merging a summary creates a new object. The whole series still identifies remote edits.
-    const foreign = onlyRemoteIssues(observedIssues.current, data.issues)
+    const foreign = onlyRemoteListIssues(observedIssues.current, data.issues)
     cancelLocalTotal()
     const oldRecords = issueIndex(observedIssues.current)
     observedIssues.current = data.issues

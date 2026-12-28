@@ -1949,8 +1949,11 @@ describe('manual order across page boundaries', () => {
         issues: local ? data.issues.filter(row => row.id !== '100') : data.issues }
       rerender(view())
     }
-    const edit = (issue: Issue, actorId = teammate.id) => {
-      const patch = applyRealtimePatch(data, { type: 'issue.updated', id: String(issue.version), actorId, aggregateId: issue.id, createdAt: issue.updatedAt, payload: { issue } })
+    const edit = (issue: Issue, actorId = teammate.id, batch = false) => {
+      const event = { id: String(issue.version), actorId, aggregateId: issue.id, createdAt: issue.updatedAt }
+      const patch = applyRealtimePatch(data, batch
+        ? { ...event, type: 'issue.batch_updated', payload: { issueIds: [issue.id], issues: [issue] } }
+        : { ...event, type: 'issue.updated', payload: { issue } })
       if (!patch.handled) throw Error('Expected an issue patch')
       data = patch.data
       rerender(view())
@@ -2009,6 +2012,40 @@ describe('manual order across page boundaries', () => {
         expect(screen.getByText(first)).toBeVisible()
       })
 
+    it.each([1, 10, 40].flatMap(page => [false, true].map(batch => ({ page, batch }))))(
+      'shares reads on page $page for 600 confirmed changes (batch $batch)', async ({ page, batch }) => {
+        const { next, server, edit } = mount(layout, 4700)
+        await advance()
+        for (let i = 1; i < page; i++) { next(); await advance() }
+        await tick(6000)
+        expect(listIssueRecordGroups).toHaveBeenCalledTimes(1)
+        expect(listIssueRecords).toHaveBeenCalledTimes(page)
+        const index = (page - 1) * 100
+        expect(screen.getByText('Row ' + index)).toBeVisible()
+        const read = vi.mocked(listIssueRecords).getMockImplementation()!
+        const pages = vi.mocked(listIssueRecords).mockClear().mockImplementation(async (...args) => {
+          const result = read(...args)
+          await new Promise(resolve => setTimeout(resolve, 500))
+          return result
+        })
+        const groups = vi.mocked(listIssueRecordGroups).mockClear().mockImplementation(async () => {
+          await new Promise(resolve => setTimeout(resolve, 500))
+          return { groups: [{ value: backlog.id, count: server.count }] }
+        })
+        for (let i = 0; i < 600; i++) {
+          if (i) await tick(350)
+          const issue = { ...server.rows[index], sortOrder: index + (i + 1) / 1000, version: i + 2 }
+          server.rows[index] = issue
+          edit(issue, teammate.id, batch)
+        }
+        const during = groups.mock.calls.length
+        await tick(10000)
+        expect(groups.mock.calls.length).toBeLessThanOrEqual(43)
+        expect(groups).toHaveBeenCalledTimes(during + 1)
+        expect(pages).toHaveBeenCalledTimes(groups.mock.calls.length)
+        expect(screen.getByText('Row ' + index)).toBeVisible()
+      })
+
     it('shares one read for an edit and its revision, then recovers after two failures', async () => {
       const total = vi.fn()
       const { revise, server } = mount(layout, 101, false, undefined, total)
@@ -2032,7 +2069,7 @@ describe('manual order across page boundaries', () => {
       expect(total).toHaveBeenLastCalledWith(99)
     })
 
-    it.each(['edit', 'deletion'])('keeps a local %s immediate during a burst', async kind => {
+    it.each(['edit', 'batch', 'deletion'])('keeps a local %s immediate during a burst', async kind => {
       const { server, edit, revise } = mount(layout)
       await advance()
       const reads = vi.mocked(listIssueRecordGroups).mockClear()
@@ -2041,7 +2078,7 @@ describe('manual order across page boundaries', () => {
       announce('second', true)
       await tick(350)
       expect(reads).toHaveBeenCalledTimes(1)
-      if (kind === 'edit') edit({ ...server.rows[0], sortOrder: -1, version: 2 }, viewer.id)
+      if (kind !== 'deletion') edit({ ...server.rows[0], sortOrder: -1, version: 2 }, viewer.id, kind === 'batch')
       else revise(true)
       await tick(80)
       expect(reads).toHaveBeenCalledTimes(2)
