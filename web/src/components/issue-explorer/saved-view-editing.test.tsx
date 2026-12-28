@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
@@ -39,6 +40,53 @@ beforeEach(() => { localStorage.clear(); localStorage.setItem('flow:locale', 'en
 afterEach(() => history.replaceState(null, '', '/'))
 
 describe('editing a saved view', () => {
+  describe.each(['issues', 'projects'] as const)('%s list', resource => {
+    function editor() {
+      const { data, savedView } = setup({ resource, description: 'Old' })
+      const update = vi.fn().mockResolvedValue(savedView)
+      const view = (name: string, description: string) => {
+        const props = { savedView: { ...savedView, name, description }, editingView: true, onUpdateSavedView: update }
+        return resource === 'issues' ? page(data, props) : <I18nProvider>
+          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
+        </I18nProvider>
+      }
+      const { rerender } = render(view(savedView.name, savedView.description))
+      return { update, refresh: (text: string) => rerender(view(text, text)),
+        name: screen.getByLabelText('View name'), description: screen.getByLabelText('Description (optional)') }
+    }
+
+    it('keeps focus and both fields read-only until a save is refused', async () => {
+      const user = userEvent.setup()
+      const { name, description, update } = editor()
+      let refuse!: () => void
+      update.mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      await user.type(description, ' notes')
+      await user.type(name, ' title{Enter}x{Enter}')
+      expect(name).toHaveFocus()
+      expect(name).toHaveAttribute('readonly')
+      expect(description).toHaveAttribute('readonly')
+      expect(update).toHaveBeenCalledOnce()
+      await act(async () => refuse())
+      expect(name).toHaveFocus()
+      await user.keyboard('!')
+      await user.type(description, '!')
+      expect(name).toHaveValue('Mine title!')
+      expect(description).toHaveValue('Old notes!')
+      expect(update).toHaveBeenCalledOnce()
+    })
+
+    it.each([true, false])('keeps edits through a matching refresh, description edited %s', async edited => {
+      const { name, description, refresh, update } = editor()
+      fireEvent.change(name, { target: { value: 'Same' } })
+      if (edited) fireEvent.change(description, { target: { value: 'Same' } })
+      refresh('Same')
+      refresh('Third')
+      expect(update).not.toHaveBeenCalled()
+      await act(async () => { fireEvent.keyDown(name, { key: 'Enter' }) })
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', expect.objectContaining({ name: 'Same', description: edited ? 'Same' : 'Third' }))
+    })
+  })
+
   it('hides the page toolbar, keeps the count row, and saves without resetting scope or owner', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ filters: [urgent] })

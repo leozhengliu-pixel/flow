@@ -180,6 +180,10 @@ function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onM
   // milestone card used for quick editing. Desktop keeps the existing collapsed state.
   const [expanded, setExpanded] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches)
   const [editingName, setEditingName] = useState(false)
+  const name = useBlurText(milestone.name, name => onUpdate({ name }), {
+    blurOnEnter: true, escape: 'cancel', done: () => setEditingName(false),
+  })
+  const description = useBlurDraft(milestone.description ?? '', description => onUpdate({ description }))
   const count = totals?.total ?? issues.length
   const completed = totals?.completed ?? issues.filter(issue => issue.state.type === 'completed').length
   const progress = count ? Math.round(completed / count * 100) : 0
@@ -195,8 +199,8 @@ function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onM
     <header>
       <span className="project-overview__milestone-mark"><MilestoneProgressIcon className="project-overview__milestone-progress" overdue={isMilestoneDateOverdue(milestone.targetDate)} progress={progress}/></span>
       {editingName
-        ? <ProjectEditableText autoFocus ariaLabel="Milestone name" className="project-overview__milestone-name" placeholder="Milestone name" value={milestone.name} onCommit={name => onUpdate({ name }).then(() => undefined)} onDone={() => setEditingName(false)}/>
-        : <button aria-label={`Rename ${milestone.name}`} className="project-overview__milestone-title" data-i18n-ignore onClick={() => setEditingName(true)} type="button">{milestone.name}</button>}
+        ? <input autoFocus aria-label="Milestone name" className="project-overview__milestone-name" placeholder="Milestone name" {...name}/>
+        : <button aria-label={`Rename ${name.value}`} className="project-overview__milestone-title" data-i18n-ignore onClick={() => setEditingName(true)} type="button">{name.value}</button>}
       <button aria-expanded={expanded} aria-label={expanded ? 'Collapse' : 'Expand'} className="project-overview__milestone-collapse" onClick={() => setExpanded(value => !value)} type="button"><DisclosureTriangle open={expanded}/></button>
       <span className="project-overview__milestone-spacer"/>
       <ProjectDatePicker buttonClassName={milestone.targetDate ? 'project-overview__milestone-date' : 'project-overview__milestone-date is-unset'} label="Target date" onChange={targetDate => void onUpdate({ targetDate })} value={milestone.targetDate}><span>{milestone.targetDate ? locale === 'en-US' ? format(new Date(`${milestone.targetDate}T00:00:00`), 'MMM d') : formatDate(`${milestone.targetDate}T00:00:00`, { month: 'short', day: 'numeric' }) : <><MilestoneDateIcon/><span className="project-overview__milestone-date-placeholder">Set target date</span></>}</span></ProjectDatePicker>
@@ -204,11 +208,8 @@ function OverviewMilestone({ totals, issues, milestone, onConvert, onDelete, onM
       <a aria-label="Open issues" className="project-overview__milestone-issues" href={link} onClick={event => { event.preventDefault(); onOpenIssues() }}>{count} {count === 1 ? 'issue' : 'issues'}<span>·</span>{progress}%</a>
       <ProjectMilestoneMenu count={count} milestone={milestone} onConvert={onConvert} onDelete={onDelete} onEdit={() => { setExpanded(true); requestAnimationFrame(() => setEditingName(true)) }} onMove={onMove} onShowHistory={() => setHistoryOpen(true)} projects={projects} trigger={<button aria-label="Open menu" className="project-overview__milestone-menu-trigger" type="button"><MilestoneMenuIcon/></button>} variant="overview"/>
     </header>
-    {expanded && <MilestoneDescription
-      placeholder={t('Add a description…')}
-      value={milestone.description ?? ''}
-      onCommit={description => onUpdate({ description })}
-    />}
+    {expanded && <MentionTextField ariaLabel="Milestone description" className="project-overview__milestone-description"
+      {...description} value={description.blurDraft() ?? description.value} placeholder={t('Add a description…')}/>}
     <DescriptionHistoryDialog onOpenChange={setHistoryOpen} open={historyOpen} revisions={milestone.descriptionRevisions ?? []}/>
   </article>
 }
@@ -285,16 +286,9 @@ function DateProperty({ label, max, min, onChange, onOpenChange, open, placehold
   return <ProjectDatePicker buttonClassName="project-overview__date" label={label} max={max} min={min} onChange={onChange} onOpenChange={onOpenChange} open={open} resolution={resolution} tooltip={tooltip} tooltipShortcut={tooltipShortcut} value={value}><CalendarIcon size={16} variant={label === 'Start date' ? 'start' : 'target'}/><span>{display}</span></ProjectDatePicker>
 }
 
-function MilestoneDescription({ value, placeholder, onCommit }: { value: string; placeholder: string; onCommit: (value: string) => Promise<unknown> }) {
-  const draft = useBlurDraft(value, onCommit)
-  return <MentionTextField ariaLabel="Milestone description" className="project-overview__milestone-description" {...draft} placeholder={placeholder}/>
-}
-
-function ProjectEditableText({ allowEmpty, ariaLabel, autoFocus, className, onCommit, onDone, placeholder, value, wrap }: { allowEmpty?: boolean; ariaLabel: string; autoFocus?: boolean; className: string; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
-  const input = useBlurText(value, onCommit, onDone
-    ? { blurOnEnter: true, escape: 'cancel', done: onDone }
-    : { allowEmpty, blurOnEnter: wrap })
-  const props = { 'aria-label': ariaLabel, autoFocus, className, placeholder, ...input }
+function ProjectEditableText({ allowEmpty, ariaLabel, className, onCommit, placeholder, value, wrap }: { allowEmpty?: boolean; ariaLabel: string; className: string; onCommit: (value: string) => Promise<void>; placeholder: string; value: string; wrap?: boolean }) {
+  const input = useBlurText(value, onCommit, { allowEmpty, blurOnEnter: wrap })
+  const props = { 'aria-label': ariaLabel, className, placeholder, ...input }
   return wrap ? <textarea rows={1} {...props}/> : <input {...props}/>
 }
 

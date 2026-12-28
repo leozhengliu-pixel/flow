@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import type { ComponentProps } from 'react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { ProjectOverview } from '@/components/project-detail/project-overview'
 import { InitiativeDetailPage } from '@/components/initiatives/initiative-detail-page'
@@ -31,12 +31,56 @@ function overview(label: string, initial = 'Original') {
   return { ...page, save, refresh: (text: string) => page.rerender(view(text)), patch: () => save.mock.calls[0]?.at(-1) }
 }
 
+describe('reopening a milestone', () => {
+  it.each(['name', 'description'])('keeps a refused milestone %s in the row for retry', async field => {
+    const { save, refresh, type, blur, writes } = await editField('Milestone ' + field)
+    const request = pendingSave()
+    save.mockReturnValueOnce(request.promise)
+    type('Mine')
+    await blur()
+    if (field === 'description') fireEvent.click(screen.getByLabelText('Collapse'))
+    expect(screen.queryByLabelText('Milestone ' + field)).toBeNull()
+    await act(async () => request.refuse())
+    refresh('Foreign')
+    const box = await reopenMilestone(field)
+    expect(writes()).toEqual(['Mine'])
+    await act(async () => { box.focus(); box.blur() })
+    expect(writes()).toEqual(['Mine', 'Mine'])
+  })
+
+  it.each(['name', 'description'])('reopens a pending milestone %s without sending twice', async field => {
+    const { save, refresh, type, blur, writes } = await editField('Milestone ' + field)
+    const request = pendingSave()
+    save.mockReturnValueOnce(request.promise)
+    type('Mine')
+    await blur()
+    if (field === 'description') fireEvent.click(screen.getByLabelText('Collapse'))
+    const box = await reopenMilestone(field)
+    act(() => { box.focus(); box.blur() })
+    await act(async () => request.accept())
+    refresh('Mine')
+    refresh('Latest')
+    if (field === 'name') expect(screen.getByLabelText('Rename Latest')).toHaveTextContent('Latest')
+    else expect(box).toHaveTextContent('Latest')
+    expect(writes()).toEqual(['Mine'])
+  })
+})
+
+async function reopenMilestone(field: string) {
+  if (field === 'name') expect(screen.getByLabelText('Rename Mine')).toHaveTextContent('Mine')
+  fireEvent.click(screen.getByLabelText(field === 'name' ? 'Rename Mine' : 'Expand'))
+  const box = await screen.findByLabelText('Milestone ' + field)
+  if (field === 'name') expect(box).toHaveValue('Mine')
+  else expect(box).toHaveTextContent('Mine')
+  return box
+}
+
 it.each(['name', 'description'])('saves another milestone %s after a refused save', async field => {
   const { save } = overview('Milestone ' + field)
   save.mockRejectedValueOnce(new Error('Milestone refused'))
   for (const text of ['First', 'Second']) {
     if (field === 'name') {
-      if (text === 'Second') fireEvent.click(screen.getByLabelText('Rename Original'))
+      if (text === 'Second') fireEvent.click(screen.getByLabelText('Rename First'))
       const name = screen.getByLabelText('Milestone name')
       fireEvent.change(name, { target: { value: text } })
       fireEvent.keyDown(name, { key: 'Enter' })
@@ -176,6 +220,30 @@ it('leaves no project name to save after navigating away from the editor', () =>
 
 const descriptions = ['Project description', 'Milestone description', 'Initiative description']
 const fields = ['Project name', 'Project summary', 'Initiative name', 'Initiative summary', ...descriptions]
+
+describe.each(descriptions)('%s history', label => {
+  it.each([true, false])('keeps Undo for a confirmed save until a replacement, replaced %s', async replaced => {
+    const { refresh, save } = overview(label)
+    const box = await screen.findByLabelText(label) as HTMLElement & { editor: Editor }
+    const { editor } = box
+    act(() => { box.focus(); editor.chain().selectAll().insertContent('Mine').run() })
+    await act(async () => box.blur())
+    expect(save.mock.calls.map(args => args.at(-1))).toEqual([{ description: 'Mine' }])
+    refresh('Mine')
+    act(() => box.focus())
+    if (replaced) {
+      refresh('Foreign')
+      expect(editor.getText()).toBe('Mine')
+      act(() => box.blur())
+      expect(editor.getText()).toBe('Foreign')
+      act(() => box.focus())
+    }
+    act(() => { editor.commands.undo() })
+    expect(editor.getText()).toBe(replaced ? 'Foreign' : 'Original')
+    await act(async () => box.blur())
+    expect(save.mock.calls.map(args => args.at(-1).description)).toEqual(replaced ? ['Mine'] : ['Mine', 'Original'])
+  })
+})
 
 it.each(descriptions)('keeps a selection and Undo local in %s across a refresh', async label => {
   const { refresh, save } = overview(label)

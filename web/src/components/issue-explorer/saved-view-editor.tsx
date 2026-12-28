@@ -51,7 +51,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   onSave: (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => void
 }) {
   const { t } = useI18n()
-  const [name, setName] = useServerDraft(initialName), [description, setDescription] = useServerDraft(initialDescription)
+  const [name, setName] = useServerDraft(initialName, 'until-close'), [description, setDescription] = useServerDraft(initialDescription, 'until-close')
   const [descriptionTouched, setDescriptionTouched] = useState(Boolean(initialDescription))
   const [visual, setVisual] = useState<ViewVisual>({ icon: initialIcon, color: initialColor })
   const [iconTouched, setIconTouched] = useState(initialIcon !== DEFAULT_VIEW_ICON)
@@ -92,8 +92,8 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
     <div className={styles.header}>
       <ViewIconPicker ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} onChange={next => { setIconTouched(true); setVisual(next) }} triggerClassName={styles.icon}/>
       <div className={styles.fields}>
-        <input className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
-        <input className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>
+        <input readOnly={saving} className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
+        <input readOnly={saving} className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>
       </div>
       <div className={styles.commands}>
         {target && saveTargets.length > 0 && <div data-i18n-ignore className={styles.saveTo}>

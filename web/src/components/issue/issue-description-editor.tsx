@@ -5,6 +5,7 @@ import Placeholder from '@tiptap/extension-placeholder'
 import Collaboration from '@tiptap/extension-collaboration'
 import CollaborationCaret from '@tiptap/extension-collaboration-caret'
 import { ClipboardOrigin } from '@/components/editor/clipboard-origin'
+import { replaceLocalContent } from './editor/replace-local-content'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
 import { TableKit } from '@tiptap/extension-table'
 import { flowTableKit, insertDefaultTable, tableSlashCommands } from '@/components/editor/table'
@@ -617,7 +618,7 @@ function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, o
       if (editor.isDestroyed || editor.isFocused || blurDraft?.() !== undefined) return
       if (sameDocument(editor, state) || (!state && editor.getMarkdown() === value)) return
       const next = parseDescriptionContent(value, state)
-      editor.chain().setMeta('addToHistory', false).setContent(next.content, { emitUpdate: false, contentType: next.contentType }).run()
+      replaceLocalContent(editor, next.content, next.contentType)
     }
     if (!editor.isFocused || !blurDraft) return sync()
     editor.on('blur', sync)
