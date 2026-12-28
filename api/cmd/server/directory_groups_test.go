@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"reflect"
 	"strings"
@@ -44,6 +45,7 @@ func TestDirectoryGroupsDifferential(t *testing.T) {
 		at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 		d.Teams[1].Private = true
 		d.Teams[2].ArchivedAt = &at
+		d.Teams[48].Name, d.Teams[50].Name = "Across A", "Across B"
 		d.Teams[49].Key, d.Teams[50].Key = "ſcope", "SCOPE"
 		d.Teams[51].Name = strings.Repeat("large team ", 5000)
 		d.Teams[101].Key = strings.Repeat("界", 400)
@@ -69,11 +71,13 @@ func TestDirectoryGroupsDifferential(t *testing.T) {
 		t.Fatalf("legacy reader: %v", err)
 	}
 	before := f.directoryState(t)
+	across := "filter=" + filterQuery(`displayName sw "Across "`) + "&sortBy=displayName"
 	for _, tc := range []struct {
 		query  string
 		status int
 	}{
 		{"count=50", 200}, {"startIndex=51&count=50", 200}, {"startIndex=101&count=50", 200},
+		{across, 200},
 		{"attributes=id,displayName&sortBy=displayName&sortOrder=descending&startIndex=45&count=10", 200},
 		{"excludedAttributes=members&count=0", 200}, {"filter=bad%20operator", 400}, {"", 401},
 	} {
@@ -89,6 +93,16 @@ func TestDirectoryGroupsDifferential(t *testing.T) {
 		want, got := read(legacy), read(f.repository)
 		if want.Code != tc.status || got.Code != want.Code || got.Body.String() != want.Body.String() {
 			t.Errorf("query %q: responses differ or status unexpected, legacy=%d current=%d", tc.query, want.Code, got.Code)
+		}
+		if tc.query == across {
+			var list struct {
+				TotalResults int
+				Resources    []struct{ ID string }
+			}
+			if json.Unmarshal(got.Body.Bytes(), &list) != nil || list.TotalResults != 2 || len(list.Resources) != 2 ||
+				list.Resources[0].ID != "directory-048" || list.Resources[1].ID != "directory-050" {
+				t.Errorf("filter across team pages returned %+v", list)
+			}
 		}
 	}
 	if !reflect.DeepEqual(before, f.directoryState(t)) {

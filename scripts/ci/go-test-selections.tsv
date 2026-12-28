@@ -765,6 +765,7 @@ dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentTrashCost
 dialect	./cmd/server	TestDocumentTrashDifferential
+dialect	./cmd/server	TestDocumentTrashPeerChanges
 dialect	./cmd/server	TestDocumentTrashStatements
 dialect	./cmd/server	TestDocumentUpdateCollaborationDifferential
 dialect	./cmd/server	TestDocumentUpdateDifferential

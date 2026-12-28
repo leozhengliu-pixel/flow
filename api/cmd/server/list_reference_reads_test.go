@@ -29,6 +29,7 @@ type referenceFixture struct {
 	db     scaleDB
 	viewer domain.User
 	people []string
+	config store.DatabaseConfig
 }
 
 func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
@@ -101,7 +102,7 @@ func seedReferenceWorkspace(t *testing.T, issues, projects, people int, seed fun
 			t.Fatal(err)
 		}
 	}
-	return referenceFixture{f, db, viewer, ids}
+	return referenceFixture{f, db, viewer, ids, cfg}
 }
 
 func (f referenceFixture) request(t *testing.T, method, path string, input any) *http.Request {
