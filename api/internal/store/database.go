@@ -179,6 +179,7 @@ type sqlTx struct {
 	issueInbox          *recordBase
 	deletedParents      map[string]bool
 	rolloverAdded       []domain.Cycle
+	rolloverWorkspace   string
 	rolloverField       []string // Sorted keys from the full field lock before an epoch check.
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction

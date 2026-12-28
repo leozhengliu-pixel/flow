@@ -62,7 +62,7 @@ func lockRecordRows(ctx context.Context, tx *sqlTx, workspace string, keys []Rec
 			}
 			n++
 		}
-		if field == "cycles" && tx.rolloverField != nil {
+		if field == "cycles" && tx.rolloverField != nil && tx.rolloverWorkspace == workspace {
 			for _, k := range keys[:n] {
 				_, present[k] = slices.BinarySearch(tx.rolloverField, k.ID)
 			}
@@ -150,13 +150,13 @@ func lockMetadataFields(ctx context.Context, tx *sqlTx, workspace string, fields
 	table, order := metadataRowLockOrder(tx.dialect)
 	for _, field := range slices.Compact(fields) {
 		query := "SELECT record_key FROM " + table + " WHERE workspace_key=? AND field=? ORDER BY " + order + " FOR UPDATE"
-		var err error
 		if field == "cycles" && tx.rolloverAdded != nil && tx.expectedEpoch != nil {
-			tx.rolloverField, err = queryStrings(ctx, tx, query, workspace, field)
-		} else {
-			err = lockRows(ctx, tx, query, workspace, field)
-		}
-		if err != nil {
+			ids, err := queryStrings(ctx, tx, query, workspace, field)
+			if err != nil {
+				return err
+			}
+			tx.rolloverWorkspace, tx.rolloverField = workspace, ids
+		} else if err := lockRows(ctx, tx, query, workspace, field); err != nil {
 			return err
 		}
 	}
