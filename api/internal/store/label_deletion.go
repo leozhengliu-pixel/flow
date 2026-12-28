@@ -425,9 +425,9 @@ func visitLabelReferenceCandidates(ctx context.Context, tx *sqlTx, workspace str
 				break
 			}
 		}
-		// Each new label chunk restarts the key cursor. Never wait for
-		// an earlier row while holding locks from a previous chunk.
-		if tx.dialect == "mysql" {
+		// The next chunk restarts the cursor. Only a nonempty chunk
+		// leaves candidate locks that require a nonblocking restart.
+		if tx.dialect == "mysql" && len(seen) != 0 {
 			lock = " FOR UPDATE NOWAIT"
 		}
 	}

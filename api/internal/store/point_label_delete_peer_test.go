@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -437,6 +438,150 @@ func TestPointLabelDeleteSessionScratch(t *testing.T) {
 			}
 			if after := view.MetadataWorkUsedForTesting(); after != before {
 				t.Fatalf("work before=%d after close=%d", before, after)
+			}
+		})
+	}
+}
+
+func TestLabelGroupDeletionFirstCandidateLock(t *testing.T) {
+	for _, name := range []string{"empty-first-chunk", "z-to-a"} {
+		t.Run(name, func(t *testing.T) {
+			reversed := name == "z-to-a"
+			f := journalScaleDatabase(t)
+			ws := f.data.Workspace.URLKey
+			const group = "chunk-group"
+			const count = MetadataRecordBatchMaxKeys + 1
+			label := func(i int) string { return fmt.Sprintf("chunk-child-%03d", i) }
+			if err := f.MutateWorkspace(WithColdWork(t.Context(), "group delete fixture"), ws, "test.seed_group", group, nil, func(d *domain.Bootstrap) error {
+				d.LabelGroups = append(d.LabelGroups, domain.LabelGroup{ID: group, Name: group, Scope: "Workspace", ResourceType: "project"})
+				for i := range count {
+					d.Labels = append(d.Labels, domain.IssueLabel{ID: label(i), Name: label(i), GroupID: group, Scope: "Workspace", ResourceType: "project"})
+				}
+				d.Projects = append(d.Projects, domain.Project{ID: "a", Name: "A", LabelIDs: []string{label(count - 1)}})
+				if reversed {
+					d.Projects = append(d.Projects, domain.Project{ID: "z", Name: "Z", LabelIDs: []string{label(0)}})
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			view := prepareLabelBurstView(t, f)
+			peer := coldIncrementalReloadedView(t, f, ws)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			attempts, scans := 0, 0
+			var visited []string
+			remove := func(d *domain.Bootstrap) error {
+				if len(d.LabelGroups) != 1 || d.LabelGroups[0].ID != group || len(d.Labels) != count {
+					return errors.New("missing group or children")
+				}
+				d.LabelGroups, d.Labels = nil, nil
+				if len(d.Projects) == 0 {
+					attempts++
+				}
+				for i := range d.Projects {
+					visited = append(visited, d.Projects[i].ID)
+					d.Projects[i].LabelIDs = nil
+				}
+				return nil
+			}
+
+			// Hold the peer's project lock until the database reports a wait
+			// or the deletion rolls back and reaches its retry backoff.
+			edit := summaryEditContext(ctx, f.data.Viewer)
+			done, resume := make(chan struct{}), make(chan struct{})
+			var deleteErr error
+			started := false
+			if f.dialect == "mysql" {
+				wait := fixtureLockWait(t, ctx, f.SQLiteStore)
+				target := make(chan bool, 1)
+				request := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+					if strings.HasPrefix(q, "SELECT field,record_key FROM metadata_catalog_relations WHERE") {
+						scans++
+					}
+					if strings.HasPrefix(q, "SELECT octet_length(data) FROM workspace_metadata_records ") && strings.Contains(q, " FOR UPDATE") &&
+						len(args) == 3 && args[1] == "projects" && args[2] == "a" && attempts == 1 {
+						target <- strings.HasSuffix(q, " NOWAIT")
+					}
+				})
+				probe := &refreshWaitProbe{Context: request, match: ".concurrentWriteBackoff", ready: make(chan struct{}), resume: resume}
+				edit = WithSQLStatementObserver(edit, func(q string) {
+					if started || !strings.HasPrefix(q, "UPDATE workspace_metadata_records SET data=") {
+						return
+					}
+					started = true
+					go func() {
+						defer close(done)
+						deleteErr = view.MutateLabelDeletion(probe, ws, "label_group.deleted", group, true, remove)
+					}()
+					select {
+					case nowait := <-target:
+						if nowait != reversed {
+							t.Errorf("first lock on a used NOWAIT=%t", nowait)
+							return
+						}
+					case <-done:
+						t.Errorf("delete ended before locking a: %v", deleteErr)
+						return
+					case <-ctx.Done():
+						t.Error(ctx.Err())
+						return
+					}
+					if !reversed {
+						if !wait(done) {
+							t.Error("delete did not wait for the first project")
+						}
+						return
+					}
+					select {
+					case <-probe.ready:
+					case <-done:
+						t.Errorf("expected a retry, got %v", deleteErr)
+					case <-ctx.Done():
+						t.Error(ctx.Err())
+					}
+				})
+			}
+			summary := "peer edit"
+			scope := MetadataRecordScope{Write: []RecordKey{{"projects", "a"}}}
+			handled, err := peer.TryProjectSummary(edit, ws, f.data.Workspace.ID, "a", domain.ProjectMutationInput{Summary: &summary}, scope, func(d *domain.Bootstrap) error {
+				d.Projects[0].Summary = summary
+				d.Projects[0].UpdatedAt = time.Now().UTC()
+				return nil
+			})
+			close(resume)
+			if started {
+				<-done
+			} else if f.dialect == "mysql" {
+				t.Fatalf("summary did not reach its project patch: handled=%t err=%v", handled, err)
+			} else {
+				// The other dialects check the same committed result in sequence.
+				deleteErr = view.MutateLabelDeletion(ctx, ws, "label_group.deleted", group, true, remove)
+			}
+			if !handled || err != nil || deleteErr != nil {
+				t.Fatalf("summary handled=%t err=%v delete=%v", handled, err, deleteErr)
+			}
+			if f.dialect == "mysql" {
+				want, order := 1, []string{"a"}
+				if reversed {
+					want, order = 2, []string{"z", "z", "a"}
+				}
+				if attempts != want || scans != 2*want || !slices.Equal(visited, order) {
+					t.Fatalf("attempts=%d catalog scans=%d visits=%v", attempts, scans, visited)
+				}
+			}
+			var events, remaining int
+			if err := f.db.QueryRowContext(ctx, `SELECT
+				(SELECT COUNT(*) FROM domain_events WHERE workspace_id=? AND event_type='label_group.deleted' AND aggregate_id=?),
+				(SELECT COUNT(*) FROM workspace_metadata_records WHERE workspace_key=? AND ((field='labelGroups' AND record_key=?) OR (field='labels' AND record_key LIKE 'chunk-child-%')))`,
+				f.data.Workspace.ID, group, ws, group).Scan(&events, &remaining); err != nil || events != 1 || remaining != 0 {
+				t.Fatalf("events=%d remaining=%d err=%v", events, remaining, err)
+			}
+			if a := documentPointStoredProject(t, f, "a"); a.Summary != summary || len(a.LabelIDs) != 0 {
+				t.Fatal("expected the peer edit and label removal on a")
+			}
+			if reversed && len(documentPointStoredProject(t, f, "z").LabelIDs) != 0 {
+				t.Fatal("expected label removal on z")
 			}
 		})
 	}
