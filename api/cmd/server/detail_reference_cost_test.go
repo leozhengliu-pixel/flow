@@ -28,6 +28,26 @@ type detailReferenceFixture struct {
 
 func detailProjectID(i int) string { return fmt.Sprintf("reference-project-%04d", i) }
 
+func detailBatchKeys(kind string, n int) []store.RecordKey {
+	keys := make([]store.RecordKey, n)
+	for i := range keys {
+		id := detailProjectID(i + 2)
+		if kind == "initiatives" {
+			id = fmt.Sprintf("batch-initiative-%02d", i)
+		}
+		keys[i] = store.RecordKey{Kind: kind, ID: id}
+	}
+	return keys
+}
+
+func detailBatchLinks() []string {
+	ids := make([]string, 50)
+	for i := range ids {
+		ids[i] = detailProjectID(i + 52)
+	}
+	return ids
+}
+
 func seedDetailReferences(t *testing.T, issues, projects, members int) detailReferenceFixture {
 	t.Helper()
 	enableLocalStoreShadowTest(t)
@@ -47,6 +67,18 @@ func seedDetailReferences(t *testing.T, issues, projects, members int) detailRef
 	ws := f.data.Workspace.URLKey
 	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
 	err := f.repository.MutateWorkspace(ctx, ws, "test.detail", "", nil, func(d *domain.Bootstrap) error {
+		batch := make(map[string]bool)
+		for _, key := range detailBatchKeys("projects", 50) {
+			batch[key.ID] = true
+		}
+		for i := range d.Projects {
+			if batch[d.Projects[i].ID] {
+				d.Projects[i].DependencyIDs = detailBatchLinks()
+			}
+		}
+		for _, key := range detailBatchKeys("initiatives", 50) {
+			d.Initiatives = append(d.Initiatives, domain.Initiative{ID: key.ID, Name: key.ID, Creator: d.Viewer, LeadTeamID: d.Teams[0].ID, ProjectIDs: detailBatchLinks()})
+		}
 		for i, n := range []int{5, projects - 1} {
 			ids := make([]string, 0, n)
 			for j := 0; len(ids) < n; j++ {
@@ -71,11 +103,18 @@ func seedDetailReferences(t *testing.T, issues, projects, members int) detailRef
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report, err := f.repository.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
+	if report, err := f.repository.PrepareBoundedMetadata(ctx); err != nil || !report.Ready || !f.repository.RecordJournalReady() {
 		t.Fatalf("detail fixture not ready: %v", err)
 	}
 	if err := f.repository.RefreshInstalledMetadataSource(ctx, ws); err != nil {
 		t.Fatal(err)
+	}
+	for _, kind := range []string{"projects", "initiatives"} {
+		status, err := f.repository.MetadataCatalogStatus(ctx, ws, kind)
+		if err != nil || !status.Complete {
+			t.Fatalf("%s catalog incomplete: %+v err=%v", kind, status, err)
+		}
+		t.Logf("%s catalog complete=%t shadow=%t ready=%t", kind, status.Complete, status.Shadow, status.Ready)
 	}
 	if f.db.driver == "postgres" {
 		if _, err := f.db.Exec("ANALYZE workspace_metadata_records, metadata_catalog, metadata_catalog_collections, record_versions"); err != nil {
@@ -95,10 +134,10 @@ func seedDetailReferences(t *testing.T, issues, projects, members int) detailRef
 }
 
 func (f detailReferenceFixture) batch(t *testing.T, n int) *http.Request {
-	keys := make([]store.RecordKey, n)
-	for i := range keys {
-		keys[i] = store.RecordKey{Kind: "projects", ID: detailProjectID(i + 2)}
-	}
+	return f.batchRequest(t, detailBatchKeys("projects", n))
+}
+
+func (f detailReferenceFixture) batchRequest(t *testing.T, keys []store.RecordKey) *http.Request {
 	const path = "/api/sync/batch"
 	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(mustJSON(t, map[string]any{"projection": "detail", "keys": keys})))
 	r.Header = scaleSmallReadRequest(f.scalePlatformFixture, path).Header
@@ -117,6 +156,12 @@ func detailGroup(q string, args []any) string {
 		return "status"
 	case strings.Contains(q, " FROM metadata_catalog WHERE "):
 		return "catalog"
+	case strings.Contains(q, "field='projects'") && strings.Contains(q, "teamIds"):
+		return "references"
+	case strings.Contains(q, "field='initiativeRelations'"):
+		return "relations"
+	case strings.Contains(q, "field='favorites'"):
+		return "favorites"
 	case strings.HasPrefix(q, "SELECT LENGTH(data),CASE WHEN LENGTH(data)<=") && strings.Contains(q, " FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?"):
 		return "canonical"
 	case strings.HasPrefix(q, "SELECT CASE WHEN EXISTS(SELECT 1 FROM record_journal_coverage"):
@@ -132,7 +177,7 @@ func detailGroup(q string, args []any) string {
 	return "other"
 }
 
-func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recorder, r *http.Request, observe bool) (detailSQL, time.Duration, time.Duration, time.Duration) {
+func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recorder, r *http.Request, observe bool, keys ...store.RecordKey) (detailSQL, time.Duration, time.Duration, time.Duration) {
 	t.Helper()
 	ctx := rec.BeginRequest(t.Context(), r.URL.Path, r.Method)
 	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
@@ -157,6 +202,14 @@ func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recor
 			defer mu.Unlock()
 			split()
 			group = detailGroup(q, args)
+			if r.Method == http.MethodPost {
+				switch {
+				case group == "coverage" && stats.count["catalog"] == 0:
+					group = "accessCoverage"
+				case group == "canonical" && len(args) == 4:
+					group = fmt.Sprint(args[2])
+				}
+			}
 			stats.count[group]++
 			switch group {
 			case "links", "preflight":
@@ -173,34 +226,35 @@ func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recor
 				if group == "preflight" {
 					stats.rows[group]++
 				}
-			case "status", "coverage":
+			case "status", "coverage", "accessCoverage", "version", "catalog", "projects", "initiatives", "references", "favorites":
 				stats.rows[group]++
 			}
 		})
 	}
 	w := httptest.NewRecorder()
+	handler := f.handler
+	if r.Method == http.MethodPost {
+		handler = f.host.Config.Handler
+	}
 	start := time.Now()
-	f.handler.ServeHTTP(w, r.WithContext(ctx))
+	handler.ServeHTTP(w, r.WithContext(ctx))
 	wall := time.Since(start)
 	rec.EndRequest(ctx, w.Code, false, 0)
 	mu.Lock()
 	defer mu.Unlock()
 	split()
-	want := f.links[r.URL.Path]
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s %s HTTP %d: %s (statements=%v)", r.Method, r.URL.Path, w.Code, w.Body.String(), stats.count)
+	}
 	if r.Method == http.MethodPost {
-		// The catalog is shadow-only even after a complete backfill.
-		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "Sync records are not ready") {
-			t.Fatalf("batch HTTP %d: expected catalog refusal", w.Code)
-		}
-		if observe && (stats.count["status"] != 1 || stats.count["catalog"]+stats.count["canonical"]+stats.count["links"] != 0) {
-			t.Fatalf("batch statements %v", stats.count)
-		}
+		checkDetailBatch(t, w.Body.Bytes(), keys, stats, observe)
 	} else {
+		want := f.links[r.URL.Path]
 		var body struct {
 			DependencyIDs []string `json:"dependencyIds"`
 			ProjectIDs    []string `json:"projectIds"`
 		}
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &body) != nil || len(want) == 0 || !slices.Equal(slices.Concat(body.DependencyIDs, body.ProjectIDs), want) {
+		if json.Unmarshal(w.Body.Bytes(), &body) != nil || len(want) == 0 || !slices.Equal(slices.Concat(body.DependencyIDs, body.ProjectIDs), want) {
 			t.Fatalf("%s HTTP %d: expected %d links, got %d", r.URL.Path, w.Code, len(want), len(body.DependencyIDs)+len(body.ProjectIDs))
 		}
 		if observe {
@@ -219,6 +273,49 @@ func (f detailReferenceFixture) measureDetail(t *testing.T, rec *telemetry.Recor
 		t.Logf("%s HTTP %d statements=%v rows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", r.URL.Path, w.Code, stats.count, stats.rows, stats.driver, wait, wall-last-wait, wall)
 	}
 	return stats, wall, time.Duration(trace.FieldByName("lockHeld").Int()), elapsed(telemetry.SQLWriteLockHold)
+}
+
+func checkDetailBatch(t *testing.T, raw []byte, keys []store.RecordKey, stats detailSQL, observe bool) {
+	t.Helper()
+	var batch store.RecordBatch
+	n := len(keys)
+	if err := json.Unmarshal(raw, &batch); err != nil || n == 0 || len(batch.Items) != n || batch.AuthzEpoch == "" {
+		t.Fatalf("batch items=%d want=%d err=%v", len(batch.Items), n, err)
+	}
+	links := detailBatchLinks()
+	for i, item := range batch.Items {
+		var body struct {
+			ID                        string
+			DependencyIDs, ProjectIDs []string
+		}
+		if item.Key != keys[i] || item.Missing || item.Omitted || item.Version == "" || json.Unmarshal(item.Data, &body) != nil || body.ID != keys[i].ID {
+			t.Fatalf("incomplete detail for %v", keys[i])
+		}
+		got := body.DependencyIDs
+		if keys[i].Kind == "initiatives" {
+			got = body.ProjectIDs
+		}
+		if !slices.Equal(got, links) {
+			t.Fatalf("%v returned %d links, want %d in order", keys[i], len(got), len(links))
+		}
+	}
+	if observe {
+		// Summary authorization and detail projection each resolve every link.
+		want := map[string]int{
+			"status": 2, "catalog": n, "coverage": n, "version": n,
+			"projects": 0, "initiatives": 0, "references": 2 * n * len(links),
+			"relations": 0, "favorites": 0,
+		}
+		want[keys[0].Kind] = n
+		if keys[0].Kind == "initiatives" {
+			want["relations"], want["favorites"] = 2*n, 2*n
+		}
+		for group, total := range want {
+			if stats.count[group] != total {
+				t.Errorf("%s statements=%d want %d", group, stats.count[group], total)
+			}
+		}
+	}
 }
 
 func detailRecorder(t *testing.T) *telemetry.Recorder {
@@ -241,33 +338,50 @@ func TestDetailReferenceCost(t *testing.T) {
 	f := seedDetailReferences(t, issues, 2500, members)
 	rec := detailRecorder(t)
 	t.Logf("%s issues=%d projects=2500 members=%d", f.db.driver, issues, members)
-	for _, test := range []struct {
-		path string
-		n    int
-	}{
-		{"/api/projects/" + detailProjectID(0), 5}, {"/api/projects/" + detailProjectID(1), 2499},
-		{"/api/initiatives/detail-initiative-5", 5}, {"/api/initiatives/detail-initiative-2499", 2499},
-		{"/api/sync/batch", 5}, {"/api/sync/batch", 50},
+	for _, path := range []string{
+		"/api/projects/" + detailProjectID(0), "/api/projects/" + detailProjectID(1),
+		"/api/initiatives/detail-initiative-5", "/api/initiatives/detail-initiative-2499",
 	} {
-		var walls, locks, sqlLocks []time.Duration
-		t.Logf("%s size=%d", test.path, test.n)
-		for i := 0; i <= runs; i++ {
-			r := scaleSmallReadRequest(f.scalePlatformFixture, test.path)
-			if test.path == "/api/sync/batch" {
-				r = f.batch(t, test.n)
-			}
-			_, wall, held, sqlHeld := f.measureDetail(t, rec, r, i == 0)
-			if i > 0 {
-				walls = append(walls, wall)
-				locks = append(locks, held)
-				sqlLocks = append(sqlLocks, sqlHeld)
-			}
+		f.samples(t, rec, runs, path, nil)
+	}
+	f.measureBatches(t, rec, runs)
+}
+
+func (f detailReferenceFixture) measureBatches(t *testing.T, rec *telemetry.Recorder, runs int) {
+	for _, kind := range []string{"projects", "initiatives"} {
+		for _, n := range []int{5, 50} {
+			t.Run(fmt.Sprintf("batch/%s/%d", kind, n), func(t *testing.T) {
+				f.samples(t, rec, runs, "/api/sync/batch", detailBatchKeys(kind, n))
+			})
 		}
-		if runs > 0 {
-			slices.Sort(walls)
-			slices.Sort(locks)
-			slices.Sort(sqlLocks)
-			t.Logf("%s size=%d n=%d request p50=%s workspace lock held p50=%s instrumented SQL locks held p50=%s", test.path, test.n, runs, walls[runs/2], locks[runs/2], sqlLocks[runs/2])
+	}
+}
+
+func (f detailReferenceFixture) samples(t *testing.T, rec *telemetry.Recorder, runs int, path string, keys []store.RecordKey) {
+	n := len(keys)
+	if keys == nil {
+		n = len(f.links[path])
+	}
+	var walls, locks, sqlLocks []time.Duration
+	t.Logf("%s size=%d", path, n)
+	for i := 0; i <= runs; i++ {
+		var r *http.Request
+		if keys == nil {
+			r = scaleSmallReadRequest(f.scalePlatformFixture, path)
+		} else {
+			r = f.batchRequest(t, keys)
 		}
+		_, wall, held, sqlHeld := f.measureDetail(t, rec, r, i == 0, keys...)
+		if i > 0 {
+			walls = append(walls, wall)
+			locks = append(locks, held)
+			sqlLocks = append(sqlLocks, sqlHeld)
+		}
+	}
+	if runs > 0 {
+		slices.Sort(walls)
+		slices.Sort(locks)
+		slices.Sort(sqlLocks)
+		t.Logf("%s size=%d n=%d request p50=%s workspace lock held p50=%s instrumented SQL locks held p50=%s", path, n, runs, walls[runs/2], locks[runs/2], sqlLocks[runs/2])
 	}
 }
