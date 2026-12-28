@@ -4940,6 +4940,7 @@ dialect	./internal/store	TestScaleResourceDirectoryBodyGrowthAndFailure
 dialect	./internal/store	TestScaleResourceDirectoryFilterActorAndSearchOwnership
 dialect	./internal/store	TestScaleResourceDirectoryMemoAuthorityBoundaries
 dialect	./internal/store	TestScaleResourceDirectoryMemoSourcePrecedence
+dialect	./internal/store	TestScaleResourceDirectoryPermissionHandoff
 dialect	./internal/store	TestScaleResourceDirectoryPolicyWork
 dialect	./internal/store	TestScaleResourceDirectoryProjectedHandoff
 dialect	./internal/store	TestScaleResourceDirectorySnapshotAuthorityAndAdmission

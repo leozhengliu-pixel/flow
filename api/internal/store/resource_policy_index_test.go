@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -127,6 +128,64 @@ func TestScaleResourceDirectoryPolicyIndexShared(t *testing.T) {
 	t.Logf("a label write rebuilt %d policy indexes for the next project read", after-builds)
 	if after-builds >= 4 {
 		t.Fatalf("a label write rebuilt %d of the project read's policy indexes", after-builds)
+	}
+}
+
+func TestScaleResourceDirectoryPermissionHandoff(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace, viewer := t.Context(), f.data.Workspace.URLKey, f.data.Viewer.ID
+	handed, err := f.PagedWorkspaceMetadata(WithColdWork(ctx, "directory projection fixture"), workspace, viewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	start := view.MetadataWorkUsedForTesting()
+	named := time.Date(2026, 1, 1, 12, 0, 0, 0, time.FixedZone("fixture", 19800))
+	work := func(at time.Time, count int) (held, estimate int) {
+		t.Helper()
+		// UpdatedAt is outside the policy fields. It makes the whole record
+		// unavailable to native readers even when the grants are native.
+		doc := domain.Document{ID: "doc", Creator: handed.Viewer, UpdatedAt: named}
+		for i := range count {
+			doc.Permissions = append(doc.Permissions, domain.DocumentPermission{
+				ID: fmt.Sprintf("grant-%03d", i), DocumentID: doc.ID, SubjectType: "user",
+				SubjectID: fmt.Sprintf("user-%03d", i), Role: "viewer", CreatedAt: at, UpdatedAt: at,
+			})
+		}
+		handed.Documents = []domain.Document{doc}
+		read, err := view.BeginResourceDirectoryRead(ctx, workspace, viewer, nil, "documents", &handed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			read.Close()
+			if got := view.MetadataWorkUsedForTesting(); got != start {
+				t.Errorf("handoff left %d bytes of work", got-start)
+			}
+		}()
+		if !read.captured || len(read.nodes["documents"]) != 1 || len(read.Data.Documents) != 1 || len(read.Data.Documents[0].Permissions) != count {
+			t.Fatal("missing handed permissions")
+		}
+		node := read.nodes["documents"][0]
+		grants, err := legacyMetadataRecordField(ctx, node, "Permissions")
+		if err != nil || !node.unavailable || grants.unavailable != (at == named) {
+			t.Fatalf("unexpected timestamp encoding for %v: %v", at, err)
+		}
+		return view.MetadataWorkUsedForTesting() - start, int(grants.cost) * 8
+	}
+	// Subtract one grant to isolate the extra grants from the fixed header,
+	// source, creator and principal charges on both reads.
+	for _, at := range []time.Time{named, named.UTC()} {
+		base, first := work(at, 1)
+		held, estimate := work(at, 129)
+		got, full := held-base, estimate-first
+		if at == named && got != full || at != named && (got <= 0 || got >= full) {
+			t.Fatalf("%v: 128 additional grants held %d bytes, full estimate %d", at, got, full)
+		}
 	}
 }
 
