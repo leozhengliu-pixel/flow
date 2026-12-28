@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Long label, project and milestone menus open faster by rendering only nearby choices and keeping keyboard selections in view.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
