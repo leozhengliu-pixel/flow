@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Inbox notification times update while the page stays open.
 - Time in status updates each minute in Assigned, Cycle and saved lists.
 - Workspace issue lists and Insights keep the latest status name and color while a label change saves.
 - Person previews open after one mouse move in development builds.

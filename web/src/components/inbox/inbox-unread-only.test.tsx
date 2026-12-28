@@ -18,10 +18,12 @@ import { InboxAppPage } from './inbox-app-page'
 import { UnreadFilterIcon } from './inbox-icons'
 
 vi.mock('./inbox-icons', { spy: true })
+const shownRows = vi.hoisted(() => vi.fn())
 const tabCounts = vi.hoisted(() => vi.fn())
 vi.mock('./inbox-page', async original => {
   const { InboxPage } = await original<typeof import('./inbox-page')>()
   return { InboxPage: (props: Parameters<typeof InboxPage>[0]) => {
+    shownRows(props.notifications)
     tabCounts(props.tabCounts)
     return <InboxPage {...props} />
   } }
@@ -1281,4 +1283,27 @@ describe.each(['project', 'initiative'] as const)('%s reminder drafts', kind => 
     act(() => clearSessionCaches())
     expect(await box()).toHaveTextContent(/^$/)
   })
+})
+
+it('ages visible notifications and preserves unchanged rows as snoozes expire', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  try {
+    const now = Date.now()
+    const items = unread.map((item, i) => ({ ...item, updatedAt: new Date(now - (i ? 7200000 : 300000)).toISOString(),
+      snoozedUntil: i === 2 ? new Date(now + 30000).toISOString() : undefined }))
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list(items))
+    renderInbox()
+    await screen.findByText('Alpha')
+    const older = () => shownRows.mock.lastCall![0].find((item: Notification) => item.id === 'n-2')
+    expect(row('Alpha')).toHaveTextContent('5m')
+    expect(queryRow('Charlie')).toBeUndefined()
+    const before = older()
+    expect(before).toBeDefined()
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(row('Alpha')).toHaveTextContent('6m')
+    expect(row('Alpha')).toHaveAccessibleName(/6m/)
+    expect(older()).toBe(before)
+    fireEvent.click(row('Charlie'))
+    expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Charlie')
+  } finally { vi.useRealTimers() }
 })

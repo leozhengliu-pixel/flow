@@ -2,6 +2,7 @@ import { sameJsonValue } from '@/lib/same-json-value'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { workspaceFeatureEnabled } from '@/components/layout/sidebar-customization-state'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { toast } from '@/lib/toast'
@@ -209,6 +210,13 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const retainedIds = retained.showRead === displayOptions.showRead ? retained.ids : NO_RETAINED_IDS
   if (selectedId && !retainedIds.has(selectedId)) setRetained({ showRead: displayOptions.showRead, ids: new Set(retainedIds).add(selectedId) })
   const now = useCurrentTimeMs()
+  useResetOnChange([now], () => {
+    const rows = notifications.map(row => {
+      const timeLabel = relativeTime(row.timestamp, now)
+      return timeLabel === row.timeLabel ? row : { ...row, timeLabel }
+    })
+    if (rows.some((row, index) => row !== notifications[index])) setNotifications(rows)
+  })
   const { users, teams, projects, initiatives, workspaceSettings } = inboxData
   const filterOptions = useMemo<InboxFilterOptions>(
     () => buildInboxFilterOptions(notifications, displayOptions, { users, teams, projects, initiatives, workspaceSettings }, retainedIds, now),
@@ -985,8 +993,8 @@ function ProjectReminderDetail({ project, onOpen, overdue }: { project: Project;
   return <div className="flow-inbox-project-reminder"><header><span style={{ background: project.color }}/><div><small>Project update reminder</small><h2>{project.name}</h2></div></header><p>{overdue?'This project is missing its scheduled update.':'The next project update is due soon.'} Post an update to reset the cadence and notify subscribers.</p><dl><div><dt>Health</dt><dd>{overdue?'No update':project.health.replace(/([A-Z])/g,' $1')}</dd></div><div><dt>Status</dt><dd>{project.status.name}</dd></div>{project.targetDate&&<div><dt>Target date</dt><dd>{project.targetDate}</dd></div>}</dl><button type="button" onClick={onOpen}>Open project</button></div>
 }
 
-function relativeTime(value: string) {
-  const elapsed = Math.max(0, Date.now() - new Date(value).getTime())
+function relativeTime(value: string, now = Date.now()) {
+  const elapsed = Math.max(0, now - new Date(value).getTime())
   const minute = 60_000
   const hour = 60 * minute
   const day = 24 * hour
