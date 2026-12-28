@@ -43,6 +43,7 @@ export class PagedIssueCache {
     this.signature = signature
   }
   key(group: string, page: number) { return JSON.stringify([group, page]) }
+  readKey(group: string, page: number) { return JSON.stringify([group, page, this.cursors.get(this.key(group, page))]) }
   clear() { this.pages.clear(); this.owners.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
   contains(id: string) { return this.owners.has(id) }
   remove(ids: string[]) {
@@ -103,7 +104,10 @@ export class PagedIssueCache {
     }
     const key = this.key(group, page)
     const starts = this.starts.get(group) ?? [0]
-    starts[page + 1] = starts[page] + value.items.length
+    const next = this.key(group, page + 1)
+    const end = starts[page] + value.items.length
+    const changed = this.cursors.has(next) && (!value.hasMore || this.cursors.get(next) !== value.nextCursor || starts[page + 1] !== end)
+    starts[page + 1] = end
     this.starts.set(group, starts)
     const latest = new Map<string, Issue>()
     const affected = new Set<string>()
@@ -147,14 +151,16 @@ export class PagedIssueCache {
       owners.add(key)
     }
     this.cursors.set(key, cursor)
-    if (value.hasMore) this.cursors.set(this.key(group, page + 1), value.nextCursor)
+    if (changed) this.truncateAfter(group, page)
+    if (value.hasMore) this.cursors.set(next, value.nextCursor)
+    else this.cursors.delete(next)
     while (this.pages.size > this.capacity || this.bytes > this.maxBytes && this.pages.size > 1) {
       this.drop(this.pages.keys().next().value!)
     }
     return value
   }
   pageKeys() { return [...this.pages.keys()] }
-  /** Forgets the pages after `page` of a group: once a page changed length their offsets are unknown. The cursor to the next page stays. */
+  /** Forgets the pages after `page` of a group: their offsets or cursors have changed. The cursor to the next page stays. */
   truncateAfter(group: string, page: number) {
     for (const key of [...this.pages.keys()]) {
       const [owner, index] = JSON.parse(key) as [string, number]

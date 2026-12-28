@@ -203,3 +203,18 @@ describe('bounded issue page cache', () => {
     expect(cache.retainedEntities).toBe(1)
   })
 })
+
+it.each(['changed', 'terminal'])('invalidates later bookmarks on a %s cursor with unchanged length', mode => {
+  const cache = new PagedIssueCache()
+  const items = [makeIssue()]
+  cache.put('a', 0, { items, hasMore: true, nextCursor: 'first' })
+  cache.put('a', 1, { items, hasMore: true, nextCursor: 'second' }, 'first')
+  cache.put('a', 2, { items, hasMore: false }, 'second')
+  const hasMore = mode === 'changed'
+  cache.put('a', 0, { items, hasMore, nextCursor: hasMore ? 'new' : undefined })
+  expect(cache.peek('a', 1)).toBeUndefined()
+  expect(cache.peek('a', 2)).toBeUndefined()
+  expect(cache.hasCursor('a', 1)).toBe(hasMore)
+  expect(cache.hasCursor('a', 2)).toBe(false)
+  expect(cache.pageAt('a', 2)).toBe(1)
+})

@@ -5,7 +5,7 @@ import { listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIssueQueryRefresh } from './use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
 
-const PAGE_SIZE = 250
+const PAGE_SIZE = 500
 const MAX_PENDING_ISSUES = 2000
 const allIssues = () => true
 const EMPTY_ISSUES: Issue[] = []

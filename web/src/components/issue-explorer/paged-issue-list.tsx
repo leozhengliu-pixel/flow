@@ -10,6 +10,7 @@ import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@
 import { fetchIssueRecord, listIssueRecordGroups, listIssueRecords, type IssueQueryInput } from '@/lib/api'
 import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-column'
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
+import { useMilestoneOverdue } from '@/components/my-issues/use-milestone-overdue'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
 import { currentIssueDisplay, currentWorkflow, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
@@ -79,6 +80,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
 }) {
   const translate = useOptionalTranslate()
   useIssueRowShortcuts(layout === 'list')
+  const overdue = useMilestoneOverdue(layout === 'list' && !!rowProps.displayProperties?.has('milestone'))
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
   // Nested sub-issues (list layout): the server leaves sub-issues whose parent is in the list out of the groups and
   // returns them with the parent's page, wherever their own group is (like the full list). The board stays flat.
@@ -181,6 +183,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   })
   // Cached pages that predate the latest refresh: shown as they are until their rows are on screen, then re-fetched in place.
   const staleKeys = useRef(new Set<string>())
+  const rebuilt = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
   const dependencies = explorerRowDependencies(data, true)
   const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; states: BootstrapData['states']; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
@@ -277,6 +280,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const loaded = before ? Math.min(before.loaded, group.count) : 0
         return { ...group, loaded, hasMore: loaded < group.count && (!loaded || !!before?.hasMore) }
       })
+      rebuilt.current = new Set(groups.filter(group => rebuilt.current.has(group.value) && previous?.get(group.value)?.count === group.count).map(group => group.value))
       const count = (totals?.groups ?? groups).reduce((total, group) => total + group.count, 0)
       if (refreshing) {
         cache.retainGroups(new Set(groups.filter(group => group.loaded).map(group => group.value)))
@@ -461,12 +465,39 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
   }, [cache, data.issues, invalidateSelection, requestRefresh, rowProps.selectedIds])
+  const acceptPage = useCallback((request: ListRequest, group: string, index: number, cursor: string | undefined,
+    { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean) => {
+    request.removals.delete(removed)
+    const key = cache.key(group, index)
+    if (!cache.hasCursor(group, index) || cursor !== cache.cursors.get(key)) return
+    staleKeys.current.delete(key)
+    if (!staleKeys.current.size) {
+      request.retryTimer?.abort()
+      request.retryTimer = undefined
+      request.pageFailures = 0
+    }
+    const start = cache.start(group, index)
+    const count = !page.hasMore && index && !queryRef.current.nested ? groupsRef.current.find(item => item.value === group)?.count : undefined
+    if (count && start + page.items.length < count && !rebuilt.current.has(group)) {
+      // Preserve the viewport extent. Its placeholders now load the preceding page, then the new tail.
+      rebuilt.current.add(group)
+      cache.truncateAfter(group, index - 2)
+    } else {
+      page = cache.put(group, index, page, cursor, removed, dataRef.current.issues)
+      const end = start + page.items.length
+      recordsRef.current?.(cache.records(), refreshed)
+      updateGroups(current => current.map(item => item.value !== group ? item : {
+        ...item, loaded: page.hasMore ? Math.max(item.loaded, end) : end, hasMore: page.hasMore && (end >= item.loaded || item.hasMore),
+      }))
+    }
+    setRevision(value => value + 1)
+  }, [cache, updateGroups])
   const load = useCallback((group: string, pageIndex: number) => {
-    const request = active.current, key = cache.key(group, pageIndex)
+    const request = active.current, key = cache.readKey(group, pageIndex)
     if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.pending.has(key) || !cache.hasCursor(group, pageIndex)) return
     if (request.session.aborted) return
     request.pending.add(key)
-    const cursor = cache.cursors.get(key)
+    const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const controller = new AbortController()
     const signal = AbortSignal.any([request.abort.signal, request.session, controller.signal])
     const clearError = () => setPageErrors(current => {
@@ -483,18 +514,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       clearError()
     }
     const showError = (message: string) => {
-      if (!signal.aborted) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
+      if (!signal.aborted && key === cache.readKey(group, pageIndex)) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
     }
     const query = { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }
-    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, dataRef.current, true, part), showError).then(({ page, removed }) => {
+    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, dataRef.current, true, part), showError).then(result => {
       if (signal.aborted) return
       clearError()
-      request.removals.delete(removed)
-      page = cache.put(group, pageIndex, page, cursor, removed, dataRef.current.issues)
-      recordsRef.current?.(cache.records())
-      const end = cache.start(group, pageIndex) + page.items.length
-      updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: Math.max(item.loaded, end), hasMore: end >= item.loaded ? page.hasMore : item.hasMore } : item))
-      setRevision(value => value + 1)
+      acceptPage(request, group, pageIndex, cursor, result)
     }).catch(error => {
       if (readRefused(signal.reason)) readFailed(request, signal.reason)
       else if (!signal.aborted && readRefused(error)) readFailed(request, error)
@@ -504,39 +530,25 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       request.pending.delete(key)
       settle(request)
     })
-  }, [cache, signature, updateGroups, setRevision, setPageErrors, readFailed, workspaceKey, settle])
+  }, [cache, signature, acceptPage, setPageErrors, readFailed, workspaceKey, settle])
   /** Re-fetches a stale page in place (same cursor). Its rows stay on screen meanwhile, so nothing flashes or moves. */
   const revalidate = useCallback((group: string, pageIndex: number) => {
-    const request = active.current, key = cache.key(group, pageIndex)
-    if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(key)) return
+    const request = active.current, key = cache.readKey(group, pageIndex)
+    if (!request || !request.ready || request.signature !== signature || request.abort.signal.aborted || request.retryTimer !== undefined || request.pending.has(key) || !staleKeys.current.has(cache.key(group, pageIndex))) return
     request.pending.add(key)
-    const cursor = cache.cursors.get(key)
+    const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const signal = AbortSignal.any([request.abort.signal])
     const part = request.pageParts.get(key) ?? readParts()
-    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)).then(({ page, removed }) => {
+    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)).then(result => {
       if (request.abort.signal.aborted) return
       request.pageParts.delete(key)
-      staleKeys.current.delete(key)
-      if (!staleKeys.current.size) {
-        request.retryTimer?.abort()
-        request.retryTimer = undefined
-        request.pageFailures = 0
-      }
-      const previousLength = cache.get(group, pageIndex)?.items.length
-      request.removals.delete(removed)
-      page = cache.put(group, pageIndex, page, cursor, removed, dataRef.current.issues)
-      // A page that changed length moves every later page: those are fetched again, in order, as they are reached.
-      const resized = previousLength !== page.items.length
-      if (resized) cache.truncateAfter(group, pageIndex)
-      const end = cache.start(group, pageIndex) + page.items.length
-      recordsRef.current?.(cache.records(), true)
-      updateGroups(current => current.map(item => item.value === group ? { ...item, loaded: resized ? end : item.loaded, hasMore: resized || end >= item.loaded ? page.hasMore : item.hasMore } : item))
-      setRevision(value => value + 1)
+      acceptPage(request, group, pageIndex, cursor, result, true)
     }).catch(error => {
       // One wake-up for all stale pages. Only mounted probes read again.
       if (request.abort.signal.aborted) return
       if (readRefused(error)) { readFailed(request, error); return }
-      if (!transientReadFailure(error)) { request.pageParts.delete(key); staleKeys.current.delete(key); return }
+      if (key !== cache.readKey(group, pageIndex)) return
+      if (!transientReadFailure(error)) { request.pageParts.delete(key); staleKeys.current.delete(cache.key(group, pageIndex)); return }
       request.pageParts.set(key, part)
       if (request.retryTimer !== undefined) return
       const wait = request.retryTimer = new AbortController()
@@ -545,7 +557,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         setRevision(value => value + 1)
       }, () => undefined)
     }).finally(() => { request.pending.delete(key); settle(request) })
-  }, [cache, signature, updateGroups, setRevision, readFailed, workspaceKey, settle])
+  }, [cache, signature, acceptPage, setRevision, readFailed, workspaceKey, settle])
   const milestoneById = useMemo(() => {
     if (query.groupBy !== 'milestone') return
     const index = new Map<string, ProjectMilestone>()
@@ -795,7 +807,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   }
   const renderList = (): ReactNode => {
     const missingPage = (group: string, pageIndex: number) => {
-      const failure = pageErrors.get(cache.key(group, pageIndex))
+      const failure = pageErrors.get(cache.readKey(group, pageIndex))
       return failure ? <MyIssuesListError {...failure}/> : <IssuePagePlaceholder load={() => load(group, pageIndex)}/>
     }
     const retryLoad = () => { active.current?.abort.abort(); setRetry(value => value + 1) }
@@ -862,7 +874,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
         const row = rowFor(issue, issuePageHierarchy(page!))
-        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
+        return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} milestoneOverdue={overdue(row.rawMilestoneDate)} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
     }
     const listProps = { id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList

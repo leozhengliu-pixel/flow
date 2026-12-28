@@ -42,13 +42,11 @@ export function currentProjectMilestone<T extends { id: string }>(milestones: T[
   return items.find(item => progressFor(item.id) < 100) ?? items[0]
 }
 
-export function isMilestoneDateOverdue(value?: string) {
+export function isMilestoneDateOverdue(value?: string, today = new Date().setHours(0, 0, 0, 0)) {
   if (!value) return false
   const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value)
   if (!Number.isFinite(date.getTime())) return false
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  return date < today
+  return date.getTime() < today
 }
 
 export function milestoneProgressLength(progress: number) {

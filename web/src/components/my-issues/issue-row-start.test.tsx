@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as ContextMenu from '@radix-ui/react-context-menu'
@@ -64,4 +64,51 @@ it('mounts no idle label previews and reads the current label on first hover and
   expect(await screen.findByRole('tooltip')).toHaveTextContent('Renamed description')
   await userEvent.click(badge)
   expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
+})
+
+it.each(['empty', 'loading', 'error', 'return'])('measures the first visible identifier after %s', state => {
+  const observed = new Map<Element, ResizeObserverCallback>()
+  vi.stubGlobal('ResizeObserver', class {
+    callback: ResizeObserverCallback
+    constructor(callback: ResizeObserverCallback) { this.callback = callback }
+    observe(node: Element) { observed.set(node, this.callback) }
+    disconnect() { for (const [node, callback] of observed) if (callback === this.callback) observed.delete(node) }
+  })
+  try {
+    const view = (phase: string) => <I18nProvider><MyIssuesList windowed hideGroupHeaders loading={phase === 'loading'}
+      error={phase === 'error' ? 'Unavailable' : undefined}
+      groups={[{ id: 'all', label: 'All', issues: phase === 'empty' ? [] : [{ ...row, identifier: 'LONGPREFIX-412' }] }]}/></I18nProvider>
+    const { container, rerender } = render(view(state))
+    if (state === 'return') {
+      expect(observed.has(container.querySelector('[data-observe-width]')!)).toBe(true)
+      rerender(view('empty'))
+      expect(observed.size).toBe(0)
+    }
+    rerender(view('ready'))
+    const probe = container.querySelector('[data-observe-width]')!
+    expect(probe).toBeInTheDocument()
+    expect(observed.has(probe)).toBe(true)
+    observed.get(probe)!([{ contentRect: { width: 109.25 } } as ResizeObserverEntry], {} as ResizeObserver)
+    expect(screen.getByRole('list').style.getPropertyValue('--issue-identifier-width')).toBe('109px')
+  } finally { vi.unstubAllGlobals() }
+})
+
+it('shares one local midnight timer and redraws only the newly overdue row', () => {
+  vi.useFakeTimers({ now: new Date('2026-08-03T23:40:00') })
+  try {
+    const reads = vi.spyOn(actions, 'useTeamEstimateSettings')
+    const issues = ['2026-08-03', '2026-08-04'].map(date => ({ ...row, id: date, milestoneName: date, rawMilestoneDate: date }))
+    const timer = vi.spyOn(window, 'setTimeout')
+    const { container, unmount } = render(<I18nProvider><MyIssuesList hideGroupHeaders displayProperties={new Set(['milestone'])}
+      groups={[{ id: 'all', label: 'All', issues }]}/></I18nProvider>)
+    expect(timer.mock.calls.filter(([, delay]) => delay === 1200000)).toHaveLength(1)
+    reads.mockClear()
+    act(() => vi.advanceTimersByTime(19 * 60000))
+    expect(reads).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(60000))
+    expect(container.querySelectorAll('.is-overdue')).toHaveLength(1)
+    expect(reads).toHaveBeenCalledOnce()
+    unmount()
+    timer.mockRestore()
+  } finally { vi.useRealTimers() }
 })
