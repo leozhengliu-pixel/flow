@@ -53,7 +53,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		return s.updateIssueRows(ctx, workspace, id, expected, scope, mutate)
 	}
 	input, _ := scope.Payload.(domain.IssueUpdateInput)
-	editLabels, input := input.EditsLabels(), input.LabelReferences()
+	editSet, editLabels, input := input.EditsSet(), input.EditsLabels(), input.SetReferences()
 	var points *documentPointIndex
 	webhookEnabled := false
 	if s.BoundedMetadataEnabled() {
@@ -563,7 +563,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		tx.beginIssueInbox()
 		query, args := `SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? ORDER BY created_at DESC LIMIT 1000`, []any{workspace, id}
-		if editLabels && editor != nil {
+		if editSet && editor != nil {
 			// Check the directory after locking the issue, even for an empty inbox. A NULL row requests a fresh attempt.
 			if editor.source.behind.Load() {
 				return errMutationCopyStale
@@ -582,7 +582,7 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				rows.Close()
 				return err
 			}
-			if editLabels && encoded == nil {
+			if editSet && encoded == nil {
 				rows.Close()
 				return errMutationCopyStale
 			}
@@ -961,6 +961,8 @@ func (s *SQLiteStore) finishIssueUpdate(ctx context.Context, workspace, id strin
 func issueUpdateEventFields(ctx context.Context, owner *ResourceRead, original, updated domain.Issue, input any, previous bool) (payload, before []byte, err error) {
 	if edit, ok := input.(domain.IssueUpdateInput); ok && edit.EditsLabels() {
 		input = domain.IssueUpdateInput{LabelIDs: new(labelIDs(updated.Labels)), ExpectedVersion: edit.ExpectedVersion}
+	} else if edit.EditsSubscribers() {
+		input = edit.ResolvedSubscribers(updated)
 	}
 	if input != nil {
 		payload, err = encodeOwnedMetadataValue(ctx, owner, input)

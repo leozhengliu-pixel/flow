@@ -630,7 +630,7 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var input domain.IssueUpdateInput
-	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
+	if !peekStrictRequestJSON(r, &input) || !checkIssueSetEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
 		writeAuthorizationBodyError(w, r)
 		return
 	}
@@ -709,7 +709,7 @@ func prepareAdmittedIssueUpdate(s *server, w http.ResponseWriter, r *http.Reques
 		writeAuthorizationBodyError(w, r)
 		return false
 	}
-	if !checkLabelEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
+	if !checkIssueSetEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
 		return false
 	}
 	bound := r.WithContext(context.WithValue(r.Context(), writeAdmissionKey{}, admitted))
@@ -1436,7 +1436,7 @@ func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 			return false
 		}
 	}
-	return !input.EditsLabels()
+	return !input.EditsSet()
 }
 
 // decorateAgentSessionStates sets Issue.AgentSessionState from the delegated

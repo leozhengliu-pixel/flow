@@ -399,7 +399,7 @@ func (r *boundedDiscussionAttempt) collectionValue(ctx context.Context, node met
 // payload and realtime value and the publication follow the legacy contract.
 func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, eventType string, payload any, mutate func(*domain.Bootstrap) (string, error)) error {
 	update, _ := issueBatchUpdateFromContext(ctx)
-	editLabels, update := update.EditsLabels(), update.LabelReferences()
+	editSet, update := update.EditsSet(), update.SetReferences()
 	ids, _ := ctx.Value(issueRecordMutationContext{}).([]string)
 	renumber := issueRenumbering(ctx)
 	if s == nil || !s.BoundedMetadataEnabled() || !UsesIssueRecordMutations(ctx) || IsIssueDiscussionMutation(ctx) ||
@@ -527,7 +527,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 				return err
 			}
 		}
-		if editLabels {
+		if editSet {
 			if err := tx.lockIssueFamilySession(ctx, workspace, data.Workspace.ID); err != nil {
 				return err
 			}
@@ -577,7 +577,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			return err
 		}
 		var chat bool
-		if editLabels {
+		if editSet {
 			var stamp copyStamp
 			err := tx.QueryRowContext(ctx, `SELECT `+metadataStampColumns+`,EXISTS (SELECT 1 FROM chat_integrations c WHERE c.workspace_key=w.workspace_key AND LOWER(`+s.jsonText("c.payload", "connected")+`) IN ('true','1')) FROM workspace_states w WHERE workspace_key=`+recordJournalIdentity(tx, "?"), workspace, cacheKindMetadata, workspace).Scan(&stamp.workspaceID, &stamp.revision, &chat)
 			if err != nil {
@@ -695,7 +695,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			}
 		}
 		// Read unselected ancestors for inherited roles only. The epoch covers grant and parent changes.
-		for start := 0; editLabels && start < len(data.Issues); {
+		for start := 0; editSet && start < len(data.Issues); {
 			var parents []string
 			for _, issue := range data.Issues[start:] {
 				if id := issueParentID(issue); id != "" && loaded[id].ID == "" {
@@ -774,7 +774,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		traceMark(ctx, "mutate")
 		checkAccess := func() error {
-			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); editLabels && expected != "" {
+			if expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string); editSet && expected != "" {
 				current, err := lockAuthzEpochRow(ctx, tx, baseStamp.workspaceID, authzEpochShared)
 				if err == nil && current != expected {
 					return ErrAuthForbidden
@@ -783,7 +783,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			}
 			return nil
 		}
-		if editLabels && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
+		if editSet && (callbackErr == nil || errors.Is(callbackErr, ErrNoMutation)) {
 			read := &WebhookDeliveryRead{store: s}
 			defer read.Close()
 			if err := read.loadRoutingHooks(ctx, stored); err != nil {

@@ -21,6 +21,7 @@ func TestIssueDirectLockFieldInventory(t *testing.T) {
 		"ExpectedDocumentVersion", "DocumentUpdateIDs", "Priority", "Estimate", "AssigneeID", "DelegateID",
 		"DueDate", "SLABreachesAt", "SLAType", "SubscriberIDs", "Archived", "SortOrder", "Icon",
 		"Recurrence", "NextOccurrenceAt", "SnoozedUntil",
+		"AddedSubscriberIDs", "RemovedSubscriberIDs", "AddedSubscribersRaw", "RemovedSubscribersRaw", "ClearSubscribers",
 	}
 	if !(&issueRowWrite{}).plainDirectLock() {
 		t.Fatal("empty issueRowWrite must allow plainDirectLock")

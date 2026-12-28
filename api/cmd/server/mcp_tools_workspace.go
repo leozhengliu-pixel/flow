@@ -1385,11 +1385,11 @@ func (s *server) saveMCPSubscription(ctx context.Context, actor mcpActor, data d
 				return nil, err
 			}
 		}
-		ids := slices.DeleteFunc(slices.Clone(issue.SubscriberIDs), func(id string) bool { return id == user.ID })
+		field := "removedSubscriberIds"
 		if subscribed {
-			ids = append(ids, user.ID)
+			field = "addedSubscriberIds"
 		}
-		input := domain.IssueUpdateInput{SubscriberIDs: &ids}
+		input := map[string][]string{field: {user.ID}}
 		if _, err := s.invokeMCPRoute(ctx, actor, http.MethodPatch, "/api/issue-records/"+pathID(issue.ID), map[string]string{"id": issue.ID}, input, s.updateIssueRecord); err != nil {
 			return nil, err
 		}

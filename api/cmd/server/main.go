@@ -5356,9 +5356,17 @@ func (s *server) toggleProjectUpdateReaction(w http.ResponseWriter, r *http.Requ
 }
 
 // Validate only named edits. The ordinary path keeps its one cached strict decode.
-func checkLabelEdit(w http.ResponseWriter, r *http.Request, u *domain.IssueUpdateInput) bool {
-	if !u.EditsLabels() {
+func checkIssueSetEdit(w http.ResponseWriter, r *http.Request, u *domain.IssueUpdateInput) bool {
+	if !u.EditsSet() {
 		return true
+	}
+	kind := "label"
+	addRaw, removeRaw, clear := u.AddedLabelsRaw, u.RemovedLabelsRaw, u.ClearLabels
+	add, remove := &u.AddedLabelIDs, &u.RemovedLabelIDs
+	if u.EditsSubscribers() {
+		kind = "subscriber"
+		addRaw, removeRaw, clear = u.AddedSubscribersRaw, u.RemovedSubscribersRaw, u.ClearSubscribers
+		add, remove = &u.AddedSubscriberIDs, &u.RemovedSubscriberIDs
 	}
 	raw := bufferedAuthorizationJSON(r).raw
 	var fields map[string]json.RawMessage
@@ -5370,26 +5378,27 @@ func checkLabelEdit(w http.ResponseWriter, r *http.Request, u *domain.IssueUpdat
 	} else {
 		err = json.Unmarshal(raw, &fields)
 	}
-	bad := err != nil || fields == nil
+	bad := err != nil || fields == nil || u.EditsLabels() && u.EditsSubscribers()
+	allowed := []string{"added" + kind + "ids", "removed" + kind + "ids", "clear" + kind + "s", "expectedversion"}
 	for name, value := range fields {
-		bad = bad || string(value) == "null" || !slices.Contains([]string{"addedlabelids", "removedlabelids", "clearlabels", "expectedversion"}, strings.ToLower(name))
+		bad = bad || string(value) == "null" || !slices.Contains(allowed, strings.ToLower(name))
 	}
-	bad = bad || u.AddedLabelsRaw != nil && json.Unmarshal(u.AddedLabelsRaw, &u.AddedLabelIDs) != nil || u.RemovedLabelsRaw != nil && json.Unmarshal(u.RemovedLabelsRaw, &u.RemovedLabelIDs) != nil
-	bad = bad || u.ClearLabels != nil && (string(u.ClearLabels) != "true" || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil)
+	bad = bad || addRaw != nil && json.Unmarshal(addRaw, add) != nil || removeRaw != nil && json.Unmarshal(removeRaw, remove) != nil
+	bad = bad || clear != nil && (string(clear) != "true" || *add != nil || *remove != nil)
 	seen := map[string]bool{}
-	for _, id := range slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs) {
+	for _, id := range slices.Concat(*add, *remove) {
 		bad = bad || strings.TrimSpace(id) == "" || seen[id]
 		seen[id] = true
 	}
 	if bad {
-		writeError(w, 400, "Expected a label-only edit with distinct IDs")
+		writeError(w, 400, "Expected a "+kind+"-only edit with distinct IDs")
 	}
 	return !bad
 }
 
 func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 	var input domain.IssueUpdateInput
-	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input) {
+	if !peekStrictRequestJSON(r, &input) || !checkIssueSetEdit(w, r, &input) {
 		writeAuthorizationBodyError(w, r)
 		return
 	}
@@ -5463,6 +5472,9 @@ func (s *server) updateIssue(w http.ResponseWriter, r *http.Request) {
 		issue.Version++
 		updated = *issue
 		payload.Issue = updated
+		if input.EditsSubscribers() {
+			payload.Changes = input.ResolvedSubscribers(updated)
+		}
 		activity := appendIssueUpdateActivity(data, id, changes)
 		appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		s.stageTriageWork(postCommit, r, data, []domain.Issue{updated})
@@ -5494,7 +5506,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input domain.BatchIssueUpdateInput
-	if !peekStrictRequestJSON(r, &input) || !checkLabelEdit(w, r, &input.Update) {
+	if !peekStrictRequestJSON(r, &input) || !checkIssueSetEdit(w, r, &input.Update) {
 		writeAuthorizationBodyError(w, r)
 		return
 	}
@@ -5522,10 +5534,10 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	})
 	var updated []domain.Issue
 	ctx := r.Context()
-	editLabels := input.Update.EditsLabels()
+	editSet := input.Update.EditsSet()
 	var editors issueEditors
-	var labelQuery store.IssueRecordQuery
-	if editLabels {
+	var editQuery store.IssueRecordQuery
+	if editSet {
 		if version := input.Update.ExpectedVersion; version != nil {
 			if input.ExpectedVersions != nil {
 				writeError(w, 400, "Use only one version precondition")
@@ -5545,7 +5557,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			view := editors.views[0]
 			policy, _, scopeErr := s.store.ProjectDirectoryScope(view)
 			err = scopeErr
-			labelQuery.Access, labelQuery.AllowedTeamIDs = s.issueRecordAccess(r, view.IssueRolePolicy(), policy)
+			editQuery.Access, editQuery.AllowedTeamIDs = s.issueRecordAccess(r, view.IssueRolePolicy(), policy)
 		}
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
@@ -5649,7 +5661,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			if editLabels && !editors.familyEdit(s)(*data, *issue) {
+			if editSet && !editors.familyEdit(s)(*data, *issue) {
 				return store.ErrAuthForbidden
 			}
 			storedLabels := issue.Labels
@@ -5658,7 +5670,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
-			changes, err := applyUpdate(data, issue, input.Update, &labelQuery)
+			changes, err := applyUpdate(data, issue, input.Update, &editQuery)
 			if err != nil {
 				return err
 			}
@@ -5666,7 +5678,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				payload.add(id, teamBefore, issueGrantSubjects(grantsBefore[id]))
 			}
 			after, _ := store.MarshalIssueComparisonJSON(issue)
-			if editLabels && len(changes) == 0 || bytes.Equal(before, after) {
+			if editSet && len(changes) == 0 || bytes.Equal(before, after) {
 				updated = append(updated, *issue)
 				issue.Labels = storedLabels
 				continue
@@ -5679,7 +5691,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			activity := appendIssueUpdateActivity(data, id, changes)
 			appendIssueNotifications(data, *issue, activity, nil, postCommit)
 		}
-		if editLabels && (!bounded || !store.UsesIssueRecordMutations(ctx)) {
+		if editSet && (!bounded || !store.UsesIssueRecordMutations(ctx)) {
 			return store.ErrSeparateIssueEdits
 		}
 		if !changed {
@@ -5695,7 +5707,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		for index := range updated {
 			if current, err := issueByID(data, updated[index].ID); err == nil {
 				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
-				if !editLabels || postCommit.BatchTargets[current.ID] {
+				if !editSet || postCommit.BatchTargets[current.ID] {
 					updated[index] = *current
 				}
 			}
@@ -5705,8 +5717,15 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				affected = append(affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
 			}
 		}
+		if input.Update.EditsSubscribers() {
+			// Only a common result can be represented by one replacement.
+			payload.Update = input.Update
+			if !slices.ContainsFunc(updated[1:], func(row domain.Issue) bool { return !slices.Equal(row.SubscriberIDs, updated[0].SubscriberIDs) }) {
+				payload.Update = input.Update.ResolvedSubscribers(updated[0])
+			}
+		}
 		triage := updated
-		if editLabels {
+		if editSet {
 			triage = slices.DeleteFunc(slices.Clone(updated), func(row domain.Issue) bool { return !postCommit.BatchTargets[row.ID] })
 		}
 		s.stageTriageWork(postCommit, r, data, triage)
@@ -5761,9 +5780,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.store.HideDeletedIssueLabels(ctx, workspaceKey(r), updated)
 	}
-	if err == nil && editLabels {
-		labelQuery.Workspace = workspaceKey(r)
-		updated, err = s.projectIssueRecordReferences(r, domain.Bootstrap{}, labelQuery, updated)
+	if err == nil && editSet {
+		editQuery.Workspace = workspaceKey(r)
+		updated, err = s.projectIssueRecordReferences(r, domain.Bootstrap{}, editQuery, updated)
 		if err == nil && !s.authDisabled {
 			err = s.validateResourceReadAccess(r, editors.views[0])
 		}
@@ -7017,7 +7036,7 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		if len(added) != len(input.AddedLabelIDs) || !validLabelGroupSelection(data, added) {
 			return nil, fmt.Errorf("%w: invalid label selection", errInvalid)
 		}
-		for _, id := range *input.LabelReferences().LabelIDs {
+		for _, id := range *input.SetReferences().LabelIDs {
 			label := labelByID(data, id)
 			if label == nil || labelResourceType(*label) != "issue" || !labelsAvailableToTeam(data, []domain.IssueLabel{*label}, issue.Team.ID) || slices.ContainsFunc(views, func(q *store.IssueRecordQuery) bool {
 				return !labelScopeIsWorkspace(label.Scope) && (q.Access != nil && !q.Access.Admin && !slices.Contains(q.Access.VisibleTeamIDs, label.Scope) || q.AllowedTeamIDs != nil && !slices.Contains(q.AllowedTeamIDs, label.Scope))
@@ -7054,6 +7073,29 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		}
 		changes["labels"] = strings.Join(*input.LabelIDs, ",")
 	}
+	if input.EditsSubscribers() {
+		removed := make(map[string]bool, len(input.RemovedSubscriberIDs))
+		for _, id := range input.RemovedSubscriberIDs {
+			if userByID(data, id) == nil {
+				return nil, fmt.Errorf("%w: unknown subscriber", errInvalid)
+			}
+			removed[id] = true
+		}
+		next := make([]string, 0, len(issue.SubscriberIDs)+len(input.AddedSubscriberIDs))
+		if input.ClearSubscribers == nil {
+			for _, id := range issue.SubscriberIDs {
+				if !removed[id] {
+					next = append(next, id)
+				}
+			}
+			for _, id := range input.AddedSubscriberIDs {
+				if !slices.Contains(issue.SubscriberIDs, id) {
+					next = append(next, id)
+				}
+			}
+		}
+		input.SubscriberIDs = &next
+	}
 	if input.SubscriberIDs != nil {
 		for _, id := range *input.SubscriberIDs {
 			if userByID(data, id) == nil {
@@ -7062,6 +7104,9 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 		}
 		if err := refuseNewFormerMembers(data, issue.SubscriberIDs, *input.SubscriberIDs...); err != nil {
 			return nil, err
+		}
+		if input.EditsSubscribers() && slices.Equal(issue.SubscriberIDs, *input.SubscriberIDs) {
+			return changes, nil
 		}
 		issue.SubscriberIDs = slices.Clone(*input.SubscriberIDs)
 		changes["subscribers"] = strings.Join(*input.SubscriberIDs, ",")

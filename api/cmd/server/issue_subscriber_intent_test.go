@@ -119,6 +119,9 @@ func TestIssueSubscriberIntentEffects(t *testing.T) {
 		if got.Code != 200 || len(got.Webhooks) == 0 {
 			t.Fatalf("status %d webhooks %d", got.Code, len(got.Webhooks))
 		}
+		if !scaleIssueUpdateNotifications(got)[user] {
+			t.Fatal("new subscriber missing notice")
+		}
 		return scaleIssueUpdateNormalize(t, got, started)
 	}
 	want := run(map[string]any{"subscriberIds": []string{user}})

@@ -3500,14 +3500,36 @@ type IssueUpdateInput struct {
 	RemovedLabelsRaw json.RawMessage `json:"removedLabelIds,omitempty"`
 	RemovedLabelIDs  []string        `json:"-"`
 	ClearLabels      json.RawMessage `json:"clearLabels,omitempty"`
+
+	AddedSubscribersRaw   json.RawMessage `json:"addedSubscriberIds,omitempty"`
+	AddedSubscriberIDs    []string        `json:"-"`
+	RemovedSubscribersRaw json.RawMessage `json:"removedSubscriberIds,omitempty"`
+	RemovedSubscriberIDs  []string        `json:"-"`
+	ClearSubscribers      json.RawMessage `json:"clearSubscribers,omitempty"`
 }
 
 func (u IssueUpdateInput) EditsLabels() bool {
 	return u.AddedLabelsRaw != nil || u.RemovedLabelsRaw != nil || u.AddedLabelIDs != nil || u.RemovedLabelIDs != nil || u.ClearLabels != nil
 }
 
-// LabelReferences supplies the metadata keys for locks and reads, never the replacement list.
-func (u IssueUpdateInput) LabelReferences() IssueUpdateInput {
+func (u IssueUpdateInput) EditsSubscribers() bool {
+	return u.AddedSubscribersRaw != nil || u.RemovedSubscribersRaw != nil || u.AddedSubscriberIDs != nil || u.RemovedSubscriberIDs != nil || u.ClearSubscribers != nil
+}
+
+func (u IssueUpdateInput) EditsSet() bool {
+	return u.EditsLabels() || u.EditsSubscribers()
+}
+
+// ResolvedSubscribers preserves the replacement payload for committed edits.
+func (u IssueUpdateInput) ResolvedSubscribers(issue Issue) IssueUpdateInput {
+	return IssueUpdateInput{SubscriberIDs: &issue.SubscriberIDs, ExpectedVersion: u.ExpectedVersion}
+}
+
+// SetReferences supplies the metadata keys for reads, locks and field history.
+func (u IssueUpdateInput) SetReferences() IssueUpdateInput {
+	if u.EditsSubscribers() {
+		return IssueUpdateInput{SubscriberIDs: new(slices.Concat(u.AddedSubscriberIDs, u.RemovedSubscriberIDs)), ExpectedVersion: u.ExpectedVersion}
+	}
 	if u.EditsLabels() {
 		return IssueUpdateInput{LabelIDs: new(slices.Concat(u.AddedLabelIDs, u.RemovedLabelIDs)), ExpectedVersion: u.ExpectedVersion}
 	}
