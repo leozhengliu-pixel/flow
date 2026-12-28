@@ -410,7 +410,7 @@ import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
 import { waitForRead } from '@/lib/wait-for-visibility'
-import { readRefused, retryAfter, waitToRetry, transientReadFailure } from '@/lib/read-retry'
+import { readRefused, retryAfter, retryRead, waitToRetry, transientReadFailure } from '@/lib/read-retry'
 import { request, cancelPendingReads, currentReadSession, currentWriteSession, isConnectivityError, realtimeClientId, singleReadAttempt } from '@/lib/api-client'
 import { useOnlineStatus } from '@/hooks/use-online-status'
 import { isDraftOlder } from '@/lib/draft-autosave'
@@ -795,11 +795,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (issues) await refreshIssueScope(workspaceKey, issues);
   }, [reloadWorkspaceMetadata, refreshIssueScope]);
   // Refetch specific issues (e.g. those linked to a merged review).
-  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal) => {
+  const refreshIssuesById = useCallback(async (workspaceKey: string, ids: string[], reconcile?: AbortSignal, checkChoice?: (row: Issue) => void) => {
     const viewerId = dataRef.current?.viewer.id;
     for (let start = 0; start < ids.length; start += 500) {
       const chunk = ids.slice(start, start + 500);
-      const page = await listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      const read = () => listIssueRecords({ filter: { field: 'id', operator: 'in', values: chunk }, archived: 'all', limit: chunk.length }, reconcile, workspaceKey);
+      const page = checkChoice && reconcile ? await retryRead(reconcile, read) : await read();
+      if (checkChoice) page.items.forEach(checkChoice);
       if (reconcile && !page.hasMore && dataRef.current?.viewer.id === viewerId) {
         const selectionVersions = new Map(page.items.map(row => [row.id, row.version])), removedIssueIds = chunk.filter(id => !selectionVersions.has(id));
         window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, issueIds: [], removedIssueIds, selectionVersions } }));
@@ -3383,8 +3385,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     }
     const mutationId = ids.length === 1 && localRealtimeScope ? crypto.randomUUID() : undefined;
     const { finish: finishChoice, settle } = choices.begin(ids, input, mutationId);
-    const pending = new Set(ids), refresh: string[] = [];
-    let uncertain = false;
+    const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
       rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
       if (active()) setData(current => current?.issueCollectionPaged
@@ -3396,7 +3397,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       failure = error;
       const unconfirmed = uncertainIssueWrite(error);
       const timeout = error instanceof DOMException && error.name === "TimeoutError";
-      uncertain ||= unconfirmed || (subscriberEdit && timeout);
+      if (unconfirmed || (subscriberEdit && timeout)) keys.forEach(id => verify.add(id));
       if (unconfirmed || timeout || (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };
@@ -3404,14 +3405,27 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const rows = await sendIssueChoices(ids, input, workspace, localRealtimeScope, session, saved, failed, mutationId)
       .catch(error => { failed([...pending], error); return []; });
     if (pending.size) failed([...pending], new Error("Could not update issue"));
-    const keep = finishChoice();
+    const keep = finishChoice(), uncertain = verify.size > 0;
+    for (const id of verify) if (choices.snapshot(id)) verify.delete(id);
     if (!active()) throw new Error("Workspace changed");
-    finish?.(keep);
+    if (!uncertain) finish?.(keep);
     if (failure) {
       const conflict = failure instanceof ApiError && failure.status === 409 && failure.code === "VERSION_CONFLICT";
       toast.error(translateTitle(uncertain ? "The server could not confirm this change. It may have been saved."
         : conflict ? "Issue changed in another session" : errorTitle));
-      if (refresh.length) refreshAfterConfirmedWrite(() => refreshIssuesById(workspace, refresh, session));
+      if (refresh.length) refreshAfterConfirmedWrite(async () => {
+        try {
+          await refreshIssuesById(workspace, refresh, session, row => {
+            if (!verify.has(row.id) || choices.snapshot(row.id)) return;
+            const values = subscriberEdit ? row.subscriberIds : row.labels?.map(label => label.id);
+            if (!values) return;
+            const add = input.addedSubscriberIds ?? input.addedLabelIds, remove = input.removedSubscriberIds ?? input.removedLabelIds;
+            const matches = input.clearLabels || input.clearSubscribers ? !values.length :
+              (add ?? []).every(id => values.includes(id)) && !remove?.some(id => values.includes(id));
+            if (matches) keep.delete(row.id);
+          });
+        } finally { if (uncertain && active()) finish?.(keep); }
+      });
       if (!rows.length) throw failure;
     }
     if (sortOrder !== undefined) return [await updateIssueById(rows[0], { sortOrder, expectedVersion: rows[0].version })];

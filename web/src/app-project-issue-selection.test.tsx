@@ -1186,6 +1186,22 @@ it.each(['Label', 'Subscribe'].flatMap(action => ['lost', 'truncated', 'partial'
     expect(screen.queryByText(/^\d+ selected$/)).toBeNull()
   })
 
+it('keeps only the unmatched issue selected after an unconfirmed batch', async () => {
+  const { issues, reply, batches, patches } = await openProject(false, undefined, undefined, 'loaded')
+  await selectRow(1)
+  await selectRow(2)
+  reply.mockImplementationOnce(async () => {
+    issues[0].labels.push({ ...label, id: 'A', name: 'A', groupId: undefined })
+    issues[0].version++
+    return Response.json({ code: 'write_unconfirmed' }, { status: 503 })
+  })
+  await pick('A')
+  expect(screen.getByText('1 selected')).toBeVisible()
+  await pick('B')
+  expect(batches).toHaveLength(1)
+  expect(patches).toEqual([{ id: 'row-2', change: add('B') }])
+})
+
 it('checks the missing subscriber result while keeping queued label choices on both rows', async () => {
   const gate = deferred()
   const { issues, reply, batches, patches } = await openProject()
