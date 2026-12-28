@@ -297,6 +297,13 @@ func TestPortfolioRoomLarge(t *testing.T) {
 					}
 					q := scaleProjectQuery()
 					page := portfolioRead(t, h, portfolioRequest(f, p.user, nil, scalePath(kind, q, "", 100)))
+					if kind == "initiatives" && p.name == "guest-explicit" {
+						// Guests do not see initiatives.
+						if page["total"] != float64(0) || len(page["items"].([]any)) != 0 {
+							t.Fatalf("guest initiatives total=%v", page["total"])
+						}
+						continue
+					}
 					cursor, _ := page["nextCursor"].(string)
 					if page["total"] != float64(total) || len(page["items"].([]any)) != 100 || cursor == "" {
 						t.Fatalf("%s total=%v", kind, page["total"])
