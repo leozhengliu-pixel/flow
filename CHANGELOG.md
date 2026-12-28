@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Dashboard filters show long lists a screenful at a time and keep checked people and labels selected as you scroll.
 - Long issue filter menus show a screenful of choices at a time while searching every name and keeping issue counts visible.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.

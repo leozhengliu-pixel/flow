@@ -1,6 +1,8 @@
+import { WindowedRows } from "@/components/ui/windowed-rows";
+import { personMatchesQuery } from "@/lib/people";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import {
   BarChart3,
@@ -82,6 +84,7 @@ import { GridLoader } from '@/components/ui/grid-loader'
 
 
 type DashboardFilters = NonNullable<Dashboard["filters"]>;
+const emptyFilters: DashboardFilters = {};
 type InsightDisplay = "chart" | "table" | "metric";
 type DashboardOrdering = "name" | "owner" | "updatedAt" | "createdAt";
 type DashboardColumn = "owner" | "updatedAt" | "createdAt";
@@ -747,7 +750,7 @@ export function DashboardsPage({
         <FilterDialog
           open={filtersOpen}
           data={data}
-          filters={selected.filters ?? {}}
+          filters={selected.filters ?? emptyFilters}
           hideFilters={Boolean(selected.hideFilters)}
           onClose={() => setFiltersOpen(false)}
           onSave={(filters, hideFilters) =>
@@ -1644,7 +1647,11 @@ function FilterDialog({
   });
   return (
     <Dialog open={open} onOpenChange={(value) => !value && onClose()}>
-      <DialogContent className="dashboard-dialog dashboard-filter-dialog">
+      <DialogContent className="dashboard-dialog dashboard-filter-dialog" onAnimationEnd={event => {
+        // A scroll during the opening scale measures a shorter viewport and row offset.
+        if (event.target === event.currentTarget) event.currentTarget.querySelectorAll(".dashboard-filter-fields fieldset > div")
+          .forEach(list => { if (list.scrollTop) list.dispatchEvent(new Event("scroll")); });
+      }}>
         <DialogTitle>{t("Dashboard filters")}</DialogTitle>
         <p>{t("These filters apply to every insight on this dashboard.")}</p>
         <FilterFields data={data} filters={draft} onChange={setDraft} />
@@ -1734,26 +1741,56 @@ function FilterGroup<T extends Team | WorkflowState | User | IssueLabel>({
   label: (item: T) => string;
   onChange: (ids: string[]) => void;
 }) {
+  const long = values.length >= 80;
+  const typed = useRef({ text: "", at: 0 });
+  const [target, setTarget] = useState<string>();
+  const focus = useCallback((node: HTMLInputElement | null) => {
+    if (node) node.focus();
+  }, []);
+
+  const move = (event: KeyboardEvent<HTMLInputElement>, index: number) => {
+    if (event.metaKey || event.altKey || event.ctrlKey || event.nativeEvent.isComposing) return;
+    const key = event.key;
+    const count = values.length;
+    let next: number;
+    if (key === "Home") next = 0;
+    else if (key === "End") next = count - 1;
+    else if (key === "ArrowUp") next = (index + count - 1) % count;
+    else if (key === "ArrowDown") next = (index + 1) % count;
+    else if (key.length === 1 && key !== " ") {
+      const text = (event.timeStamp - typed.current.at < 700 ? typed.current.text : "") + key.toLocaleLowerCase();
+      typed.current = { text, at: event.timeStamp };
+      next = values.findIndex(item => label(item).toLocaleLowerCase().startsWith(text));
+      if (next < 0) next = values.findIndex(item => "displayName" in item ? personMatchesQuery(item, text) : label(item).toLocaleLowerCase().includes(text));
+    } else return;
+    if (key.length > 1) typed.current.text = "";
+    event.preventDefault();
+    if (next >= 0) setTarget(values[next].id);
+  };
+
+  const row = (item: T, index: number) => (
+    <label key={item.id}>
+      <input
+        type="checkbox"
+        ref={target === item.id ? focus : undefined}
+        onBlur={target === item.id ? () => setTarget(undefined) : undefined}
+        aria-setsize={long ? values.length : undefined}
+        aria-posinset={long ? index + 1 : undefined}
+        onKeyDown={long ? event => move(event, index) : undefined}
+        checked={selected.includes(item.id)}
+        onChange={(event) => onChange(event.target.checked
+          ? [...selected, item.id]
+          : selected.filter((id) => id !== item.id))}
+      />
+      <span data-i18n-ignore>{label(item)}</span>
+    </label>
+  );
   return (
     <fieldset>
       <legend>{title}</legend>
-      <div>
-        {values.map((item) => (
-          <label key={item.id}>
-            <input
-              type="checkbox"
-              checked={selected.includes(item.id)}
-              onChange={(event) =>
-                onChange(
-                  event.target.checked
-                    ? [...selected, item.id]
-                    : selected.filter((id) => id !== item.id),
-                )
-              }
-            />
-            <span data-i18n-ignore>{label(item)}</span>
-          </label>
-        ))}
+      <div style={long ? { position: "relative" } : undefined}>
+        {long ? <WindowedRows items={values} minimum={80} itemKey={item => item.id} height={28}
+          scrollParent=".dashboard-filter-fields fieldset > div" target={target} fillViewport>{row}</WindowedRows> : values.map(row)}
       </div>
     </fieldset>
   );
