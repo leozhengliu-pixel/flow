@@ -40,19 +40,19 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
 
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
-// An edit reply supersedes only the entries present when that edit started.
-const beforeEdit = new WeakMap<object, object | undefined>()
+// An issue reply supersedes only the entries present when the request started.
+const beforeRequest = new WeakMap<object, object | undefined>()
 export function noteIssueReply(issue: Issue, data: BootstrapData) {
   const { states, users, labels, projectsById } = explorerDataIndex(data)
-  beforeEdit.set(issue.state, states.get(issue.state.id))
-  if (issue.project) beforeEdit.set(issue.project, projectsById.get(issue.project.id))
-  for (const person of [issue.creator, issue.assignee, issue.delegate]) if (person) beforeEdit.set(person, users.get(person.id))
-  for (const label of issue.labels ?? []) beforeEdit.set(label, labels.get(label.id))
+  beforeRequest.set(issue.state, states.get(issue.state.id))
+  if (issue.project) beforeRequest.set(issue.project, projectsById.get(issue.project.id))
+  for (const person of [issue.creator, issue.assignee, issue.delegate]) if (person) beforeRequest.set(person, users.get(person.id))
+  for (const label of issue.labels ?? []) beforeRequest.set(label, labels.get(label.id))
 }
 const displays = new WeakMap<Issue, Issue>()
 function displayEntry<T extends { id: string; name: string; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
   const next = directory.get(item.id)
-  return !next || next === item || beforeEdit.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
+  return !next || next === item || beforeRequest.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
 }
 export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
   const { labels, users, states } = explorerDataIndex(data)
@@ -89,7 +89,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     priority: clampPriority(issue.priority),
     state: issue.state,
     labels: issue.labels??[],
-    project: fullProject && issue.project && beforeEdit.get(issue.project) !== fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
+    project: fullProject && issue.project && beforeRequest.get(issue.project) !== fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
     assignee: issue.assignee ? { id: issue.assignee.id, name: issue.assignee.displayName, avatarUrl: issue.assignee.avatarUrl } : undefined,
     delegate: issue.delegate ? { id: issue.delegate.id, name: issue.delegate.displayName, avatarUrl: issue.delegate.avatarUrl } : undefined,
     creatorId: issue.creator.id,

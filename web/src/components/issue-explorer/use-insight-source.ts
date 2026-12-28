@@ -47,7 +47,7 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     let active: AbortController | undefined
     let earliest = 0
     // Zero means an explicit read. Edits during a read share one trailing deadline.
-    let due: number | undefined, remoteDeadline = 0
+    let due: number | undefined, deadline = 0, remoteOnly = false
     const lifetime = new AbortController()
     const run = () => {
       clearTimeout(timer)
@@ -56,7 +56,6 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       const delay = due && Math.max(earliest, due) - start
       if (delay > 0) { timer = setTimeout(run, delay); return }
       due = undefined
-      remoteDeadline = 0
       const controller = readController()
       active = controller
       const abort = () => controller.abort()
@@ -76,13 +75,12 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       })
     }
     request.current = (immediate, remote) => {
-      if (remote && (due === undefined || remoteDeadline)) {
-        remoteDeadline ||= Date.now() + 10_000
-        due = Math.min(remoteDeadline, Date.now() + 1100)
-      } else if (!remote && due !== 0) {
-        remoteDeadline = 0
-        due = immediate ? 0 : Date.now() + 120
-      }
+      const now = Date.now()
+      if (due === undefined) { deadline = now + 10_000; remoteOnly = true }
+      // Local edits shorten the quiet period but keep the first edit's deadline.
+      if (!remote) remoteOnly = false
+      if (immediate) due = 0
+      else if (due !== 0 && (!remote || remoteOnly)) due = Math.min(deadline, now + (remote ? 1100 : 120))
       run()
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
@@ -90,13 +88,14 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
       if (!detail.force && detail.workspaceKey === data.workspace.urlKey) request.current?.(false)
     }, { signal: lifetime.signal })
     document.addEventListener('visibilitychange', run, { signal: lifetime.signal })
-    return stopWithReadSession(() => {
+    return stopWithReadSession((sessionEnded, reason) => {
+      if (sessionEnded) setState({ key, error: reason instanceof Error ? reason.message : String(reason) })
       request.current = undefined
       active = undefined
       clearTimeout(timer)
       lifetime.abort()
     })
-  }, [readController, key, queryRef, data.workspace.urlKey])
+  }, [readController, key, queryRef, data.workspace.urlKey, refresh])
   useEffect(() => {
     request.current?.(false, onlyRemoteIssues(previous.current, data.issues))
     previous.current = data.issues

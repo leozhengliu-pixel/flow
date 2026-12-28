@@ -151,13 +151,13 @@ func createIssueInWorkspace(data *domain.Bootstrap, input domain.IssueCreateInpu
 	}
 	data.Issues = append([]domain.Issue{*created}, append(children, data.Issues...)...)
 	applyTriggeredWorkflows(data, "issueCreated", "issue", created.ID)
-	createdMetadata := map[string]string{"stateId": created.State.ID, "state": created.State.Name}
+	createdMetadata := map[string]string{"stateId": created.State.ID, "state": created.State.Name, "stateType": created.State.Type}
 	if created.CycleID != nil {
 		createdMetadata["initialCycle"] = *created.CycleID
 	}
 	appendActivity(data, created.ID, "issue.created", data.Viewer, createdMetadata)
 	for _, child := range children {
-		appendActivity(data, child.ID, "issue.created", data.Viewer, map[string]string{"stateId": child.State.ID, "state": child.State.Name})
+		appendActivity(data, child.ID, "issue.created", data.Viewer, map[string]string{"stateId": child.State.ID, "state": child.State.Name, "stateType": child.State.Type})
 	}
 	return created.ID, nil
 }

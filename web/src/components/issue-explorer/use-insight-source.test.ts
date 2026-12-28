@@ -106,6 +106,32 @@ describe('live insight refreshes', () => {
     expect(starts).toHaveLength(3)
   })
 
+  it('keeps the first deadline when a remote burst includes sustained edits by the viewer', async () => {
+    const { change, starts, title } = await setup()
+    await advance(3000)
+    change(1)
+    for (let i = 2; i <= 100; i++) {
+      await advance(100)
+      change(i, viewer.id)
+    }
+    expect(starts).toHaveLength(1)
+    await advance(100)
+    expect(title()).toBe('100')
+    change(101, viewer.id)
+    await advance(3000)
+    expect(title()).toBe('101')
+    expect(starts).toHaveLength(3)
+  })
+
+  it('overlaps the remote edit deadline with the quiet period after a slow scan', async () => {
+    const { change, starts, title } = await setup(2000)
+    for (let i = 1; i <= 20; i++) { change(i); await advance(500) }
+    expect(starts[1] - starts[0]).toBe(12000)
+    await advance(2000)
+    expect(title()).toBe('20')
+    expect(starts).toHaveLength(2)
+  })
+
   it('publishes during sustained edits and spaces slow reads from completion', async () => {
     const { edit, title, starts, read } = await setup(1000)
     const seen = new Set<string>()

@@ -158,7 +158,7 @@ func seedWorkspaceTutorial(data *domain.Bootstrap, locale string) error {
 	for index, issue := range issues {
 		data.Activities[issue.ID] = append(data.Activities[issue.ID], domain.ActivityEvent{
 			ID: fmt.Sprintf("activity_%s_%d", idgen.Stamp(), index), Type: "issue.created", CreatedAt: issue.CreatedAt, Actor: creator,
-			Metadata: map[string]string{"stateId": issue.State.ID, "state": issue.State.Name},
+			Metadata: map[string]string{"stateId": issue.State.ID, "state": issue.State.Name, "stateType": issue.State.Type},
 		})
 	}
 	data.Issues = append(issues, data.Issues...)

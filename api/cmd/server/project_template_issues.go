@@ -302,7 +302,7 @@ func createProjectTemplateIssues(data *domain.Bootstrap, template domain.Project
 	data.Issues = append(slices.Clone(created), data.Issues...)
 	data.NextIssueNumber = number
 	for _, issue := range created {
-		appendActivity(data, issue.ID, "issue.created", data.Viewer, map[string]string{"stateId": issue.State.ID, "state": issue.State.Name})
+		appendActivity(data, issue.ID, "issue.created", data.Viewer, map[string]string{"stateId": issue.State.ID, "state": issue.State.Name, "stateType": issue.State.Type})
 	}
 	return created, nil
 }

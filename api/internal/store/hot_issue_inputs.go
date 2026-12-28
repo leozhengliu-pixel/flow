@@ -18,6 +18,7 @@ type issueHotInputs struct {
 	store   *SQLiteStore
 	source  *metadataLogicalSource
 	release []func()
+
 	// move is the label closure of an update that moves the target into
 	// moveTeam (issueTeamMove: labels named like the target's), selected
 	// with the referenced labels in one pass.

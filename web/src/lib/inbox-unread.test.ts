@@ -97,6 +97,45 @@ describe('inbox unread (paged workspaces)', () => {
     }
   })
 
+  it('keeps the five-second activity deadline when another tab marks a notice read', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(fetchInboxNotifications).mockClear().mockResolvedValue({ notifications: [], unreadCount: 0 })
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [] })
+      inboxUnread.set(1, 'acme')
+      for (let i = 0; i < 10; i++) {
+        inboxUnread.schedule('acme', 'activity')
+        await vi.advanceTimersByTimeAsync(490)
+      }
+      expect(read).not.toHaveBeenCalled()
+      inboxUnread.schedule('acme', 300)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(inboxUnread.state.count).toBe(0)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(read).toHaveBeenCalledOnce()
+    } finally { inboxUnread.configure() }
+  })
+
+  it('recovers a paged badge after a network error and silence within the same workspace', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(fetchInboxNotifications).mockClear().mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValue({ notifications: [], unreadCount: 7 })
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [] })
+      inboxUnread.schedule('acme', 'activity')
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(read).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(inboxUnread.state).toEqual({ count: 7, workspaceKey: 'acme' })
+      read.mockRejectedValueOnce(new TypeError('offline'))
+      await inboxUnread.refresh('acme')
+      inboxUnread.configure({ workspaceKey: 'other', viewerId: 'me', capabilities: [] })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(inboxUnread.state).toEqual({ count: 0, workspaceKey: 'other' })
+    } finally { inboxUnread.configure() }
+  })
+
   it('finishes a slow badge read and rechecks once after activity in the same visible workspace', async () => {
     vi.useFakeTimers()
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')

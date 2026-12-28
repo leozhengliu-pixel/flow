@@ -1,15 +1,17 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
+import { createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import * as streams from '@/lib/agent-stream'
+import * as api from '@/lib/api'
 import { CustomerDialog } from '@/components/customer-detail/customer-dialog'
-import { lazyPage } from '@/lib/lazy-page'
 import { toast } from '@/lib/toast'
 import { stubEditorDom } from '@/components/settings/mention-field-test-kit'
 import { CreateIssueDialog, type CreateIssueDialogProps } from '@/components/create-issue/create-issue-dialog'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { createIssueInline } from '@/components/editor/selection-issue'
 import { I18nProvider } from '@/i18n/i18n'
+import { projectsPath } from '@/lib/app-routes'
 import { toastIssueCreatedInPlace } from '@/lib/created-toasts'
 import { clearStoredNavigation } from '@/lib/navigation-cache'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
@@ -28,7 +30,16 @@ vi.mock('@/components/layout/sidebar', async original => ({
 }))
 
 let realComposer = false
-let DeferredMenu: React.ComponentType | undefined
+let customerCommands = false
+let guardSettings = false
+type ChatPanel = typeof import('@/components/agent/agent-chat-panel').AgentChatPanel
+let RealChat: ChatPanel | undefined
+function GuardedSettings() {
+  const blocker = useBlocker(({ nextLocation }) => !nextLocation.search)
+  return blocker.state === 'blocked' ? <button onClick={blocker.reset}>Keep editing</button> : <Link to="/workspace/my-issues?leave=1">Leave settings</Link>
+}
+type MenuProps = React.ComponentProps<typeof import('@/lib/route-pages').CommandMenu>
+let DeferredMenu: React.ComponentType<MenuProps> | undefined
 const input = { title: 'Created', description: '', stateId: 'started', priority: 1, labelIds: [], attachments: [] as File[] }
 const file = new File(['Note'], 'note.txt')
 const attached = { ...input, attachments: [file] }
@@ -36,7 +47,8 @@ const pair = { ...input, attachments: [file, new File(['Second'], 'second.txt')]
 const created = vi.fn()
 type CreateChild = (fields: typeof input) => Promise<void>
 type Page = { data: BootstrapData }
-vi.mock('@/lib/route-pages', () => {
+vi.mock('@/lib/route-pages', async () => {
+  const { CommandMenu } = await import('@/components/command/command-menu')
   const page = Object.assign(() => null, { preload: async () => {} })
   return {
     CreateIssueDialog: Object.assign((props: CreateIssueDialogProps) => {
@@ -46,12 +58,13 @@ vi.mock('@/lib/route-pages', () => {
         <button onClick={async () => onUpload?.((await onCreate(input)).id, file)}>Attach issue</button>
       </div> : null
     }, { preload: page.preload }),
+    AgentChatPanel: (props: React.ComponentProps<ChatPanel>) => RealChat ? <RealChat {...props}/> : props.open ? <aside>New chat</aside> : null,
     AuthPage: () => <Link to="/auth/token">Continue</Link>,
-    ProjectDetailPage: page, BulkActionBar: page, SettingsPage: page,
-    CommandMenu: ({ onNavigateCustomers, onCreateIssue, onOpenChange }: { onNavigateCustomers: () => void; onCreateIssue: () => void; onOpenChange: (open: boolean) => void }) => DeferredMenu ? <DeferredMenu/> : <>
-      <button onClick={() => { onOpenChange(false); onNavigateCustomers() }}>Customer command</button>
-      <button onClick={() => { onOpenChange(false); onCreateIssue() }}>Issue command</button>
-    </>,
+    WorkspaceSearchPage: page, ProjectsPage: page, ProjectDetailPage: page, BulkActionBar: page, SettingsPage: () => guardSettings ? <GuardedSettings/> : <main>Preferences</main>,
+    CommandMenu: (props: MenuProps) => DeferredMenu ? <DeferredMenu {...props}/> : customerCommands ? <>
+      <button onClick={() => { props.onOpenChange(false); props.onNavigateCustomers() }}>Customer command</button>
+      <button onClick={() => { props.onOpenChange(false); props.onCreateIssue() }}>Issue command</button>
+    </> : <CommandMenu {...props}/>,
     AuthTokenPage: ({ onAuthenticated }: { onAuthenticated: (session: { user: typeof viewer }, path: string) => void }) =>
       <button onClick={() => onAuthenticated({ user: teammate }, '/workspace/my-issues')}>Sign in</button>,
     DetailPane: Object.assign(({ onCreateSubIssue, onCreateLabel }: { onCreateSubIssue: CreateChild; onCreateLabel: (name: string) => Promise<unknown> }) => <>
@@ -269,6 +282,151 @@ it.each(childPaths)('keeps the child after a failed upload on %s', async path =>
   } finally { error.mockRestore() }
 })
 
+function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member') {
+  const data = makeBootstrap({ viewerRole, favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  stubEditorDom()
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    return Response.json([])
+  })
+}
+
+it('opens an issue only after the Settings navigation succeeds', async () => {
+  settingsWorkspace()
+  guardSettings = true
+  try {
+    const router = createMemoryRouter([{ path: '*', element: <I18nProvider><App/></I18nProvider> }], { initialEntries: ['/workspace/settings/skill/new'] })
+    await act(async () => { render(<RouterProvider router={router}/>) })
+    fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /Create new issue…/ })) })
+    fireEvent.click(screen.getByText('Keep editing'))
+    await act(async () => { fireEvent.click(screen.getByText('Leave settings')) })
+    expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues')
+    expect(screen.queryByText('Attach issue')).toBeNull()
+  } finally { guardSettings = false }
+})
+
+it.each(['guest', 'member'] as const)('leaves Settings search and restricted commands to their own scope for a %s', async role => {
+  settingsWorkspace(role)
+  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+  expect(screen.getByRole('option', { name: /Create new issue…/ })).toBeVisible()
+  expect.soft(screen.queryAllByRole('option', { name: /Create new (project template|issue template|label)|Create a team/ })).toHaveLength(0)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  expect(fireEvent.keyDown(document.body, { key: '/' })).toBe(true)
+})
+
+it('sends a Settings chat question once across navigation and a route reload', async () => {
+  settingsWorkspace()
+  const status = vi.spyOn(api, 'fetchAgentStatus').mockResolvedValue({ enabled: true } as Awaited<ReturnType<typeof api.fetchAgentStatus>>)
+  const send = vi.spyOn(streams, 'streamNewAgentSession').mockImplementation(() => new Promise(() => {}))
+  RealChat = (await import('@/components/agent/agent-chat-panel')).AgentChatPanel
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}>
+      <Link to="/workspace/my-issues">Leave settings</Link><Link to={projectsPath('workspace')}>All projects</Link>
+      <I18nProvider><App/></I18nProvider>
+    </MemoryRouter>) })
+    fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+    const menu = screen.getByLabelText('Command menu', { selector: 'input' })
+    fireEvent.change(menu, { target: { value: 'Test question' } })
+    await act(async () => { fireEvent.keyDown(menu, { key: 'Tab' }) })
+    expect(send).toHaveBeenCalledOnce()
+    await act(async () => { fireEvent.click(screen.getByText('Leave settings')) })
+    expect.soft(send).toHaveBeenCalledOnce()
+    expect(screen.getByText('Test question')).toBeVisible()
+    await act(async () => { fireEvent.click(screen.getByText('All projects')) })
+    expect(send).toHaveBeenCalledOnce()
+  } finally { RealChat = undefined; status.mockRestore(); send.mockRestore() }
+})
+
+it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from the Settings command menu', async action => {
+  settingsWorkspace()
+  realComposer = true
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    expect(screen.getByText('Preferences')).toBeVisible()
+    fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toHaveFocus()
+    expect(screen.queryByLabelText('Command context')).toBeNull()
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: new RegExp(action) })) })
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
+    if (action === 'Go to My issues') expect(screen.getByRole('status')).toHaveTextContent('/workspace/my-issues')
+    else if (action === 'Ask Flow') expect(screen.getByText('New chat')).toBeVisible()
+    else expect(screen.getByLabelText('Issue title')).toBeVisible()
+  } finally { realComposer = false }
+})
+
+it.each([401, 403, 404])('drops the composer on a %i Projects refusal', async status => {
+  const data = makeBootstrap({ favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  stubEditorDom()
+  let refused = false
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return refused ? Response.json({}, { status }) : Response.json(data)
+    return Response.json([])
+  })
+  realComposer = true
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}>
+      <Link to={projectsPath(data.workspace.urlKey)}>Projects</Link><I18nProvider><App/></I18nProvider>
+    </MemoryRouter>) })
+    fireEvent.keyDown(document.body, { key: 'c' })
+    expect(screen.getByLabelText('Issue title')).toBeVisible()
+    refused = true
+    await act(async () => { fireEvent.click(screen.getByText('Projects')) })
+    expect(screen.queryByLabelText('Issue title')).toBeNull()
+    expect(screen.queryByTestId('records')).toBeNull()
+    expect(fireEvent.keyDown(document.body, { key: 'k', metaKey: true })).toBe(true)
+  } finally { realComposer = false }
+})
+
+it('keeps the edited issue and attachment through a failed Projects load and retry', async () => {
+  const data = makeBootstrap({ favorites: [], userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  stubEditorDom()
+  let offline = false
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/auth/session') return Response.json({ user: viewer })
+    if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
+    if (url === '/api/issue-records/bootstrap') return offline ? Response.json({}, { status: 500 }) : Response.json(data)
+    return Response.json([])
+  })
+  realComposer = true
+  vi.useFakeTimers()
+  try {
+    await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}>
+      <Link to={projectsPath(data.workspace.urlKey)}>Projects</Link><I18nProvider><App/></I18nProvider>
+    </MemoryRouter>) })
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Note', teamId: data.teams[0].id } }))
+    })
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.setContent('Edited note') })
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type=file]')!, { target: { files: [file] } })
+    expect(screen.getByText(file.name)).toBeVisible()
+    offline = true
+    await act(async () => { fireEvent.click(screen.getByText('Projects')) })
+    for (let attempt = 0; attempt < 2; attempt++) await act(async () => { await vi.advanceTimersByTimeAsync(400) })
+    expect(screen.getByText('Unable to load workspace')).toBeVisible()
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    retry.focus()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.queryByLabelText('Issue title')).toBeNull()
+    expect.soft(fireEvent.keyDown(retry, { key: 'k', metaKey: true })).toBe(true)
+    fireEvent.keyDown(retry, { key: 'Enter', metaKey: true })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(retry).toHaveFocus()
+    offline = false
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
+    expect(screen.queryByText('Unable to load workspace')).toBeNull()
+    expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
+    expect.soft(screen.getByLabelText('Issue title')).toHaveTextContent('Edited note')
+    expect(screen.queryByText(file.name)).toBeVisible()
+  } finally { realComposer = false; vi.useRealTimers() }
+})
+
 it('shows upload details with Create more', async () => {
   const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
   const error = vi.spyOn(toast, 'error')
@@ -309,6 +467,7 @@ async function openIssueWorkspace() {
 
 it('focuses an issue opened over a customer and returns to each draft in order', async () => {
   realComposer = true
+  customerCommands = true
   try {
     await openIssueWorkspace()
     const command = async (target: HTMLElement, name: string) => {
@@ -329,25 +488,26 @@ it('focuses an issue opened over a customer and returns to each draft in order',
     expect(name).toHaveValue('Keep this customer')
     fireEvent.keyDown(name, { key: 'Escape' })
     expect(await screen.findByRole('textbox', { name: 'Issue title' })).toHaveTextContent('First issue')
-  } finally { realComposer = false }
+  } finally { realComposer = false; customerCommands = false }
 })
 
 it('cancels the pending command menu on Escape and reuses the loaded menu on the next opening', async () => {
   let finish!: () => void
   const chunk = new Promise<void>(resolve => { finish = resolve })
-  const load = vi.fn(async () => { await chunk; return { Menu: () => <div className="command-dialog">Loaded commands</div> } })
-  const Menu = lazyPage(load, 'Menu', { emptyWhileLoading: true })
+  const load = vi.fn(async () => { await chunk; return { CommandMenu: () => <div className="command-dialog">Loaded commands</div> } })
+  vi.doMock('@/components/command/command-menu', load)
+  const { CommandMenu: Menu } = await vi.importActual<typeof import('@/lib/route-pages')>('@/lib/route-pages')
   DeferredMenu = Menu
   try {
     await openIssueWorkspace()
     const open = () => fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
     open()
-    expect(load).toHaveBeenCalledOnce()
+    await waitFor(() => expect(load).toHaveBeenCalledOnce())
     fireEvent.keyDown(document.body, { key: 'Escape' })
     await act(async () => { finish(); await Menu.preload() })
     expect(screen.queryByText('Loaded commands')).toBeNull()
     open()
     expect(screen.getByText('Loaded commands')).toBeVisible()
     expect(load).toHaveBeenCalledOnce()
-  } finally { DeferredMenu = undefined }
+  } finally { DeferredMenu = undefined; vi.doUnmock('@/components/command/command-menu') }
 })

@@ -91,7 +91,9 @@ export function CycleTimelineCard({ estimateSettings, cycle, issues, stats, deri
       <CycleChart graph={graph} measure={measure} startsAt={cycle.startsAt} endsAt={cycle.endsAt} height={210} label={`${t('Cycle progress')}: ${completedPercent}%`} className="cycle-timeline-chart" axisClassName="cycle-timeline-axis" hover={hover} onHover={setHover} onOpen={onOpen}/>
       <span className="cycle-timeline-metrics">{metrics.map(metric => <span className={`cycle-timeline-metric is-${metric.key}`} key={metric.key}>
         <i/><span className="cycle-timeline-metric-label">{metric.label}</span><span className="cycle-timeline-metric-value">{stats.estimates && <EstimateIcon size={14}/>}<strong>{metric.count === null ? '-' : formatEstimatePoints(metric.count)}</strong>{metric.percent !== undefined && metric.count !== null && <span className="cycle-timeline-percent"><b>•</b>{metric.percent}%</span>}</span>
-      </span>)}</span>
+      </span>)}
+        {graph?.truncated && <small role="status">{t('Progress is limited to 10,000 issues')}</small>}
+      </span>
     </>}
   </div>
 }

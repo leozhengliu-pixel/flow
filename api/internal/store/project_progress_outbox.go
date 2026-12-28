@@ -126,15 +126,40 @@ func progressJobKey(workspaceID, project string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(workspaceID+"\x00"+project)))
 }
 
+// An issue with points today may have been unestimated on an earlier date.
+func (tx *sqlTx) queueEstimateChanges(ctx context.Context, workspace string, before, after map[string]domain.TeamSettings) error {
+	if tx.journalToken == "" {
+		return nil
+	}
+	var changed []string
+	for id := range after {
+		if unestimatedPoints(before, id) != unestimatedPoints(after, id) {
+			changed = append(changed, id)
+		}
+	}
+	for teams := range slices.Chunk(changed, 500) {
+		where, args := bindList("team_id", teams)
+		ids, err := txStrings(ctx, tx, "SELECT DISTINCT project_id FROM issue_records WHERE workspace_key=? AND "+where, append([]any{workspace}, args...)...)
+		if err != nil {
+			return err
+		}
+		tx.progressJobs = append(tx.progressJobs, ids...)
+	}
+	return nil
+}
+
 // Purge counters are ordered by scope and ID. Keep the last project across
 // pages so even a project spanning many pages gets one job for the event.
 func (tx *sqlTx) persistTeamProgressJobs(ctx context.Context, row domainEventRow, purge *teamIssueDeletion) error {
+	slices.Sort(tx.progressJobs) // A detached child can share a project with the removed team.
 	var last string
 	return purge.stats.batches(250, func(keys []issueStatsKey) error {
 		var projects []string
 		for _, key := range keys {
 			if key.Scope == "project" && key.ID != "" && key.ID != last {
-				projects = append(projects, key.ID)
+				if _, queued := slices.BinarySearch(tx.progressJobs, key.ID); !queued {
+					projects = append(projects, key.ID)
+				}
 				last = key.ID
 			}
 		}
@@ -486,18 +511,7 @@ func (s *SQLiteStore) projectProgressPage(ctx context.Context, job PostCommitJob
 	input.source, policy.source = policy.source, nil
 	input.data.TeamSettings = map[string]domain.TeamSettings{}
 	work := &issueProgressWork{inputs: input, states: map[string]domain.WorkflowState{}}
-	work.prepareTeams = func(ctx context.Context, issues []progressIssue) error {
-		teams, err := input.keys(ctx)
-		if err != nil {
-			return err
-		}
-		for _, issue := range issues {
-			if err := input.addKey(ctx, teams, issue.teamID); err != nil {
-				return err
-			}
-		}
-		return input.selectMap(ctx, "teamSettings", teams, "EstimateCountUnestimated")
-	}
+	work.prepareTeams = input.prepareProgressTeams
 	ctx = context.WithValue(ctx, issueProgressWorkKey{}, work)
 	p.changed, err = work.rebuildQueuedProject(ctx, tx, workspace, &p.project, time.Now().UTC())
 	if err == nil && p.changed && p.inline.size != 0 {

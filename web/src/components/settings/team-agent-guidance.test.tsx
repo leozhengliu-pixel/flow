@@ -1,3 +1,6 @@
+import { Link } from 'react-router-dom'
+import { EditorShell } from './mention-field-shell'
+import * as navigationDialogs from '@/components/ui/action-dialog-service'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -92,4 +95,17 @@ describe('TeamAgentGuidanceSettings', () => {
     expect(screen.getByText('附加指导')).toBeInTheDocument()
     expect(screen.getByText('继承的指导')).toBeInTheDocument()
   })
+})
+
+it('keeps unsaved changes on canceled navigation', async () => {
+  const confirm = vi.spyOn(navigationDialogs, 'confirmAction').mockResolvedValue(false)
+  try {
+    const data = fixture()
+    render(<EditorShell data={data}><Link to="/other">Leave editor</Link><TeamAgentGuidanceSettings data={data} team={team} onReload={vi.fn()}/></EditorShell>)
+    const field = screen.getByRole('textbox', { name: 'Team agent guidance' })
+    await userEvent.type(field, '!')
+    await userEvent.click(screen.getByText('Leave editor'))
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(field).toHaveValue('Web rule!')
+  } finally { confirm.mockRestore() }
 })

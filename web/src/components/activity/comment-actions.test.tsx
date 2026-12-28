@@ -16,6 +16,14 @@ const wrapper = ({ children }: { children: React.ReactNode }) => <I18nProvider>{
 describe('comment suggested actions', () => {
   beforeEach(() => { vi.resetAllMocks(); api.listCommentActions.mockResolvedValue([proposal]) })
 
+  it('waits for comments before reading their actions', async () => {
+    const model = renderHook(key => useCommentActions('i', key, 'u'), { initialProps: '' })
+    expect(api.listCommentActions).not.toHaveBeenCalled()
+    model.rerender('c:1')
+    await waitFor(() => expect(model.result.current.actions).toEqual([proposal]))
+    expect(api.listCommentActions).toHaveBeenCalledOnce()
+  })
+
   it('accepts optimistically, prevents duplicate calls and keeps the accepted state', async () => {
     let finish!: (value: unknown) => void
     api.resolveCommentAction.mockImplementation(() => new Promise(resolve => { finish = resolve }))

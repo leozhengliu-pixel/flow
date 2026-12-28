@@ -1,5 +1,5 @@
 import { render } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { vi } from "vitest";
 import { ActionDialogHost } from "@/components/ui/action-dialogs";
 import { I18nProvider } from "@/i18n/i18n";
@@ -54,14 +54,15 @@ export function renderCodingSettings({ path = ROOT, page, viewerRole = "admin", 
   const settings = { featureFlags: flags, featureSettings: {}, codingAgentSettings: { harness: "codex" } } as unknown as WorkspaceSettings;
   const data = makeBootstrap({ viewerRole: viewerRole as never, workspaceSettings: settings, ...dataOverrides });
   const resolvedPage = page ?? (path.includes("/environments") ? "coding-environments" : "coding-sessions");
+  const router = createMemoryRouter([{ path: "*", element: <>
+    <CodingSessionsSettings page={resolvedPage} data={data} settings={settings} disabled={!["admin", "owner"].includes(viewerRole)} onToggleEnabled={onToggleEnabled} onNavigateSettings={onNavigateSettings} onOpenIntegration={onOpenIntegration} />
+    <LocationProbe />
+  </> }], { initialEntries: [path] });
   const view = render(
     <I18nProvider>
-      <MemoryRouter initialEntries={[path]}>
-        <CodingSessionsSettings page={resolvedPage} data={data} settings={settings} disabled={!["admin", "owner"].includes(viewerRole)} onToggleEnabled={onToggleEnabled} onNavigateSettings={onNavigateSettings} onOpenIntegration={onOpenIntegration} />
-        <LocationProbe />
-      </MemoryRouter>
+      <RouterProvider router={router} />
       <ActionDialogHost />
     </I18nProvider>,
   );
-  return { ...view, onToggleEnabled, onNavigateSettings, onOpenIntegration };
+  return { ...view, router, onToggleEnabled, onNavigateSettings, onOpenIntegration };
 }

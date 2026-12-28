@@ -207,7 +207,7 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "This item changed in another session", "code": "VERSION_CONFLICT", "staleIds": conflict.StaleIDs})
 		} else if errors.Is(err, store.ErrIssueDeleteAncestors) {
 			writeError(w, http.StatusRequestEntityTooLarge, store.ErrIssueDeleteAncestors.Error())
-		} else if input.IssueIDs != nil && store.IssueDeleteLimit(err) {
+		} else if store.IssueDeleteLimit(err, input.IssueIDs != nil) {
 			writeError(w, http.StatusRequestEntityTooLarge, "Issue deletion is limited to 1000 records")
 		} else if input.IssueIDs != nil && errors.Is(err, store.ErrMetadataWorkBudget) && !store.MetadataWorkContended(err) &&
 			!store.MayHaveCommitted(err) && !writeMayHaveCommitted(w) {

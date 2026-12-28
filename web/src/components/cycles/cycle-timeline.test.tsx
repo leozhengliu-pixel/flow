@@ -16,6 +16,20 @@ vi.mock('./use-cycle-graph', () => ({ useCycleGraph: () => ({ graph }) }))
 vi.mock('@/lib/theme', () => ({ THEME_CHANGE_EVENT: 'flow-theme-change' }))
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+it('marks only truncated cycle progress on the timeline', () => {
+  const cycle = { id: 'c1', number: 1, name: 'Cycle 1', status: 'completed', startsAt: graph.startDate, endsAt: graph.endDate } as Cycle
+  const card = () => <I18nProvider><CycleTimelineCard cycle={cycle} issues={[]} stats={cycleStats(cycle, [])} onOpen={vi.fn()}/></I18nProvider>
+  const view = render(card())
+  expect(view.queryByRole('status')).toBeNull()
+  try {
+    graph.truncated = true
+    view.rerender(card())
+    expect(view.getByRole('status')).toHaveTextContent('Progress is limited to 10,000 issues')
+  } finally {
+    delete graph.truncated
+  }
+})
+
 describe('timeline canvas theme changes', () => {
   it.each([true, false])('repaints mounted pixels with the new palette and cleans up (ResizeObserver: %s)', observerAvailable => {
     vi.stubGlobal('ResizeObserver', observerAvailable ? class { observe() {} disconnect() {} } : undefined)

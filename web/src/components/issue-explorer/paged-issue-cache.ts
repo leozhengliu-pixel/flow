@@ -39,6 +39,26 @@ export class PagedIssueCache {
   key(group: string, page: number) { return JSON.stringify([group, page]) }
   clear() { this.pages.clear(); this.owners.clear(); this.sizes.clear(); this.starts.clear(); this.cursors.clear(); this.bytes = 0 }
   contains(id: string) { return this.owners.has(id) }
+  remove(ids: string[]) {
+    const keys = new Set(ids.flatMap(id => [...this.owners.get(id) ?? []]))
+    const removed = new Map<string, number>()
+    for (const id of ids) this.owners.delete(id)
+    const keep = (issue: Issue) => this.owners.has(issue.id)
+    for (const key of keys) {
+      const page = this.pages.get(key)!
+      const before = page.items.length
+      page.items = page.items.filter(keep)
+      page.related = page.related?.filter(keep)
+      const size = blockBytes(page)
+      this.bytes += size - this.sizes.get(key)!
+      this.sizes.set(key, size)
+      const [group, index] = JSON.parse(key) as [string, number]
+      const delta = before - page.items.length, starts = this.starts.get(group)!
+      for (let i = index + 1; i < starts.length; i++) starts[i] -= delta
+      removed.set(group, (removed.get(group) ?? 0) + delta)
+    }
+    return removed
+  }
   private drop(key: string) {
     const block = this.pages.get(key)
     if (!block) return
