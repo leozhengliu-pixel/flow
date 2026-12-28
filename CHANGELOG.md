@@ -12,7 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Overview fields follow newer revisions even when a teammate restores the original text.
 - Live project and initiative updates keep the latest edit even within the same millisecond.
 - Project summaries keep newer edits when a rename finishes before an earlier summary save.
-- View icons, colors, filters and display options stay locked during a save and reopen for editing if it fails.
+- View icons, colors, filters, the clear filters shortcut and display options stay locked during a save and reopen for editing if it fails.
 - Saved breakdown counts can refresh while estimates retry after repeated failures.
 - Saved breakdowns refresh after combined teammate edits and batch updates.
 - Cancelling a color drag restores the previous color. Leaving HEX untouched no longer commits a preview.

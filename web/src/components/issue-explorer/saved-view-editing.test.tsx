@@ -119,6 +119,23 @@ describe('editing a saved view', () => {
       ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
   })
 
+  it('locks the clear filters shortcut until a refused save releases the draft', async () => {
+    const { data, savedView } = setup({ filters: [urgent] })
+    let refuse!: () => void
+    const update = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockResolvedValue(savedView)
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    const name = screen.getByLabelText('View name')
+    fireEvent.change(name, { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(name).toHaveAttribute('readonly')
+    fireEvent.keyDown(document.body, { altKey: true, shiftKey: true, code: 'KeyF' })
+    await act(async () => refuse())
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+  })
+
   it('hides the page toolbar, keeps the count row, and saves without resetting scope or owner', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ filters: [urgent] })

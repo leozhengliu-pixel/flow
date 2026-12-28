@@ -657,7 +657,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const shortcutActions = useRef({ clearAllFilters, saveBandToView, createViewFromBand, openCreate: () => setViewEditor('create'), favorite: () => { if (savedView && onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) } })
   useInsertionEffect(() => { shortcutActions.current = { clearAllFilters, saveBandToView, createViewFromBand, openCreate: () => setViewEditor('create'), favorite: () => { if (savedView && onToggleSavedViewFavorite) void onToggleSavedViewFavorite(savedView) } } })
   useEffect(() => {
-    if (refreshing) return
+    if (refreshing || viewSaving) return
     const onKey = (event: KeyboardEvent) => {
       if (!event.altKey || event.metaKey || event.ctrlKey || event.defaultPrevented) return
       if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable=true],[role=textbox]')) return
@@ -670,7 +670,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
-  }, [bandActive, creatingView, extraFilters.length, refreshing, savedView, viewEditor])
+  }, [bandActive, creatingView, extraFilters.length, refreshing, savedView, viewEditor, viewSaving])
   const editorMode = viewEditor === 'edit' && savedView ? 'edit' : viewEditor ? 'create' : undefined
   // Suggestions follow filter changes: a view being edited keeps its own icon / description until its filters change.
   const filtersChanged = editorMode !== 'edit' || !savedView || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(filtersFromSavedView(savedView)))
