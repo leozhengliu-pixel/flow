@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import * as api from '@/lib/api'
+import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { I18nProvider } from '@/i18n/i18n'
 import { backlog, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
@@ -13,13 +15,14 @@ import { IssueExplorerPage } from './issue-explorer-page'
 vi.mock('@nivo/bar', () => ({ ResponsiveBar: () => <svg/> }))
 
 afterEach(() => {
+  clearPagedIssueListCache()
   localStorage.clear()
   vi.restoreAllMocks()
 })
 
 const pages = ['workspace', 'assigned'] as const
 
-function showPage(page: typeof pages[number], data: BootstrapData, options: Partial<MyIssuesDisplayOptions>) {
+function showPage(page: typeof pages[number] | 'activity', data: BootstrapData, options: Partial<MyIssuesDisplayOptions>) {
   const slug = data.workspace.urlKey
   const key = page === 'workspace' ? `${slug}:issue-explorer:workspace:all` : `${slug}:my-issues:${page}`
   localStorage.setItem(`${key}:display`, JSON.stringify({ layout: 'list', grouping: 'none', ordering: 'priority', nestedSubIssues: false, ...options, properties: [...options.properties ?? ['id']] }))
@@ -68,4 +71,28 @@ it.each(pages)('reveals archived drill matches including triage on %s', async pa
   expect(screen.getByText(issue.title)).toBeVisible()
   expect(screen.getByText(triage.title)).toBeVisible()
   expect(screen.queryByText('Show hidden issues')).toBeNull()
+})
+
+const activityDate = '2026-08-03T12:00:00Z'
+
+function pagedReads(first = makeIssue(), matches = [first]) {
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async query => {
+    const items = query?.includeStatusHistory === undefined ? [first] : matches
+    return { total: items.length, items: items.map(issue => query?.includeViewerActivity ? { ...issue, myActivityAt: activityDate } : issue), hasMore: false }
+  })
+  const detail = vi.spyOn(api, 'fetchIssueRecord').mockImplementation(async id => matches.find(issue => issue.id === id)!)
+  return () => [groups.mock.calls.length, records.mock.calls.length, detail.mock.calls.length]
+}
+
+it.each(['workspace', 'activity'] as const)('keeps the My activity date in a paged %s drill', async page => {
+  const counts = pagedReads()
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  showPage(page, data, { properties: new Set(['id', 'myActivity']) })
+  expect(await screen.findByLabelText(/^My activity /)).toHaveAttribute('datetime', activityDate)
+  expect(counts()).toEqual([1, 1, 0])
+  await drillStatus()
+  expect(counts()).toEqual([1, 2, 0])
+  expect(screen.queryByLabelText('No activity')).toBeNull()
+  expect(screen.getByLabelText(/^My activity /)).toHaveAttribute('datetime', activityDate)
 })

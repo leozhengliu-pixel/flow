@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- The My activity date stays visible when you open issues from an Insights chart.
 - Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
 - Insights tells you when hidden groups leave matching issues out of the list.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.

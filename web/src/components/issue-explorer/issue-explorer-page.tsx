@@ -270,9 +270,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     return new Set(buildExplorerIssueGroups(issues, display, data, view).flatMap(group => group.issues.map(issue => issue.id))).size
   }, [bandActive, data, clearableFilters.length, display, filters, scopedIssues, view])
   // Keep the same scope as the list. Insights has its own archived-issues option.
-  const insightQuery = useDepsSnapshot([effectiveFilters, view, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
+  const insightQuery = useDepsSnapshot([effectiveFilters, view, scopedDisplayQuery.includeViewerActivity, JSON.stringify([scopedDisplayQuery.teamId, scopedDisplayQuery.includeSubTeams, scopeConditions])], () => ({
     teamId: scopedDisplayQuery.teamId,
     includeSubTeams: scopedDisplayQuery.includeSubTeams,
+    includeViewerActivity: scopedDisplayQuery.includeViewerActivity,
     filter: scopedDisplayQuery.filter,
   }))
   const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
