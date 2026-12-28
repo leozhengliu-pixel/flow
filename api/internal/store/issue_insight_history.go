@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,7 +19,7 @@ type IssueStatusInterval struct {
 
 // Call only with a bounded, authorized query page. Read transition metadata in
 // one query, without loading comments, actors, descriptions or workspace state.
-func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace string, issues []domain.Issue, states []domain.WorkflowState) (map[string][]IssueStatusInterval, error) {
+func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, query IssueRecordQuery, issues []domain.Issue, states []domain.WorkflowState) (map[string][]IssueStatusInterval, error) {
 	result := make(map[string][]IssueStatusInterval, len(issues))
 	if len(issues) == 0 {
 		return result, nil
@@ -39,9 +40,13 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 		}
 		return ""
 	}
-	args := []any{workspace}
+	args := []any{query.Workspace}
 	marks := make([]string, len(issues))
 	for i, issue := range issues {
+		// Resolve team workflow types only with team access.
+		if access := query.Access; access != nil && !access.Admin && !slices.Contains(access.VisibleTeamIDs, issue.Team.ID) {
+			issue.Team.ID = ""
+		}
 		byID[issue.ID] = issue
 		marks[i] = "?"
 		args = append(args, issue.ID)

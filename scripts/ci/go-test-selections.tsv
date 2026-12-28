@@ -1043,6 +1043,7 @@ dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
 dialect	./cmd/server	TestIssueStatusHistoryMemberStateTypes
+dialect	./cmd/server	TestIssueStatusHistorySharedIssue
 dialect	./cmd/server	TestIssueTaskDetailDuringPeerLag
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP

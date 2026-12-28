@@ -273,7 +273,7 @@ func TestCycleGraphStatusEntryType(t *testing.T) {
 		t.Fatal(err)
 	}
 	issues := []domain.Issue{issue}
-	history, err := f.store.IssueInsightIntervals(t.Context(), ws, issues, f.bootstrap.States)
+	history, err := f.store.IssueInsightIntervals(t.Context(), store.IssueRecordQuery{Workspace: ws}, issues, f.bootstrap.States)
 	if err != nil {
 		t.Fatal(err)
 	}
