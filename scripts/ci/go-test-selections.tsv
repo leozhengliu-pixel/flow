@@ -2561,6 +2561,7 @@ dialect	./internal/store	TestActualDeliveryWriterWarmReload
 dialect	./internal/store	TestAgentClaimReadbackLease
 dialect	./internal/store	TestAgentClaimRechecksCandidate
 dialect	./internal/store	TestAgentConversationPointDifferential
+dialect	./internal/store	TestAgentPromptMemberColumnCollation
 dialect	./internal/store	TestAgentPromptReadsStoredDocumentBodies
 dialect	./internal/store	TestAgentResumeSaveLocksRunBeforeBackup
 dialect	./internal/store	TestAgentRunStateSwapLocksRunFirstMySQL

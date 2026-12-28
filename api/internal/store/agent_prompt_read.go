@@ -84,7 +84,7 @@ func (s *SQLiteStore) ReadAgentPromptRecords(ctx context.Context, policy domain.
 			return nil, err
 		}
 	} else if len(users) > 0 {
-		requested, values := agentRequestedIDs(users, data.Viewer.ID)
+		requested, values := agentRequestedIDs(users, data.Viewer.ID, s.dialect == "mysql")
 		query := workspaceMemberJoin + " JOIN " + requested + " ON u.id=wanted.ref WHERE m.workspace_id=?"
 		values = append(values, data.Workspace.ID)
 		if len(guestTeams) > 0 && slices.ContainsFunc(users, func(id string) bool { return id != data.Viewer.ID }) {
@@ -169,10 +169,15 @@ func (s *SQLiteStore) readAgentDocument(ctx context.Context, tx *sqlTx, owner *R
 }
 
 // Preserve request order and test guest self membership before SQL collation.
-func agentRequestedIDs(ids []string, viewer string) (string, []any) {
+func agentRequestedIDs(ids []string, viewer string, mysqlMembers bool) (string, []any) {
+	arm := "SELECT ? AS ref,%d AS ordinal,%d AS is_self"
+	if mysqlMembers {
+		// Carry the stored ID's collation through the union.
+		arm = "SELECT id AS ref,%d AS ordinal,%d AS is_self FROM auth_users WHERE id=?"
+	}
 	parts, args := make([]string, len(ids)), make([]any, len(ids))
 	for i, id := range ids {
-		parts[i] = fmt.Sprintf("SELECT ? AS ref,%d AS ordinal,%d AS is_self", i, boolInt(id == viewer))
+		parts[i] = fmt.Sprintf(arm, i, boolInt(id == viewer))
 		args[i] = id
 	}
 	return "(" + strings.Join(parts, " UNION ALL ") + ") wanted", args
@@ -186,7 +191,7 @@ func visitAgentRecords(ctx context.Context, tx *sqlTx, owner *ResourceRead, work
 		expression = projectRecordWithoutProgressSQL(s.dialect)
 	}
 	return VisitMetadataBatches(ids, 1, func(batch []string) error {
-		requested, args := agentRequestedIDs(batch, "")
+		requested, args := agentRequestedIDs(batch, "", false)
 		from := " FROM workspace_metadata_records JOIN " + requested + " ON " + s.metadataRecordKeyEquals("record_key", "wanted.ref") + " WHERE workspace_key=? AND field=?"
 		args = append(args, workspace, field)
 		records := make([]metadataRecord, len(batch))
