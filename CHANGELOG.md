@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Recurring issue schedules regain keyboard focus after a forced reload if the same schedule returns and focus has not moved.
 - Keyboard focus returns to the same project link or timeline control after a forced directory reload if you have not moved focus.
 - Issue pickers keep your search when a reconnect reloads the same row on a list, board or cycle.
 - Project and initiative overviews restore unsaved names, summaries and descriptions when you return after a failed save.
