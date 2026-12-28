@@ -2448,6 +2448,26 @@ it.each(['deleted', 'batch', 'summary'])('keeps a paused title local on removal 
   expect(titleSave).not.toHaveBeenCalled()
 })
 
+it.each(['Other tab', 'One', 'Earlier'])('clears only the recovery covered by a title save (%s)', async current => {
+  const reply = pending<Response>()
+  const titleSave = vi.fn(() => reply.promise)
+  let first!: Issue
+  await openPage(previewList, { preview: true, titleSave, setupLabels(rows) { first = rows[0] } })
+  keepTitleRecovery(firstTitleKey, 'Earlier')
+  await openPreview(1)
+  typeTitle('One')
+  await openPreview(2)
+  expect(titleSave).toHaveBeenCalledOnce()
+  act(() => keepTitleRecovery(firstTitleKey, current))
+  reply.resolve(Response.json({ ...first, title: 'One', version: 2 }))
+  await advance(1000)
+  await openPreview(1)
+  expect(titleField()).toHaveTextContent('One')
+  expect(readTitleRecovery(firstTitleKey)).toBe(current === 'Other tab' ? current : undefined)
+  if (current === 'Other tab') expect(document.querySelector('a[download="issue-title.txt"]')?.getAttribute('href')).toContain('Other%20tab')
+  expect(titleSave).toHaveBeenCalledOnce()
+})
+
 it.each([409, 500])('keeps a queued title after an earlier recovery clears (%i)', async status => {
   keepTitleRecovery(firstTitleKey, 'Earlier')
   const one = pending<Response>(), third = pending<Response>()

@@ -406,7 +406,7 @@ import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
 import { discardLocalIssueHistory, loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
-import { keepTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
+import { titleRecoveryOnSave, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
 import { locallyCreatedAgentSession } from '@/lib/scale-activate-a-agent-echo'
@@ -3574,8 +3574,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     if (optimistic !== current) applyCurrentIssue(optimistic);
     try {
+      const clearRecovery = data && input.title !== undefined ? titleRecoveryOnSave(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id), input.title) : undefined;
       const updated = await updateIssue(issue.id, { ...input, expectedVersion: input.expectedVersion ?? current.version }, data?.workspace.urlKey);
-      if (data && input.title !== undefined) keepTitleRecovery(titleRecoveryKey(data.viewer.id, data.workspace.id, issue.id));
+      clearRecovery?.();
       if (data) noteIssueReply(updated, data);
       burst.settled = updated;
       if (finish()) applyCurrentIssue(updated);
