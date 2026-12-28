@@ -948,7 +948,8 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	if batch != nil {
 		if !rollover {
 			resources = slices.Values(sortedKeys(items))
-		} else if batch.limit > 1 && tx.dialect == "mysql" && len(tx.rolloverActivities) > 1 {
+		} else if batch.limit > 1 && tx.dialect == "mysql" {
+			// One candidate can still group three cycle links.
 			if err := tx.readImportPacket(ctx); err != nil {
 				return err
 			} else if tx.importPacket < 4<<20 {

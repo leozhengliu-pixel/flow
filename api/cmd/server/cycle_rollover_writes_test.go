@@ -271,7 +271,7 @@ func checkRolloverWrites(t *testing.T, n int) {
 		page = 90
 	}
 	packets := 0
-	if f.reader.config.Driver == "mysql" && n > 1 {
+	if f.reader.config.Driver == "mysql" {
 		packets = 1
 	}
 	pages := 0

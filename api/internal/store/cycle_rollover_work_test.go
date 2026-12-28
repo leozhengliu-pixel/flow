@@ -15,11 +15,13 @@ import (
 )
 
 func TestCycleRolloverWork(t *testing.T) {
-	t.Run("merge-only", func(t *testing.T) { checkCycleRolloverWork(t, false) })
-	t.Run("mixed", func(t *testing.T) { checkCycleRolloverWork(t, true) })
+	for _, scenario := range []string{"merge-only", "mixed", "single-packet"} {
+		t.Run(scenario, func(t *testing.T) { checkCycleRolloverWork(t, scenario) })
+	}
 }
 
-func checkCycleRolloverWork(t *testing.T, mixed bool) {
+func checkCycleRolloverWork(t *testing.T, scenario string) {
+	mixed := scenario == "mixed"
 	f := journalScaleDatabase(t)
 	s := &SQLiteStore{db: f.db, dialect: f.dialect, metadataResidency: newMetadataResidency()}
 	ws := f.data.Workspace.URLKey
@@ -29,6 +31,8 @@ func checkCycleRolloverWork(t *testing.T, mixed bool) {
 	ids := []string{"merge"}
 	if mixed {
 		ids = []string{"first", "fresh", "merge", "tail"}
+	} else if scenario == "single-packet" {
+		ids = []string{"merge", strings.Repeat("a", 160)}
 	}
 	keys := slices.Clone(ids)
 	if mixed {
@@ -46,13 +50,16 @@ func checkCycleRolloverWork(t *testing.T, mixed bool) {
 	for i, id := range ids {
 		issue := domain.Issue{ID: id, Identifier: fmt.Sprintf("MOVE-%d", i+1), Number: i + 1, Title: id,
 			Team: data.Teams[0], State: data.States[0], Creator: data.Viewer, Version: 3, CycleID: &oldCycle, CreatedAt: at, UpdatedAt: at}
-		if !mixed {
+		if scenario == "merge-only" {
 			issue.Description = strings.Repeat("x", 128<<10)
 		}
 		data.Issues = append(data.Issues, issue)
 		if id != "merge" {
 			data.Activities[id] = []domain.ActivityEvent{{ID: "add-" + id, Type: "issue.updated", Actor: data.Viewer, CreatedAt: next,
 				Metadata: domain.ActivityMetadata{"cycleBefore": oldCycle, "cycle": newCycle}}}
+			if scenario == "single-packet" {
+				data.Activities[id][0].Metadata["initialCycle"] = "initial"
+			}
 		}
 	}
 	if err := f.ImportIssues(t.Context(), ws, data.Issues); err != nil {
@@ -137,6 +144,10 @@ func checkCycleRolloverWork(t *testing.T, mixed bool) {
 			loaded[id], raw[id] = r.issue, r.raw
 		}
 		tx.beginIssueInbox()
+		if scenario == "single-packet" {
+			tx.importPacket = 256 << 10
+		}
+		links := 0
 		peak, scans, writes, grouped, reloads := 0, 0, 0, 0, 0
 		indexed, denied, page, retry := false, false, false, false
 		defer s.SetMetadataWorkLimitForTesting(limit)()
@@ -160,6 +171,8 @@ func checkCycleRolloverWork(t *testing.T, mixed bool) {
 		defer func() { restore() }()
 		ctx = WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			switch {
+			case strings.HasPrefix(q, activityCycleInsert):
+				links++
 			case strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records"):
 				reloads++
 			case strings.HasPrefix(q, "SELECT resource_id,id,data FROM workspace_content_records") && args[1] == "comment" && scans == 0 && mode == "refuse":
@@ -218,6 +231,15 @@ func checkCycleRolloverWork(t *testing.T, mixed bool) {
 		if mode == "commit" && (!indexed || mixed && (!retry || grouped != 1)) {
 			t.Fatalf("indexed=%t retry=%t groups=%d", indexed, retry, grouped)
 		}
+		if mode == "commit" && scenario == "single-packet" {
+			want := 2 // One edited link and one three-link insert.
+			if tx.dialect == "mysql" {
+				want = 4
+			}
+			if !page || links != want {
+				t.Fatalf("page admitted=%t link statements=%d want %d", page, links, want)
+			}
+		}
 		var got result
 		if mode != "rollback" {
 			got = result{tx.writtenBytes,
@@ -257,12 +279,21 @@ func checkCycleRolloverWork(t *testing.T, mixed bool) {
 		}
 		return got, peak
 	}
-	want, peak := run("single", s.MetadataWorkLimitForTesting())
-	run("rollback", s.MetadataWorkLimitForTesting())
-	for _, mode := range []string{"single", "refuse", "commit"} {
-		got, _ := run(mode, peak)
+	normal := s.MetadataWorkLimitForTesting()
+	want, peak := run("single", normal)
+	compare := func(mode string, limit int) {
+		t.Helper()
+		got, _ := run(mode, limit)
 		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s differs from single writes at %d bytes, charge %d want %d", mode, peak, got.charge, want.charge)
+			t.Fatalf("%s differs from single writes at %d bytes, charge %d want %d", mode, limit, got.charge, want.charge)
 		}
+	}
+	if scenario == "single-packet" {
+		compare("commit", normal)
+		return
+	}
+	run("rollback", normal)
+	for _, mode := range []string{"single", "refuse", "commit"} {
+		compare(mode, peak)
 	}
 }
