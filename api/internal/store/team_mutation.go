@@ -65,6 +65,7 @@ type teamMutationSnapshot struct {
 	oldStates     map[int]domain.WorkflowState
 	oldTemplates  map[int]domain.IssueTemplate
 	oldCycles     map[int]domain.Cycle
+	removedCycles map[string]string // Non-nil defers issue selection until reconciliation identifies each removed cycle's team.
 	cycleBacking  []domain.Cycle
 
 	oldTeams          []domain.Team
@@ -265,7 +266,10 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			if moving && s.dialect != "sqlite" {
 				snap.moveSettings = append(teamChain(next.TeamSettings, parent), snap.hintID)
 			}
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap)
+			if scopedSettings && settingsInput.InheritCycles != nil && *settingsInput.InheritCycles && !moving && settingsInput.DefaultStateID == nil && settingsInput.Access == nil {
+				snap.removedCycles = map[string]string{}
+			}
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap, nil)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
@@ -299,6 +303,10 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			return err
 		}
 		upserts, err := collectDirtyTeamRecords(eventType, aggregateID, &snap, next)
+		if err == nil && cascade != nil && len(snap.removedCycles) != 0 {
+			tx = cascade.tx
+			cascade, next.Issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, sortedKeys(snap.removedCycles), nil, snap.removedCycles)
+		}
 		if err != nil {
 			rollbackTeamMutation(&next, &snap, aggregateID)
 			if snap.deletion != nil {

@@ -73,7 +73,7 @@ func checkIssueColumnSet(ctx context.Context, tx *sqlTx, workspace string, colum
 // leaving existing issue identifiers and versions intact.
 func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, base *recordBase) error {
 	team := base.privateTeam
-	cascade, issues, err := s.loadTeamIssueCascade(ctx, tx, workspace, data, []string{team}, nil)
+	cascade, issues, err := s.loadTeamIssueCascade(ctx, tx, workspace, data, []string{team}, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, wor
 // opening one if needed. It resolves references against data in collection
 // order and holds the sequence for settings cascades. A nil snapshot means
 // the caller already holds the metadata locks.
-func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot) (*teamIssueCascade, []domain.Issue, error) {
+func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot, removed map[string]string) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
 	if len(teams) == 0 && (snap == nil || len(snap.moveSettings) == 0) {
 		return nil, nil, nil
@@ -144,8 +144,17 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		}
 	}
 	ids := []string{}
-	for start := 0; start < len(teams); start += 500 {
-		clause, args := bindList("team_id", teams[start:min(start+500, len(teams))])
+	column := "team_id"
+	if removed != nil {
+		column = "cycle_id"
+	}
+	for start := 0; start < len(teams) && (snap == nil || snap.removedCycles == nil); start += 500 {
+		clause, args := bindList(column, teams[start:min(start+500, len(teams))])
+		if removed != nil && len(teams) <= 500 {
+			if found, err := queryStrings(ctx, tx, "SELECT id FROM issue_records WHERE workspace_key=? AND "+clause+" LIMIT 1", append([]any{workspace}, args...)...); err != nil || len(found) == 0 {
+				return nil, nil, err
+			}
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
 		if err != nil {
 			_ = tx.Rollback()
@@ -195,16 +204,23 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		for _, row := range snap.oldTemplates {
 			keys = append(keys, RecordKey{"issueTemplates", row.ID})
 		}
-		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+		present, err := lockRecordRows(ctx, tx, workspace, keys, true)
+		if err != nil {
 			_ = tx.Rollback()
 			return nil, nil, err
+		}
+		for _, cycle := range snap.oldCycles {
+			if snap.removedCycles != nil && !present[RecordKey{"cycles", cycle.ID}] {
+				snap.removedCycles = nil
+				return s.loadTeamIssueCascade(ctx, tx, workspace, data, teams, snap, nil)
+			}
 		}
 	}
 	if len(teams) == 0 {
 		return nil, nil, nil
 	}
 	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
-	if err == nil && snap != nil {
+	if err == nil && snap != nil && snap.removedCycles == nil {
 		err = s.checkTeamIssueSet(ctx, tx, workspace, teams, records)
 	}
 	if err != nil {
@@ -217,9 +233,14 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 	cascade := &teamIssueCascade{tx: tx, base: make(map[string][]byte, len(order))}
 	issues := make([]domain.Issue, 0, len(order))
 	for _, id := range order {
-		issues = append(issues, refs.resolve(records[id].issue))
+		issue := refs.resolve(records[id].issue)
+		if removed != nil && removed[optionalString(issue.CycleID)] == issue.Team.ID {
+			issue.CycleID = nil
+		}
+		issues = append(issues, issue)
 		cascade.base[id] = records[id].raw
 	}
+	cascade.issues = issues
 	return cascade, issues, nil
 }
 
@@ -438,6 +459,9 @@ func collectTeamSettingsCascade(aggregateID string, snap *teamMutationSnapshot, 
 	for _, index := range sortedIndexes(snap.oldCycles) {
 		if id := snap.oldCycles[index].ID; !present[id] {
 			drop("cycles", id)
+			if snap.removedCycles != nil {
+				snap.removedCycles[id] = snap.oldCycles[index].TeamID
+			}
 		}
 	}
 	return nil
