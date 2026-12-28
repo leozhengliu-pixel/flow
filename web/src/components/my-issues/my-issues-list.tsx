@@ -276,13 +276,14 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     return [...(hideGroupHeaders ? [] : [...parent, header]), ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
   const [localMoves] = useState<RowMenuMoves>(() => new Map())
-  const moves = useContext(RowMenuContext)?.moves ?? localMoves
-  // Only transfer menus between unique appearances of an issue.
+  const reloadMoves = useContext(RowMenuContext)?.moves
+  // Reloads follow the exact group row. Local moves can follow a unique issue across groups.
   const menuMoves = useMemo(() => {
     const rows = new Map<string, RowMenuMoves | undefined>()
-    for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : moves)
+    if (reloadMoves) return rows
+    for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : localMoves)
     return rows
-  }, [groups, moves])
+  }, [groups, localMoves, reloadMoves])
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
   const desktopList = useDesktopLayout()
   const listId = useId()
@@ -304,7 +305,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
-    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuMoves={menuMoves.get(entry.issue.id)} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
+    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuId={reloadMoves && entry.key} menuMoves={reloadMoves ?? menuMoves.get(entry.issue.id)} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
@@ -332,7 +333,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
         {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
         {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
-        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuMoves={menuMoves.get(issue.id)} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
+        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuId={reloadMoves && `issue:${group.id}:${issue.id}`} menuMoves={reloadMoves ?? menuMoves.get(issue.id)} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
       </section>
     })}
   </div>

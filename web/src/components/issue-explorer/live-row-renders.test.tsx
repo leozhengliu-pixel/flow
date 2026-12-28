@@ -150,7 +150,7 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
 
 function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false) {
   const update = vi.fn()
-  render(<><button>Elsewhere</button>{cycle ? cyclePage(data) : <MemoryRouter><I18nProvider><TooltipProvider>
+  render(<><button>Elsewhere</button>{cycle ? <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{cyclePage(data)}</VirtuosoMockContext.Provider> : <MemoryRouter><I18nProvider><TooltipProvider>
     <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
       <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
         view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
@@ -195,14 +195,21 @@ it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'blurred', 'moved']
   expect(update).not.toHaveBeenCalled()
 })
 
-it.each(['returned', 'missing', 'blurred'])('restores priority only in the original label group after a delayed reload (%s)', async mode => {
+it.each(['list', 'board', 'cycle', 'virtual cycle'].flatMap(surface =>
+  ['returned', 'missing', 'blurred'].map(mode => ({ surface, mode }))
+))('restores priority only in the original label group after a delayed reload ($surface, $mode)', async ({ surface, mode }) => {
+  const cycle = surface.endsWith('cycle')
   const labels = [{ ...label, name: 'A' }, { ...label, id: 'label-2', name: 'B' }]
   const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
-  const item = makeIssue({ labels })
-  const result = { items: [item], total: 1, hasMore: false }
+  const item = makeIssue({ labels, cycleId: data.cycles[0].id })
+  const others = surface === 'virtual cycle' ? Array.from({ length: 80 }, (_, i) =>
+    makeIssue({ id: 'other-' + i, cycleId: item.cycleId, priority: 4, labels: [] })) : []
+  const result = { items: [item, ...others], total: 1 + others.length, hasMore: false }
   const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
   vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
-  const update = renderReloadView(data, { layout: 'list', grouping: 'label', properties: ['priority'] })
+  const display = { layout: surface === 'board' ? 'board' : 'list', grouping: 'label', properties: ['priority'] }
+  if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const update = renderReloadView(data, display, cycle)
   const triggers = () => screen.getAllByRole('combobox', { name: /high priority/i })
   await waitFor(() => expect(triggers()).toHaveLength(2))
   fireEvent.click(triggers()[1])
@@ -210,20 +217,24 @@ it.each(['returned', 'missing', 'blurred'])('restores priority only in the origi
   act(() => search.focus())
   fireEvent.change(search, { target: { value: 'urg' } })
   let finish!: () => void
-  reads.mockClear().mockImplementation(async query => query?.groupValue === labels[1].id
-    ? new Promise<typeof result>(resolve => { finish = () => resolve(mode === 'missing' ? { ...result, items: [makeIssue({ id: 'other' })] } : result) })
+  const missing = cycle ? { ...item, labels: labels.slice(0, 1) } : makeIssue({ id: 'other' })
+  reads.mockClear().mockImplementation(async query => cycle || query?.groupValue === labels[1].id
+    ? new Promise<typeof result>(resolve => { finish = () => resolve(mode === 'missing' ? { ...result, items: [missing, ...others] } : result) })
     : result)
   act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
   await waitFor(() => expect(finish).toBeDefined())
-  expect(triggers()).toHaveLength(1)
-  expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
+  if (cycle) expect(search).not.toBeInTheDocument()
+  else {
+    expect(triggers()).toHaveLength(1)
+    expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
+  }
   expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
   if (mode === 'blurred') {
     screen.getByText('Elsewhere').focus()
     screen.getByText('Elsewhere').blur()
   }
   await act(async () => finish())
-  await waitFor(() => expect(triggers()).toHaveLength(2))
+  await waitFor(() => expect(triggers()).toHaveLength(cycle && mode === 'missing' ? 1 : 2))
   expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
   if (mode === 'returned') {
     expect(triggers()[1]).toHaveAttribute('aria-expanded', 'true')
@@ -231,6 +242,6 @@ it.each(['returned', 'missing', 'blurred'])('restores priority only in the origi
     expect(restored).toHaveValue('urg')
     await waitFor(() => expect(restored).toHaveFocus())
   } else expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
-  expect(reads).toHaveBeenCalledTimes(2)
+  expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
   expect(update).not.toHaveBeenCalled()
 })

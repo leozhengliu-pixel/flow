@@ -158,7 +158,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     // Visible placeholders start their reads before the reload transfer retires.
     const [group] = JSON.parse(id)
     const key = cache.readKey(group, 0)
-    return layout === 'list' && !cache.peek(group, 0) && !pageErrors.has(key) && !!active.current?.pending.has(key)
+    return !cache.peek(group, 0) && !pageErrors.has(key) && !!active.current?.pending.has(key)
   })
   const loadingRef = useLatestRef(loading)
   const updateGroups = useCallback((next: Group[] | ((current: Group[]) => Group[])) => {
