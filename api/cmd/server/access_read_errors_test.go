@@ -311,7 +311,8 @@ func TestLoopLookupPropagatesReadErrors(t *testing.T) {
 			if method == "PATCH" {
 				id = slug
 			}
-			fault := failRoleRead(ctx, "WorkspaceRole")
+			// PostgreSQL and MySQL read the role together with the teams.
+			fault := failRoleRead(ctx, "issueQueryViewer")
 			serve(fault, method, id, 503)
 			if !fault.fired.Load() {
 				t.Errorf("%s did not reach team policy", method)
