@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Closing the status menu returns to the issue preview without restarting its history request.
 - Returning to an initiative reuses unchanged project update indicators.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.

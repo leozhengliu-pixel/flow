@@ -4,6 +4,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import * as api from '@/lib/api'
 import { reportIssueUpdateError } from '@/lib/issue-update-errors'
 import { toast } from '@/lib/toast'
@@ -92,6 +93,30 @@ describe('row context menu', () => {
     await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(issue.id, { teamId: target.id }))
     expect(link).toHaveAttribute('data-issue-row-id', issue.id)
     if (mode === 'labels') expect(headers.filter(header => header.isConnected)).toHaveLength(2)
+  })
+
+  it('shares the pending status preview when the same row regains focus', async () => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    let finish!: () => void
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ comments: [], activities: [] })
+    }))
+    const issue = issueToExplorerRow(makeIssue({ id: 'pending-status', version: 5 }), 'workspace')
+    render(<I18nProvider><TooltipProvider delayDuration={0}><MyIssuesList
+      groups={[{ id: 'all', label: 'All', issues: [issue] }]}
+    /></TooltipProvider></I18nProvider>)
+    const status = screen.getByLabelText(/Current status is/)
+    await userEvent.hover(status)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    await userEvent.click(status)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(status).toHaveFocus())
+    expect(await screen.findByRole('tooltip')).toBeInTheDocument()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read.mock.calls[0][1]?.aborted).toBe(false)
+    await act(async () => finish())
   })
 
   it('reloads status history for a new revision and ignores an aborted reply', async () => {

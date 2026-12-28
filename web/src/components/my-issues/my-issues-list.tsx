@@ -7,7 +7,7 @@ import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
-import { createContext, memo, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useI18n } from '@/i18n/i18n'
 import { Virtuoso, type Components } from 'react-virtuoso'
 import * as ContextMenu from '@radix-ui/react-context-menu'
@@ -565,25 +565,39 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
   const revision = JSON.stringify([issue.id, issue.state.id, issue.version ?? issue.updatedAt])
+  // Opening the menu hides the preview. Escape can restore it on the same row.
+  const pending = useRef<{ controller: AbortController; done: Promise<ActivityEvent[]> } | undefined>(undefined)
+  const read = useCallback(() => {
+    if (pending.current) return pending.current.done
+    const controller = new AbortController()
+    const done = fetchIssueHistory(issue.id, controller.signal).then(page => {
+      if (!controller.signal.aborted) statusHistoryCache.set(revision, page.activities)
+      return page.activities
+    }).finally(() => { if (pending.current?.controller === controller) pending.current = undefined })
+    pending.current = { controller, done }
+    return done
+  }, [issue.id, revision])
+  useEffect(() => () => {
+    pending.current?.controller.abort()
+    pending.current = undefined
+  }, [revision])
   return <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
-    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={revision} revision={revision} issue={issue}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={revision} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
 const statusHistoryCache = new LoaderResultCache<ActivityEvent[]>(undefined, 64)
 registerSessionCacheClearer(() => statusHistoryCache.expire())
 
-function RowStatusHover({ issue, revision }: { issue: MyIssuesRowData; revision: string }) {
+function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; revision: string; read: () => Promise<ActivityEvent[]> }) {
   const app = useContext(ApplicationStoreContext)
   const [activities, setActivities] = useState(() => statusHistoryCache.get(revision))
   useEffect(() => {
     if (activities) return
-    const controller = new AbortController()
-    void fetchIssueHistory(issue.id, controller.signal).then(page => {
-      if (!controller.signal.aborted) { statusHistoryCache.set(revision, page.activities); setActivities(page.activities) }
-    }).catch(() => { if (!controller.signal.aborted) setActivities([]) })
-    return () => controller.abort()
-  }, [activities, issue.id, revision])
+    let closed = false
+    void read().then(rows => { if (!closed) setActivities(rows) }, () => { if (!closed) setActivities([]) })
+    return () => { closed = true }
+  }, [activities, read])
   const states = app?.data && issue.teamId ? teamWorkflowStates(app.data, issue.teamId) : app?.data?.states
   return <StatusHoverPreview state={issue.state} activities={activities ?? []} loading={!activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
 }
