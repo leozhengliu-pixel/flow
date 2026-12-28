@@ -1034,6 +1034,9 @@ dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
+dialect	./cmd/server	TestIssueIndexDeleteCost
+dialect	./cmd/server	TestIssueIndexDeleteDifferential
+dialect	./cmd/server	TestIssueIndexDeleteStatements
 dialect	./cmd/server	TestIssueLabelBatchReceiptAfterCommit
 dialect	./cmd/server	TestIssueLabelIntentAdmissionRace
 dialect	./cmd/server	TestIssueLabelIntentDecodeAllocations
@@ -3390,6 +3393,7 @@ dialect	./internal/store	TestIssueInboxRechecksRepeatedNotification
 dialect	./internal/store	TestIssueInboxRepeatedRead
 dialect	./internal/store	TestIssueInboxReplacementSignal
 dialect	./internal/store	TestIssueInboxUsesLockedRows
+dialect	./internal/store	TestIssueIndexDeleteDifferential
 dialect	./internal/store	TestIssueLabelIntentBehindDirectory
 dialect	./internal/store	TestIssueLabelProjection
 dialect	./internal/store	TestIssueMetadataConflictRetryGolden
