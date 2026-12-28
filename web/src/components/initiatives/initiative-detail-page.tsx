@@ -4,7 +4,6 @@ import { useServerDraft } from '@/hooks/use-server-draft'
 import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
-import { createSerialSave } from '@/lib/serial-save'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ProjectUpdateIndicators, useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
@@ -194,8 +193,6 @@ export function InitiativeDetailPage(props: Props) {
   const editingView = storedViews.find(view => view.id === editingViewId)
   if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
-  const displaySaves = useRef(new Map<string, { save: ReturnType<typeof createSerialSave>; changes: Partial<InitiativeViewDraft> }>())
-  const [pending, setPending] = useState<typeof displaySaves.current>(() => new Map())
   const activeView = tab === 'view' ? storedViews.find(view => view.slugId === props.viewId || view.id === props.viewId) : undefined
   const update = useStableCallback((input: InitiativeMutationInput) => onUpdate(initiative.id, input))
   // Explicit choices are not in this page's props; the menus ask the server when opened.
@@ -211,7 +208,7 @@ export function InitiativeDetailPage(props: Props) {
 
   // Follow each saved field independently while another setting is being edited.
   const viewId = activeView?.id
-  useResetOnChange([viewId, activeView?.query], () => { if (activeView) setRoadmapQuery(pending.get(activeView.id)?.changes.query ?? activeView.query) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.query], () => { if (activeView) setRoadmapQuery(activeView.query) }, { runOnMount: true })
   useResetOnChange([viewId, activeView?.zoom], () => { if (activeView) setRoadmapZoom(activeView.zoom) }, { runOnMount: true })
   useResetOnChange([viewId, activeView?.health], () => { if (activeView) setRoadmapHealth(activeView.health) }, { runOnMount: true })
   useResetOnChange([viewId, activeView?.properties.health, activeView?.properties.priority, activeView?.properties.lead], () => {
@@ -237,17 +234,7 @@ export function InitiativeDetailPage(props: Props) {
   }
   const persistViewDisplay = (changes: Partial<Pick<InitiativeStoredView, 'zoom'|'query'|'health'|'properties'>>) => {
     if (!activeView) return
-    const { id } = activeView
-    const prior = displaySaves.current.get(id)
-    const next = { save: prior?.save ?? createSerialSave(), changes: { ...prior?.changes, ...changes } }
-    setPending(new Map(displaySaves.current.set(id, next)))
-    const input = initiativeViewMutation(initiative.id, { ...activeView, ...next.changes })
-    const clear = () => {
-      if (displaySaves.current.get(id) !== next) return
-      displaySaves.current.delete(id)
-      setPending(new Map(displaySaves.current))
-    }
-    void next.save(async () => { await props.onUpdateSavedView(id, input) }).then(clear, clear)
+    void props.onUpdateSavedView(activeView.id, initiativeViewMutation(initiative.id, { ...activeView, ...changes }))
   }
   const changeRoadmapQuery = (query: string) => { setRoadmapQuery(query); persistViewDisplay({ query }) }
   const changeRoadmapHealth = (health?: Project['health']) => { setRoadmapHealth(health); persistViewDisplay({ health }) }
@@ -781,7 +768,7 @@ export function InlineCommentEditor({ comment, onCancel, onSave }: { comment: In
 
 function ActivityDisplayMenu({ value, onChange }: { value: { updates: boolean; comments: boolean; activity: boolean }; onChange: (value: { updates: boolean; comments: boolean; activity: boolean }) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Display options" type="button"><SlidersHorizontal size={14}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="li-menu"><DropdownMenu.Label>Show in activity</DropdownMenu.Label>{(['updates', 'comments', 'activity'] as const).map(property => <DropdownMenu.CheckboxItem checked={value[property]} key={property} onCheckedChange={() => onChange({ ...value, [property]: !value[property] })}>{value[property] && <Check size={12}/>} {titleCase(property)}</DropdownMenu.CheckboxItem>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
 function OverviewProjectDisplayMenu({ properties, onChange }: { properties: Set<string>; onChange: (properties: Set<string>) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Display options" type="button"><SlidersHorizontal size={14}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="li-menu"><DropdownMenu.Label>Display properties</DropdownMenu.Label>{(['health', 'priority', 'lead', 'target', 'status'] as const).map(property => <DropdownMenu.CheckboxItem checked={properties.has(property)} key={property} onCheckedChange={() => { const next = new Set(properties); if (next.has(property)) next.delete(property); else next.add(property); onChange(next) }}>{properties.has(property) && <Check size={12}/>} {property === 'target' ? 'Target date' : titleCase(property)}</DropdownMenu.CheckboxItem>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
-function RoadmapFilterMenu({ query, health, onQuery, onHealth }: { query: string; health?: Project['health']; onQuery: (value: string) => void; onHealth: (value?: Project['health']) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Add filter" type="button"><Filter size={14}/>{(query || health) && <i/>}</button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="li-menu li-roadmap-filter"><div className="li-menu-search"><input autoFocus aria-label="Filter projects" placeholder="Filter projects…" onKeyDown={event => { if (event.key.length === 1) event.stopPropagation() }} value={query} onChange={event => onQuery(event.target.value)}/></div><DropdownMenu.Label>Health</DropdownMenu.Label>{(['onTrack', 'atRisk', 'offTrack', 'noUpdate'] as Project['health'][]).map(value => <DropdownMenu.Item key={value} onSelect={() => onHealth(value)}><span className={`li-update-health is-${value}`}/>{healthLabel(value)}{health === value && <Check className="li-menu-end" size={13}/>}</DropdownMenu.Item>)}{(query || health) && <><DropdownMenu.Separator/><DropdownMenu.Item onSelect={() => { onQuery(''); onHealth(undefined) }}>Clear filters</DropdownMenu.Item></>}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
+function RoadmapFilterMenu({ query, health, onQuery, onHealth }: { query: string; health?: Project['health']; onQuery: (value: string) => void; onHealth: (value?: Project['health']) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Add filter" type="button"><Filter size={14}/>{(query || health) && <i/>}</button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="li-menu li-roadmap-filter"><div className="li-menu-search"><input autoFocus aria-label="Filter projects" placeholder="Filter projects…" value={query} onChange={event => onQuery(event.target.value)}/></div><DropdownMenu.Label>Health</DropdownMenu.Label>{(['onTrack', 'atRisk', 'offTrack', 'noUpdate'] as Project['health'][]).map(value => <DropdownMenu.Item key={value} onSelect={() => onHealth(value)}><span className={`li-update-health is-${value}`}/>{healthLabel(value)}{health === value && <Check className="li-menu-end" size={13}/>}</DropdownMenu.Item>)}{(query || health) && <><DropdownMenu.Separator/><DropdownMenu.Item onSelect={() => { onQuery(''); onHealth(undefined) }}>Clear filters</DropdownMenu.Item></>}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
 function RoadmapDisplayMenu({ properties, onChange }: { properties: { health: boolean; priority: boolean; lead: boolean }; onChange: (value: { health: boolean; priority: boolean; lead: boolean }) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Display options" type="button"><SlidersHorizontal size={14}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="li-menu"><DropdownMenu.Label>Display properties</DropdownMenu.Label>{(['health', 'priority', 'lead'] as const).map(property => <DropdownMenu.CheckboxItem checked={properties[property]} key={property} onCheckedChange={() => onChange({ ...properties, [property]: !properties[property] })}>{properties[property] && <Check size={12}/>} {titleCase(property)}</DropdownMenu.CheckboxItem>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
 function ZoomMenu({ zoom, onZoom }: { zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Zoom" type="button">{zoom}<ChevronDown size={11}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="li-menu li-zoom-menu"><div className="li-menu-search"><input aria-label="Zoom" placeholder="Zoom"/></div>{(['Year', 'Quarter', 'Month', 'Week'] as TimelineZoom[]).map((item, index) => <DropdownMenu.Item key={item} onSelect={() => onZoom(item)}>{item}<kbd>{['Y', 'Q', 'M', 'W'][index]}</kbd>{zoom === item && <Check className="li-menu-end" size={13}/>}</DropdownMenu.Item>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }
 

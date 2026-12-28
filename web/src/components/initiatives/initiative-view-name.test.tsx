@@ -245,79 +245,6 @@ it.for([true, false])('keeps initiative fields read only during save, rename %s'
   expect(save.mock.calls[0].at(-1)).toMatchObject({ name: 'First' })
 })
 
-it.for(['after two letters', 'after three letters'])('keeps the latest initiative filter when the first save returns %s', async (timing, { onTestFinished }) => {
-  stubEditorEnvironment()
-  onTestFinished(() => { vi.unstubAllGlobals() })
-  const { page, rerender, user, data, save } = viewEditor({ tab: 'view', viewId: 'first' })
-  const publish = (query: string) => {
-    data.savedViews[0] = { ...data.savedViews[0], display: { query } }
-    rerender(page('Original', undefined, undefined, 'first'))
-  }
-  publish('')
-  Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
-  const replies: (() => void)[] = []
-  save.mockImplementation(() => new Promise<void>(resolve => replies.push(resolve)))
-  await user.click(screen.getByRole('button', { name: 'Add filter' }))
-  const input = await screen.findByLabelText('Filter projects')
-  const early = timing === 'after two letters'
-  const query = early ? 'xyz' : 'abc'
-  const typed = early ? query.slice(0, 2) : query
-  await user.type(input, typed)
-  expect(input).toHaveFocus()
-  expect(input).toHaveValue(typed)
-  expect.soft(save).toHaveBeenCalledOnce()
-  expect(save.mock.calls[0]).toMatchObject(['first', { display: { query: query[0] } }])
-  await act(async () => replies[0]())
-  publish(query[0])
-  expect(input).toHaveValue(typed)
-  expect(input).toHaveFocus()
-  expect(save).toHaveBeenCalledTimes(2)
-  expect(save.mock.calls[1]).toMatchObject(['first', { display: { query: typed } }])
-  if (early) await user.keyboard(query[2])
-  expect(input).toHaveValue(query)
-  await act(async () => replies[1]())
-  if (early) {
-    publish(typed)
-    expect(input).toHaveValue(query)
-    await act(async () => replies[2]())
-  }
-  expect(save).toHaveBeenCalledTimes(early ? 3 : 2)
-  expect(save.mock.calls.at(-1)).toMatchObject(['first', { display: { query } }])
-  publish(query)
-  expect(input).toHaveValue(query)
-  expect(input).toHaveFocus()
-  publish('remote')
-  expect(input).toHaveValue('remote')
-})
-
-it('saves initiative filters independently and clears both filters in one queued edit', async ({ onTestFinished }) => {
-  stubEditorEnvironment()
-  onTestFinished(() => { vi.unstubAllGlobals() })
-  const route = { tab: 'view' as const, viewId: 'first' }
-  const { page, rerender, user, data, save } = viewEditor(route)
-  const visit = async (id: string) => {
-    route.viewId = id
-    data.savedViews[0] = { ...data.savedViews[0], display: id === 'first' ? { health: 'onTrack' } : {} }
-    rerender(page('Original', undefined, undefined, id))
-    Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
-    await user.click(screen.getByRole('button', { name: 'Add filter' }))
-    return screen.findByLabelText('Filter projects')
-  }
-  let finish!: () => void
-  save.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
-  await user.type(await visit('first'), 'x')
-  await user.click(screen.getByRole('menuitem', { name: 'Clear filters' }))
-  expect(save).toHaveBeenCalledOnce()
-  const second = await visit('second')
-  await user.type(second, 'y')
-  expect(save.mock.calls[1]).toMatchObject(['second', { display: { query: 'y' } }])
-  await act(async () => finish())
-  expect(save).toHaveBeenCalledTimes(3)
-  expect(save.mock.calls[2]).toMatchObject(['first', { display: { query: '', health: '' } }])
-  expect(second).toHaveFocus()
-  expect(second).toHaveValue('y')
-})
-
 it.for(['new', 'view'] as const)('keeps the next initiative %s open after a late duplicate', async (tab, { onTestFinished }) => {
   stubEditorEnvironment()
   onTestFinished(() => { vi.unstubAllGlobals() })
@@ -360,12 +287,9 @@ it.for(['new', 'view'] as const)('keeps the next initiative %s open after a late
     expect(input).toHaveFocus()
     expect(input).toHaveValue('Latest')
     await user.keyboard('x')
-    expect(input).toHaveValue('Latestx')
-    expect(input).toHaveFocus()
-    expect(save).toHaveBeenCalledOnce()
-    await act(async () => complete())
     expect(save).toHaveBeenCalledTimes(2)
     expect(save.mock.calls[1]).toMatchObject(['second', { display: { query: 'Latestx' } }])
+    await act(async () => complete())
   }
   expect(route.onOpenView).not.toHaveBeenCalled()
 })

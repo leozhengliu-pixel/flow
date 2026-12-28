@@ -4580,9 +4580,8 @@ export function createSavedView(
 export function updateSavedView(
   viewId: string,
   input: SavedViewMutationInput,
-  workspace = currentWorkspaceKey(),
 ): Promise<SavedView> {
-  return workspaceRequest(workspace)(`/api/views/${viewId}`, {
+  return request(`/api/views/${viewId}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
