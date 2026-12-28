@@ -342,6 +342,10 @@ func TestProjectProgressEstimateMove(t *testing.T) {
 					t.Fatal(err)
 				}
 				runProjectProgressFixture(t, view, ws)
+				// The job wrote the history to SQL. Install it as a running server's refresh does.
+				if err := view.ReloadWorkspaceFromSQLForTesting(ctx, ws); err != nil {
+					t.Fatal(err)
+				}
 				prior := documentPointStoredProject(t, f, issue.Project.ID)
 				if len(prior.ProgressHistory) < 2 || prior.ProgressHistory[0].ScopeEstimate != 1 {
 					t.Fatalf("before move %+v", prior.ProgressHistory)
