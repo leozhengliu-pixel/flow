@@ -130,6 +130,11 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       reload(value => value + 1)
     }, delay)
   }, [setRetry])
+  const remoteRefresh = useCallback((points = true, refill = false) => {
+    pointsPending.current ||= points
+    if (reloadQueued.current) return requestRefresh(80, false)
+    edits.current.changed(() => requestRefresh(80, false), refill)
+  }, [requestRefresh])
   const settle = useCallback((request: ListRequest) => {
     if (listRequestBusy(request) || request.abort.signal.aborted) return
     if (!request.pageParts.size) request.removals.clear()
@@ -254,6 +259,8 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       request.abort.signal.addEventListener('abort', () => inherited.abort(), { once: true })
     } else cancelLocalTotal()
     active.current = request
+    // An invalidation and its collection revision can both arrive before the same reload.
+    edits.current.covered()
     reloadQueued.current = false
     pointsPending.current = false
     const changed = renderedSignature.current !== signature
@@ -337,7 +344,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     return () => { request.retryTimer?.abort(); request.abort.abort() }
   }, [cancelLocalTotal, readBaseTotal, readController, requestKey, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
   const [mounted] = useState(() => new Set<{ id: string }>())
-  const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
+  const invalidateSelection = useLatestRef((target?: string | Issue, removed = false, foreign = true) => {
     const { selectedIds, onSelectIssue } = rowProps
     if (!selectedIds?.size || !onSelectIssue) return
     if (target) {
@@ -349,7 +356,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         if (typeof target === 'string' || target.isSummary || target.needsDetailRefresh) {
           // Only mounted pages will revalidate an incomplete update.
           if (![...mounted].some(row => row.id === id)) return pruneIssue(id)
-          return typeof target === 'string' ? undefined : requestRefresh()
+          return typeof target === 'string' ? undefined : foreign ? remoteRefresh() : requestRefresh()
         }
         // A selected row can outlive its page. Only carry uncertain matches across unrelated edits.
         const unchanged = () => !issueQueryChanged(previous, target, query, 'filter')
@@ -362,13 +369,17 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     for (const id of selectedIds) if (!known.has(id)) pruneIssue(id)
   })
   const forcedEventId = useRef<string>(undefined), selectionVersions = useRef(new Map<string, number>())
+  const observedIssues = useRef(data.issues)
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
     collectionRevision.current = data.issueCollectionRevision
-    // The invalidation event already identifies the affected selections.
-    requestRefresh()
-  }, [data.issueCollectionRevision, requestRefresh])
+    // Local deletions also replace the issue array. Remote refetch revisions leave it intact.
+    if (observedIssues.current !== data.issues && !onlyRemoteIssues(observedIssues.current, data.issues)) {
+      edits.current.cancel()
+      requestRefresh()
+    } else remoteRefresh()
+  }, [data.issueCollectionRevision, data.issues, remoteRefresh, requestRefresh])
   useEffect(() => {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
@@ -428,16 +439,13 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         clearTimeout(refreshTimer.current)
         setRetry(value => value + 1)
       } else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
-        // This refresh covers all groups and marks every cached page in this list for revalidation.
-        if (edits.current.pending()) edits.current.cancel()
-        requestRefresh()
+        remoteRefresh(true, Boolean(removed?.size))
       }
     }
     const events = [ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS]
     events.forEach(name => window.addEventListener(name, invalidate))
     return () => events.forEach(name => window.removeEventListener(name, invalidate))
-  }, [cache, cancelLocalTotal, invalidateSelection, requestRefresh, updateGroups])
-  const observedIssues = useRef(data.issues)
+  }, [cache, cancelLocalTotal, invalidateSelection, remoteRefresh, requestRefresh, updateGroups])
   useEffect(() => {
     if (observedIssues.current === data.issues) return
     // Merging a summary creates a new object. The whole series still identifies remote edits.
@@ -456,7 +464,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       if (confirmedIssueChoices.has(issue) || selectionVersions.current.get(issue.id) === issue.version) {
         const unchanged = () => !before || !issueQueryChanged(before, issue, queryRef.current, 'filter')
         if (!issueMayMatchQuery(issue, queryRef.current, dataRef.current, unchanged)) invalidateSelection.current(issue.id, true)
-      } else if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)
+      } else if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue, false, foreign)
       if ((groupSelection.current.records.get(issue.id)?.version ?? Infinity) < issue.version) { groupSelection.current.records.set(issue.id, issue); updated = true }
       if (previous) updated = true
       const query = queryRef.current
@@ -484,8 +492,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       } else read()
     }
     if (refresh && foreign) {
-      pointsPending.current ||= estimatesChanged
-      edits.current.changed(() => requestRefresh(80, false))
+      remoteRefresh(estimatesChanged)
     } else if (refresh || (!foreign && updated && edits.current.pending())) {
       edits.current.cancel()
       requestRefresh(80, estimatesChanged)
@@ -495,9 +502,9 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     // Publish loaded rows and their actions while the server checks order and membership.
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, cancelLocalTotal, data.issues, invalidateSelection, readBaseTotal, requestRefresh, rowProps.selectedIds])
+  }, [cache, cancelLocalTotal, data.issues, invalidateSelection, readBaseTotal, remoteRefresh, requestRefresh, rowProps.selectedIds])
   const acceptPage = useCallback((request: ListRequest, group: string, index: number, cursor: string | undefined,
-    { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean) => {
+    { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean, publish = true) => {
     request.removals.delete(removed)
     const key = cache.key(group, index)
     if (!cache.hasCursor(group, index) || cursor !== cache.cursors.get(key)) return
@@ -523,7 +530,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         refreshed ? new Set([...mounted].map(row => row.id)) : undefined)
       const end = start + page.items.length
       if (count && end >= count) rebuilt.current.delete(group)
-      recordsRef.current?.(cache.records(), refreshed)
+      if (publish) recordsRef.current?.(cache.records(), refreshed)
       updateGroups(current => current.map(item => item.value !== group ? item : {
         ...item, loaded: page.hasMore ? Math.max(item.loaded, end) : end, hasMore: page.hasMore && (end >= item.loaded || item.hasMore),
       }))
@@ -578,10 +585,19 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
     const cursor = cache.cursors.get(cache.key(group, pageIndex))
     const signal = AbortSignal.any([request.abort.signal])
     const part = request.pageParts.get(key) ?? readParts()
-    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)).then(result => {
-      if (request.abort.signal.aborted) return
+    const read = (cursor?: string) => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)
+    void singleReadAttempt(signal, async () => {
+      const result = await read(cursor)
+      const next = result.page.nextCursor
+      // Publish a changed boundary together so a checked row can move between mounted pages.
+      const adjacent = next && next !== cache.cursors.get(cache.key(group, pageIndex + 1)) && cache.peek(group, pageIndex + 1)
+      const following = adjacent && [...mounted].some(row => adjacent.items.some(issue => issue.id === row.id)) ? await read(next) : undefined
+      return { result, following, next }
+    }).then(({ result, following, next }) => {
+      if (signal.aborted || key !== cache.readKey(group, pageIndex)) return
       request.pageParts.delete(key)
-      acceptPage(request, group, pageIndex, cursor, result, true)
+      acceptPage(request, group, pageIndex, cursor, result, true, !following)
+      if (following) acceptPage(request, group, pageIndex + 1, next, following, true)
     }).catch(error => {
       // One wake-up for all stale pages. Only mounted probes read again.
       if (request.abort.signal.aborted) return
@@ -596,7 +612,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
         setRevision(value => value + 1)
       }, () => undefined)
     }).finally(() => { request.pending.delete(key); settle(request) })
-  }, [cache, signature, acceptPage, setRevision, readFailed, workspaceKey, settle])
+  }, [cache, mounted, signature, acceptPage, setRevision, readFailed, workspaceKey, settle])
   const milestoneById = useMemo(() => {
     if (query.groupBy !== 'milestone') return
     const index = new Map<string, ProjectMilestone>()

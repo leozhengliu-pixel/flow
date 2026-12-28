@@ -22,7 +22,7 @@ import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
-const viewport = vi.hoisted(() => ({ cards: 10, draw: vi.fn(), row: vi.fn() }))
+const viewport = vi.hoisted(() => ({ cards: 10, realRows: false, draw: vi.fn(), row: vi.fn() }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
@@ -31,19 +31,20 @@ vi.mock('react-virtuoso', async () => {
       const [start, setStart] = React.useState(0)
       return <><button onClick={refresh}>Refresh board viewport</button><button onClick={() => setStart(start + 100)}>Next card viewport</button>{Array.from({ length: Math.min(totalCount - start, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(start + index)}</React.Fragment>)}</>
     },
-    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style, id }: { id?: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
+    GroupedVirtuoso: ({ computeItemKey, groupCounts, groupContent, itemContent, style, id }: { computeItemKey: (index: number) => React.Key; id?: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     viewport.draw()
     const [start, setStart] = React.useState(0)
     let offset = 0
     return <div id={id} data-testid="paged-list" style={style}><button onClick={() => setStart(start + 100)}>Next page viewport</button><button onClick={() => setStart(95)}>Page boundary</button>{groupCounts.map((count, group) => {
       const base = offset; offset += count
-      return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={index}>{itemContent(base + start + index, group)}</div>)}</section>
+      return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={viewport.realRows ? computeItemKey(base + start + index + group + 1) : index}>{itemContent(base + start + index, group)}</div>)}</section>
     })}</div>
   } }
 })
 vi.mock('@/components/my-issues/my-issues-list', async importOriginal => {
   const actual = await importOriginal<typeof import('@/components/my-issues/my-issues-list')>()
   return { ...actual, MyIssuesRow: (props: React.ComponentProps<typeof actual.MyIssuesRow> & { showSubIssueProgress?: boolean }) => {
+    if (viewport.realRows) return <actual.MyIssuesRow {...props}/>
     viewport.row(props)
     const { issue, onOpen, nestedLines, showSubIssueProgress } = props
     return <button data-depth={nestedLines?.length ?? 0} data-parent={issue.parent?.title} data-progress={String(showSubIssueProgress ?? true)}
@@ -1924,10 +1925,10 @@ it('resolves milestone headings without flattening the catalog per group', async
 
 describe('manual order across page boundaries', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers() })
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => { viewport.realRows = false; vi.useRealTimers() })
   const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const cursors = () => vi.mocked(listIssueRecords).mock.calls.map(([query]) => query?.cursor)
-  function mount(layout: 'list' | 'board', count = 101, nested = false, selectedIds?: Set<string>) {
+  function mount(layout: 'list' | 'board', count = 101, nested = false, selectedIds?: Set<string>, onTotalChange?: (count: number) => void) {
     const rows = Array.from({ length: count }, (_, i) => makeIssue({ id: String(i), title: 'Row ' + i, state: backlog, version: 1, sortOrder: i }))
     const server = { rows, count }
     vi.mocked(listIssueRecordGroups).mockImplementation(async () => ({ groups: [{ value: backlog.id, count: server.count }] }))
@@ -1937,14 +1938,20 @@ describe('manual order across page boundaries', () => {
     })
     let data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {} })
     const prune = vi.fn()
+    const menu = viewport.realRows ? { onContextAction: vi.fn(), displayProperties: new Set(['id'] as const) } : {}
     const view = () => <I18nProvider><PagedIssueList data={data} layout={layout} nestedSubIssues={nested}
-      selectedIds={selectedIds} onSelectIssue={vi.fn()} onPruneIssue={prune}
+      {...menu} selectedIds={selectedIds} onSelectIssue={vi.fn()} onPruneIssue={prune} onTotalChange={onTotalChange}
       query={{ groupBy: 'status', sort: 'sortOrder', direction: 'asc' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
     const { rerender } = render(view())
     const next = () => fireEvent.click(screen.getByText(layout === 'list' ? 'Next page viewport' : 'Next card viewport'))
-    const edit = (issue: Issue) => {
-      const patch = applyRealtimePatch(data, { type: 'issue.updated', id: String(issue.version), actorId: teammate.id, aggregateId: issue.id, createdAt: issue.updatedAt, payload: { issue } })
-      if (!patch.handled) throw Error('Expected a remote edit')
+    const revise = (local = false) => {
+      data = { ...data, issueCollectionRevision: (data.issueCollectionRevision ?? 0) + 1,
+        issues: local ? data.issues.filter(row => row.id !== '100') : data.issues }
+      rerender(view())
+    }
+    const edit = (issue: Issue, actorId = teammate.id) => {
+      const patch = applyRealtimePatch(data, { type: 'issue.updated', id: String(issue.version), actorId, aggregateId: issue.id, createdAt: issue.updatedAt, payload: { issue } })
+      if (!patch.handled) throw Error('Expected an issue patch')
       data = patch.data
       rerender(view())
     }
@@ -1954,8 +1961,144 @@ describe('manual order across page boundaries', () => {
       server.rows = [moved, ...rows.slice(0, 100), ...rows.slice(101)]
       edit(moved)
     }
-    return { server, edit, move, next, prune }
+    return { server, edit, move, next, prune, revise }
   }
+
+  const announce = (id: string, removal = false) => act(() => {
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: {
+      workspaceKey: 'workspace', issueIds: [id], removedIssueIds: removal ? [id] : undefined,
+    } }))
+  })
+  // Flush React at each timer boundary, including the start and end of each read.
+  const tick = async (ms: number) => {
+    const end = Date.now() + ms
+    setTimeout(() => {}, ms)
+    while (Date.now() < end) await act(async () => { await vi.advanceTimersToNextTimerAsync() })
+  }
+
+  describe.each(['list', 'board'] as const)('%s group totals', layout => {
+    it.each([1, 10, 40].flatMap(page => ['edit', 'removal', 'revision', 'removal with revision'].map(mode => ({ page, mode }))))(
+      'bounds reads on page $page for 600 foreign changes ($mode)', async ({ page, mode }) => {
+        const total = vi.fn()
+        const { next, server, revise } = mount(layout, 4700, false, undefined, total)
+        await advance()
+        for (let i = 1; i < page; i++) { next(); await advance() }
+        const first = 'Row ' + (page - 1) * 100
+        expect(screen.getByText(first)).toBeVisible()
+        const start = Date.now(), times: number[] = []
+        const reads = vi.mocked(listIssueRecordGroups).mockClear().mockImplementation(async () => {
+          times.push(Date.now() - start)
+          const count = server.count
+          await new Promise(resolve => setTimeout(resolve, 500))
+          return { groups: [{ value: backlog.id, count }] }
+        })
+        for (let i = 0; i < 600; i++) {
+          if (i) await tick(350)
+          server.count--
+          if (mode !== 'revision') announce(String(server.count), mode.startsWith('removal'))
+          if (mode.endsWith('revision')) revise()
+        }
+        const during = reads.mock.calls.length
+        await tick(10000)
+        expect(times[0]).toBe(80)
+        expect(reads.mock.calls.length).toBeLessThanOrEqual(90)
+        expect(reads).toHaveBeenCalledTimes(during + 1)
+        expect(times.at(-1)! - 599 * 350).toBeLessThanOrEqual(5080)
+        expect(total.mock.calls.filter(([count]) => count === 4100)).toHaveLength(1)
+        expect(total).toHaveBeenLastCalledWith(4100)
+        expect(screen.getByText(first)).toBeVisible()
+      })
+
+    it('shares one read for an edit and its revision, then recovers after two failures', async () => {
+      const total = vi.fn()
+      const { revise, server } = mount(layout, 101, false, undefined, total)
+      await advance()
+      const reads = vi.mocked(listIssueRecordGroups).mockClear()
+      announce('other')
+      revise()
+      await tick(80)
+      expect(reads).toHaveBeenCalledTimes(1)
+      await tick(5000)
+      expect(reads).toHaveBeenCalledTimes(1)
+      for (let i = 0; i < 2; i++) {
+        reads.mockRejectedValueOnce(new ApiError('Unavailable', 500))
+        announce('other')
+        await tick(3500)
+        expect(reads).toHaveBeenCalledTimes(i + 2)
+      }
+      server.count = 99
+      announce('100', true)
+      await tick(80)
+      expect(total).toHaveBeenLastCalledWith(99)
+    })
+
+    it.each(['edit', 'deletion'])('keeps a local %s immediate during a burst', async kind => {
+      const { server, edit, revise } = mount(layout)
+      await advance()
+      const reads = vi.mocked(listIssueRecordGroups).mockClear()
+      announce('first')
+      await tick(350)
+      announce('second', true)
+      await tick(350)
+      expect(reads).toHaveBeenCalledTimes(1)
+      if (kind === 'edit') edit({ ...server.rows[0], sortOrder: -1, version: 2 }, viewer.id)
+      else revise(true)
+      await tick(80)
+      expect(reads).toHaveBeenCalledTimes(2)
+      await tick(6000)
+      expect(reads).toHaveBeenCalledTimes(2)
+    })
+
+    it('refills the first gap promptly and shares later refills during a burst', async () => {
+      const { server } = mount(layout, 200)
+      await advance()
+      const reads = vi.mocked(listIssueRecordGroups).mockClear()
+      announce('other')
+      await tick(350)
+      for (let i = 0; i < 6; i++) {
+        server.count--
+        announce(server.rows.shift()!.id, true)
+        expect(screen.queryByText('Row ' + i)).toBeNull()
+        await tick(350)
+        expect(reads).toHaveBeenCalledTimes(2)
+      }
+      await tick(6000)
+      expect(reads).toHaveBeenCalledTimes(3)
+      expect(screen.getByText('Row 6')).toBeVisible()
+    })
+
+    it('shares the pending read with an incomplete edit of a selected row', async () => {
+      const { server, edit } = mount(layout, 101, false, new Set(['0']))
+      await advance()
+      const reads = vi.mocked(listIssueRecordGroups).mockClear()
+      announce('other')
+      await tick(350)
+      edit({ ...server.rows[0], isSummary: true, version: 2 })
+      await tick(350)
+      expect(reads).toHaveBeenCalledTimes(1)
+      await tick(6000)
+      expect(reads).toHaveBeenCalledTimes(2)
+    })
+
+    it('ignores a late group reply and retires queued changes after a forced reload', async () => {
+      const total = vi.fn()
+      const { server } = mount(layout, 101, false, undefined, total)
+      await advance()
+      let finish!: () => void
+      const reads = vi.mocked(listIssueRecordGroups).mockClear().mockImplementationOnce(() =>
+        new Promise(resolve => { finish = () => resolve({ groups: [{ value: backlog.id, count: 100 }] }) }))
+      announce('100', true)
+      await tick(350)
+      announce('99', true)
+      server.count = 99
+      await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
+      expect(total).toHaveBeenLastCalledWith(99)
+      await act(async () => finish())
+      await tick(6000)
+      expect(total).toHaveBeenLastCalledWith(99)
+      expect(reads).toHaveBeenCalledTimes(2)
+    })
+  })
 
   it.each(['list', 'board'] as const)('keeps the last %s viewport after a remote move', async layout => {
     const { next, move } = mount(layout)
@@ -2001,6 +2144,57 @@ describe('manual order across page boundaries', () => {
     await advance(7000)
     expect(screen.getByText('Edit 20')).toBeVisible()
     expect(reads()).toEqual([1, 11])
+  })
+
+  it.each([0, 500])('keeps a checked row and its menu across the page boundary with a %i ms predecessor', async delay => {
+    viewport.realRows = true
+    const { next, move, prune } = mount('list', 110, false, new Set(['99']))
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    const row = screen.getByText('Row 99').closest('a')!
+    fireEvent.contextMenu(row)
+    const menu = screen.getByRole('menu')
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      const cursor = args[0]?.cursor
+      await new Promise(resolve => setTimeout(resolve, cursor === '98' ? 500 : cursor ? 250 : delay))
+      return read(...args)
+    })
+    move()
+    await advance(80)
+    await advance(300)
+    expect.soft(row).toBeInTheDocument()
+    await advance(1500)
+    expect(prune.mock.calls).toEqual([])
+    expect(screen.getByText('Row 99').closest('a')).toBe(row)
+    expect(within(row).getByRole('checkbox', { hidden: true })).toBeChecked()
+    expect(menu).toBeInTheDocument()
+  })
+
+  it('prunes an explicit removal while the adjacent page is pending', async () => {
+    const { next, move, prune } = mount('list', 110, false, new Set(['99']))
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      const page = read(...args)
+      if (args[0]?.cursor === '98') await new Promise(resolve => setTimeout(resolve, 500))
+      return page
+    })
+    move()
+    await advance(80)
+    expect(cursors().at(-1)).toBe('98')
+    expect(prune).not.toHaveBeenCalled()
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
+      detail: { workspaceKey: 'workspace', removedIssueIds: ['99'] },
+    })))
+    expect(prune.mock.calls).toEqual([['99']])
+    await advance(500)
+    expect(screen.queryByText('Row 99')).toBeNull()
   })
 
   it('keeps a visible selection across a cursor change and prunes missing and removed rows', async () => {
