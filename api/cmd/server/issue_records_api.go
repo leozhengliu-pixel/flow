@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,7 +82,7 @@ func (s issueQueryReader) issueRecordsQuery(r *http.Request) (domain.Bootstrap, 
 	query.ProjectIDs = splitQueryValues(r.URL.Query().Get("projectId"))
 	query.StateIDs = splitQueryValues(r.URL.Query().Get("stateId"))
 	query.ReleaseIDs = splitQueryValues(r.URL.Query().Get("releaseId"))
-	if len(query.ReleaseIDs) != 0 && (r.URL.Path == "/api/issue-records" || r.URL.Path == "/api/issue-records/groups") {
+	if len(query.ReleaseIDs) != 0 && (r.URL.Path == "/api/issue-records" || r.URL.Path == "/api/issue-records/groups" && r.URL.Query().Get("aggregate") != "insightCountsV1") {
 		if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && r.Method == http.MethodGet {
 			ctx, err := read.WithIssueReleases(r.Context(), query)
 			if err != nil {
@@ -498,6 +499,38 @@ type issueRecordGroupPoints struct {
 	EstimatePoints *float64 `json:"estimatePoints,omitempty"`
 }
 
+func (s *server) listInsightCounts(w http.ResponseWriter, r *http.Request, q store.IssueRecordQuery) {
+	p, err := url.ParseQuery(r.URL.RawQuery)
+	slice, segment := p.Get("slice"), p.Get("segment")
+	valid := err == nil && p.Get("groupBy") == "none" && slices.Contains([]string{"status", "statusType", "priority"}, slice) && (segment == "none" || segment == "priority")
+	for key, values := range p {
+		valid = valid && len(values) == 1
+		switch key {
+		case "aggregate", "groupBy", "slice", "segment", "teamId", "stateId", "projectId", "releaseId", "q", "filter":
+		case "includeSubTeams", "hideEmptySlice", "hideEmptySegment":
+			valid = valid && (values[0] == "true" || values[0] == "false")
+		case "archived":
+			valid = valid && (values[0] == "false" || values[0] == "all")
+		default:
+			valid = false
+		}
+	}
+	if !valid {
+		issueRecordsErrorFor(w, r, store.ErrIssueQuery)
+		return
+	}
+	result, err := s.store.QueryInsightCounts(r.Context(), q, slice, segment, p.Get("hideEmptySlice") == "true", p.Get("hideEmptySegment") == "true")
+	if err != nil {
+		issueRecordsErrorFor(w, r, err)
+		return
+	}
+	if result == nil {
+		s.writeIssueRead(w, r, map[string]any{"kind": "insightCountsV1", "complete": false, "fallback": "pages"})
+		return
+	}
+	s.writeIssueRead(w, r, result)
+}
+
 func (s *server) listIssueRecordGroups(w http.ResponseWriter, r *http.Request) {
 	_, query, err := s.issueRecordsQuery(r)
 	if err != nil {
@@ -506,6 +539,10 @@ func (s *server) listIssueRecordGroups(w http.ResponseWriter, r *http.Request) {
 	}
 	query.Nested = r.URL.Query().Get("nested") == "true"
 	aggregate := r.URL.Query().Get("aggregate")
+	if slices.Contains(r.URL.Query()["aggregate"], "insightCountsV1") {
+		s.listInsightCounts(w, r, query)
+		return
+	}
 	if aggregate != "" && aggregate != "estimatePoints" {
 		writeError(w, http.StatusBadRequest, "Unsupported aggregate")
 		return
