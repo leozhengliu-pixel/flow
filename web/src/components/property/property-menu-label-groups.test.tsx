@@ -398,6 +398,48 @@ it.each([false, true])('activates workspace Create after the last match disappea
   expect(screen.getByRole('textbox')).toHaveValue('')
 })
 
+it.each(['labels', 'milestone', 'project', 'standard'] as const)('creates from the focused %s button with a match still visible', async kind => {
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const user = userEvent.setup()
+  const create = vi.fn(), choose = vi.fn()
+  const triggerLabel = kind === 'labels' ? 'Labels' : kind
+  render(<I18nProvider><PropertyMenu label={triggerLabel} kind={kind} multiple={kind === 'labels'}
+    options={[{ id: 'launch', label: 'Launch' }]} onChange={choose} onCreate={create}
+    createOptionLabel={name => 'Create ' + name}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  await user.click(trigger)
+  await user.type(screen.getByRole('textbox'), 'Lau')
+  await user.tab()
+  await user.tab()
+  expect(screen.getByRole('option', { name: /^Create/ })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(choose).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledExactlyOnceWith(kind === 'project' ? '' : 'Lau')
+  await user.click(trigger)
+  await user.type(screen.getByRole('textbox'), 'Lau{Enter}')
+  expect(choose).toHaveBeenCalledExactlyOnceWith('launch')
+})
+
+it('creates from the focused group button with a match still visible', async () => {
+  const user = userEvent.setup()
+  const create = vi.fn(), choose = vi.fn()
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area} onChange={choose} onCreate={create}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  fireEvent.click(trigger)
+  fireEvent.click(screen.getByText('Area'))
+  const input = screen.getByRole('textbox', { name: 'Area' })
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Re' } })
+  await user.tab()
+  await user.tab()
+  expect(screen.getByRole('option', { name: /Create label in group/ })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(choose).not.toHaveBeenCalled()
+  expect(create).toHaveBeenCalledExactlyOnceWith('Re', 'area')
+  await user.click(trigger)
+  expect(screen.getByRole('textbox')).toHaveValue('')
+})
+
 it('activates the focused Create button after a group match disappears', async () => {
   const user = userEvent.setup()
   const create = vi.fn()

@@ -293,7 +293,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const chooseLabel = useStableCallback((option: PropertyOption) => command.choose(option))
   const activateLabel = useStableCallback((id: string) => { setOpenLabelGroupId(undefined); command.setActiveId(id) })
   const labelEntry = (entry: LabelMenuEntry, section: string) => entry.type === 'group'
-    ? <LabelGroupOption returnToSearch={() => commandInputRef.current?.focus({ preventScroll: true })} key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
+    ? <LabelGroupOption returnToSearch={() => commandInputRef.current?.focus({ preventScroll: true })} key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpenLabelGroupId(undefined); setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
     : <LabelChoice key={`${section}:${entry.option.id}`} {...entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={section === 'selected'} listboxId={listboxId} menuLabel={label} choose={chooseLabel} activate={activateLabel}/>
   const projectOptions = present && kind === 'project' ? command.filteredOptions : []
   const longList = !tree && !roundWidth && (projectOptions.length >= 200 || labelRowCount >= 200)
@@ -421,6 +421,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
     }
+    if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) return
     // Losing the last match must not turn Enter into a create or first-row action.
     if (event.key === 'Enter' && event.target === commandInputRef.current && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
     if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
@@ -604,8 +605,7 @@ function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, li
       return
     }
     if (event.key === 'Enter') {
-      // With no matches, let the focused Create button handle its own activation.
-      if (!filtered.length && canCreate && event.target instanceof HTMLButtonElement) return
+      if (event.target instanceof HTMLButtonElement) return
       event.preventDefault()
       const option = enabled.find(item => item.id === activeId)
       if (option) choose(option)
