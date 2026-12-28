@@ -2330,6 +2330,7 @@ dialect	./cmd/server	TestWorkerChatRetryKeepsApprovalState
 dialect	./cmd/server	TestWorkerChatRetryKeepsBatchBeforeApproval
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedAccounting
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
+dialect	./cmd/server	TestWorkerChatStopAfterWriteMarker
 dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
 dialect	./cmd/server	TestWorkerChatStopBeforeResponseRetry
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection

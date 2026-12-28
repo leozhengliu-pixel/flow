@@ -71,6 +71,55 @@ func TestWorkerChatStopKeepsRecordedWrite(t *testing.T) {
 	}
 }
 
+func TestWorkerChatStopAfterWriteMarker(t *testing.T) {
+	ctx := t.Context()
+	for driver, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		token := h.call(t, run, "/token", nil, http.StatusCreated)["token"].(string)
+		// Stop after admission, before the tool starts its own transaction.
+		var stopped atomic.Bool
+		repo.PauseAfterCommitForTesting(t, func(tx *sql.Tx) (bool, error) {
+			var wrote int
+			err := tx.QueryRowContext(ctx, pinnedRequestRebind(driver, "SELECT wrote FROM agent_runs WHERE id=?"), run.ID).Scan(&wrote)
+			return wrote == 1, err
+		}, func() {
+			current, err := repo.CancelAgentRun(ctx, run.ID)
+			if err != nil || !current.CancelRequested {
+				t.Errorf("stop after marker: %v", err)
+			}
+			stopped.Store(true)
+		})
+		result, err := peerTool(h.handler, token, "save_issue", map[string]any{"team": data.Teams[0].ID, "title": "Admitted"}, run.ID+":first")
+		if !stopped.Load() || err != nil || result["isError"] == true {
+			t.Fatalf("stopped=%v write error=%v", stopped.Load(), err)
+		}
+		receipt := result["structuredContent"].(map[string]any)
+		content := map[string]any{"action": "save_issue", "result": runToolText(result)}
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "first", "content": content, "change": receipt["change"]}, 200)
+		h.call(t, run, "/complete", map[string]string{"status": "done"}, 200)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunCanceled || !current.Wrote {
+			t.Errorf("status=%s wrote=%v err=%v", current.Status, current.Wrote, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := lastAgentMessage(read.Session)
+		cards := agentChangeParts(msg)
+		if msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || len(cards) != 1 || !cards[0].ToolCall.Change.Undoable {
+			t.Errorf("reply outcome=%+v cards=%d", msg.Outcome, len(cards))
+		}
+		read.Close()
+		request, release := beginRequestResourceReads(httptestRequest(t))
+		defer release()
+		if applied, err := h.s.applyAgentRunChanges(request, current, nil, true); err != nil || len(applied) != 1 || applied[0].Change.State != "undone" {
+			t.Fatalf("undo count=%d err=%v", len(applied), err)
+		}
+	}
+}
+
 func TestWorkerLoopRequiresWriteMarker(t *testing.T) {
 	for _, outcome := range []string{"refused", "unconfirmed", "committed"} {
 		t.Run(outcome, func(t *testing.T) {
