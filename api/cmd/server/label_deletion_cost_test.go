@@ -120,6 +120,10 @@ func labelDeletionShape(q string, args []any) (string, int) {
 		shape = "body"
 	case strings.HasPrefix(q, "UPDATE workspace_metadata_records SET data="):
 		shape = "update"
+		// Count the selected keys once, excluding CASE operands.
+		if set, _, ok := strings.Cut(q, " WHERE "); ok {
+			args = args[strings.Count(set, "?"):]
+		}
 	default:
 		return "other", 0
 	}
