@@ -46,23 +46,35 @@ function validState(value: unknown): value is InboxNotificationState {
 
 /**
  * Reads after changes of access: the first change reads at once, and those
- * that follow within `span` share one read at its end.
+ * that follow within `span` share one read at its end. During a sustained
+ * burst, optionally wait for a quiet gap up to a fixed deadline.
  */
-export function accessReadWindow(span = 5000) {
+export function accessReadWindow(span = 5000, burst?: { quiet: number; maximum: number }) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let waiting: (() => void) | undefined
+  let started = 0
+  const flush = () => {
+    timer = undefined
+    const next = waiting
+    waiting = undefined
+    if (next) start(next)
+  }
   const start = (read: () => void) => {
-    timer = setTimeout(() => {
-      timer = undefined
-      const next = waiting
-      waiting = undefined
-      if (next) start(next)
-    }, span)
+    started = Date.now()
+    timer = setTimeout(flush, span)
     read()
   }
   return {
     pending() { return Boolean(waiting) },
-    changed(read: () => void) { if (timer) waiting = read; else start(read) },
+    changed(read: () => void) {
+      if (!timer) return start(read)
+      waiting = read
+      if (!burst) return
+      const now = Date.now()
+      const due = Math.min(started + burst.maximum, Math.max(started + span, now + burst.quiet))
+      clearTimeout(timer)
+      timer = setTimeout(flush, due - now)
+    },
     cancel() { clearTimeout(timer); timer = waiting = undefined },
   }
 }

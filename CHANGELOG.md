@@ -11,6 +11,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.
 - Pulse skips unchanged posts while you scroll, receive updates or write a reply.
+- Lists and boards combine repeated checks during teammates’ edits and recheck totals when issues leave a partially loaded view.
+- Issue lists and boards show teammates’ changes to loaded rows and menus while group counts refresh.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.
