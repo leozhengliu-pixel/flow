@@ -600,19 +600,18 @@ func (s *server) gitHubAppWebhook(w http.ResponseWriter, r *http.Request) {
 	applied := 0
 	var failures []error
 	for _, workspace := range workspaces {
-		ctx, cancel := context.WithTimeout(r.Context(), store.CodeHostDeliveryTimeout)
-		finish, err := s.store.ClaimCodeHostWebhookDelivery(ctx, domain.CodeHostGitHub, event.DeliveryID, workspace)
-		if err == nil && finish == nil {
-			cancel()
+		claimed, err := s.store.ClaimCodeHostWebhookDelivery(r.Context(), domain.CodeHostGitHub, event.DeliveryID, workspace)
+		if err != nil {
+			failures = append(failures, err)
 			continue
 		}
-		if err == nil {
-			err = s.applyGitHubAppWorkspaceEvent(ctx, workspace, r.Header.Get("X-GitHub-Event"), event, body)
-			err = errors.Join(err, finish(err == nil))
+		if !claimed {
+			continue
 		}
-		cancel()
-		if err != nil {
+		if err := s.applyGitHubAppWorkspaceEvent(r.Context(), workspace, r.Header.Get("X-GitHub-Event"), event, body); err != nil {
 			log.Printf("github app webhook %s: workspace %s: %v", event.DeliveryID, workspace, err)
+			// Forget the claim so GitHub's redelivery is applied.
+			_ = s.store.ReleaseCodeHostWebhookDelivery(context.WithoutCancel(r.Context()), domain.CodeHostGitHub, event.DeliveryID, workspace)
 			failures = append(failures, err)
 			continue
 		}
