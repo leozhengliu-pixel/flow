@@ -1734,7 +1734,19 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     return () => { cancel(); cancelWorkspaceRead.current = undefined; };
   }, [account, authPath, bootstrapRetry, resolvingKey, locationKey, connectPath, loadedWorkspaceKey, navigateTo, oauthPath, projectListProjection, bootstrapProjection, detailRefreshIdentifier, fetchRouteBootstrap, localIssueRoute, syncSurface, useSyncSurface, requestedWorkspaceKey, route.kind, confirmSnapshot, setUnconfirmed, localStoreShadow, settleWorkspaceSaves]);
   const changeCommandOpen = useCallback((open: boolean) => { setCommandOpen(open); if (!open) { setCommandCustomerPicker(false); setCommandDocumentPicker(false); setCommandIssuePicker(false); setCommandReleasePicker(false); setCommandPage(undefined); } }, []);
-  useLayoutEffect(() => { changeCommandOpen(false); }, [changeCommandOpen, location.key]);
+  const navigationType = useNavigationType();
+  const commandLocation = useRef({ location, pathRoute });
+  useLayoutEffect(() => {
+    const previous = commandLocation.current;
+    commandLocation.current = { location, pathRoute };
+    if (previous.location.key === location.key) return;
+    // A late issue response can fill in the title slug while the menu is opening.
+    if (navigationType === "REPLACE" && pathRoute.kind === "issue" && previous.pathRoute.kind === "issue" &&
+        pathRoute.workspaceSlug === previous.pathRoute.workspaceSlug && pathRoute.identifier === previous.pathRoute.identifier &&
+        pathRoute.titleSlug !== previous.pathRoute.titleSlug && location.search === previous.location.search &&
+        location.hash === previous.location.hash) return;
+    changeCommandOpen(false);
+  }, [changeCommandOpen, location, navigationType, pathRoute]);
   // Surfaces ("Actions" buttons) register a command context and ask for the palette.
   useEffect(() => {
     const open = () => setCommandOpen(true);
@@ -6080,7 +6092,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     if (!isCreateOpen()) return openCreateIssue(context, { expanded });
     setIssueLayers(layers => [...layers, { context, expanded }]);
   }, [isCreateOpen, openCreateIssue]);
-  const settingsIssue = useNavigationType() === "PUSH" && route.kind === "my-issues" ? location.state?.settingsIssueExpanded : undefined;
+  const settingsIssue = navigationType === "PUSH" && route.kind === "my-issues" ? location.state?.settingsIssueExpanded : undefined;
   useEffect(() => {
     if (typeof settingsIssue === "boolean") commandIssue(undefined, settingsIssue);
   }, [commandIssue, settingsIssue, location.key]);
