@@ -1,14 +1,32 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { EmojiPicker } from './emoji-picker'
 
-it('names reaction groups and emoji in Chinese', async ({ onTestFinished }) => {
+it('keeps focus in the next picker when the previous one finishes closing', async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  render(<I18nProvider><EmojiPicker onSelect={vi.fn()}/><EmojiPicker onSelect={vi.fn()}/></I18nProvider>)
+  const [first, second] = screen.getAllByRole('button', { name: 'Add reaction' })
+  fireEvent.click(first)
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
+  fireEvent.click(second)
+  const search = screen.getByRole('textbox')
+  expect(search).toHaveFocus()
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(search).toHaveFocus()
+  fireEvent.keyDown(search, { key: 'Escape' })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(second).toHaveFocus()
+})
+
+it('names the reaction dialog, groups and emoji in Chinese', async ({ onTestFinished }) => {
   localStorage.setItem('flow:locale', 'zh-CN')
   onTestFinished(() => localStorage.removeItem('flow:locale'))
   render(<I18nProvider><EmojiPicker onSelect={vi.fn()}/></I18nProvider>)
   await userEvent.setup().click(screen.getByRole('button'))
+  expect(screen.getByRole('dialog')).toHaveAccessibleName('添加回应')
   expect.soft(screen.queryByText('手势')).toBeInTheDocument()
   expect.soft(screen.queryByText('物品与符号')).toBeInTheDocument()
   expect.soft(screen.queryAllByLabelText('表情 8').length).toBeGreaterThan(0)
