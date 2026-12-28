@@ -4,6 +4,7 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
+import { translateToChinese } from '@/i18n/translate'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
@@ -84,6 +85,26 @@ describe('team overview', () => {
 
   const section = { id: 'section-1', teamId: 'team-1', name: 'Plans', position: 1, createdAt: '', updatedAt: '' };
   const document: FlowDocument = { id: 'doc-1', title: 'Roadmap', slugId: 'roadmap', content: '', creator: viewer, teamIds: ['team-1'], projectIds: [], subscriberIds: [], favorite: false, revisions: [], createdAt: '2026-09-07T00:00:00Z', updatedAt: '2026-09-07T00:00:00Z' };
+
+  it('keeps saved team names and the parent title in a Chinese overview', () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const data = makeTeamBootstrap()
+    const middle = { ...data.teams[0], name: 'Middle' }
+    const parent = { ...middle, id: 'root', key: 'ROOT', name: 'Retired' }
+    const child = { ...middle, id: 'child', key: 'SUB', name: 'Review' }
+    const settings = data.teamSettings[middle.id]
+    renderOverview({
+      teams: [middle, parent, child],
+      teamSettings: {
+        [middle.id]: { ...settings, parentTeamId: parent.id },
+        [child.id]: { ...settings, teamId: child.id, parentTeamId: middle.id },
+      },
+    })
+    expect(screen.getByText(translateToChinese('Parent team'))).toBeVisible()
+    expect(screen.getByText('子团队')).toBeVisible()
+    expect.soft(screen.getByRole('link', { name: 'Retired' })).toHaveAttribute('title', 'Retired')
+    expect(screen.getByRole('link', { name: 'Review' })).toBeVisible()
+  })
 
   it('renders the team document onboarding illustration without an empty column header and creates in this team', async () => {
     const user = userEvent.setup();

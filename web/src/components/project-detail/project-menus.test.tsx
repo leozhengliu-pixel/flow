@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -7,7 +7,7 @@ import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { Initiative, Project, Subscription } from '@/types/flow'
 import { ProjectPropertiesMenu } from './project-properties-menu'
 import { ProjectActionsMenu, ProjectNotificationMenu } from './project-header-menus'
-import { resetPulseSessionChoices } from '@/lib/pulse-subscriptions'
+import { PULSE_SUBSCRIPTIONS_CHANGED_EVENT, resetPulseSessionChoices } from '@/lib/pulse-subscriptions'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 const pulseMocks = vi.hoisted(() => ({ setPulseSubscription: vi.fn(), request: vi.fn() }))
@@ -193,6 +193,52 @@ describe('project header menu', () => {
     expect(onSetEvents).not.toHaveBeenCalled()
     await user.click(screen.getByRole('menuitemcheckbox',{name:'An issue is added to the project'}))
     expect(onSetEvents).toHaveBeenLastCalledWith(['projectUpdate','issueAdded'])
+  })
+
+  function openBell(subscribed: boolean) {
+    const menu = (pulseSubscribed: boolean) => <I18nProvider><TooltipProvider><ProjectNotificationMenu open onOpenChange={vi.fn()} project={project} pulseSubscribed={pulseSubscribed} onSetEvents={vi.fn()} onUpdate={vi.fn()}/></TooltipProvider></I18nProvider>
+    const { rerender } = render(menu(subscribed))
+    return { pulse: screen.getByRole('checkbox', { name: 'Subscribe to project updates' }), preference: (next: boolean) => rerender(menu(next)) }
+  }
+
+  it('refreshes the open project bell when the Pulse preference changes and ignores late reads', async () => {
+    const replies: ((state: { subscribed: boolean }) => void)[] = []
+    pulseMocks.request.mockImplementation(() => new Promise(resolve => replies.push(resolve)))
+    const { pulse, preference } = openBell(true)
+    await act(async () => replies[0]({ subscribed: true }))
+    preference(false)
+    expect(pulse).not.toBeChecked()
+    expect(replies).toHaveLength(2)
+    preference(true)
+    expect(pulse).toBeChecked()
+    preference(false)
+    expect(replies).toHaveLength(4)
+    await act(async () => replies[3]({ subscribed: false }))
+    await act(async () => replies[2]({ subscribed: true }))
+    await act(async () => replies[1]({ subscribed: true }))
+    expect(pulse).not.toBeChecked()
+  })
+
+  it('keeps a pending project bell toggle ahead of refreshed preferences and reads', async () => {
+    const user = userEvent.setup()
+    let finish!: (state: { subscribed: boolean }) => void
+    pulseMocks.setPulseSubscription.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    pulseMocks.request.mockResolvedValue({ subscribed: true })
+    const { pulse, preference } = openBell(false)
+    await waitFor(() => expect(pulse).toBeChecked())
+    await user.click(pulse)
+    await act(async () => preference(true))
+    act(() => {
+      window.dispatchEvent(new CustomEvent(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, { detail: { type: 'project', id: project.id, subscribed: true } }))
+    })
+    expect(pulse).toBeDisabled()
+    expect(pulse).not.toBeChecked()
+    await act(async () => finish({ subscribed: false }))
+    expect(pulse).toBeEnabled()
+    expect(pulse).not.toBeChecked()
+    await act(async () => preference(false))
+    await act(async () => preference(true))
+    expect(pulse).toBeChecked()
   })
 
   it('rolls back the Pulse checkbox in the notification popover when saving fails', async () => {

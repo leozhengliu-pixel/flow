@@ -78,6 +78,15 @@ export function FlowMenuContent({ label, children, className = '', onCloseAutoFo
   </RegistryContext.Provider>
 }
 
+// The menu cancels entry focus for pointer opens and moves keyboard focus to a row synchronously.
+function focusDropdownSearch(event: Event) {
+  const menu = event.currentTarget
+  queueMicrotask(() => {
+    if (event.defaultPrevented || !(menu instanceof HTMLElement) || !menu.contains(document.activeElement)) return
+    menu.querySelector<HTMLInputElement>(':scope > .flow-menu__search input, :scope > [data-menu-search] input')?.focus({ preventScroll: true })
+  })
+}
+
 /** The same menu as a Radix DropdownMenu surface (a header "…" button). */
 export function FlowDropdownMenuContent({ label, children, className = '', onCloseAutoFocus, align = 'start', alignOffset, side, sideOffset = 4, loop = false, collisionPadding = 12 }: ContentProps & { align?: 'start' | 'center' | 'end'; alignOffset?: number; side?: 'top' | 'bottom' | 'left' | 'right'; sideOffset?: number; /** Arrow keys wrap from the last row to the first and back. */ loop?: boolean; /** How close to the window's edge the menu may sit before it is shifted in. */ collisionPadding?: number }) {
   const registry = useMemo(() => new Set<ShortcutEntry>(), [])
@@ -85,7 +94,7 @@ export function FlowDropdownMenuContent({ label, children, className = '', onClo
   useQueuedShortcut(registry)
   return <KitContext.Provider value={DROPDOWN_KIT}>
     <RegistryContext.Provider value={registry}>
-      <DropdownMenu.Content data-flow-motion="floating" aria-label={label} align={align} alignOffset={alignOffset} loop={loop} side={side} sideOffset={sideOffset} className={`flow-menu ${className}`} collisionPadding={collisionPadding} onCloseAutoFocus={onCloseAutoFocus} onKeyDown={onKeyDown}>
+      <DropdownMenu.Content {...{ onEntryFocus: focusDropdownSearch }} data-flow-motion="floating" aria-label={label} align={align} alignOffset={alignOffset} loop={loop} side={side} sideOffset={sideOffset} className={`flow-menu ${className}`} collisionPadding={collisionPadding} onCloseAutoFocus={onCloseAutoFocus} onKeyDown={onKeyDown}>
         {children}
       </DropdownMenu.Content>
     </RegistryContext.Provider>
