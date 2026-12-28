@@ -1388,6 +1388,7 @@ dialect	./cmd/server	TestProjectCodingListDuringPeerLag
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
+dialect	./cmd/server	TestProjectDeletionPagesDifferential
 dialect	./cmd/server	TestProjectDetailAdmissionRetry
 dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens

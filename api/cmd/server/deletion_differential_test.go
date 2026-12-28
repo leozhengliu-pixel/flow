@@ -267,3 +267,37 @@ func TestWorkflowDeletionPagesDifferential(t *testing.T) {
 		}
 	})
 }
+
+func TestProjectDeletionPagesDifferential(t *testing.T) {
+	compareDeletionPages(t, false, 32, func(t *testing.T, f deletionFixture, input []domain.Issue, r *deletionResult) {
+		if r.Event != `project.deleted proj-0000 {"id":"proj-0000"}` {
+			t.Fatal("project event", r.Event)
+		}
+		data, ok := f.repository.BootstrapForContext(workspaceFixtureContext(t.Context()), f.db.key)
+		if !ok || len(data.Projects) != 1 || data.Projects[0].ID != "proj-0001" || len(data.Trash) != 1 || data.Trash[0].ResourceID != "proj-0000" || data.Trash[0].Links == nil {
+			t.Fatal("project or trash entry")
+		}
+		r.Links = data.Trash[0].Links.ProjectIssues
+		if len(r.Links) != len(input) {
+			t.Fatal("restore links", len(r.Links))
+		}
+		for i, old := range input {
+			issue := r.Issues[old.ID]
+			if issue.Version != old.Version || issue.Project != nil || issue.ProjectMilestoneID != nil || issue.ArchivedAt == nil || issue.DescriptionState != old.DescriptionState {
+				t.Fatal("project removal", old.ID)
+			}
+			want := domain.TrashProjectIssue{IssueID: old.ID, MilestoneID: optionalID(old.ProjectMilestoneID), Archived: old.ArchivedAt == nil}
+			if r.Links[i] != want {
+				t.Fatalf("link %d: %+v want %+v", i, r.Links[i], want)
+			}
+			activity, found := r.Activities[old.ID]
+			if old.ArchivedAt != nil {
+				if found || !old.ArchivedAt.Equal(*issue.ArchivedAt) || !issue.UpdatedAt.Equal(old.UpdatedAt) {
+					t.Fatal("previously archived", old.ID)
+				}
+			} else if !found || activity["archived"] != "true" || activity["project"] != "proj-0000" || !issue.UpdatedAt.Equal(*issue.ArchivedAt) || !issue.UpdatedAt.After(old.UpdatedAt) {
+				t.Fatal("archive activity", old.ID)
+			}
+		}
+	})
+}

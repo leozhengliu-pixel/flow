@@ -182,6 +182,7 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 			return err
 		}
 		page := domain.Bootstrap{Activities: map[string][]domain.ActivityEvent{}}
+		var locked deletionIssuePage
 		for rows.Next() {
 			var raw []byte
 			if err := rows.Scan(&cursorID, &cursorOrder, &raw); err != nil {
@@ -193,6 +194,7 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 				rows.Close()
 				return err
 			}
+			locked.add(cursorID, raw)
 			page.Issues = append(page.Issues, issue)
 		}
 		err = rows.Err()
@@ -203,10 +205,8 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 		if err := plan.Apply(source, &page); err != nil {
 			return err
 		}
-		for _, issue := range page.Issues {
-			if err := s.writeIssueRecord(ctx, tx, workspace, issue); err != nil {
-				return err
-			}
+		if err := s.writeDeletionIssuePage(ctx, tx, workspace, page.Issues, locked); err != nil {
+			return err
 		}
 		var content []contentRecordRow
 		for resource, activities := range page.Activities {
