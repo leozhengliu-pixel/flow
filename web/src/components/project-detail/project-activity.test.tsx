@@ -393,7 +393,7 @@ describe('ProjectActivity', () => {
       expect.soft(field()).toHaveTextContent(edit || /^$/)
       if (!edit) write('')
       second.unmount()
-      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String))
+      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String), draft.updatedAt)
       expect(apiMocks.updateDraft).not.toHaveBeenCalled()
       expect(apiMocks.createDraft).toHaveBeenCalledTimes(edit ? 1 : 0)
       if (edit) expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: edit }), expect.any(String))
