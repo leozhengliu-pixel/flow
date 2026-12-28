@@ -644,6 +644,7 @@ dialect	./cmd/server	TestDesktopAcknowledgementReadsOnlySelectedRows
 dialect	./cmd/server	TestDesktopAcknowledgementRoutesOutcomes
 dialect	./cmd/server	TestDesktopDeliveryRetryIDMismatch
 dialect	./cmd/server	TestDetachedBootstrapSendsStatusBeforeBody
+dialect	./cmd/server	TestDetailReferenceCost
 dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag

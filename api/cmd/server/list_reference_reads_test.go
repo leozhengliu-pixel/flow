@@ -36,7 +36,11 @@ func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 func seedReferenceLists(t *testing.T, issues, projects, people int) referenceFixture {
 	t.Helper()
 	enableLocalStoreShadowTest(t)
-	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	return seedReferenceDatabase(t, platformDatabaseFixtureScaleDatabaseConfig(t), issues, projects, people)
+}
+
+func seedReferenceDatabase(t *testing.T, cfg store.DatabaseConfig, issues, projects, people int) referenceFixture {
+	t.Helper()
 	repo := openScaleServerTestStore(t, cfg)
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
