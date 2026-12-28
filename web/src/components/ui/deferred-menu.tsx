@@ -5,9 +5,8 @@ const startupEvents = ['onClick', 'onClickCapture', 'onContextMenuCapture', 'onK
   'onPointerDownCapture', 'onPointerMoveCapture', 'onPointerEnter', 'onBlur'] as const
 type TriggerProps = HTMLAttributes<HTMLElement> & { 'data-state'?: string }
 
-function compose<E extends React.SyntheticEvent>(child: React.EventHandler<E> | undefined, handler?: React.EventHandler<E>) {
-  return child && handler ? (event: E) => { child(event); handler(event) } : child ?? handler
-}
+type TriggerEvent = React.SyntheticEvent<HTMLElement>
+const dispatch = (event: TriggerEvent, child?: React.EventHandler<TriggerEvent>, handler?: React.EventHandler<TriggerEvent>) => { child?.(event); handler?.(event) }
 
 // Receive the merged asChild handlers, ref and accessibility attributes without
 // moving the real trigger under a new parent during a tap or keyboard focus.
@@ -106,17 +105,18 @@ export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClic
       move?.(event)
     },
   }
-  if (!bound) for (const key of startupEvents) {
-    if (cold[key] && trigger.props[key]) cold[key] = compose<React.SyntheticEvent<HTMLElement>>(trigger.props[key], cold[key])
+  const startup: TriggerProps = {}
+  if (!bound) for (const key of startupEvents) if (trigger.props[key]) {
+    startup[key] = (event: TriggerEvent) => dispatch(event, trigger.props[key], cold[key])
   }
   const Trigger = trigger.type
-  const props = bound ?? cold
-  return <><Trigger {...trigger.props} {...props}
-    onFocus={compose(trigger.props.onFocus, props.onFocus)}
-    onPointerMove={compose(trigger.props.onPointerMove, props.onPointerMove)}
-    onPointerCancel={compose(props.onPointerCancel ?? trigger.props.onPointerCancel, () => {
+  return <><Trigger {...trigger.props} {...(bound ?? cold)} {...startup}
+    onFocus={(event: React.FocusEvent<HTMLElement>) => dispatch(event, trigger.props.onFocus, (bound ?? cold).onFocus)}
+    onPointerMove={trigger.props.onPointerMove ? (event: React.PointerEvent<HTMLElement>) => dispatch(event, trigger.props.onPointerMove, bound?.onPointerMove) : bound?.onPointerMove}
+    onPointerCancel={(event: React.PointerEvent<HTMLElement>) => {
+      (bound ?? trigger.props).onPointerCancel?.(event)
       if (hintOnly) pointerFocus.current = false
       // A closed tooltip otherwise keeps waiting for pointerup after cancellation.
       if (!contextMenu && !open && bound?.['data-state'] === 'closed') { setStarted(false); setBound(undefined) }
-    })}/>{menu}</>
+    }}/>{menu}</>
 }
