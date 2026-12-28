@@ -507,3 +507,39 @@ it.each(['mixed', 'batch'])('refreshes one breakdown for %s replacements and ign
     expect(read).toHaveBeenCalledTimes(2)
   } finally { vi.useRealTimers() }
 })
+
+it.each(['queued', 'later', 'revision', 'none'])('releases one refresh after three estimate failures, edit %s', async mode => {
+  vi.useFakeTimers()
+  vi.spyOn(Math, 'random').mockReturnValue(0.5)
+  try {
+    let counts = 0, estimates = 0
+    const read = vi.mocked(listIssueRecordGroups).mockReset().mockImplementation(async query => {
+      if (query.groupBy !== 'estimate') return { groups: [{ value: '', count: ++counts }] }
+      if (++estimates <= 3 || mode !== 'none') throw new ApiError('Busy', 503)
+      return { groups: [{ value: '5', count: 1 }] }
+    })
+    const { rerender } = render(summaryWithEstimates())
+    await advanceSummary()
+    if (mode === 'queued') announceSummary({ issueId: 'edited' })
+    await advanceSummary(2249)
+    expect([counts, estimates]).toEqual([1, 2])
+    await advanceSummary(1)
+    expect(screen.getByText('Could not load estimates')).toBeVisible()
+    if (mode === 'later') announceSummary({ issueId: 'edited' })
+    if (mode === 'revision') rerender(summaryWithEstimates('1', 'member', 1))
+    if (mode === 'none') {
+      await advanceSummary(29999)
+      expect([counts, estimates]).toEqual([1, 3])
+      await advanceSummary(1)
+      expect(screen.getByRole('button', { name: 'No assignee 1' }).querySelector('b')).toHaveTextContent('5')
+      expect([counts, estimates]).toEqual([1, 4])
+      return
+    }
+    await advanceSummary(300)
+    expect([counts, estimates]).toEqual([2, 4])
+    expect(read.mock.calls[1][1]?.aborted).toBe(true)
+    await advanceSummary(180000)
+    expect(counts).toBe(2)
+    expect(screen.getByRole('button', { name: 'No assignee 2' })).toBeVisible()
+  } finally { vi.useRealTimers() }
+})

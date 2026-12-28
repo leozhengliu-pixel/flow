@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved breakdown counts can refresh while estimates retry after repeated failures.
 - Saved breakdowns refresh after combined teammate edits and batch updates.
 - Cancelling a color drag restores the previous color. Leaving HEX untouched no longer commits a preview.
 - After Undo, formatted cycle descriptions use the latest saved text on blur and Save.

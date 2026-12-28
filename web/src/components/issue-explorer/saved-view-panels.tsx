@@ -103,8 +103,10 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   useEffect(() => {
     if (remote.refresh !== refresh) return
     if (!estimatesKey) return finish()
-    pending.current ??= {}
+    const owner = pending.current ??= {}
     const abort = new AbortController()
+    // At the retry notice let edits proceed, but keep automatic recovery until replaced.
+    const release = () => { if (!abort.signal.aborted && pending.current === owner) finish() }
     const failedPoints = () => { if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, error: true }) }
     const { query, groups, teams: estimateTeams } = JSON.parse(estimatesKey) as { query: IssueQueryInput; groups: { value: string; count: number }[]; teams: { id: string; settings: ReturnType<typeof estimateSettingsFor> }[] }
     // Aggregate the server's estimate buckets, not the bounded cache of loaded
@@ -123,7 +125,7 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
         if (total !== undefined) values[group.value] = total
       }
       if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, values })
-    }, failedPoints).catch(failedPoints).finally(() => { if (!abort.signal.aborted) finish() })
+    }, () => { failedPoints(); release() }).catch(failedPoints).finally(release)
     return () => abort.abort()
   }, [estimatesKey, pointsRetry, refresh, remote, tab, workspaceKey, finish])
   const scopeLabel = view.scope === 'personal' ? t('Personal') : view.scope === 'team' ? team?.name ?? t('Team') : workspace.name
