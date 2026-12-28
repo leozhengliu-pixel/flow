@@ -176,10 +176,7 @@ func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 					}
 					closeOutput()
 					closeOutput()
-					used := writer.source.MetadataWorkUsedForTesting()
-					if resumeReconcile != nil {
-						resumeReconcile()
-					}
+					used := f.routeWork(t, writer.source, resumeReconcile)
 					if after := writer.source.WorkspaceMetadataDecodes(); after != beforeDecodes {
 						t.Fatalf("service %d workspace metadata decodes changed from %d to %d", index, beforeDecodes, after)
 					}
@@ -221,18 +218,6 @@ func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 					{"empty-history", "/api/documents/" + prefix + "empty-history/history"},
 					{"missing-drafts", "/api/documents/" + prefix + "missing/drafts"},
 					{"missing-history", "/api/documents/" + prefix + "missing/history"},
-				}
-				if sourceState == "reloaded" {
-					t.Run("webhook-reconcile", func(t *testing.T) {
-						// Keep the worker's client index live through the first sample.
-						scaleWait(t, applicationWebhookReconcile.TryLock)
-						resumeReconcile = sync.OnceFunc(applicationWebhookReconcile.Unlock)
-						defer resumeReconcile()
-						f.service.queueApplicationWebhookReconcile(workspace, false)
-						scaleWait(t, func() bool { return repo.MetadataWorkUsedForTesting() != 0 })
-						call(t, 0, f.data.Viewer, nil, workspace, routes[7].path, false, false)
-					})
-					resumeReconcile = nil
 				}
 				f.matrix(t, func(t *testing.T, user domain.User, key *domain.APIKey) {
 					key = documentAuxiliaryRoutesKey(prefix, user, key)
@@ -290,6 +275,15 @@ func TestDocumentAuxiliaryRoutesDifferential(t *testing.T) {
 						}
 					})
 				}
+				t.Run("webhook-reconcile", func(t *testing.T) {
+					// Keep the worker's client index live through the first sample.
+					scaleWait(t, applicationWebhookReconcile.TryLock)
+					resumeReconcile = sync.OnceFunc(applicationWebhookReconcile.Unlock)
+					defer resumeReconcile()
+					f.service.queueApplicationWebhookReconcile(workspace, false)
+					scaleWait(t, func() bool { return repo.MetadataWorkUsedForTesting() != 0 })
+					call(t, 0, f.data.Viewer, nil, workspace, routes[7].path, false, false)
+				})
 				t.Logf("source_state=%s route_pairs=%d legacy_sql_total=%d bounded_sql_total=%d delta_total=%d maximum_legacy_sql=%d maximum_bounded_sql=%d maximum_bounded_aggregate_preflights=%d", sourceState, pairs, legacySQL, boundedSQL, boundedSQL-legacySQL, maximumLegacySQL, maximumBoundedSQL, maximumPreflights)
 			})
 		}
