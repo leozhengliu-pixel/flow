@@ -63,7 +63,7 @@ export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, dr
     comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
     project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
   }))
-  const initialDraft = draftAutosaves[draftType].latest ?? selectedDraft
+  const initialDraft = draftAutosaves[draftType].latest ?? (serverDraftId(selectedDraft) ? undefined : selectedDraft)
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
   const latestDraftType = useLatestRef(draftType)
@@ -173,8 +173,8 @@ export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, dr
   useEffect(() => {
     if (posting.current?.edit.type === draftType) { posting.current.edit = input; return }
     const autosave = draftAutosaves[draftType]
-    // The autosave debounces, sends one request at a time and skips content the server already has.
-    autosave.schedule(body.trim() ? { ...input, body: body.trim() } : null)
+    if (body.trim()) autosave.schedule({ ...input, body: body.trim() })
+    else if (autosave.latest?.body.trim()) autosave.schedule(null)
   }, [body, draftAutosaves, draftType, input, saving])
   // Leaving the project saves what is still waiting for the autosave delay.
   const draftAutosavesRef = useLatestRef(draftAutosaves)

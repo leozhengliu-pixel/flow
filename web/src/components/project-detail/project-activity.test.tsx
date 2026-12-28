@@ -312,14 +312,24 @@ describe('ProjectActivity', () => {
       write('')
       expect(screen.getByRole('button', { name: type === 'comment' ? 'Comment' : 'Post update' })).toBeDisabled()
       expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
-      await act(() => vi.advanceTimersByTimeAsync(DRAFT_AUTOSAVE_DELAY))
+      act(() => { vi.advanceTimersByTime(DRAFT_AUTOSAVE_DELAY) })
       expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String), draft.updatedAt)
       expect(apiMocks.updateDraft).not.toHaveBeenCalled()
       page.unmount()
+      const returning = fromStorage()
+      expect(field()).toHaveTextContent(/^$/)
+      returning.unmount()
+      await act(() => vi.advanceTimersByTimeAsync(0))
       resetDraftAutosaves()
       fromStorage()
       tab(current)
       expect(field()).toHaveTextContent(/^$/)
+    })
+
+    it('leaves an untouched whitespace draft alone on mount', () => {
+      apiMocks.deleteDraft.mockClear()
+      open([{ ...draft, body: '   ' }]).unmount()
+      expect(apiMocks.deleteDraft).not.toHaveBeenCalled()
     })
 
     it('keeps the same draft when typing again during the clear delay', () => {
