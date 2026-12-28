@@ -2443,7 +2443,7 @@ export function HelpMenu({
 }) {
   const phone = usePhoneLayout();
   const [open, setOpen] = useState(false);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   useEffect(() => {
     const openHelp = () => setOpen(true);
     window.addEventListener('flow:open-help-menu', openHelp);
@@ -2529,7 +2529,7 @@ export function HelpMenu({
             }
           >
             <Users />
-            Community
+            {locale === "zh-CN" ? "社区" : "Community"}
           </DropdownMenu.Item>
           <DropdownMenu.Label className="sidebar-help-label">
             What’s new

@@ -351,3 +351,10 @@ it('renders the ungrouped board heading and health action in Chinese', ({ onTest
   expect.soft(screen.queryByText('所有项目')).toBeInTheDocument()
   expect(screen.queryByLabelText('进展正常。点击打开更新。')).toBeInTheDocument()
 })
+
+it.for(['Community', 'idea', 'rocket'])('preserves a project named %s in Chinese', (name, { onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><ProjectsDataView layout="board" groups={[{ id: 'all-projects', name: 'All projects', projects: [{ ...project, name }] }]}/></I18nProvider>)
+  expect(screen.getByText(name).closest('a')).toHaveAccessibleName(name)
+})
