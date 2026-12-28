@@ -1180,6 +1180,40 @@ it('shows pending subscribers in the issue picker and queues the opposite choice
   expect(option()).toHaveAttribute('aria-checked', 'false')
 })
 
+it('keeps a queued subscriber visible when a retried label times out', async () => {
+  const writes: IssueUpdateInput[] = []
+  let confirm!: () => void
+  const gate = new Promise<void>(resolve => { confirm = resolve })
+  await openPage({ page: 'issue', local: false, inbox: 'none' }, {
+    setupLabels(_rows, data) { data.labels = [{ id: 'Alpha', name: 'Alpha', color: '#aaa' }] },
+    async edit(id, change) {
+      writes.push(change)
+      if (writes.length === 1) return Response.json({ error: 'Unsupported field "addedLabelIds"' }, { status: 400 })
+      if (change.addedLabelIds) return new Promise<Response>(() => {})
+      await gate
+      return Response.json(makeIssue({ id, version: 2, labels: [], subscriberIds: [viewer.id, teammate.id] }))
+    },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Add labels' }))
+  fireEvent.click(screen.getByRole('option', { name: /Alpha/ }))
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await advance(3100)
+  fireEvent.click(screen.getByRole('button', { name: 'Change subscribers' }))
+  const option = () => screen.getByRole('option', { name: /Teammate/ })
+  fireEvent.click(option())
+  const add = { addedLabelIds: ['Alpha'] }
+  expect(writes).toEqual([add, add])
+  expect(screen.getByLabelText('Selected labels')).toHaveTextContent('Alpha')
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  await advance(27000)
+  expect(writes).toEqual([add, add, { addedSubscriberIds: [teammate.id] }])
+  expect(screen.queryByLabelText('Selected labels')).not.toHaveTextContent('Alpha')
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  confirm()
+  await advance(300)
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+})
+
 it.each(['timeout', 'truncated'])('checks the saved subscribers after an uncertain reply (%s)', async mode => {
   let row!: Issue
   const probe: Probe = {

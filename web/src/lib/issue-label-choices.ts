@@ -164,6 +164,9 @@ export function sendIssueChoices(ids: string[], input: IssueUpdateInput, workspa
         const issues = await send<Issue[]>('/api/issues/batch', jsonRequest('POST', { issueIds: ids, update: input }))
         signal.throwIfAborted()
         saved(issues)
+        const confirmed = new Set(issues.map(issue => issue.id))
+        const missing = ids.filter(id => !confirmed.has(id))
+        if (missing.length) failed(missing, new ApiError('Incomplete batch reply', 503, 'write_unconfirmed'))
         return issues
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 409 && error.code === 'SEPARATE_EDITS_REQUIRED')) throw error
