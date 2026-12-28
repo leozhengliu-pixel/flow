@@ -92,3 +92,26 @@ it.for([true, false])('keeps the project name read only during save, rename %s',
   await act(async () => finish())
   expect(open).not.toHaveBeenCalled()
 })
+
+it.for(['unchanged', 'peer', 'display'])('checks project view changes before saving (%s)', async (mode, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = mentionFixture(), save = vi.fn().mockResolvedValue(data.savedViews[0]), open = vi.fn()
+  const props = { ...data, issueData: data, project: data.projects[0], projectIssues: [], filters: [],
+    editingView: true, onUpdateSavedView: save, onOpenSavedView: open } as unknown as Parameters<typeof ProjectNewView>[0]
+  const saved = { ...data.savedViews[0], name: 'Original', display: {} }
+  const page = (view: typeof saved, display = DEFAULT_PROJECT_ISSUE_DISPLAY) =>
+    <MentionShell data={data}><ProjectNewView {...props} savedView={view} display={display}/></MentionShell>
+  const { rerender } = render(page(saved))
+  const board = { ...DEFAULT_PROJECT_ISSUE_DISPLAY, layout: 'board' as const }
+  const peer = { ...saved, name: 'New', icon: 'Rocket', color: '#654321', display: { layout: 'board' } }
+  if (mode === 'peer') rerender(page(peer, board))
+  if (mode === 'display') rerender(page(saved, board))
+  if (mode === 'unchanged') fireEvent.change(screen.getByLabelText('View name'), { target: { value: ' Original ' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  if (mode === 'display') expect(save).toHaveBeenCalledWith(saved.id, expect.objectContaining({ display: expect.objectContaining({ layout: 'board' }) }))
+  else {
+    expect(save).not.toHaveBeenCalled()
+    expect(open).toHaveBeenCalledWith(mode === 'peer' ? peer : saved)
+  }
+})

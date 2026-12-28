@@ -21,7 +21,8 @@ import { NewProjectDialog, type NewProjectDraft, type NewProjectMilestoneDraft }
 import { projectPeopleChoices } from './project-people'
 import { ProjectsDataView, type ProjectAction, type ProjectPageItem, type ProjectProperty, type ProjectPropertyOptions } from './projects-data-view'
 import { ProjectsPageSurface } from './projects-page-surface'
-import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, type ProjectsDisplaySettings } from './projects-display-model'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
+import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, projectsDisplayEqual, type ProjectsDisplaySettings } from './projects-display-model'
 import { ProjectsInsightsSidebar, type ProjectInsightFilter, type ProjectInsightMode } from './projects-insights-sidebar'
 import { projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
 import { ProjectsFilterBar } from './projects-filter-bar'
@@ -817,6 +818,7 @@ export function ProjectsPage({
     display: view.state.display,
   })
 
+  const openedSettings = useDepsSnapshot([viewEditor, savedView?.id], () => ({ filters: savedViewSnapshot().filters, display: view.state.display }))
   const saveView = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
     if (viewSaving) return
     setViewSaving(true)
@@ -1014,6 +1016,7 @@ export function ProjectsPage({
       actions={actions}
       ariaLabel={viewEditor === 'edit' ? 'Edit project view' : 'New project view'}
       mode={viewEditor}
+      settingsChanged={() => !projectsDisplayEqual(view.state.display, openedSettings.display) || view.state.display.timelineZoom !== openedSettings.display.timelineZoom || JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters)}
       initialName={viewEditor === 'edit' ? savedView?.name : duplicateFrom?.name ?? ''}
       namePlaceholder="All projects"
       initialDescription={viewEditor === 'edit' ? savedView?.description : duplicateFrom?.description ?? ''}

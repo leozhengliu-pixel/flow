@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saving an unchanged view or cycle closes the editor without sending an update, including after a teammate edits it.
 - Label dots in issue row menus use the same theme-adjusted colors as other label pickers.
 - A queued priority edit still checks the displayed priority after you select the current assignee again.
 - Selected issues stay selected for retry when a second quick bulk edit fails.

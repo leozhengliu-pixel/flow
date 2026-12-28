@@ -239,3 +239,15 @@ it('leaves the new initiative view in place when an earlier create succeeds', as
   expect(open).not.toHaveBeenCalled()
   expect(next.create).not.toHaveBeenCalled()
 })
+
+it.for([true, false])('closes an unchanged initiative view without saving, peer refresh %s', async (peer, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { page, open, rerender, save, user } = viewEditor()
+  const input = await open('Original')
+  if (peer) rerender(page('Updated', 'New', '#654321'))
+  else fireEvent.change(input, { target: { value: ' Original ' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).not.toHaveBeenCalled()
+  expect(input).not.toBeInTheDocument()
+})

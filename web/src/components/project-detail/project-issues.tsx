@@ -243,6 +243,7 @@ export function ProjectNewView({
   editingView?: boolean;
 }) {
   const nameInput = useRef<HTMLInputElement>(null);
+  const openedSettings = useDepsSnapshot([JSON.stringify([savedView?.filters, savedView?.display])], () => ({ filters: filters.map(filterSnapshot), display }));
   const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
@@ -264,6 +265,8 @@ export function ProjectNewView({
         filters: filters.map(filterSnapshot),
         display: displaySnapshot(display),
       };
+      if (savedView && input.name === savedView.name.trim() && icon === (savedView.icon || "CustomView") && color.toLowerCase() === (savedView.color || "#8a8f98").toLowerCase() &&
+        issueDisplayEqual(display, openedSettings.display) && JSON.stringify(input.filters) === JSON.stringify(openedSettings.filters)) return onOpenSavedView ? onOpenSavedView(savedView) : onTabChange("issues");
       const created =
         savedView && onUpdateSavedView
           ? await onUpdateSavedView(savedView.id, input)
