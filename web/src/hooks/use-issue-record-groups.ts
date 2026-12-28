@@ -18,6 +18,7 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
+    let cleared = false
     if (countScope) queueCounts.current = () => {
       if (timer !== undefined) return
       timer = setTimeout(() => {
@@ -35,9 +36,12 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         if (ids.length) return patch.current(ids)
       }
       if (queueCounts.current) return detail.force ? undefined : queueCounts.current()
+      // A repeated force starts no read, so cleared counts keep waiting for theirs.
+      if (detail.force && cleared) return
       clearTimeout(timer)
-      if (!detail.force && detail.removedIssueIds?.length) onRemoval?.current?.()
-      if (!detail.force) timer = setTimeout(() => setRefresh(value => value + 1), 300)
+      if (detail.force) return
+      if (onRemoval && detail.removedIssueIds?.length) { cleared = true; onRemoval.current?.() }
+      timer = setTimeout(() => { cleared = false; setRefresh(value => value + 1) }, 300)
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => {
