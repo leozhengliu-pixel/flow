@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,10 +11,92 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
+
+func TestReviewMergeRetriesOriginalSessions(t *testing.T) {
+	s, handler, data, app := applicationFixture(t)
+	workspace := data.Workspace.URLKey
+	delegate := func(title string) domain.Issue {
+		return requestJSON[domain.Issue](t, handler, "POST", "/api/issues", map[string]any{
+			"title": title, "teamId": data.Teams[0].ID, "delegateId": app.UserID,
+		}, http.StatusCreated)
+	}
+	first, second := delegate("Original work"), delegate("Reassigned work")
+	if first.AgentSessionID == "" || second.AgentSessionID == "" {
+		t.Fatal("missing original sessions")
+	}
+	event := externalCodeReviewEvent{Action: "closed", Number: 78}
+	event.PullRequest.ID, event.PullRequest.Merged = 9978, true
+	event.PullRequest.Title = "Fix " + first.Identifier + " and " + second.Identifier
+	apply := func(ctx context.Context) (domain.CodeReview, error) {
+		return s.applyCodeReviewEvent(ctx, workspace, domain.CodeHostGitHub, "merge-9978", event)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var writes, receipts, lookups int
+	fault := store.WithSQLStatementObserver(ctx, func(q string) {
+		switch {
+		case strings.HasPrefix(q, "UPDATE application_agent_tasks SET merged_at="):
+			writes++
+			cancel()
+		case strings.HasPrefix(q, "INSERT INTO agent_run_keys"):
+			receipts++
+		case strings.HasPrefix(q, "SELECT value FROM issue_attribute_records") && strings.Contains(q, "agentSessionId"):
+			lookups++
+		}
+	})
+	review, err := apply(fault)
+	if writes != 1 || fault.Err() == nil || err == nil {
+		t.Fatalf("expected interrupted task update, writes=%d context=%v err=%v", writes, fault.Err(), err)
+	}
+	if receipts+lookups != 1 {
+		t.Errorf("expected one statement for merge targets, receipts=%d lookups=%d", receipts, lookups)
+	}
+	saved, ok := s.store.WorkspaceMetadataFields(workspace, "reviews")
+	stored, err := reviewByID(saved, review.ID)
+	if !ok || err != nil || stored.Status != "merged" || len(stored.Events) != 1 || len(stored.IssueIDs) != 2 {
+		t.Fatalf("expected one committed merge with both links, err=%v", err)
+	}
+	path := "/api/issue-records/" + second.ID
+	requestJSON[domain.Issue](t, handler, "PATCH", path, map[string]string{"delegateId": ""}, http.StatusOK)
+	later := requestJSON[domain.Issue](t, handler, "PATCH", path, map[string]string{"delegateId": app.UserID}, http.StatusOK)
+	if later.AgentSessionID == "" || later.AgentSessionID == second.AgentSessionID {
+		t.Fatal("expected a new delegation")
+	}
+	start, done := make(chan struct{}), make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			repeated, err := apply(t.Context())
+			if err == nil && (repeated.ID != review.ID || len(repeated.Events) != 1) {
+				err = fmt.Errorf("expected the original review and one delivery")
+			}
+			done <- err
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Errorf("redelivery: %v", err)
+		}
+	}
+	filter := url.QueryEscape(`{"field":"agentSessionState","values":["merged"]}`)
+	for _, path := range []string{"/api/issue-records", "/api/issues"} {
+		page := requestJSON[struct{ Items []domain.Issue }](t, handler, "GET", path+"?limit=100&filter="+filter, nil, http.StatusOK)
+		if len(page.Items) != 1 || page.Items[0].ID != first.ID {
+			t.Errorf("%s: expected only the original linked issue in the merged filter", path)
+		}
+	}
+	states, err := s.store.WorkspaceAgentSessionStates(t.Context(), workspace)
+	if err != nil || states[first.AgentSessionID] != "merged" || states[second.AgentSessionID] != "merged" || states[later.AgentSessionID] != "pending" {
+		t.Fatalf("session states after replay: %v err=%v", states, err)
+	}
+}
 
 // The reference app's "Merged" agent session state: a pull request linked to the
 // session's issue merged. The task row is stamped once, only for issues that
