@@ -95,6 +95,34 @@ describe('editing a saved view', () => {
       expect(screen.getByText('Type').closest('[role="combobox"]')).toBeVisible()
     })
 
+    it.each(['grouping', 'subGrouping'])('keeps a personal %s private after discarding a label group', async level => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const display = { grouping: issues ? 'team' : 'Team', [level]: issues ? 'status' : 'Status', properties: [] }
+      localStorage.setItem(key, JSON.stringify({ ...display, [level]: issues ? 'priority' : 'Priority' }))
+      const open = async (changes: Partial<SavedView> = {}) => {
+        const card = editor({ display, ...changes }, [{ name: 'Stage', id: 'stage', color: '#123456', createdAt: '', resourceType: issues ? 'issue' : 'project' }])
+        await user.click(within(card.name.closest('section')!).getByRole('button', { name: 'Display options' }))
+        return card
+      }
+      const control = () => within(screen.getByText(level === 'grouping' ? 'Grouping' : 'Sub-grouping').parentElement!).getByRole('combobox')
+      const { name, update, unmount } = await open()
+      expect(control()).toHaveTextContent('Priority')
+      for (const option of ['Label group', 'Priority']) {
+        await user.click(control())
+        await user.click(screen.getByRole('option', { name: option }))
+      }
+      await user.keyboard('{Escape}')
+      fireEvent.change(name, { target: { value: 'Renamed' } })
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: 'Renamed' })
+      unmount()
+      localStorage.removeItem(key)
+      await open(update.mock.calls[0][1])
+      expect(control()).toHaveTextContent('Status')
+    })
+
     it('saves the personal sort field when reversing its direction', async () => {
       const user = userEvent.setup()
       const issues = resource === 'issues'
