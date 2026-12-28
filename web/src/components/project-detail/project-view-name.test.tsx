@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -63,4 +64,31 @@ it.for([false, true])('saves current project view visuals on rename, picked icon
   rerender(page('Star', '#654321'))
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save changes' })) })
   expect(save).toHaveBeenCalledExactlyOnceWith(data.savedViews[0].id, expect.objectContaining({ name: 'Local', icon: picked ? 'Rocket' : 'Star', color: '#654321' }))
+})
+
+it.for([true, false])('keeps the project name read only during save, rename %s', async (rename, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const data = mentionFixture(), save = vi.fn(), open = vi.fn(), user = userEvent.setup()
+  const props = { ...data, issueData: data, project: data.projects[0], projectIssues: [], filters: [], display: DEFAULT_PROJECT_ISSUE_DISPLAY,
+    editingView: rename, savedView: rename ? data.savedViews[0] : undefined, onUpdateSavedView: save, onCreateSavedView: save,
+    onOpenSavedView: open } as unknown as Parameters<typeof ProjectNewView>[0]
+  const { unmount } = render(<MentionShell data={data}><ProjectNewView {...props}/></MentionShell>)
+  let refuse!: () => void, finish!: () => void
+  save.mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+    .mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(data.savedViews[0]) }))
+  const name = screen.getByLabelText('View name')
+  await user.clear(name)
+  await user.keyboard('First{Control>}{Enter}{/Control} next')
+  expect(name).toHaveFocus()
+  expect(name).toHaveValue('First')
+  expect(name).toHaveAttribute('readonly')
+  await act(async () => refuse())
+  expect(save).toHaveBeenCalledOnce()
+  await user.keyboard(' again{Control>}{Enter}{/Control}')
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(save.mock.calls.map(args => args.at(-1).name)).toEqual(['First', 'First again'])
+  unmount()
+  await act(async () => finish())
+  expect(open).not.toHaveBeenCalled()
 })

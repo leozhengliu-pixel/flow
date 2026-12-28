@@ -242,6 +242,7 @@ export function ProjectNewView({
   savedView?: SavedView;
   editingView?: boolean;
 }) {
+  const nameInput = useRef<HTMLInputElement>(null);
   const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
@@ -267,6 +268,7 @@ export function ProjectNewView({
         savedView && onUpdateSavedView
           ? await onUpdateSavedView(savedView.id, input)
           : await onCreateSavedView(input);
+      if (!nameInput.current) return;
       toast.success("Project view saved");
       if (onOpenSavedView) onOpenSavedView(created);
       else onTabChange("issues");
@@ -292,6 +294,7 @@ export function ProjectNewView({
         />
         <input
           autoFocus
+          ref={nameInput} readOnly={saving}
           aria-label="View name"
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {

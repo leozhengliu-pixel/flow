@@ -150,9 +150,9 @@ function newViewEditor() {
   const cancel = vi.fn(), create = vi.fn(), open = vi.fn()
   const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'new', onTabChange: cancel,
     onOpenView: open, onCreateSavedView: create } as unknown as Parameters<typeof InitiativeDetailPage>[0]
-  render(<MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>)
+  const { unmount } = render(<MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>)
   Object.assign(document.querySelector('.li-roadmap')!, { scrollTo: vi.fn() })
-  return { name: screen.getByLabelText('All projects'), cancel, create, open, data }
+  return { unmount, name: screen.getByLabelText('All projects'), cancel, create, open, data }
 }
 
 it('ignores Enter and Escape during composition in a new initiative view', ({ onTestFinished }) => {
@@ -197,4 +197,45 @@ it('keeps a refused new initiative view ready for retry', async ({ onTestFinishe
   expect(create).toHaveBeenCalledTimes(2)
   expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'Retry' }))
   expect(open).toHaveBeenCalledOnce()
+})
+
+it.for([true, false])('keeps initiative fields read only during save, rename %s', async (rename, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const user = userEvent.setup()
+  const editor = rename ? viewEditor() : newViewEditor()
+  const [name, save] = 'save' in editor ? [await editor.open('Original'), editor.save] : [editor.name, editor.create]
+  const description = screen.getByLabelText(rename ? 'View description' : 'Description (optional)')
+  let refuse!: () => void
+  save.mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+  await user.clear(name)
+  await user.keyboard('First{Control>}{Enter}{/Control} next')
+  expect(name).toHaveFocus()
+  expect(name).toHaveValue('First')
+  expect(name).toHaveAttribute('readonly')
+  expect(description).toHaveAttribute('readonly')
+  await act(async () => refuse())
+  expect(name).toHaveFocus()
+  await user.keyboard(' again')
+  expect(name).toHaveValue('First again')
+  expect(description).not.toHaveAttribute('readonly')
+  expect(save).toHaveBeenCalledOnce()
+  expect(save.mock.calls[0].at(-1)).toMatchObject({ name: 'First' })
+})
+
+it('leaves the new initiative view in place when an earlier create succeeds', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { name, create, open, data, unmount } = newViewEditor()
+  let finish!: () => void
+  create.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(data.savedViews[0]) }))
+  fireEvent.change(name, { target: { value: 'First' } })
+  fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true })
+  unmount()
+  const next = newViewEditor()
+  fireEvent.change(next.name, { target: { value: 'Latest' } })
+  await act(async () => finish())
+  expect(next.name).toHaveValue('Latest')
+  expect(open).not.toHaveBeenCalled()
+  expect(next.create).not.toHaveBeenCalled()
 })
