@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ComponentProps } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { createComment, deleteComment, type IssueHistoryPage, toggleCommentReaction, updateComment } from '@/lib/api'
+import { ApiError } from '@/lib/api-client'
 import { loadLocalIssueHistory, localSliceScope } from '@/lib/local-store-slices'
 import { useI18n } from '@/i18n/i18n'
 import { ActivityTimeline } from './activity-timeline'
@@ -8,7 +9,7 @@ import { ActivityTimeline } from './activity-timeline'
 type Cursor = { commentsCursor?: string; activitiesCursor?: string }
 type Page = IssueHistoryPage
 
-export function PagedActivityTimeline({ issueId, cursors, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor }) {
+export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onAccessLost?: (id: string) => void }) {
   const { t } = useI18n()
   const [page, setPage] = useState<Page>()
   const [request, setRequest] = useState<Cursor>()
@@ -51,14 +52,18 @@ export function PagedActivityTimeline({ issueId, cursors, ...props }: ComponentP
       if (controller.signal.aborted) return
       setPrevious(current => older ? [...current, request] : current.slice(0, -1))
       setRequest(target); setPage(result)
-    } catch (error) { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : String(error)) }
-    finally { if (!controller.signal.aborted) setLoading(false) }
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (onAccessLost && error instanceof ApiError && [403, 404].includes(error.status)) return onAccessLost(issueId)
+      setError(error instanceof Error ? error.message : String(error))
+    } finally { if (!controller.signal.aborted) setLoading(false) }
   }
   return <>
     {(next?.commentsCursor || next?.activitiesCursor || previous.length > 0) && <nav aria-label={t('Activity pagination')}>
       <button className="show-older-activity" disabled={loading || !next?.commentsCursor && !next?.activitiesCursor} onClick={() => void load({ commentsCursor: next?.commentsCursor, activitiesCursor: next?.activitiesCursor }, true)}><ChevronUp size={12}/>{t('Older activity')}</button>
       {previous.length > 0 && <button className="show-older-activity" disabled={loading} onClick={() => void load(previous[previous.length - 1], false)}><ChevronDown size={12}/>{t('Newer activity')}</button>}
     </nav>}
+    {loading && onAccessLost && <div className="issue-history-state" role="status">{t('Loading activity...')}</div>}
     {error && <p role="alert">{error}</p>}
     <ActivityTimeline {...props} onEdit={edit} onDelete={remove} onReply={reply} onReaction={react} comments={page?.comments ?? props.comments} events={page?.activities ?? props.events}/>
   </>

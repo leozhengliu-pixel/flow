@@ -236,6 +236,7 @@ import type { MyIssuesCreateContext } from "@/components/my-issues/my-issues-lis
 import { createIssueShortcutContext, projectCreateIssueContext } from "@/lib/create-issue-shortcut";
 import { useLocation, useNavigationType } from "react-router-dom";
 import { useRouteNavigation } from "@/hooks/use-route-navigation";
+import { historyComments, IssueHistoryRequests, useIssueHistory } from "@/hooks/use-issue-history";
 import { useLatestRef, useStableCallback } from "@/hooks/use-latest-ref";
 import { usePrefilledIssueRoute } from "@/hooks/use-prefilled-issue-route";
 import { applyDocumentTitle, routeInfo } from "@/lib/route-info";
@@ -387,7 +388,7 @@ import { fetchResourcePreferences, mergeResourcePreferences, RESOURCE_PREFERENCE
 import { useDesktopNotifications } from "@/hooks/use-desktop-notifications";
 import { useSaveBrowserTimeZone } from "@/hooks/use-browser-timezone";
 import { subscriptionAfterGenericDelete } from "@/lib/subscription-records";
-import { accessReadWindow, inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
+import { inboxUnread, useInboxUnreadCount } from "@/lib/inbox-unread";
 import { LOOP_RUN_ACTIVITY_EVENT, isLoopRunSignal, loopRunActivity } from "@/lib/loop-run-activity";
 import { AGENT_TASK_ACTIVITY_EVENT } from "@/lib/application-agents";
 import { labelsForResource, registerLabelGroups, setGroupedLabelSelected } from "@/lib/labels";
@@ -403,7 +404,7 @@ import { applyLocalIssueView, localStoreEnabled } from '@/lib/local-store-model'
 import { createLocalStoreShadow } from '@/lib/local-store-shadow'
 import { authorizedPreload, loadLocalWorkspace, localStoreCursor, localStoreLoadedWorkspace, localStoreRoute, workspaceIssuesRefreshView, type LocalStartup } from '@/lib/local-store-resume'
 import type { IssueExplorerPageProps } from '@/components/issue-explorer'
-import { loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
+import { discardLocalIssueHistory, loadLocalIssueHistory, localSliceScope, preloadIssueVisit, type IssueVisit } from '@/lib/local-store-slices'
 import { keepTitleRecovery, titleRecoveryKey } from '@/lib/issue-title-recovery'
 import { issueQueueKey } from '@/lib/issue-mutation-queue'
 import { hasPendingIssueEdit, queueDurableIssueEdit, type LocalOutboxView } from '@/lib/local-store-outbox'
@@ -2047,11 +2048,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const [initialIssue, setInitialIssue] = useState<{key:string;viewerId:string;issue:Issue} | null>(null);
   const [detailAccessPending,setDetailAccessPending]=useState('');
   useEffect(()=>{initialIssueRef.current=null;setInitialIssue(null);setDetailAccessPending('');},[session?.user.id]);
-  const [issueHistoryState, setIssueHistoryState] = useState<{key:string;loading:boolean;error:boolean}>({key:'',loading:false,error:false});
-  const [verifiedHistory, setVerifiedHistory] = useState<{ location: typeof location; key: string }>();
   const issueContextKey = useRef('');
-  const historyRefreshSequence = useRef(0);
-  const initialHistory = useRef<AbortController | undefined>(undefined);
   const issueVisit = useRef<IssueVisit | undefined>(undefined);
   useEffect(() => () => issueVisit.current?.abort(), [openLocalWorkspace, session?.user.id]);
   const recordIdentifier = route.kind === 'issue' ? route.identifier : '';
@@ -2106,45 +2103,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient]);
   const historyIssueId=selectedIssue?.id;
   const historyIssueSummary=Boolean(selectedIssue?.isSummary);
-  const historyLoaded=Boolean(historyIssueId && Object.hasOwn(data?.issueHistoryCursors ?? {},historyIssueId));
-  const historyWorkspaceKey = data?.workspace.urlKey;
-  const historyViewerId = data?.viewer.id;
-  const historyScope = historyIssueId ? localSliceScope(data) : undefined;
-  const historyLocalWorkspaceId = historyScope?.workspaceId;
-  const historyNavigationKey = historyLocalWorkspaceId && historyIssueId ? `${historyViewerId}:${historyLocalWorkspaceId}:${historyIssueId}` : '';
-  const historyLocation = historyNavigationKey ? location : undefined;
-  const activeIssueHistory = useRef({ issueId: historyIssueId, location, navigationKey: historyNavigationKey });
-  activeIssueHistory.current = { issueId: historyIssueId, location, navigationKey: historyNavigationKey };
-  const historyUnverified = Boolean(historyLocation && (verifiedHistory?.location !== historyLocation || verifiedHistory.key !== historyNavigationKey));
-  const useRetainedHistory = Boolean(historyNavigationKey && (historyUnverified || !historyLoaded));
-  const useNetworkHistory = Boolean(!historyLocalWorkspaceId && !historyIssueSummary && !historyLoaded &&
-    (data?.issueCollectionPaged || localCheckpointRef.current));
+  const historyRequests = useMemo(() => new IssueHistoryRequests(setData), [setData]);
+  const { props: historyProps, historyUnverified } = useIssueHistory({
+    requests: historyRequests, data, issue: selectedIssue, visit: issueVisit, checkpoint: Boolean(localCheckpointRef.current),
+    enabled: data?.workspace.urlKey === detailWorkspaceKey && data.viewer.id === detailViewerId,
+    accessPending: detailAccessPending === detailWorkspaceKey,
+  });
   const relatedIssueKey=JSON.stringify([selectedIssue?.parentId,...(selectedIssue?.subIssueIds ?? [])].filter(Boolean));
-  useEffect(() => {
-    if (!historyViewerId || !historyWorkspaceKey || !historyIssueId || historyWorkspaceKey !== detailWorkspaceKey || detailAccessPending === detailWorkspaceKey ||
-        (!useRetainedHistory && !useNetworkHistory)) return;
-    const id=historyIssueId, workspace=historyWorkspaceKey, viewerId=historyViewerId, key=`${workspace}:${id}`;
-    const scope = historyLocalWorkspaceId ? { workspaceId: historyLocalWorkspaceId, workspaceKey: workspace, viewerId } : undefined;
-    const controller=new AbortController();
-    const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
-    initialHistory.current = controller;
-    const sequence=++historyRefreshSequence.current;
-    const warmHistory = scope && issueVisit.current?.takeHistory(id, scope, syncClient);
-    if (!warmHistory) setIssueHistoryState({key,loading:true,error:false});
-    void (warmHistory ?? loadLocalIssueHistory(id,scope,signal)).then(history=>{
-      if(signal.aborted || sequence!==historyRefreshSequence.current || !syncScopeMatches(dataRef.current,syncClient))return;
-      if (scope) performance.mark('flow:local-store:detail-history-ready');
-      dispatchData(current=>current?.workspace.urlKey===workspace && current.viewer.id===viewerId && syncScopeMatches(current,syncClient) ? {
-        ...current,
-        comments: { ...(scope ? {} : current.comments), [id]: history.comments },
-        activities: { ...(scope ? {} : current.activities), [id]: history.activities },
-        issueHistoryCursors: { ...(scope ? {} : current.issueHistoryCursors), [id]: { commentsCursor: history.commentsCursor, activitiesCursor: history.activitiesCursor } },
-      } : current);
-      if (historyLocation) setVerifiedHistory({ location: historyLocation, key: historyNavigationKey });
-      setIssueHistoryState({key,loading:false,error:false});
-    }).catch(()=>{if(!signal.aborted && sequence===historyRefreshSequence.current)setIssueHistoryState({key,loading:false,error:true});});
-    return()=>controller.abort();
-  },[historyWorkspaceKey,historyViewerId,historyIssueId,historyNavigationKey,historyLocation,historyLocalWorkspaceId,useRetainedHistory,useNetworkHistory,detailAccessPending,detailWorkspaceKey,detailSyncVersion,syncClient]);
   useEffect(()=>{
     if(!data?.issueCollectionPaged || !historyIssueId || historyIssueSummary || relatedIssueKey==='[]')return;
     const controller=new AbortController(), workspace=data.workspace.urlKey, viewerId=data.viewer.id;
@@ -2162,62 +2127,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   // The paged workspace data leaves project descriptions out: the open project reads its own.
   const projectBodyPending = useProjectBody(data, selectedProject, setData);
   const projectOverviewPending = route.kind === "project" && route.tab === "overview" && projectBodyPending;
-  useEffect(() => {
-    let active:AbortController|undefined;
-    let lastForce: string | undefined;
-    const refresh = async (issueId: string, verifyWorkspace?: string) => {
-      active?.abort();
-      const controller=new AbortController();active=controller;
-      const signal=syncClient?.requestSignal(controller.signal) ?? controller.signal;
-      const sequence = ++historyRefreshSequence.current;
-      const failed = () => {
-        if (!signal.aborted && sequence === historyRefreshSequence.current)
-          setIssueHistoryState({key:`${verifyWorkspace ?? data?.workspace.urlKey}:${issueId}`,loading:false,error:true});
-      };
-      if (verifyWorkspace) {
-        const visible = await fetchVisibleIssueIds(verifyWorkspace, [issueId], signal).catch(failed);
-        if (signal.aborted || !visible || !visible.ids.includes(issueId)) return;
-      }
-      const context = await loadLocalIssueHistory(issueId,localSliceScope(dataRef.current),signal,undefined,true).catch(failed);
-      if (!context || signal.aborted || sequence !== historyRefreshSequence.current) return;
-      active = undefined;
-      dispatchData(current => current && current.workspace.urlKey === data?.workspace.urlKey && current.viewer.id===data?.viewer.id && syncScopeMatches(current,syncClient) ? { ...current,
-        comments: { ...current.comments, [issueId]: context.comments }, activities: { ...current.activities, [issueId]: context.activities },
-        issueHistoryCursors: { ...current.issueHistoryCursors, [issueId]: { commentsCursor: context.commentsCursor, activitiesCursor: context.activitiesCursor } },
-      } : current);
-      if (historyLocation) setVerifiedHistory({ location: historyLocation, key: historyNavigationKey });
-      setIssueHistoryState({key:`${data?.workspace.urlKey}:${issueId}`,loading:false,error:false});
-    };
-    const edits = accessReadWindow(910);
-    const listener = (event: Event) => {
-      if (!historyIssueId || (event as CustomEvent<string>).detail !== historyIssueId || 'historyInvalidated' in event) return;
-      const read = () => { void refresh(historyIssueId).catch(() => undefined) };
-      if ('foreignEdit' in event && event.foreignEdit) edits.changed(read);
-      else { edits.cancel(); read(); }
-    };
-    const invalidate = (event: Event) => {
-      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
-      if (!historyIssueId || detail.workspaceKey !== data?.workspace.urlKey || (!detail.force && detail.issueId !== historyIssueId)) return;
-      const eventId = detail.appliedEventId ?? detail.eventId;
-      if (eventId && eventId === lastForce) return;
-      lastForce = eventId;
-      edits.cancel(); active?.abort(); initialHistory.current?.abort();
-      if (detail.force) void refresh(historyIssueId, detail.workspaceKey).catch(() => undefined);
-    };
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
-    window.addEventListener('flow-issue-history-changed', listener);
-    return () => {
-      if (historyIssueId && (active || edits.pending())) dispatchData(current => {
-        if (!current || current.workspace.urlKey !== data?.workspace.urlKey || current.viewer.id !== data?.viewer.id) return current;
-        const issueHistoryCursors = { ...current.issueHistoryCursors };
-        delete issueHistoryCursors[historyIssueId];
-        return { ...current, issueHistoryCursors };
-      });
-      edits.cancel(); active?.abort();
-      window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
-      window.removeEventListener('flow-issue-history-changed', listener);
-    };
-  }, [historyIssueId, historyNavigationKey, historyLocation, data?.workspace.urlKey, data?.viewer.id, syncClient]);
   useEffect(() => {
     const resolved = (event: Event) => {
       const { issue, workspaceKey, viewerId } = (event as CustomEvent<CommentActionResolution>).detail;
@@ -2673,8 +2582,17 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       // Everything below is an entity patch, an issue patch, a metadata reload, a refetch of just the affected
       // issues, or (only for overflow, an expired cursor and unknown event types) a full resync. See realtime-dispatch.
       const action = classifyRealtimeEvent(event, Boolean(data.issueCollectionPaged));
-      // Issue lists render committed store rows. Realtime wakes the journal
-      // consumer, so a parallel SSE patch must not replace its version.
+      const openHistoryId = historyRequests.reader?.id;
+      if (event.aggregateId && event.type.startsWith('comment.') && action.kind !== 'patch' &&
+          (localIssueRoute && localBaselineCursor !== undefined || !historyIssueId && event.aggregateId === openHistoryId)) {
+        window.dispatchEvent(new CustomEvent('flow-issue-history-changed', { detail: event.aggregateId }));
+        return;
+      }
+      if (event.type === 'issue.updated' && openHistoryId && event.aggregateId === openHistoryId && action.kind === 'patch') {
+        const foreignEdit = !mixedIssueEdits.has(event) && event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
+        window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: openHistoryId }), { foreignEdit }));
+      }
+      // Retained lists receive issue rows from the journal, but history still needs the event.
       if (localIssueRoute && localBaselineCursor !== undefined &&
           (action.kind === 'resync' || action.kind === 'refetch' || /^(issue|attachment|comment)\./.test(event.type))) return;
       if (data.issueCollectionPaged) {
@@ -2705,10 +2623,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       }
       // LS-0718: entity Map / SSE patch path — merge when payload is self-contained.
       if (canApplyRealtimePatch(event)) {
-        if (event.type === 'issue.updated' && event.aggregateId === historyIssueId && historyIssueId) {
-          const foreignEdit = !mixedIssueEdits.has(event) && event.actorId && event.actorId !== viewerId && !event.payload?.removedIssueIds?.length;
-          window.dispatchEvent(Object.assign(new CustomEvent('flow-issue-history-changed', { detail: historyIssueId }), { foreignEdit }));
-        }
         setData((current) => {
           if (current?.workspace.urlKey !== workspace || current.viewer.id !== viewerId) return current;
           const result = applyRealtimePatch(current, event);
@@ -2909,11 +2823,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   });
   // The viewer lost access to an open issue: drop it, like a 403/404 issue record read does.
   const dropInaccessibleIssue = (issueId: string) =>
-    setData((current) =>
-      current && current.workspace.id===data?.workspace.id && current.viewer.id===data?.viewer.id
-        ? deriveResourceCounts({ ...current, issues: current.issues.filter((issue) => issue.id !== issueId) })
-        : current,
-    );
+    setData(current => {
+      if (!current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data.viewer.id) return current;
+      const comments = { ...current.comments }, activities = { ...current.activities }, issueHistoryCursors = { ...current.issueHistoryCursors };
+      delete comments[issueId];
+      delete activities[issueId];
+      delete issueHistoryCursors[issueId];
+      return deriveResourceCounts({ ...current, comments, activities, issueHistoryCursors, issues: current.issues.filter(issue => issue.id !== issueId) });
+    });
   const updateIssueComments = (
     issueId: string,
     updater: (comments: Comment[]) => Comment[],
@@ -2947,12 +2864,16 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       user: data.viewer,
     };
     updateIssueComments(issue.id, (comments) => [...comments, temporary]);
+    const posts = historyRequests.posts.get(issue.id) ?? new Set<Promise<Comment>>();
+    const post = createComment(issue.id, body, bodyData, parentId);
+    historyRequests.posts.set(issue.id, posts);
+    posts.add(post);
     try {
-      const saved = await createComment(issue.id, body, bodyData, parentId);
+      const saved = await post;
       updateIssueComments(issue.id, (comments) =>
-        comments.map((comment) =>
-          comment.id === temporary.id ? saved : comment,
-        ),
+        comments.some(comment => comment.id === saved.id)
+          ? comments.filter(comment => comment.id !== temporary.id)
+          : comments.map(comment => comment.id === temporary.id ? saved : comment),
       );
       return saved;
     } catch (error) {
@@ -2963,6 +2884,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
+    } finally {
+      posts.delete(post);
+      if (!posts.size) historyRequests.posts.delete(issue.id);
     }
   };
   const editCommentOptimistically = async (
@@ -3143,40 +3067,41 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id &&
       current.viewer.id === sessionViewerRef.current && syncScopeMatches(current, syncClient);
     if (!inWorkspace(dataRef.current)) return;
-    const view = activeIssueHistory.current;
-    const selected = issueId === view.issueId;
-    const sequence = selected ? ++historyRefreshSequence.current : historyRefreshSequence.current;
+    const reader = historyRequests.reader?.id === issueId ? historyRequests.reader : undefined;
+    const refresh = historyRequests.begin(issueId);
     const scope = localSliceScope(data);
-    const signal = syncClient?.requestSignal();
+    const signal = syncClient?.requestSignal(reader?.signal) ?? reader?.signal;
     const recordIds = includeIssue ? [issueId] : [];
     if (relatedIssueId && relatedIssueId !== issueId) recordIds.push(relatedIssueId);
     const historyRead = scope
       ? loadLocalIssueHistory(issueId, scope, signal, undefined, true)
       : fetchIssueHistory(issueId, signal, undefined, workspaceKey);
+    const failed = (error: unknown) => {
+      if (!signal?.aborted && error instanceof ApiError && [403, 404].includes(error.status)) reader?.lost?.();
+      return undefined;
+    };
     const [records, history] = await Promise.all([
-      Promise.allSettled(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey))),
-      historyRead.catch(() => undefined),
+      Promise.all(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey).catch(id === issueId ? failed : () => undefined))),
+      historyRead.catch(failed),
     ]);
+    if (history && !refresh.stale) await historyRequests.waitForPosts(issueId, data, history);
+    refresh.done();
     if (signal?.aborted || !inWorkspace(dataRef.current)) return;
-    const issues = records.flatMap(record => record.status === 'fulfilled' ? [record.value] : []);
-    const historySuperseded = () => activeIssueHistory.current.issueId === issueId && sequence !== historyRefreshSequence.current;
+    const issues = records.filter((record): record is Issue => Boolean(record));
     setData(current => {
       if (!inWorkspace(current)) return current;
       const next = current.issueCollectionPaged && issues.length
         ? { ...current, issues: mergeIssueRecords(current.issues, issues) }
         : mergeRefreshedIssues(current, issues);
-      if (!history || historySuperseded()) return next;
+      if (!history || refresh.stale) return next;
       return {
         ...next,
-        comments: { ...next.comments, [issueId]: history.comments ?? [] },
+        comments: { ...next.comments, [issueId]: historyComments(data.comments[issueId], current.comments[issueId], history.comments ?? [], data.viewer.id) },
         issueHistoryCursors: { ...next.issueHistoryCursors, [issueId]: { commentsCursor: history.commentsCursor, activitiesCursor: history.activitiesCursor } },
         activities: { ...next.activities, [issueId]: history.activities ?? [] },
       };
     });
-    if (selected && activeIssueHistory.current.location === view.location && activeIssueHistory.current.issueId === issueId && !historySuperseded()) {
-      if (history && view.navigationKey) setVerifiedHistory({ location: view.location, key: view.navigationKey });
-      setIssueHistoryState({ key: `${workspaceKey}:${issueId}`, loading: false, error: !history });
-    }
+    if (!refresh.stale && reader === historyRequests.reader) reader?.finish(Boolean(history));
   };
   const updateSelected = async (input: IssueUpdateInput) => {
     if (!selectedIssue) return;
@@ -5461,21 +5386,24 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     );
   };
   const renderIssuePreview = (issue: Issue, onClose: () => void) => {
+    if (!data || data.viewer.id !== detailViewerId) return null;
     // Relations change just the two linked issues: refetch those records.
     const refresh = async (relatedIssueId?: string) => {
       const issues = await Promise.all([issue.id, relatedIssueId].filter((id): id is string => Boolean(id)).map(id => fetchIssueRecord(id, undefined, data?.workspace.urlKey)));
       issues.forEach(replaceIssue);
     };
     const details = (
-      <IssueDetails
-        key={issue.id}
+      <IssuePreview
+        key={JSON.stringify([data.viewer.id, data.workspace.id, issue.id])}
+        requests={historyRequests}
+        enabled={detailAccessPending !== data.workspace.urlKey}
+        checkpoint={Boolean(localCheckpointRef.current)}
         issue={issue}
-        data={data!}
+        data={data}
         // A preview sits beside the list it was opened from: that list is its breadcrumb context.
         returnPath={`${location.pathname}${location.search}`}
         workspacePresence={realtime.presence}
         onClose={onClose}
-        hydrateSummary
         onNavigateIssue={(issue) => openIssue(issue)}
         onUpdate={async (input) => {
           await updateIssueById(issue, input);
@@ -5588,7 +5516,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         }}
       />
     );
-    return <PreviewCycleProgress data={data!} issue={issue}>{details}</PreviewCycleProgress>;
+    return <PreviewCycleProgress data={data} issue={issue}>{details}</PreviewCycleProgress>;
   };
   const addWorkspace = async (input: {
     name: string;
@@ -6917,12 +6845,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             <IssueDetails
               key={selectedIssue.id}
               issue={selectedIssue}
-              data={historyUnverified ? { ...data, comments: {}, activities: {}, issueHistoryCursors: {} } : data}
+              data={data}
               full
               triageView={inTriage}
-              historyLoading={issueHistoryState.key===`${data.workspace.urlKey}:${selectedIssue.id}` && issueHistoryState.error ? false : historyUnverified || issueHistoryState.key===`${data.workspace.urlKey}:${selectedIssue.id}` && issueHistoryState.loading}
-              historyError={issueHistoryState.key===`${data.workspace.urlKey}:${selectedIssue.id}`&&issueHistoryState.error ? 'Could not load issue history' : undefined}
-              onRetryHistory={()=>{void refreshActivity(selectedIssue.id, { includeIssue: false }).catch(()=>undefined)}}
+              {...historyProps}
               returnPath={issueListContextPath(location.state, data.workspace.urlKey)}
               navigationTrail={navigationTrail(location.state, data.workspace.urlKey)}
               breadcrumbsCleared={navigationAncestorJump(location.state)}
@@ -9091,33 +9017,58 @@ function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; 
   return <CycleProgressContext.Provider value={progress}>{children}</CycleProgressContext.Provider>;
 }
 
-function IssueDetails(
-  props: Omit<
-    React.ComponentProps<typeof DetailPane>,
-    "comments" | "activities"
-  > & { issue: Issue; data: BootstrapData; hydrateSummary?: boolean },
-) {
-  const { data, issue, onNavigateIssue, onIssueUpdated, onIssueAccessLost, hydrateSummary, ...detailProps } = props;
-  const callbacks = useLatestRef({ onIssueUpdated, onIssueAccessLost });
+type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities"> & { historyUnverified?: boolean };
+
+function IssuePreview({ requests, enabled, checkpoint, ...props }: IssueDetailsProps & {
+  requests: IssueHistoryRequests;
+  enabled: boolean;
+  checkpoint: boolean;
+}) {
+  const { data, issue, onIssueUpdated, onIssueAccessLost } = props;
   const { id: issueId, isSummary, needsDetailRefresh } = issue;
+  const workspaceKey = data.workspace.urlKey;
+  const [ready, setReady] = useState(false);
+  const access = useRef<AbortController | undefined>(undefined);
+  useEffect(() => {
+    const visit = access.current = new AbortController();
+    const release = retainOpenIssueDetail(issueId);
+    // Key repeats change the selection faster than a reader can use the detail.
+    const timer = setTimeout(() => setReady(true), 120);
+    return () => { visit.abort(); clearTimeout(timer); release(); };
+  }, [issueId]);
+  const lost = useStableCallback(() => {
+    if (!access.current || access.current.signal.aborted) return;
+    access.current.abort();
+    discardLocalIssueHistory(issueId, localSliceScope(data));
+    onIssueAccessLost?.(issueId);
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
+  });
+  const history = useIssueHistory({ requests, data, issue, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
+  const updated = useLatestRef(onIssueUpdated);
+  useEffect(() => {
+    if (!ready || !enabled || !access.current || !(isSummary || needsDetailRefresh)) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, access.current.signal]);
+    void fetchIssueRecord(issueId, signal, workspaceKey).then(loaded => {
+      if (!signal.aborted) updated.current?.(loaded);
+    }).catch(error => {
+      if (!signal.aborted && error instanceof ApiError && [403, 404].includes(error.status)) lost();
+    });
+    return () => controller.abort();
+  }, [updated, lost, enabled, ready, isSummary, issueId, needsDetailRefresh, workspaceKey]);
+  return <IssueDetails {...props} {...history.props} onIssueAccessLost={lost}/>;
+}
+
+function IssueDetails(props: IssueDetailsProps) {
+  const { data: snapshot, issue, onNavigateIssue, onIssueUpdated, onIssueAccessLost, historyUnverified, ...detailProps } = props;
+  const data: BootstrapData = historyUnverified ? { ...snapshot, comments: {}, activities: {}, issueHistoryCursors: {} } : snapshot;
+  const issueId = issue.id;
   const workspaceKey = data.workspace.urlKey;
   useEffect(() => {
     const closeRemoved = ({ detail }: CustomEvent<IssueQueryInvalidation>) => { if (detail?.workspaceKey === workspaceKey && (!detail.issueId || detail.eventId) && detail.removedIssueIds?.includes(issueId)) props.onClose(); };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, closeRemoved as EventListener);
   }, [issueId, workspaceKey, props]);
-  useEffect(() => hydrateSummary ? retainOpenIssueDetail(issueId) : undefined, [hydrateSummary, issueId]);
-  useEffect(() => {
-    if (!hydrateSummary || !(isSummary || needsDetailRefresh)) return;
-    const controller = new AbortController();
-    void fetchIssueRecord(issueId, controller.signal, workspaceKey).then(loaded => {
-      if (!controller.signal.aborted) callbacks.current.onIssueUpdated?.(loaded);
-    }).catch(error => {
-      if (controller.signal.aborted) return;
-      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) callbacks.current.onIssueAccessLost?.(issueId);
-    });
-    return () => controller.abort();
-  }, [callbacks, hydrateSummary, isSummary, issueId, needsDetailRefresh, workspaceKey]);
   useEffect(() => {
     const openParent = (event: Event) => {
       if (event.defaultPrevented || !issue.parentId || !onNavigateIssue) return;

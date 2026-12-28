@@ -16,6 +16,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When the focused Trash entry disappears, keyboard focus moves to the next action, the previous action or the active tab.
 - Recently deleted lists print every entry and return to your place after printing.
 - Reviews check the current side and line before sending a comment and let you copy or discard a draft when its line disappears.
+- A comment appears once when its saved copy reaches the timeline while the post is still sending.
+- Switching previews keeps comments being sent and preserves activity dates and status changes in the list.
+- Reopening a preview refreshes comments that changed while it was closed or opening.
+- A delayed issue update keeps newer comments and activity visible in the preview.
+- Issue previews close and clear cached comments and activity when access is refused.
+- Issue previews show comments and activity on the first visit, with a loading message and a retry button if the read fails.
 - Trash renders long lists a screenful at a time and keeps focused controls and open menus in place while you scroll.
 - Triage keeps unchanged rows in place as you select, accept or snooze issues and updates their age while the queue is open.
 - Keyboard navigation in search redraws only the results gaining or losing selection.
