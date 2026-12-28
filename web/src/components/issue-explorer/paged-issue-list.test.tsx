@@ -29,13 +29,14 @@ vi.mock('react-virtuoso', async () => {
   return {
     Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => {
       const [, refresh] = React.useReducer(n => n + 1, 0)
-      return <><button onClick={refresh}>Refresh board viewport</button>{Array.from({ length: Math.min(totalCount, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>
+      const [start, setStart] = React.useState(0)
+      return <><button onClick={refresh}>Refresh board viewport</button><button onClick={() => setStart(start + 100)}>Next card viewport</button>{Array.from({ length: Math.min(totalCount - start, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(start + index)}</React.Fragment>)}</>
     },
     GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style, id }: { id?: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     viewport.draw()
     const [start, setStart] = React.useState(0)
     let offset = 0
-    return <div id={id} data-testid="paged-list" style={style}><button onClick={() => setStart(100)}>Next page viewport</button>{groupCounts.map((count, group) => {
+    return <div id={id} data-testid="paged-list" style={style}><button onClick={() => setStart(start + 100)}>Next page viewport</button><button onClick={() => setStart(95)}>Page boundary</button>{groupCounts.map((count, group) => {
       const base = offset; offset += count
       return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={index}>{itemContent(base + start + index, group)}</div>)}</section>
     })}</div>
@@ -1875,4 +1876,119 @@ it('resolves milestone headings without flattening the catalog per group', async
   expect(screen.queryByText('Stage 2')).toBeNull()
   expect(screen.getByText('Milestone')).toBeVisible()
   expect(scans).not.toHaveBeenCalled()
+})
+
+describe('manual order across page boundaries', () => {
+  beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers() })
+  afterEach(() => vi.useRealTimers())
+  const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const cursors = () => vi.mocked(listIssueRecords).mock.calls.map(([query]) => query?.cursor)
+  function mount(layout: 'list' | 'board', count = 101, nested = false) {
+    const rows = Array.from({ length: count }, (_, i) => makeIssue({ id: String(i), title: 'Row ' + i, state: backlog, version: 1, sortOrder: i }))
+    const server = { rows, count }
+    vi.mocked(listIssueRecordGroups).mockImplementation(async () => ({ groups: [{ value: backlog.id, count: server.count }] }))
+    vi.mocked(listIssueRecords).mockImplementation(async query => {
+      const after = server.rows.filter(row => query?.cursor === undefined || row.sortOrder > Number(query.cursor))
+      return { items: after.slice(0, 100), total: -1, hasMore: after.length > 100, nextCursor: after.length > 100 ? String(after[99].sortOrder) : undefined }
+    })
+    let data = makeBootstrap({ issues: [], issueCollectionPaged: true, teamSettings: {} })
+    const view = () => <I18nProvider><PagedIssueList data={data} layout={layout} nestedSubIssues={nested}
+      query={{ groupBy: 'status', sort: 'sortOrder', direction: 'asc' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const { rerender } = render(view())
+    const next = () => fireEvent.click(screen.getByText(layout === 'list' ? 'Next page viewport' : 'Next card viewport'))
+    const edit = (issue: Issue) => {
+      const patch = applyRealtimePatch(data, { type: 'issue.updated', id: String(issue.version), actorId: teammate.id, aggregateId: issue.id, createdAt: issue.updatedAt, payload: { issue } })
+      if (!patch.handled) throw Error('Expected a remote edit')
+      data = patch.data
+      rerender(view())
+    }
+    const move = () => {
+      const moved = { ...rows[100], version: 2, sortOrder: -1 }
+      server.rows = [moved, ...rows.slice(0, 100), ...rows.slice(101)]
+      edit(moved)
+    }
+    return { server, edit, move, next }
+  }
+
+  it.each(['list', 'board'] as const)('keeps the last %s viewport after a remote move', async layout => {
+    const { next, move } = mount(layout)
+    await advance()
+    expect(screen.getByText('Row 0')).toBeVisible()
+    next()
+    await advance()
+    const scroller = layout === 'list' ? screen.getByTestId('paged-list') : screen.getByText('Row 100').closest('[data-virtualized]')!
+    scroller.scrollTop = 4400
+    expect(screen.getByText('Row 100')).toBeVisible()
+    move()
+    await advance(7000)
+    expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
+    expect.soft(cursors()).toEqual([undefined, '99', '99', undefined, '98'])
+    expect(screen.queryByText('Row 99')).toBeInTheDocument()
+    expect(scroller).toBeInTheDocument()
+    expect(scroller.scrollTop).toBe(4400)
+  })
+
+  it.each(['list', 'board'] as const)('bounds %s reads for opening, ten scrolls and twenty remote title edits', async layout => {
+    const { next, edit, server } = mount(layout, 1050)
+    const reads = () => [vi.mocked(listIssueRecordGroups).mock.calls.length, cursors().length]
+    await advance()
+    expect(reads()).toEqual([1, 1])
+    for (let i = 1; i <= 10; i++) {
+      next()
+      await advance()
+      expect(screen.getByText('Row ' + i * 100)).toBeVisible()
+    }
+    expect(reads()).toEqual([1, 11])
+    for (let i = 1; i <= 20; i++) {
+      edit({ ...server.rows[1000], title: 'Edit ' + i, version: i + 1 })
+      await advance(100)
+    }
+    await advance(7000)
+    expect(screen.getByText('Edit 20')).toBeVisible()
+    expect(reads()).toEqual([1, 11])
+  })
+
+  it('drops a late reply after an equal-length page changes the next cursor', async () => {
+    const { next, move } = mount('list', 110)
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    expect(screen.getByText('Row 100')).toBeVisible()
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    let release!: () => void
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      if (args[0]?.cursor === '99') {
+        await new Promise<void>(resolve => { release = resolve })
+        return { items: [makeIssue({ title: 'Obsolete' })], total: -1, hasMore: false }
+      }
+      return read(...args)
+    })
+    move()
+    await advance(7000)
+    release()
+    await advance()
+    expect(screen.queryByText('Obsolete')).toBeNull()
+    expect(screen.queryByText('Row 99')).toBeInTheDocument()
+    expect(cursors().at(-1)).toBe('98')
+  })
+
+  it.each([false, true])('bounds retries for a persistent count mismatch (nested %s)', async nested => {
+    const { server, next } = mount('list', 105, nested)
+    await advance()
+    next()
+    await advance()
+    server.rows = server.rows.slice(0, 103)
+    act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace' } })))
+    await advance(7000)
+    expect(screen.getByText('Row 102')).toBeVisible()
+    expect(cursors()).toEqual(nested ? [undefined, '99', '99'] : [undefined, '99', '99', undefined, '99'])
+    for (const count of [105, 106]) {
+      const before = cursors().length
+      server.count = count
+      act(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace' } })))
+      await advance(7000)
+      expect(cursors().slice(before)).toEqual(nested || count === 105 ? ['99'] : ['99', undefined, '99'])
+    }
+  })
 })
