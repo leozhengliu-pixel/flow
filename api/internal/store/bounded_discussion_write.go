@@ -794,16 +794,7 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 		s.dropMetadataCache(ctx, workspace)
 	}
 	if unanswered != nil {
-		// Check the attempted event outside the request snapshot and write
-		// lock. A committed event may still be waiting for its sequence.
-		check, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		check = context.WithValue(check, workspaceReadKey{}, nil)
-		var found int
-		if s.db.QueryRowContext(s.db.withCriticalReads(check), "SELECT 1 FROM domain_events WHERE id=?", event.ID).Scan(&found) == nil {
-			unanswered.sequenceCommittedEvents()
-			s.publishMutation(ctx, workspace, event, realtime)
-		}
+		s.recoverDiscussionEvent(ctx, unanswered, workspace, event, realtime)
 		return err
 	}
 	if err != nil {
@@ -818,6 +809,19 @@ func (s *SQLiteStore) mutateBoundedIssueDiscussion(ctx context.Context, workspac
 	s.publishMutation(ctx, workspace, event, realtime)
 	traceMark(ctx, "publish")
 	return nil
+}
+
+// Check the attempted event outside the request snapshot and write lock.
+// A committed event may still be waiting for its sequence.
+func (s *SQLiteStore) recoverDiscussionEvent(ctx context.Context, tx *sqlTx, workspace string, event domain.DomainEvent, realtime json.RawMessage) {
+	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	check = context.WithValue(check, workspaceReadKey{}, nil)
+	var found int
+	if s.db.QueryRowContext(s.db.withCriticalReads(check), "SELECT 1 FROM domain_events WHERE id=?", event.ID).Scan(&found) == nil {
+		tx.sequenceCommittedEvents()
+		s.publishMutation(ctx, workspace, event, realtime)
+	}
 }
 
 // Both authorization and mutation retry from a fresh SQL snapshot after

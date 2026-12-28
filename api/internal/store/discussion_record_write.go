@@ -267,6 +267,9 @@ func (s *SQLiteStore) tryDiscussionWrite(ctx context.Context, workspace, eventTy
 		}
 	}
 	if err := tx.commit(install); err != nil {
+		if errors.Is(err, ErrCommitOutcomeUnknown) && boundedIssueDiscussionEvent(eventType) {
+			s.recoverDiscussionEvent(ctx, tx, workspace, event, outputs.RealtimePayload)
+		}
 		return nil, err
 	}
 	traceMark(ctx, "persist")
