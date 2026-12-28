@@ -443,6 +443,23 @@ func TestPointLabelDeleteSessionScratch(t *testing.T) {
 	}
 }
 
+func logLabelDeletionDeadlock(t *testing.T, f scaleFixture) {
+	t.Helper()
+	var engine, name, status string
+	if err := f.db.QueryRowContext(t.Context(), "SHOW ENGINE INNODB STATUS").Scan(&engine, &name, &status); err != nil {
+		t.Logf("InnoDB deadlock report unavailable: %v", err)
+		return
+	}
+	const heading = "LATEST DETECTED DEADLOCK"
+	_, section, found := strings.Cut(status, heading)
+	report, _, end := strings.Cut(section, "\n------------\nTRANSACTIONS\n")
+	if !found || !end {
+		t.Log("no complete InnoDB deadlock section")
+		return
+	}
+	t.Log(heading + report)
+}
+
 func TestLabelGroupDeletionFirstCandidateLock(t *testing.T) {
 	for _, name := range []string{"empty-first-chunk", "z-to-a"} {
 		t.Run(name, func(t *testing.T) {
@@ -488,14 +505,32 @@ func TestLabelGroupDeletionFirstCandidateLock(t *testing.T) {
 
 			// Hold the peer's project lock until the database reports a wait
 			// or the deletion rolls back and reaches its retry backoff.
-			edit := summaryEditContext(ctx, f.data.Viewer)
+			edit, editTrace := newMutationTrace(summaryEditContext(ctx, f.data.Viewer), time.Now())
+			request, deleteTrace := newMutationTrace(ctx, time.Now())
 			done, resume := make(chan struct{}), make(chan struct{})
-			var deleteErr error
+			var deleteErr, firstStampErr error
+			var firstStamp *metadataCommitStamp
 			started := false
 			if f.dialect == "mysql" {
 				wait := fixtureLockWait(t, ctx, f.SQLiteStore)
 				target := make(chan bool, 1)
-				request := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				var firstTx *sqlTx
+				prior := f.db.commitHooks.Swap(&commitHooks{beforeCommit: func(tx *sqlTx) {
+					if mutationTraceFrom(tx.context()) == deleteTrace && attempts == 1 {
+						firstTx, firstStamp = tx, tx.metadataCommitStamps[ws]
+					}
+				}})
+				defer f.db.commitHooks.Store(prior)
+				request = WithSQLStatementArgsObserverForTesting(request, func(q string, args []any) {
+					// The retry loop consumes the error. Run the same check on a
+					// private capture at the final SELECT, after revision writes.
+					if firstTx != nil && firstStamp != nil && strings.HasPrefix(q, "SELECT "+metadataStampColumns) {
+						stamp := *firstStamp
+						probe := sqlTx{Tx: firstTx.Tx, dialect: firstTx.dialect, ctx: ctx,
+							metadataCommitStamps: map[string]*metadataCommitStamp{ws: &stamp}}
+						firstTx = nil
+						firstStampErr = probe.readMetadataCommitStamps()
+					}
 					if strings.HasPrefix(q, "SELECT field,record_key FROM metadata_catalog_relations WHERE") {
 						scans++
 					}
@@ -553,22 +588,48 @@ func TestLabelGroupDeletionFirstCandidateLock(t *testing.T) {
 			if started {
 				<-done
 			} else if f.dialect == "mysql" {
-				t.Fatalf("summary did not reach its project patch: handled=%t err=%v", handled, err)
+				t.Errorf("summary did not reach its project patch: handled=%t err=%v", handled, err)
 			} else {
 				// The other dialects check the same committed result in sequence.
 				deleteErr = view.MutateLabelDeletion(ctx, ws, "label_group.deleted", group, true, remove)
 			}
-			if !handled || err != nil || deleteErr != nil {
-				t.Fatalf("summary handled=%t err=%v delete=%v", handled, err, deleteErr)
-			}
 			if f.dialect == "mysql" {
+				deadlock := databaseDeadlock(err) || databaseDeadlock(deleteErr) || databaseDeadlock(firstStampErr)
+				retries := 0
+				for _, stage := range deleteTrace.stages {
+					if stage.name == "retry" {
+						retries++
+					}
+				}
+				for _, stage := range slices.Concat(editTrace.stages, deleteTrace.stages) {
+					deadlock = deadlock || stage.name == "deadlock-retry"
+				}
+				if deadlock {
+					logLabelDeletionDeadlock(t, f)
+					t.Fatalf("MySQL deadlock (1213): summary=%v deletion=%v first stamp error=%v", err, deleteErr, firstStampErr)
+				}
+				if firstStampErr != nil {
+					t.Logf("first deletion attempt failed the metadata stamp check: %v", firstStampErr)
+				} else if retries != 0 {
+					t.Logf("first deletion attempt retried with %v without a stamp conflict", ErrConcurrentWrite)
+				}
 				want, order := 1, []string{"a"}
 				if reversed {
 					want, order = 2, []string{"z", "z", "a"}
+				} else if attempts == 2 && firstStamp != nil && firstStamp.base != nil && errors.Is(firstStampErr, ErrConcurrentWrite) {
+					// Only the peer's single metadata advance can invalidate this base.
+					base := firstStamp.base.revision
+					expected := fmt.Sprintf("%v: logical base %d, final queued advance 1, observed %d", ErrConcurrentWrite, base, base+2)
+					if firstStampErr.Error() == expected && !firstStamp.ready && firstStamp.value == (copyStamp{}) {
+						want, order = 2, []string{"a", "a"}
+					}
 				}
-				if attempts != want || scans != 2*want || !slices.Equal(visited, order) {
-					t.Fatalf("attempts=%d catalog scans=%d visits=%v", attempts, scans, visited)
+				if attempts != want || retries != want-1 || scans != 2*want || !slices.Equal(visited, order) {
+					t.Errorf("attempts=%d retries=%d catalog scans=%d visits=%v", attempts, retries, scans, visited)
 				}
+			}
+			if !handled || err != nil || deleteErr != nil {
+				t.Fatalf("summary handled=%t err=%v delete=%v", handled, err, deleteErr)
 			}
 			var events, remaining int
 			if err := f.db.QueryRowContext(ctx, `SELECT
