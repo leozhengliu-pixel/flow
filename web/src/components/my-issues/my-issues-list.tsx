@@ -1,4 +1,5 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
+import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { explorerDataIndex, formatTimeInStatus } from '@/components/issue-explorer/issue-explorer-model'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
@@ -549,28 +550,26 @@ export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{
 
 function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
   const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
+  const revision = JSON.stringify([issue.id, issue.state.id, issue.version ?? issue.updatedAt])
   return <RowCommandPicker propertyLabel="Status" label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
-    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover issue={issue}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    options={options} selectedIds={[issue.state.id]} onSelect={onSelect} hoverContent={<RowStatusHover key={revision} revision={revision} issue={issue}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
     triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
 }
 
-const statusHistoryCache = new Map<string, { stateId: string; activities: ActivityEvent[] }>()
-registerSessionCacheClearer(() => statusHistoryCache.clear())
+const statusHistoryCache = new LoaderResultCache<ActivityEvent[]>(undefined, 64)
+registerSessionCacheClearer(() => statusHistoryCache.expire())
 
-/** Status hover for list rows: the issue's history is loaded when the card first opens. */
-function RowStatusHover({ issue }: { issue: MyIssuesRowData }) {
+function RowStatusHover({ issue, revision }: { issue: MyIssuesRowData; revision: string }) {
   const app = useContext(ApplicationStoreContext)
-  const cached = statusHistoryCache.get(issue.id)
-  const fresh = cached?.stateId === issue.state.id ? cached : undefined
-  const [activities, setActivities] = useState<ActivityEvent[] | undefined>(fresh?.activities)
+  const [activities, setActivities] = useState(() => statusHistoryCache.get(revision))
   useEffect(() => {
-    if (fresh) return
+    if (activities) return
     const controller = new AbortController()
-    void fetchIssueHistory(issue.id, controller.signal)
-      .then(page => { statusHistoryCache.set(issue.id, { stateId: issue.state.id, activities: page.activities }); setActivities(page.activities) })
-      .catch(() => { if (!controller.signal.aborted) setActivities([]) })
+    void fetchIssueHistory(issue.id, controller.signal).then(page => {
+      if (!controller.signal.aborted) { statusHistoryCache.set(revision, page.activities); setActivities(page.activities) }
+    }).catch(() => { if (!controller.signal.aborted) setActivities([]) })
     return () => controller.abort()
-  }, [fresh, issue.id, issue.state.id])
+  }, [activities, issue.id, revision])
   const states = app?.data && issue.teamId ? teamWorkflowStates(app.data, issue.teamId) : app?.data?.states
   return <StatusHoverPreview state={issue.state} activities={activities ?? []} loading={!activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
 }

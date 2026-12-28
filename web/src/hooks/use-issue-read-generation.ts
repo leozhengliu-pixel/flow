@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { spreadReconnectRead } from '@/lib/read-retry'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
 
-let session = 0, sequence = 0
-const generations = new Map<string, number>()
+let sequence = 0
+const generations = new LoaderResultCache<number>(Infinity, 64)
 const listeners = new Set<(workspace?: string) => void>()
 registerSessionCacheClearer((_, workspace) => {
-  if (workspace) generations.set(workspace, ++sequence)
-  else { generations.clear(); session = ++sequence }
+  generations.expire(workspace)
   for (const reset of listeners) reset(workspace)
 })
 
@@ -46,5 +46,10 @@ export function useIssueReadGeneration(workspaceKey: string, listenForForce = tr
     }
   }, [workspaceKey, listenForForce])
   // Paged reads share the cache lifetime across mounts. Other reads also reset on local force events.
-  return [listenForForce ? generation : generations.get(workspaceKey) ?? session, controller] as const
+  const shared = useMemo(() => {
+    if (listenForForce) return generation
+    if (!generations.has(workspaceKey)) generations.set(workspaceKey, ++sequence)
+    return generations.get(workspaceKey)!
+  }, [generation, listenForForce, workspaceKey])
+  return [shared, controller] as const
 }

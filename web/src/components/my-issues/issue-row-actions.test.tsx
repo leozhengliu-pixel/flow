@@ -94,6 +94,22 @@ describe('row context menu', () => {
     if (mode === 'labels') expect(headers.filter(header => header.isConnected)).toHaveLength(2)
   })
 
+  it('reloads status history for a new revision and ignores an aborted reply', async () => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    let finish!: () => void
+    const page = { comments: [], activities: [] }
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(page) })).mockResolvedValue(page)
+    const view = (version: number) => <I18nProvider><MyIssuesList groups={[{ id: 'all', label: 'All', issues: [issueToExplorerRow(makeIssue({ version }), 'workspace')] }]}/></I18nProvider>
+    const { rerender } = render(view(1))
+    for (const count of [1, 2]) {
+      await userEvent.hover(screen.getByLabelText(/Current status is/))
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(count))
+      if (count === 1) { rerender(<></>); await act(async () => finish()); rerender(view(1)) }
+    }
+    rerender(view(2))
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3))
+  })
+
   it('fetches issue detail for a local store summary even when the list is complete', async () => {
     layout.desktop = true
     const issue = makeIssue({ isSummary: true, description: '' })
