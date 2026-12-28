@@ -73,7 +73,7 @@ func checkIssueColumnSet(ctx context.Context, tx *sqlTx, workspace string, colum
 // leaving existing issue identifiers and versions intact.
 func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, base *recordBase) error {
 	team := base.privateTeam
-	cascade, issues, err := s.loadTeamIssueCascade(ctx, tx, workspace, data, []string{team}, nil)
+	cascade, issues, err := s.loadTeamIssueCascade(ctx, tx, workspace, data, "team_id", []string{team}, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (s *SQLiteStore) cleanPrivateTeamIssues(ctx context.Context, tx *sqlTx, wor
 // opening one if needed. It resolves references against data in collection
 // order and holds the sequence for settings cascades. A nil snapshot means
 // the caller already holds the metadata locks.
-func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, teams []string, snap *teamMutationSnapshot) (*teamIssueCascade, []domain.Issue, error) {
+func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, column string, teams []string, snap *teamMutationSnapshot, removed map[string]string) (*teamIssueCascade, []domain.Issue, error) {
 	teams = slices.DeleteFunc(slices.Clone(teams), func(id string) bool { return id == "" })
 	if len(teams) == 0 && (snap == nil || len(snap.moveSettings) == 0) {
 		return nil, nil, nil
@@ -142,36 +142,6 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-	ids := []string{}
-	for start := 0; start < len(teams); start += 500 {
-		clause, args := bindList("team_id", teams[start:min(start+500, len(teams))])
-		rows, err := tx.QueryContext(ctx, `SELECT id FROM issue_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, nil, err
-		}
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				_ = tx.Rollback()
-				return nil, nil, err
-			}
-			ids = append(ids, id)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, nil, err
-		}
-	}
-	if len(ids) == 0 && snap == nil {
-		if ownTx {
-			return nil, nil, tx.Rollback()
-		}
-		return nil, nil, nil
 	}
 	if tx.dialect != "sqlite" && snap != nil {
 		// Use the callback snapshot, since a cascade can change metadata
@@ -195,13 +165,35 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 		for _, row := range snap.oldTemplates {
 			keys = append(keys, RecordKey{"issueTemplates", row.ID})
 		}
-		if _, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
+		if present, err := lockRecordRows(ctx, tx, workspace, keys, true); err != nil {
 			_ = tx.Rollback()
 			return nil, nil, err
+		} else if slices.ContainsFunc(keys, func(k RecordKey) bool { return k.Kind == "cycles" && !present[k] }) {
+			snap.removedCycles = nil
 		}
 	}
 	if len(teams) == 0 {
 		return nil, nil, nil
+	}
+	if snap != nil && snap.removedCycles != nil {
+		return &teamIssueCascade{tx: tx}, nil, nil
+	}
+	var ids []string
+	for batch := range slices.Chunk(teams, 500) {
+		clause, args := bindList(column, batch)
+		query := "SELECT id FROM issue_records WHERE workspace_key=? AND " + clause
+		args = append([]any{workspace}, args...)
+		if removed != nil && len(teams) <= 500 {
+			if found, err := queryStrings(ctx, tx, query+" LIMIT 1", args...); err != nil || len(found) == 0 {
+				return &teamIssueCascade{tx: tx}, nil, err
+			}
+		}
+		part, err := queryStrings(ctx, tx, query, args...)
+		if err != nil {
+			_ = tx.Rollback()
+			return nil, nil, err
+		}
+		ids = append(ids, part...)
 	}
 	records, err := s.loadIssueRecordsByID(ctx, tx, workspace, ids, true)
 	if err == nil && snap != nil {
@@ -218,8 +210,12 @@ func (s *SQLiteStore) loadTeamIssueCascade(ctx context.Context, tx *sqlTx, works
 	issues := make([]domain.Issue, 0, len(order))
 	for _, id := range order {
 		issues = append(issues, refs.resolve(records[id].issue))
+		if issue := &issues[len(issues)-1]; removed != nil && removed[optionalString(issue.CycleID)] == issue.Team.ID {
+			issue.CycleID = nil
+		}
 		cascade.base[id] = records[id].raw
 	}
+	cascade.issues = issues
 	return cascade, issues, nil
 }
 
@@ -438,6 +434,9 @@ func collectTeamSettingsCascade(aggregateID string, snap *teamMutationSnapshot, 
 	for _, index := range sortedIndexes(snap.oldCycles) {
 		if id := snap.oldCycles[index].ID; !present[id] {
 			drop("cycles", id)
+			if snap.removedCycles != nil {
+				snap.removedCycles[id] = snap.oldCycles[index].TeamID
+			}
 		}
 	}
 	return nil

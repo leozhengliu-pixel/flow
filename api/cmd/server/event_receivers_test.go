@@ -1126,7 +1126,8 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 			q := &f.peer.waitingEvents
 			q.running = true
 			first, healthy := f.commentEvent(f.issue), f.commentEvent(f.issue)
-			if !f.peer.waitForRoom(&routedEvent{workspace: ws, event: first}) ||
+			pending := &routedEvent{workspace: ws, event: first}
+			if !f.peer.waitForRoom(pending) ||
 				!f.peer.waitForRoom(&routedEvent{workspace: f.workspace, event: healthy}) {
 				t.Fatal("events were not queued")
 			}
@@ -1135,7 +1136,7 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 				restore = f.reader.SetMetadataWorkLimitForTesting(1 << 20)
 			} else {
 				var err error
-				restore, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (1 << 20))
+				restore, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (4 << 10))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1145,28 +1146,53 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 			attempts, passed := 0, false
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 			defer cancel()
-			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
-				if !strings.HasPrefix(query, "SELECT workspace_id,(SELECT COALESCE(SUM(revision)") {
-					return
-				}
-				if args[0] == ws {
+			// Count dispatches: a turn can stop before SQL or read the
+			// revision both to check the installed copy and to load receivers.
+			route := func(ctx context.Context, e *routedEvent, last bool) error {
+				if e == pending {
 					attempts++
-				} else if args[0] == f.workspace && !passed {
+				} else if e.event.ID == healthy.ID && !passed {
 					passed = true
 					if attempts != 1 {
 						t.Errorf("first workspace made %d attempts before healthy one", attempts)
 					}
 					restore()
+					pending.readyAt = time.Time{}
 				}
-			})
+				return f.peer.routeEvent(ctx, e, last)
+			}
 			logs := captureChatLogs(t)
-			f.peer.routeWaitingEvents(ctx)
-			if !passed || ctx.Err() != nil || !f.queued(t, hook, healthy.ID) {
+			if mode == "contended" {
+				// Both entries are due. Run the first turn here so its retry
+				// becomes due only when the healthy event is dispatched.
+				q.mu.Lock()
+				index, last, _, _ := f.peer.nextEventLocked(&q.eventQueue, false, false)
+				q.mu.Unlock()
+				if index != 0 || last {
+					t.Fatalf("first dispatch index=%d last=%t", index, last)
+				}
+				attempt, demand := f.reader.WithMetadataReadDemand(ctx)
+				if err := route(attempt, pending, last); !store.MetadataWorkContended(err) {
+					t.Fatalf("expected contention on first dispatch: %v", err)
+				}
+				if demand.Contended() {
+					pending.demand = demand
+				}
+				pending.readyAt, _ = ctx.Deadline()
+			}
+			f.peer.drainEvents(ctx, &q.eventQueue, route)
+			if !passed || !f.queued(t, hook, healthy.ID) {
 				t.Fatal("healthy workspace did not make progress")
 			}
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("routing exceeded two seconds: %v", err)
+			}
 			drops := len(logs.records(t, "event routing incomplete"))
-			if mode == "too large" && (attempts != 1 || drops != 1) || mode == "contended" && (attempts < 2 || drops != 0) {
-				t.Fatalf("attempts=%d drops=%d", attempts, drops)
+			if mode == "too large" && (attempts != 1 || drops != 1) {
+				t.Fatalf("oversized event: attempts=%d drops=%d", attempts, drops)
+			}
+			if mode == "contended" && (attempts != 2 || drops != 0) {
+				t.Fatalf("due retry: attempts=%d drops=%d", attempts, drops)
 			}
 		})
 	}

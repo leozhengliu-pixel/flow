@@ -12,6 +12,8 @@ import (
 // issueRecordBatchSize bounds the ids bound into one IN (...) lookup.
 const issueRecordBatchSize = 200
 
+const issueRecordBatchBytes = 4 << 20
+
 // storedIssueRecord is an issue record as loaded for a write: its decoded
 // value, its stored payload (for change detection) and its collection order.
 type storedIssueRecord struct {
@@ -180,6 +182,17 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	if err := writeIssueStats(ctx, tx, workspace, deltas); err != nil {
 		return nil, err
 	}
+	// Team cascades and scoped cycle rollover lock the selected issue rows
+	// before the callback. Reuse only exact, complete physical preimages.
+	rollover := tx.indexRollover != nil && !slices.ContainsFunc(changed, func(issue domain.Issue) bool {
+		return len(previous[issue.ID]) == 0 || !plainContentKey.MatchString(issue.ID)
+	})
+	if (teamIssueCascadeFromContext(ctx) != nil || rollover) && len(missing) == 0 {
+		if err := s.recordIssueFieldHistory(ctx, tx, workspace, changed, previous); err != nil {
+			return nil, err
+		}
+		ctx = context.WithValue(ctx, legacyIssueHistoryPreparedKey{}, true)
+	}
 	if err := s.importIssueRecordBatch(ctx, tx, workspace, changed); err != nil {
 		return nil, err
 	}
@@ -193,4 +206,57 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 		}
 	}
 	return written, nil
+}
+
+func (s *SQLiteStore) deletionTextIDSQL() string {
+	if s.dialect == "sqlite" {
+		return "typeof(id)='text'"
+	}
+	return "TRUE"
+}
+
+// deletionIssuePage retains only one batch of already locked payloads.
+// Larger pages keep the original per-issue reads and encoding lifetime.
+type deletionIssuePage struct {
+	ids      []string
+	previous map[string][]byte
+	size     int
+}
+
+func (p *deletionIssuePage) add(id string, raw []byte, textID bool) {
+	p.size += len(raw)
+	// A non-TEXT key cannot supply the point lookup's prior row.
+	// Leave this page incomplete so every issue gets a point read.
+	if !textID || p.size > issueRecordBatchBytes {
+		p.previous = nil
+		return
+	}
+	if p.previous == nil {
+		p.previous = make(map[string][]byte)
+	}
+	p.ids = append(p.ids, id)
+	p.previous[id] = raw
+}
+
+func (s *SQLiteStore) writeDeletionIssuePage(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue, page deletionIssuePage) error {
+	// Keep the single writer's admission and epoch ordering for callers
+	// with those preconditions. Only batch the original distinct rows.
+	batch := tx.expectedEpoch == nil && issueRecordWriteAdmission(ctx) == nil &&
+		len(issues) == len(page.previous) && len(issues) == len(page.ids)
+	for i, issue := range issues {
+		if !batch || issue.ID == "" || issue.ID != page.ids[i] {
+			batch = false
+			break
+		}
+	}
+	if batch {
+		_, err := s.writeIssueRecordBatch(ctx, tx, workspace, issues, domain.Bootstrap{}, page.previous)
+		return err
+	}
+	for _, issue := range issues {
+		if err := s.writeIssueRecord(ctx, tx, workspace, issue); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/telemetry"
 )
 
 func newBrowserPeer(t *testing.T) syncChangesPair {
@@ -142,9 +145,47 @@ func sameBrowserPeerBody(t *testing.T, a, b *httptest.ResponseRecorder) bool {
 	return maps.EqualFunc(x, y, func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
 }
 
+// CI selects a group. Select just ^TestName$ to enforce a latency budget,
+// including in that test's subtests.
+func measureServerLatency(t *testing.T) bool {
+	name, _, _ := strings.Cut(t.Name(), "/")
+	return flag.Lookup("test.run").Value.String() == "^"+name+"$"
+}
+
+// Observe the actual wait stage. Setting peerReadProbe on the request
+// would itself change which routes take a snapshot.
+func withoutPeerWait(t *testing.T, handler http.Handler) (http.Handler, func()) {
+	t.Helper()
+	rec, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	closeRecorder := func() { rec.Close(context.Background()) }
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := rec.BeginRequest(r.Context(), r.URL.Path, r.Method)
+		handler.ServeHTTP(w, r.WithContext(ctx))
+		rec.EndRequest(ctx, w.(*httptest.ResponseRecorder).Code, false, 0)
+		// Read the frozen counts as in the reference list cost test.
+		stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+		count := func(stage telemetry.Stage) int64 {
+			return stages.Index(int(stage)).FieldByName("count").Int()
+		}
+		if reads, waits := count(telemetry.SQL), count(telemetry.WorkspacePeerWait); reads == 0 || waits != 0 {
+			t.Fatalf("%s: SQL statements=%d peer waits=%d", r.URL.Path, reads, waits)
+		}
+	}), closeRecorder
+}
+
 func checkBrowserPeerPage(t *testing.T, p syncChangesPair, handler http.Handler, client *http.Client, path, want string, hidden ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var w *httptest.ResponseRecorder
+	measure := measureServerLatency(t)
+	if !measure {
+		var stop func()
+		handler, stop = withoutPeerWait(t, handler)
+		defer stop()
+	}
 	var durations [20]time.Duration
 	for i := range durations {
 		start := time.Now()
@@ -161,7 +202,7 @@ func checkBrowserPeerPage(t *testing.T, p syncChangesPair, handler http.Handler,
 	}
 	slices.Sort(durations[:])
 	t.Logf("%s: 20 successful reads, p95 %v", path, durations[18])
-	if durations[18] > 300*time.Millisecond {
+	if measure && durations[18] > 300*time.Millisecond {
 		t.Errorf("%s: p95 exceeded 300ms", path)
 	}
 	p.assertBehind(t)

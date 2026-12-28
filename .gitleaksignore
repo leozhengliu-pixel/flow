@@ -141,3 +141,6 @@ b3d6f6184ad829b9c5f42d7cc1d221861d307749:api/internal/store/scale_p21_sw91_legac
 2ffedd5b5e7700af2ed1e58eefa978e92c028238:api/internal/store/scale_p21_inventory/server/agent_runtime_connectors.json:generic-api-key:8
 fcf7d4c612d4f097555992d5a43e84281351bbe9:api/internal/store/scale_p21_inventory/server/agent_runtime_connectors.json:generic-api-key:8
 b08308944417f4f9c8fc4dafb6fad3a7bfeb0235:api/internal/store/scale_p21_inventory/server/code_webhooks.json:generic-api-key:58
+
+# Class (c) table and collation names in tests
+fbb944bf24f37a8814e800fc171180a4eccf5aa5:api/cmd/server/mixed_collation_test.go:generic-api-key:63

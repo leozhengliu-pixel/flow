@@ -4,7 +4,9 @@ import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Star, X } from 'lucide-react'
-import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { IssueChoices } from '@/lib/issue-label-choices'
+import { isIssueChoice } from '@/lib/labels'
+import { Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/toast'
 
 import { DocumentGlyph } from '@/components/documents/document-icon'
@@ -151,9 +153,11 @@ function ReleaseIssuesTab({ data, release, pipeline, state, filters, setFilters,
   const visible = useMemo(() => applyExplorerFilters(state.issues, filters, data), [data, filters, state.issues])
   const rows = useMemo(() => visible.map(issue => issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)), [data, visible])
   const groups = useMemo(() => buildExplorerIssueGroups(rows, display, data), [data, display, rows])
+  const choices = useContext(IssueChoices)
   const change = async (row: ReturnType<typeof issueToExplorerRow>, property: MyIssuesEditableProperty, value: string | string[]) => {
     const input = explorerUpdateForProperty(property, value)
     if (!input) return
+    if (choices && isIssueChoice(input)) return choices.write([row.id], input).then(() => refreshAfterConfirmedWrite(onReload), () => {})
     try { await updateIssue(row.id, input); refreshAfterConfirmedWrite(onReload) } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not update issue')) }
   }
   const scheduled = pipeline.type === 'scheduled'

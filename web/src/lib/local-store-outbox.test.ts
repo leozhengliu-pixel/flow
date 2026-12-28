@@ -2,12 +2,13 @@ import { completeActionDialog, currentActionDialog } from '@/components/ui/actio
 import { act, renderHook } from '@testing-library/react'
 import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
 import { queueIssueWrite } from './issue-mutation-queue'
+import { sendIssueChoices, uncertainIssueWrite } from './issue-label-choices'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { viewer } from '@/test/fixtures'
 import { confirmAuthSession } from './api-startup'
 import { fetchAuthSession, logoutAccount, updateIssue } from './api'
 import { invalidateLocalStoreResponse, LocalStoreDB } from './local-store-db'
-import { connectLocalOutbox, queueDurableIssueEdit } from './local-store-outbox'
+import { connectLocalOutbox, drainIssueEdits, queueDurableIssueEdit } from './local-store-outbox'
 import type { OutboxEdit } from './local-store-outbox-model'
 import { clearSessionCaches, registerSessionEditor, SESSION_FLUSH_BOUND_MS } from './session-cache-registry'
 
@@ -84,6 +85,10 @@ function fixture() {
   }))
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: { id: scope.viewerId } })
+    if (url === '/api/issue-records/batch') {
+      events.push('batch')
+      return Response.json(JSON.parse(String(init.body)).issueIds.map((id: string) => ({ id })))
+    }
     if (url.startsWith('/api/sync/manifest')) return manifest(new URL(url, location.origin).searchParams.get('workspaceId')!)
     if (init.method === 'PATCH') {
       const headers = new Headers(init.headers)
@@ -669,4 +674,136 @@ it('finishes a queued title at sign-out and waits for Cancel before sending late
       expect(events).toEqual(['A', 'AB', 'ABC'])
     })
   } finally { unmount(); tab.close() }
+})
+
+it.each([{ addedLabelIds: ['a'] }, { addedSubscriberIds: ['a'] }])('retains the mutation ID for a versionless choice after a lost reply %j', async change => {
+  const { tab, patch, pending } = fixture()
+  try {
+    patch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    tab.owner(true)
+    const queued = await queueDurableIssueEdit(scope, 'issue', change)
+    expect(queued).toBeDefined()
+    await vi.advanceTimersByTimeAsync(50)
+    expect(pending[0].input).toEqual(change)
+    const id = pending[0].id
+    await vi.advanceTimersByTimeAsync(2000)
+    await expect(queued!.acknowledged).resolves.toHaveProperty('issue')
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
+  } finally { tab.close() }
+})
+
+it('drains an overlapping retained issue edit before a batch', async () => {
+  const { tab, patch, enqueue, pending } = fixture()
+  try {
+    const queued = await enqueue()
+    const signal = new AbortController().signal
+    await drainIssueEdits(scope, new Set(['another']), signal)
+    expect(patch).not.toHaveBeenCalled()
+    await drainIssueEdits(scope, new Set(['issue']), signal)
+    await expect(queued.acknowledged).resolves.toHaveProperty('issue')
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending).toEqual([])
+  } finally { tab.close() }
+})
+
+it('replays a label, subscription and its undo in click order after going offline and reopening', async () => {
+  const { tab, patch, pending } = fixture()
+  const inputs = [{ addedLabelIds: ['a'] }, { addedSubscriberIds: ['viewer'] }, { removedSubscriberIds: ['viewer'] }]
+  const signal = new AbortController().signal
+  patch.mockRejectedValue(new TypeError('Failed to fetch'))
+  tab.owner(true)
+  const writes = Promise.allSettled(inputs.map(input => sendIssueChoices(['issue'], input, scope.workspaceKey, scope, signal, vi.fn(), vi.fn())))
+  try {
+    await vi.advanceTimersByTimeAsync(500)
+    expect(pending.map(edit => edit.input)).toEqual(inputs)
+  } finally { tab.close() }
+  await writes
+  const ids = pending.map(edit => edit.id)
+  patch.mockReset().mockImplementation(async () => Response.json({ id: 'issue' }))
+  const reopened = connectLocalOutbox(scope, () => {}, () => {}, () => {})
+  try {
+    reopened.owner(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual(ids)
+    expect(pending).toEqual([])
+  } finally { reopened.close() }
+})
+
+it.each(['retry', 'offline'])('orders an overlapping label batch after the durable receipt (%s)', async mode => {
+  const { tab, patch, events } = fixture()
+  try {
+    if (mode === 'retry') patch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "clearLabels"' }, { status: 400 }))
+    else patch.mockRejectedValue(new TypeError('Failed to fetch'))
+    tab.owner(true)
+    const queued = await queueDurableIssueEdit(scope, 'issue', { clearLabels: true })
+    void queued!.acknowledged.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(500)
+    const saved = vi.fn(), failed = vi.fn()
+    const batch = sendIssueChoices(['issue', 'second'], { addedLabelIds: ['a'] }, scope.workspaceKey, scope,
+      new AbortController().signal, saved, failed).catch(error => failed(['issue', 'second'], error))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(events).toEqual(['patch team'])
+    expect(saved).not.toHaveBeenCalled()
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(mode === 'retry' ? 2000 : 30000)
+    await batch
+    if (mode === 'retry') {
+      expect(events).toEqual(['patch team', 'patch team', 'batch'])
+      expect(saved).toHaveBeenCalledExactlyOnceWith([{ id: 'issue' }, { id: 'second' }])
+      expect(failed).not.toHaveBeenCalled()
+    } else {
+      expect(events).not.toContain('batch')
+      expect(saved).not.toHaveBeenCalled()
+      expect(failed).toHaveBeenCalledOnce()
+      expect(uncertainIssueWrite(failed.mock.calls[0][1])).toBe(false)
+    }
+  } finally { tab.close() }
+})
+
+it.each(['clearLabels', 'clearSubscribers'] as const)('retries %s on an unsupported peer with the original ID', async field => {
+  const input = field === 'clearLabels' ? { clearLabels: true } as const : { clearSubscribers: true } as const
+  const { tab, patch, pending } = fixture()
+  try {
+    patch.mockResolvedValueOnce(Response.json({ error: `Unsupported field "${field}"` }, { status: 400 }))
+    tab.owner(true)
+    const queued = await queueDurableIssueEdit(scope, 'issue', input)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(patch).toHaveBeenCalledOnce()
+    expect(pending[0].input).toEqual(input)
+    const id = pending[0].id
+    await vi.advanceTimersByTimeAsync(2000)
+    await expect(queued!.acknowledged).resolves.toHaveProperty('issue')
+    expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
+  } finally { tab.close() }
+})
+
+it.each(['append', 'sweep'])('keeps a receipt for an hour after delayed settlement during %s', async cleanup => {
+  vi.useFakeTimers()
+  const hour = 3600000
+  const edit: OutboxEdit = { id: 'late', editor: 'tab', issueId: 'issue', createdAt: Date.now() - 2 * hour,
+    order: 1, bytes: 300, input: { clearLabels: true } }
+  let row = edit
+  const remove = vi.fn()
+  const db = Object.create(LocalStoreDB.prototype, {
+    valid: { value: true },
+    transaction: { value: (_stores: string[], _mode: string, work: (tx: unknown, done: () => void) => void) => {
+      const request = { result: [row] as unknown, onsuccess: () => {} }
+      const rows = {
+        getAll: () => request, put: (value: OutboxEdit) => { row = value }, add: vi.fn(), delete: remove,
+        openCursor: () => { request.result = { value: row, delete: remove, continue: vi.fn() }; return request },
+      }
+      const meta = { get: () => ({ result: { bytes: 0 } }), put: vi.fn() }
+      work({ objectStore: (key: string) => key === '_outbox' ? rows : meta }, () => {})
+      request.onsuccess()
+    } },
+  }) as LocalStoreDB
+  await db.settleEdit(edit, { ok: true })
+  const prune = () => cleanup === 'append'
+    ? db.appendEdit({ ...edit, id: 'new', createdAt: Date.now() }, 10240)
+    : db.clearSettledEdits(Date.now() - hour)
+  await prune()
+  expect(remove).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(hour + 1)
+  await prune()
+  expect(remove).toHaveBeenCalledOnce()
 })

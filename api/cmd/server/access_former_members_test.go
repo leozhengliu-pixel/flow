@@ -166,6 +166,7 @@ func TestFormerMemberProductionCallers(t *testing.T) {
 		t.Fatal(err)
 	}
 	reviewedCallers := map[string]string{
+		"body_authorization.go:boundedProjectPeopleAllowed":                    "Keeps one directory leased for the lead and members of a single project authorization attempt.",
 		"former_members.go:formerMemberOutsideWrite":                           "Checks an exact ID before a request write.",
 		"former_member_collaboration.go:refuseFormerMemberCollaborationUpdate": "Keeps the map leased through the source read and mention comparison.",
 		"personal_data.go:eraseMember":                                         "Confirms workspace history for an erasure target without a membership row.",

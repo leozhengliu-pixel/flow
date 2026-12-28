@@ -7,16 +7,49 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Access checks use fewer database queries when you open a document, issue or issue list, or look up an issue in chat.
-- CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.
-- Agent chat honors Stop during worker startup, approval saving and the final turn check, and checks it before starting another write.
-- Thread progress and replies stay with the current worker attempt after a run is reassigned.
-- Stop keeps an open chat canceled even when the worker finishes with a delayed response or error.
-- Agent chat reports a missing answer while keeping completed tool results and answered connector questions successful.
-- Agent runs retry temporary token storage errors and report a startup error if the worker cannot open the session.
-- Triage keeps suggestions for issues and active projects restored before deletion cleanup runs.
-- Status history fills in missing types for older transitions that reference the issue team's workflow or a shared status.
-- Closing the page before an issue deletion commits now gives HTTP 408 and leaves the internal error log clear of that cancellation.
+- Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
+- CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
+- Saving or discarding a draft takes less work in large workspaces.
+- Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
+- Automatic rollover checks that the destination cycle still exists before moving a group of issues and saves their activity in batches.
+- When you change a project’s start date, Flow recalculates progress in one pass through each issue’s status and estimate history.
+- Flow reuses the member directory when checking the people on a new or edited project.
+- Team sync checks sub-team memberships in batches when previewing or applying removals.
+- Offline sync checks issue versions together when loading a page or refreshing a batch.
+- Issue lists can skip long project descriptions and member profiles they don’t display.
+- You can page through larger lists of projects and initiatives within the same memory limit.
+- You can’t select a suspended member as a new project lead or initiative owner.
+- Triage keeps suggestions for issues and active projects restored before cleanup.
+- Moving an issue from triage to another team takes less time in workspaces with many documents.
+- Issue history fills in missing status types from the team or shared workflow when available.
+- Issue edits can wait up to two seconds for recent API key activity to appear.
+- Comment edits and deletions load replies in groups. Posting or editing a comment checks unread notifications in batches.
+- Deleting a label or label group reads references in batches and can update many projects together.
+- Removing labels or subscribers in bulk can take fewer database calls. Flow also clears temporary sync records in batches after large updates.
+- Deleting a project archives and unlinks its issues in batches. Flow saves their milestone links so it can restore them with the project.
+- Deleting a workflow status moves issues to its replacement in batches, including on teams that inherit the workflow.
+- Flow can refuse a project or status deletion earlier if it exceeds the transaction limit. The HTTP 413 response confirms nothing changed and suggests moving linked issues before retrying.
+- The API can return HTTP 408 when you cancel a request to list loops or look up a loop by slug. For issue deletions and team membership changes, it returns 408 only when it confirms cancellation before commit.
+- The API can return HTTP 503 with retry advice when it temporarily can’t read account settings, passkeys, loop details or loop run counts.
+- Flow checks passkeys one workspace at a time and keeps only matching keys.
+- Chat notifications skip unrelated teams and projects. When required data is temporarily unavailable, affected notifications and triage jobs stay queued for retry.
+- Members who join by invitation can answer coding approvals right away. Flow checks membership again after saving the reply. Ordinary follow-ups skip the approval check.
+- Chat checks for Stop during startup, after saving an approval and when a late reply arrives. Actions already underway can finish.
+- When a worker takes over a thread, Flow checks that progress updates come from the current worker.
+- Agent chat keeps completed tool results and answered connector questions even without a final message. It reports a missing answer if the agent delivered neither text nor results.
+- Agent workers can retry temporary startup errors and report when they can’t start a session.
+- Chat retries temporary errors loading a reply, including while waiting for approval. An unavailable reply no longer blocks recovery of other expired runs.
+- If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
+- Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
+- Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
+- Issue lists keep subscriber changes from newer summaries. Flow checks the saved issue when a label or subscriber reply times out or arrives incomplete.
+- Issue menus and bulk edits can add or remove subscribers while keeping teammates’ concurrent choices.
+- When a label edit reports a missing issue, Flow checks which issues are still available and keeps those selected for retry.
+- Direct label requests, retries and separate edits share a 30-second deadline. Flow refreshes affected issues when it expires. Queued edits can keep waiting for a connection.
+- Bulk label changes wait for earlier edits to the selected issues and keep the selection if they cannot start.
+- Reordering cards within a board column updates only their order.
+- Issue label pickers show pending choices and apply a shared change to selected issues together.
+- Issue edits can add or remove individual labels while keeping concurrent choices, or explicitly clear all labels.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
@@ -56,6 +89,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Unsent chat text stays with the person and workspace that wrote it.
 - The command menu opens as soon as its code finishes loading.
 - Moving through the Inbox no longer recalculates the styles of the whole page at every step.
+- Agent Undo and Restore keep later issue labels and report deleted labels and changed single-choice groups.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.

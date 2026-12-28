@@ -18143,7 +18143,7 @@
         "x-flow-source": "main.go"
       },
       "patch": {
-        "description": "The path takes the issue's id, identifier, or an identifier it had before it moved to another team. Fields not listed in the request schema are rejected with 400. teamId moves the issue to another team; the caller needs access to that team (guests cannot move issues). The issue gets the target team's key and a new number (previousIdentifiers keeps the old identifiers, which still resolve), the target team's status of the same name and type (else the first of that type, else its default), leaves its cycle, replaces team-scoped labels by the target team's labels of the same name (dropping the others), and loses its estimate when the target team does not use estimates. Sub-issues stay in their teams. Send expectedVersion to detect a concurrent change to any field in the patch. A stale version is accepted when change history proves those fields have not changed since that version; otherwise the write is refused with 409 and the current issue, even when the requested values match. Future versions and versions without sufficient history are refused. The response carries the current version after applying the patch. Without expectedVersion the given fields are applied to the current issue. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification. Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 (\"This person is no longer a member of the workspace\"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text.",
+        "description": "The path takes the issue's id, identifier, or an identifier it had before it moved to another team. Fields not listed in the request schema are rejected with 400. teamId moves the issue to another team; the caller needs access to that team (guests cannot move issues). The issue gets the target team's key and a new number (previousIdentifiers keeps the old identifiers, which still resolve), the target team's status of the same name and type (else the first of that type, else its default), leaves its cycle, replaces team-scoped labels by the target team's labels of the same name (dropping the others), and loses its estimate when the target team does not use estimates. Sub-issues stay in their teams. For a label-only edit, send addedLabelIds and/or removedLabelIds, or clearLabels set to true. These apply to the current issue and allow only expectedVersion alongside them. IDs must be distinct across both lists and in scope. Adding a single-choice label replaces its sibling. Clear removes even unseen labels. All three check the labelIds field history. Sending labelIds still replaces the entire set. For subscribers, send addedSubscriberIds and/or removedSubscriberIds with distinct user IDs, or clearSubscribers set to true. Only expectedVersion may accompany these choices. They check subscriberIds history and preserve unrelated subscriptions unless cleared. Sending subscriberIds replaces the entire list. Send expectedVersion to detect a concurrent change to any field in the patch. A stale version is accepted when change history proves those fields have not changed since that version; otherwise the write is refused with 409 and the current issue, even when the requested values match. Future versions and versions without sufficient history are refused. The response carries the current version after applying the patch. Without expectedVersion the given fields are applied to the current issue. A request that only repeats the current values changes nothing: it returns 200 with the resource as it is (same version and updatedAt) and records no history, event, webhook or notification. Naming someone who was removed from or suspended in the workspace as a new assignee, delegate, subscriber, lead, member or owner is refused with 400 (\"This person is no longer a member of the workspace\"); such people the resource already names stay as they are, and they get no new notifications. Rich text (bodyData, contentData or descriptionData) that adds a mention of someone removed from or suspended in the workspace is refused with 400 (\"This person is no longer a member of the workspace and can't be mentioned\"); mentions the text already has stay, and a plain-text @name is kept as text.",
         "operationId": "patch_issues_id",
         "parameters": [
           {
@@ -25289,6 +25289,10 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/InvalidInput",
+            "description": "Deletion exceeds the transaction limit. Move some issues out of the project first."
           },
           "429": {
             "$ref": "#/components/responses/RateLimited"
@@ -47858,6 +47862,18 @@
       },
       "IssueUpdateInput": {
         "properties": {
+          "addedLabelIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "addedSubscriberIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "archived": {
             "type": [
               "boolean",
@@ -47869,6 +47885,14 @@
               "string",
               "null"
             ]
+          },
+          "clearLabels": {
+            "const": true,
+            "type": "boolean"
+          },
+          "clearSubscribers": {
+            "const": true,
+            "type": "boolean"
           },
           "contentState": {
             "type": [
@@ -47988,6 +48012,18 @@
               "string",
               "null"
             ]
+          },
+          "removedLabelIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "removedSubscriberIds": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "slaBreachesAt": {
             "type": [

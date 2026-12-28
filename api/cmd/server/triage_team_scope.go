@@ -55,7 +55,12 @@ func (s *server) triageIssueQuery(ctx context.Context, actor mcpActor) (store.Is
 	}
 	data, ok := s.store.IssueAccessMetadata(ctx, actor.WorkspaceKey)
 	if !ok {
-		return store.IssueRecordQuery{}, store.ErrAuthForbidden
+		// A refusal ends the job for good, so the workspace must really be gone.
+		_, err := s.store.WorkspaceIDForKey(ctx, actor.WorkspaceKey)
+		if err == nil {
+			err = store.ErrWorkspaceReloadRace
+		}
+		return store.IssueRecordQuery{}, err
 	}
 	access := &store.IssueRecordAccess{WorkspaceID: data.Workspace.ID, Admin: true, ArchivedTeamIDs: store.ArchivedTeamIDs(data)}
 	return store.IssueRecordQuery{Workspace: data.Workspace.URLKey, Access: access, AllowedTeamIDs: []string{team}, Archived: "all"}, nil

@@ -99,15 +99,18 @@ func (s *server) chatInitiativeOwnerRequest(r *http.Request, data domain.Bootstr
 // chatInitiativeAuthorizerValid keeps a binding tied to its authorizer: it
 // stops once they are neither the initiative's owner nor a workspace
 // administrator (or left the workspace).
-func (s *server) chatInitiativeAuthorizerValid(ctx context.Context, data domain.Bootstrap, binding domain.ChatInitiativeBinding, initiative domain.Initiative) bool {
+func (s *server) chatInitiativeAuthorizerValid(ctx context.Context, data domain.Bootstrap, binding domain.ChatInitiativeBinding, initiative domain.Initiative) (bool, error) {
 	if binding.Authorization == nil || binding.Authorization.UserID == "" {
-		return false
+		return false, nil
 	}
 	role, status, err := s.store.WorkspaceRole(ctx, data.Workspace.ID, binding.Authorization.UserID)
-	if err != nil || status != "active" || strings.EqualFold(role, "guest") {
-		return false
+	if accessReadFailed(err) {
+		return false, err
 	}
-	return workspaceAdminRole(role) || initiative.Owner != nil && initiative.Owner.ID == binding.Authorization.UserID
+	if err != nil || status != "active" || strings.EqualFold(role, "guest") {
+		return false, nil
+	}
+	return workspaceAdminRole(role) || initiative.Owner != nil && initiative.Owner.ID == binding.Authorization.UserID, nil
 }
 
 func chatInitiativeBindingActive(binding domain.ChatInitiativeBinding) bool {
@@ -428,7 +431,12 @@ func (s *server) queueChatInitiativeBindingEvent(ctx context.Context, workspace 
 		return nil
 	}
 	for _, binding := range bindings {
-		if !chatInitiativeBindingActive(binding) || !binding.CreatedAt.IsZero() && event.CreatedAt.Before(binding.CreatedAt) || !s.chatInitiativeAuthorizerValid(ctx, data, binding, initiative) {
+		if !chatInitiativeBindingActive(binding) || !binding.CreatedAt.IsZero() && event.CreatedAt.Before(binding.CreatedAt) {
+			continue
+		}
+		if valid, err := s.chatInitiativeAuthorizerValid(ctx, data, binding, initiative); err != nil {
+			return err
+		} else if !valid {
 			continue
 		}
 		key := chatKey(record.ConnectionID, "initiative-binding", binding.ID, event.ID)
@@ -495,8 +503,11 @@ func (s *server) chatSendInitiativeBindingUpdate(ctx context.Context, record dom
 		return chatInvalid("initiative metadata unavailable")
 	}
 	initiative, found := chatFindInitiative(data, binding.InitiativeID)
-	if !found || !chatInitiativeShareable(data, initiative) || !s.chatInitiativeAuthorizerValid(ctx, data, binding, initiative) {
+	if !found || !chatInitiativeShareable(data, initiative) {
 		return nil
+	}
+	if valid, err := s.chatInitiativeAuthorizerValid(ctx, data, binding, initiative); err != nil || !valid {
+		return err
 	}
 	if err := s.chatGroupPermitted(ctx, record, binding.ChatID, false); err != nil {
 		var refusal chatGroupRefusal

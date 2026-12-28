@@ -237,9 +237,9 @@ func (s *server) dispatchCodingWebhook(ctx context.Context, workspace string, ev
 type codingCommenterResolver struct{ s *server }
 
 func (r codingCommenterResolver) ResolveCommenter(ctx context.Context, workspace, codeHost, hostName, login, email string) (coding.Commenter, error) {
-	data, ok := r.s.store.WorkspaceMetadataFields(workspace, "members", "users")
-	if !ok {
-		return coding.Commenter{}, nil
+	data, ok, err := r.s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "members", "users")
+	if err != nil || !ok {
+		return coding.Commenter{}, err
 	}
 	// A member who linked this host account is matched exactly first.
 	if login != "" && codeHost != "" {
@@ -594,22 +594,21 @@ func (n *codingTriggerNotifier) SessionArchived(ctx context.Context, session dom
 	})
 }
 
-// handleCodingElicitationAnswer applies an answer to a coding elicitation
-// posted on an anchor (Approve/Reject or a repository choice). The anchor's
-// activity route (track B's hook in application_agents.go) calls it with the
-// prompt body; handled is false for every other answer.
-func (s *server) handleCodingElicitationAnswer(ctx context.Context, workspace, userID, role, answer string) (bool, error) {
+func codingApprovalAnswer(answer string) (string, coding.ApprovalDecision) {
 	answer = strings.TrimSpace(answer)
-	var sessionID string
-	decision := coding.ApprovalDecision("")
-	switch {
-	case strings.HasPrefix(answer, codingApproveValuePrefix):
-		sessionID, decision = strings.TrimPrefix(answer, codingApproveValuePrefix), coding.DecisionApprove
-	case strings.HasPrefix(answer, codingRejectValuePrefix):
-		sessionID, decision = strings.TrimPrefix(answer, codingRejectValuePrefix), coding.DecisionReject
-	case strings.HasPrefix(answer, codingEnvironmentValuePrefix):
-		return false, nil // answered on the issue route with the session's issue (see startIssueCodingSession)
-	default:
+	if id, ok := strings.CutPrefix(answer, codingApproveValuePrefix); ok {
+		return id, coding.DecisionApprove
+	}
+	if id, ok := strings.CutPrefix(answer, codingRejectValuePrefix); ok {
+		return id, coding.DecisionReject
+	}
+	return "", ""
+}
+
+// Repository choices use the issue route. Only approval decisions go to the triggers.
+func (s *server) handleCodingElicitationAnswer(ctx context.Context, workspace, userID, role, answer string) (bool, error) {
+	sessionID, decision := codingApprovalAnswer(answer)
+	if decision == "" {
 		return false, nil
 	}
 	triggers, ok := s.codingTriggers(workspace)

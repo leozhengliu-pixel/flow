@@ -231,9 +231,19 @@ func refreshDisplayReferences(data *domain.Bootstrap) {
 }
 
 func refreshIssueReferences(data *domain.Bootstrap) {
+	refreshIssueReferencesWithBase(data, nil)
+}
+
+func refreshIssueReferencesWithBase(data *domain.Bootstrap, base *recordBase) {
 	refs := newIssueReferences(*data)
 	for i, issue := range data.Issues {
 		data.Issues[i] = refs.resolve(issue)
+		if base != nil && issue.State.Type != data.Issues[i].State.Type {
+			base.checkReferences = false
+		}
+	}
+	if base != nil {
+		base.resolvedIssues = base.checkReferences
 	}
 }
 
@@ -286,6 +296,49 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 	return nil
 }
 
+// Drop large, unused values without rebuilding the object from JSON paths.
+// The original spelling, order and types of display fields matter to Unmarshal,
+// including repeated keys and nulls. Keep malformed input for the same decoder.
+func issueReferenceProjection(dialect string, milestones bool) string {
+	fields := "'users','projects'"
+	if milestones {
+		fields = "'users'"
+	}
+	size := metadataByteLength(dialect, "data")
+	guard := "CASE WHEN field IN (" + fields + ") AND " + size + " BETWEEN 4097 AND " + strconv.Itoa(MetadataRecordPageMaxBytes-metadataPageOverhead) + " THEN "
+	switch dialect {
+	case "mysql":
+		// JSON_REMOVE normalizes duplicate keys. Splice out a string only
+		// up to a plain closing quote, leaving escaped descriptions intact.
+		const key = `IF(field='projects','"description":"','"profile":"')`
+		start := "(LOCATE(" + key + ",data)+LENGTH(" + key + "))"
+		end := `LOCATE('"',data,` + start + ")"
+		return guard + `CASE WHEN LOCATE(` + key + `,data)>0 AND LOCATE(X'00',data)=0
+			AND CAST(CONVERT(data USING utf8mb4) AS BINARY)=data AND JSON_VALID(CONVERT(data USING utf8mb4))
+			THEN CASE WHEN SUBSTR(data,` + end + `-1,1)<>X'5C'
+				THEN INSERT(data,` + start + "," + end + "-" + start + ",'') END END END"
+	case "postgres":
+		// Splice only complete JSON strings on keys ignored by both decoders.
+		// LATIN1 round trips nonzero bytes without parsing the document or
+		// normalizing duplicate keys. Leave invalid escapes and controls intact.
+		return guard + `CASE WHEN position(decode('00','hex') in data)=0 THEN
+			convert_to(regexp_replace(convert_from(data,'LATIN1') COLLATE "C",
+				'([{,]\s*"(description|profile|bio)"\s*:\s*")([^"\\\x01-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"',
+				'\1"','g'),'LATIN1') END END`
+	default:
+		// Keep duplicate members in document order. For non-string display
+		// values let Go report the original type (including booleans).
+		return guard + `CASE WHEN instr(CAST(data AS BLOB),x'00')=0 AND instr(CAST(data AS BLOB),x'5C75')=0
+			AND substr(CAST(data AS BLOB),1,3)<>x'EFBBBF' AND json_valid(CAST(data AS TEXT)) THEN
+			CASE WHEN field='users' THEN ` + recordWithoutFieldsSQL(dialect, []string{"profile", "bio"}) + `
+			WHEN json_type(CAST(data AS TEXT))='object' THEN (
+				SELECT CAST(json_group_object(j.key,j.value ORDER BY j.id) AS BLOB)
+				FROM json_each(CAST(data AS TEXT)) j WHERE lower(j.key) IN ('id','name','icon','color')
+				HAVING count(*)=count(CASE WHEN j.type IN ('text','null') THEN 1 END)
+			) END END END`
+	}
+}
+
 // Validators may call queries while holding the workspace mutation lock.
 // Resolve references through bounded SQL reads rather than reacquiring that lock.
 func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
@@ -301,17 +354,29 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
 	length := metadataByteLength(s.dialect, "data")
+	projection := issueReferenceProjection(s.dialect, len(names) > 0)
+	projected := metadataByteLength(s.dialect, "projected")
+	// Evaluate the projection once before checking its size and passing it on.
+	barrier := map[string]string{"postgres": " OFFSET 0", "sqlite": " LIMIT -1 OFFSET 0"}[s.dialect]
+	limit := strconv.Itoa(budget)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		// Sort only keys and lengths. Join the smallest rows that fit, even
-		// when a key belongs to more than one collection.
-		rows, err := s.db.QueryContext(ctx, `SELECT p.field,p.record_key,p.size_bytes,m.data FROM (
-			SELECT workspace_key,field,record_key,`+length+` AS size_bytes,
-			SUM(`+length+`) OVER (ORDER BY `+length+`,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
-			FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+`
-		) p LEFT JOIN workspace_metadata_records m ON p.page_bytes<=`+strconv.Itoa(budget)+`
-			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`, args...)
+		// Order by original size and charge projected bytes. Rebuild wide
+		// projections only on the accepted side of the join, in this snapshot.
+		rows, err := s.db.QueryContext(ctx, `SELECT p.kind,p.record_key,p.size_bytes,
+			CASE WHEN p.page_bytes<=`+limit+` THEN
+				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,`+projection+`) END END FROM (
+			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
+				(ORDER BY size_bytes,kind,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM (SELECT /*+ NO_MERGE(v) */ workspace_key,field AS kind,record_key,size_bytes,`+projected+` AS projected_bytes,
+				CASE WHEN `+projected+`<=`+strconv.Itoa(metadataSummaryMaxBytes)+` THEN projected END AS small
+				FROM (SELECT workspace_key,field,record_key,`+length+` AS size_bytes,`+projection+` AS projected
+					FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+barrier+`
+				) v`+barrier+`
+			) r
+		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=`+limit+`
+			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`, args...)
 		if err != nil {
 			return err
 		}

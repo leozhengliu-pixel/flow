@@ -55,7 +55,7 @@ type labelAutomationProjection struct {
 func loadLabelAutomations(ctx context.Context, tx *sqlTx, workspace string, next *domain.Bootstrap) (labelAutomationProjection, error) {
 	selected := labelAutomationProjection{rows: map[metadataRecordKey]metadataRecord{}}
 	err := visitLabelReferenceRecords(ctx, tx, workspace, labelAutomationFields, labelAutomationScope(ctx)(*next),
-		func(key metadataRecordKey, row metadataRecord) error {
+		func(key metadataRecordKey, row metadataRecord, _ func([]byte)) error {
 			selected.rows[key] = row
 			return appendLabelProjection(&selected.before, key.field, row.data)
 		}, nil)

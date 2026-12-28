@@ -657,7 +657,7 @@
         "estimate": { "type": ["number", "null"] },
         "icon": { "type": ["string", "null"], "maxLength": 191, "description": "Issue icon (issue template icon format, e.g. an icon name or emoji); copied to every instance of a recurring issue. null or \"\" clears it." },
         "id": { "type": "string" },
-        "labels": { "type": "array", "items": { "type": "string" } },
+        "labels": { "type": "array", "items": { "type": "string" }, "description": "Label names or IDs. On update these replace all issue labels. Pass [] to clear them or omit this field to keep them." },
         "links": { "type": "array", "items": { "type": "object", "required": ["title", "url"], "properties": { "title": { "type": "string" }, "url": { "type": "string" } } } },
         "milestone": { "type": "string" },
         "parentId": { "type": ["string", "null"] },
@@ -1305,7 +1305,7 @@
       "type": "object",
       "required": ["subscribed"],
       "properties": {
-        "subscribed": {"type": "boolean", "description": "true to subscribe, false to unsubscribe"},
+        "subscribed": {"type": "boolean", "description": "true to subscribe, false to unsubscribe. On an issue this leaves other subscribers unchanged."},
         "issueId": {"type": "string", "description": "Issue ID or identifier"},
         "projectId": {"type": "string", "description": "Project name, ID, or slug"},
         "initiativeId": {"type": "string", "description": "Initiative name, ID, or slug"},

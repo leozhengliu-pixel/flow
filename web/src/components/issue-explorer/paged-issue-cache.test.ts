@@ -3,6 +3,15 @@ import { makeIssue } from '@/test/fixtures'
 import { PagedIssueCache } from './paged-issue-cache'
 
 describe('bounded issue page cache', () => {
+  it('retains subscribers when loading and updating a list row', () => {
+    const cache = new PagedIssueCache()
+    const row = makeIssue({ isSummary: true, version: 1, subscriberIds: ['viewer'] })
+    cache.put('a', 0, { items: [row], hasMore: false })
+    expect(cache.records()[0].subscriberIds).toEqual(['viewer'])
+    cache.update({ ...row, version: 2, subscriberIds: ['teammate'] })
+    expect(cache.records()[0].subscriberIds).toEqual(['teammate'])
+  })
+
   it.each([[0, 0, 0], [40, 2000, 0], [40, 2000, 1]])('bounds page insertion with %i pages, %i details and %i overlaps', (pages, count, overlaps) => {
     const cache = new PagedIssueCache()
     const reads = { cached: 0, detail: 0, incoming: 0 }

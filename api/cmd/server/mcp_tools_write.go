@@ -372,7 +372,10 @@ func (s *server) saveMCPIssue(ctx context.Context, actor mcpActor, data domain.B
 			input.Priority = &value
 		}
 		input.AssigneeID, input.DelegateID, input.ProjectID, input.CycleID, input.ParentID = assigneeID, delegateID, projectID, cycleID, parentID
-		if _, present := args["labels"]; present {
+		if replay, ok := ctx.Value(agentLabelReplayKey{}).(*agentLabelReplay); ok {
+			input.AddedLabelsRaw, _ = json.Marshal(replay.add)
+			input.RemovedLabelsRaw, _ = json.Marshal(replay.remove)
+		} else if _, present := args["labels"]; present {
 			input.LabelIDs = &labelIDs
 		}
 		if value, present := nullableStringArg(args, "dueDate"); present {

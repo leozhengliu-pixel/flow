@@ -185,7 +185,12 @@ func (s *server) authorizeSignIn(w http.ResponseWriter, r *http.Request, data do
 	mfaExempt := strings.HasPrefix(r.URL.Path, "/api/account/mfa") || (r.Method == http.MethodGet && r.URL.Path == "/api/account/passkeys")
 	if !mfaExempt && strings.HasPrefix(r.URL.Path, "/api/account/passkeys/register/") {
 		// A first enrolment is how a locked-out account gets its second factor.
-		mfaExempt = len(s.accountPasskeys(authUser(r).ID)) == 0
+		passkeys, err := s.accountPasskeys(r.Context(), authUser(r).ID)
+		if len(passkeys) == 0 && err != nil {
+			writePasskeysUnavailable(w, err)
+			return false
+		}
+		mfaExempt = len(passkeys) == 0
 	}
 	workspace := strings.TrimSpace(data.Workspace.URLKey)
 	if workspace == "" {

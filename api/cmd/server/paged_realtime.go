@@ -160,7 +160,8 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 	}
 	if event.Type == "agent_task.replied" {
 		// An agent replied in an issue thread; viewers of the issue refresh their Inbox.
-		return event, s.pagedIssueVisible(r, event.AggregateID), nil
+		visible, err := s.readPagedIssueVisibility(r, event.AggregateID)
+		return event, visible, err
 	}
 	if event.Type == "agent_task.updated" {
 		var payload struct {
@@ -330,11 +331,6 @@ func (s *server) legacyPagedRealtimeEvent(r *http.Request, event domain.Realtime
 	}
 	projected, visible := s.pagedPolicyEvent(r, data, query, event)
 	return projected, visible, nil
-}
-
-func (s *server) pagedIssueVisible(r *http.Request, id string) bool {
-	visible, _ := s.readPagedIssueVisibility(r, id)
-	return visible
 }
 
 func (s *server) readPagedIssueVisibility(r *http.Request, id string) (bool, error) {

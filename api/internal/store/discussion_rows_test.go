@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -221,6 +223,29 @@ func TestDiscussionRows(t *testing.T) {
 			}
 			return "chain-00"
 		}
+		if variant == "frontier-cap" || variant == "frontier-order" || variant == "frontier-error" {
+			put(t, tx, workspace, "comment", issue, "root", "", "", at, comment("root", nil))
+			for i, id := range []string{"z", "a", "b"} {
+				put(t, tx, workspace, "comment", issue, id, "root", "", at.Add(time.Duration(i)*time.Second), comment(id, new("root")))
+			}
+			n := 2
+			if variant == "frontier-cap" {
+				n = 995
+			}
+			for i := range n {
+				id := fmt.Sprintf("leaf-%04d", i)
+				put(t, tx, workspace, "comment", issue, id, "z", "", at, comment(id, new("z")))
+			}
+			for _, id := range []string{"second", "first"} {
+				put(t, tx, workspace, "comment", issue, id, "a", "", at, comment(id, new("a")))
+			}
+			var last any = comment("last", new("b"))
+			if variant != "frontier-order" {
+				last = []byte(`{"id":[]}`)
+			}
+			put(t, tx, workspace, "comment", issue, "last", "b", "", at, last)
+			return "root"
+		}
 		if variant == "bfs-cap" {
 			put(t, tx, workspace, "comment", issue, "root", "", "", at, comment("root", nil))
 			for index := range 1002 {
@@ -382,6 +407,7 @@ func TestDiscussionRows(t *testing.T) {
 		kind, variant string
 		count         int
 	}{
+		{"comments", "frontier-cap", 1001}, {"comments", "frontier-order", 9}, {"comments", "frontier-error", -1},
 		{"comments", "thread", 5}, {"comments", "root", 5}, {"comments", "missing-parent", 1},
 		{"comments", "empty-id", 0}, {"comments", "missing", 0}, {"comments", "foreign-id", 0},
 		{"comments", "physical-json-ids", 5}, {"comments", "duplicate-json-ids", 5},
@@ -600,4 +626,94 @@ func TestCommentSubscriptionLocksInKeyOrder(t *testing.T) {
 		defer tx.Rollback()
 		return lockRows(ctx, tx, f.commentSubscriptionQuery()+" FOR UPDATE", ws, "root")
 	})
+}
+
+func TestDiscussionFrontierMySQLCollations(t *testing.T) {
+	if journalScaleDatabaseConfig(t).Driver != "mysql" {
+		t.Skip("MySQL parent column collations")
+	}
+	driver, raw := freshExternalDatabase(t)
+	database, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal("invalid scratch database URL")
+	}
+	for _, interpolate := range []string{"true", "false"} {
+		params := database.Query()
+		params.Set("interpolateParams", interpolate)
+		database.RawQuery = params.Encode()
+		repo, err := OpenDatabase(DatabaseConfig{Driver: driver, URL: database.String(), MaxOpenConns: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, collation := range []string{"utf8mb4_unicode_ci", "latin1_swedish_ci"} {
+			t.Run(collation+"/interpolate="+interpolate, func(t *testing.T) {
+				ctx := t.Context()
+				charset, _, _ := strings.Cut(collation, "_")
+				if _, err := repo.db.ExecContext(ctx, "ALTER TABLE workspace_content_records MODIFY parent_id VARCHAR(191) CHARACTER SET "+charset+" COLLATE "+collation+" NOT NULL DEFAULT ''"); err != nil {
+					t.Fatal(err)
+				}
+				tx, err := repo.db.BeginTx(ctx, repo.recordTxOptions())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, "SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci"); err != nil {
+					t.Fatal(err)
+				}
+				const ws, issue = "discussion", "thread"
+				// Parent comparisons fold case. The grandchild of b precedes
+				// the grandchild of a even though its own timestamp is later.
+				for i, pair := range [][2]string{{"root", ""}, {"b", "root"}, {"a", "root"}, {"ga", "A"}, {"gb", "B"}} {
+					c := domain.Comment{ID: pair[0], Body: pair[0]}
+					if pair[1] != "" {
+						c.ParentID = &pair[1]
+					}
+					body, err := json.Marshal(c)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := tx.ExecContext(ctx, "INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,parent_id,created_at,data) VALUES (?,'comment',?,?,?,?,?)", ws, issue, c.ID, pair[1], fmt.Sprint(i), body); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var connection, column string
+				if err := tx.QueryRowContext(ctx, "SELECT @@collation_connection,COLLATION(parent_id) FROM workspace_content_records WHERE workspace_key=? LIMIT 1", ws).Scan(&connection, &column); err != nil || connection != "utf8mb4_0900_ai_ci" || column != collation {
+					t.Fatalf("connection=%s column=%s err=%v", connection, column, err)
+				}
+				want, err := loadDiscussionComment(ctx, tx, ws, issue, "root")
+				if err != nil || len(want[issue]) != 5 || want[issue][3].ID != "gb" {
+					t.Fatalf("point reads: rows=%d err=%v", len(want[issue]), err)
+				}
+				var statements []string
+				var bindings [][]any
+				probe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, a []any) {
+					if strings.Contains(q, "AS queue_pos") {
+						statements = append(statements, q)
+						bindings = append(bindings, slices.Clone(a))
+					}
+				})
+				read := repo.newIssueMutationRows(tx, ws)
+				defer read.Close()
+				got, err := read.loadDiscussionComment(probe, issue, "root")
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatalf("grouped thread differs from point reads: rows=%d err=%v", len(got[issue]), err)
+				}
+				if len(statements) < 2 || !strings.Contains(statements[0], "discussion_selection") || !strings.Contains(statements[1], "THEN resource_id ELSE NULL END") {
+					t.Fatalf("expected grouped count and header, got %d grouped statements", len(statements))
+				}
+				for i, q := range statements {
+					var plan string
+					if err := tx.QueryRowContext(ctx, "EXPLAIN FORMAT=JSON "+q, bindings[i]...).Scan(&plan); err != nil {
+						t.Fatal(err)
+					}
+					compact := strings.Join(strings.Fields(plan), "")
+					if strings.Count(q, "parent_id=?") != 2 || strings.Count(compact, `"key":"content_parent_idx"`) != 2 || strings.Count(compact, `"used_key_parts":["workspace_key","kind","parent_id"`) != 2 {
+						t.Fatalf("expected two scalar parent seeks for statement %d: %s", i, plan)
+					}
+					t.Logf("EXPLAIN statement %d: two content_parent_idx seeks by workspace_key,kind,parent_id", i)
+				}
+			})
+		}
+		repo.Close()
+	}
 }

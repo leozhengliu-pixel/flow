@@ -243,6 +243,7 @@ Some responses include additional data, such as the current record.
 | `type` | HTTP | Meaning |
 | --- | --- | --- |
 | `INVALID_INPUT` | 400, 405, 413, 415, 422 | Malformed or invalid request |
+| `INVALID_INPUT` | 408 | The client canceled a lookup or an interactive write before commit |
 | `AUTHENTICATION_ERROR` | 401 | Missing, invalid or expired credentials |
 | `FORBIDDEN` | 403 | Not allowed for this user, key or scope |
 | `FEATURE_NOT_ACCESSIBLE` | 403 | The workspace has the feature turned off |
@@ -257,6 +258,18 @@ more specific (for example `VERSION_CONFLICT` with the current resource in
 `current`, `mfa_required`, or `write_unconfirmed`). `requestId` matches the `X-Request-ID` header;
 include it when reporting a problem. OAuth endpoints (`/oauth/*`) keep RFC 6749
 errors (`error`, `error_description`) and MCP keeps JSON-RPC errors.
+
+When your client cancels a lookup, including on timeout, Flow can return
+HTTP 408 with `Request canceled`. This applies to requests such as listing
+loops and resolving a loop slug. Both `type` and `code` are `INVALID_INPUT`.
+You can retry the lookup.
+
+For interactive writes, including issue deletions and team membership
+changes, Flow returns the same 408 response only when it confirms that
+cancellation occurred before commit. You can then retry the change. Reuse
+the original `Idempotency-Key` for a keyed POST. If the connection closed
+before you received a response, check the resource first because the
+change may have committed.
 
 If another write conflicts with yours, HTTP 409 means you should check the
 current record before editing again. If Flow is temporarily unable to check
@@ -334,6 +347,78 @@ the sender omits issues that are missing, in the trash, or now on a different te
 the original choice of individual messages or a summary. Channel messages and
 loop starts share a 2 MiB snapshot limit. A larger snapshot, a full queue or a
 server restart can prevent delivery even though the edit was saved.
+
+## Editing issue labels
+
+Send `{"addedLabelIds":["bug"],"removedLabelIds":["question"]}` to
+`PATCH /api/issues/{id}`. Either array can be omitted. The internal route
+`POST /api/issues/batch` applies one edit to every selected issue, for example
+`{"issueIds":["a","b"],"update":{"addedLabelIds":["bug"]}}`.
+
+The server applies the edit to each issue under lock. Independent additions
+survive concurrent edits. Adding a label in a single-choice group replaces
+its sibling. Opposite choices and competing siblings follow commit order.
+You can name only labels visible in your directory, and unrelated hidden labels
+stay attached until you send `{"clearLabels":true}` or a complete `labelIds`
+replacement, both of which also remove omitted hidden labels.
+
+- Use only label choices and optional version checks. Do not mix them with
+  `labelIds`, other changes, or per-issue lists. Clear excludes both arrays.
+  Nulls, blank IDs, repeats across or within arrays, and two additions to
+  one single-choice group return 400.
+- You need edit access to every issue. An archived issue accepts a valid
+  choice only if its labels stay unchanged. Restore it in a separate request
+  before changing labels. Named labels must exist and belong to the
+  workspace, the issue's team or an ancestor team. Archived
+  labels and labels in archived groups can be removed and otherwise stay
+  attached. They cannot be added.
+- Omit versions to apply choices in commit order. To check the `labelIds`
+  field history, use `expectedVersion` in the edit or a complete top-level
+  `expectedVersions` map for a batch. One invalid target or conflict aborts
+  the batch. Repeating a choice that leaves the same set preserves order
+  and version and creates no history, notifications or event. When the browser
+  replays a saved mutation ID, the server checks its receipt before applying
+  the edit, while a fresh choice can reverse a newer edit. Refresh after an
+  uncertain outcome.
+- Each changed PATCH emits one `issue.updated` with resolved `labelIds` in
+  v1 and the updated issue in v2. Activity includes displaced siblings.
+  Normal subscriber, cycle and SLA rules apply. Label loops match additions.
+  A batch skips a loop once if more than 25 issues match. A batch produces
+  no per-issue webhook deliveries. Only v1 supports the aggregate event.
+
+An enabled non-audit workspace or application webhook for issues (including
+all resources), or connected chat for cards or previews, requires one PATCH
+per issue. A valid batch then returns `409 SEPARATE_EDITS_REQUIRED` without
+saving anything. Writers without a receiver check also require separate
+edits. A failed check returns 503. Only retry as individual edits on the
+specific separate-edits response. Individual requests can succeed separately
+and can start more loop runs. Label-only webhooks do not require this fallback.
+
+## Editing issue subscribers
+
+Use `PATCH /api/issues/{id}` with
+`{"addedSubscriberIds":["u1"],"removedSubscriberIds":["u2"]}` to change
+individual subscriptions. Either array can be omitted. To clear every
+subscriber, including people added since you opened the issue, send
+`{"clearSubscribers":true}`. Sending `subscriberIds` still replaces the list.
+
+Use only subscriber choices and optional version checks. Clear excludes both
+arrays. IDs must be known, nonblank and distinct across both arrays. A former
+member may stay or be removed, but cannot be newly subscribed. The same
+permissions and notification rules apply as for a replacement.
+An archived issue accepts a valid choice only if its subscribers stay unchanged.
+
+Each change applies to the locked issue. Existing subscribers keep their
+order and new subscribers follow in request order. Opposite choices follow
+commit order. An unchanged list preserves the version and creates no history,
+event or notification. A changed PATCH reports the resulting `subscriberIds`
+in the issue event. An optional `expectedVersion` checks that field’s history.
+
+For the internal batch route, send one choice for all selected issues, such as
+`{"issueIds":["a","b"],"update":{"addedSubscriberIds":["u1"]}}`.
+The version, atomicity, separate-edit and replay rules for labels apply.
+On older servers the browser retries an unsupported choice with the same
+fields. It never turns the choice into a replacement.
 
 ## Deleting a selection
 

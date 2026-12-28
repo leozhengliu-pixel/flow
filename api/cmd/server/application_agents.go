@@ -580,11 +580,46 @@ func (s *server) appendApplicationAgentActivity(w http.ResponseWriter, r *http.R
 		}
 		activity.ToolCall = &call
 	}
+	role := "guest"
+	if task.CodingSessionID != "" && input.Type == "prompt" && input.Signal != "stop" {
+		if _, decision := codingApprovalAnswer(input.Body); decision != "" {
+			// Task authorization resolves the signed-in viewer's active membership.
+			// Without sign-in the workspace supplies its own member list.
+			role = data.ViewerRole
+			if s.authDisabled {
+				role, err = s.codingMemberRoleOf(r.Context(), task.WorkspaceKey, activity.ActorID)
+				for retry := 1; err != nil && retry <= 3 && store.WaitForAccessRetry(r.Context(), retry) == nil; retry++ {
+					role, err = s.codingMemberRoleOf(r.Context(), task.WorkspaceKey, activity.ActorID)
+				}
+				if err != nil {
+					markCreateReceiptRefused(w)
+					writeCodingReadFailure(w, err)
+					return
+				}
+			}
+			if role == "" || !codingMemberRole(role) {
+				writeError(w, http.StatusForbidden, "Only workspace members can decide coding approvals")
+				return
+			}
+		}
+	}
 	updated, err := s.store.AppendAgentActivity(r.Context(), task.WorkspaceKey, task.ID, input.Version, activity)
 	if err == nil {
+		if codingMemberRole(role) {
+			var status string
+			role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, activity.ActorID)
+			if err != nil && !errors.Is(err, store.ErrAuthForbidden) {
+				writeError(w, http.StatusConflict, "Reply saved. Membership could not be verified. Reload before deciding.")
+				return
+			}
+			if err != nil || status != "active" || !codingMemberRole(role) {
+				writeError(w, http.StatusForbidden, "Only workspace members can decide coding approvals")
+				return
+			}
+		}
 		// coding sessions (track B): stop and replies on a coding anchor drive the session.
 		activity.ID = paddedVersion(updated.Version)
-		s.codingAnchorActivity(r.Context(), updated, activity)
+		s.codingAnchorActivity(r.Context(), updated, activity, role)
 	}
 	if err == store.ErrIssueQuery {
 		writeError(w, 400, "Invalid activity or feedback target")

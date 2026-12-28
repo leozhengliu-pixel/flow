@@ -28,6 +28,8 @@ for (const entry of await readdir(serverDir, { withFileTypes: true })) {
 
 const contract = JSON.parse(execFileSync('go', ['run', './cmd/openapi-schema'], { cwd: apiDir, encoding: 'utf8', maxBuffer: 64 << 20, env: { ...process.env, GOFLAGS: process.env.GOFLAGS ?? '' } }))
 
+for (const key of ['addedLabelIds', 'removedLabelIds', 'addedSubscriberIds', 'removedSubscriberIds']) contract.schemas.IssueUpdateInput.properties[key] = { items: { type: 'string' }, type: 'array' }
+for (const key of ['clearLabels', 'clearSubscribers']) contract.schemas.IssueUpdateInput.properties[key] = { const: true, type: 'boolean' }
 const errorResponse = { $ref: '#/components/responses/Error' }
 const internalRoutes = new Set(contract.internalRoutes)
 const untypedRoutes = []

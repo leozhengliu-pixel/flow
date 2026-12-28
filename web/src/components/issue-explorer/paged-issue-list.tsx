@@ -1,3 +1,4 @@
+import { confirmedIssueChoices, useLabelPreview } from '@/lib/issue-label-choices'
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
@@ -74,6 +75,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   onShowGroup?: (id: string) => void
   onMoveIssueRecord?: (issue: Issue, input: IssueUpdateInput) => Promise<unknown>
 }) {
+  const previewLabels = useLabelPreview(undefined, false)
   const translate = useOptionalTranslate()
   useIssueRowShortcuts(layout === 'list')
   const viewerId = data.viewer.id, workspaceKey = data.workspace.urlKey
@@ -406,7 +408,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const previous = cache.update(issue)
       const before = previous ?? oldRecord
       const changed = !before || issueQueryChanged(before, issue, queryRef.current)
-      if (selectionVersions.current.get(issue.id) === issue.version) {
+      if (confirmedIssueChoices.has(issue) || selectionVersions.current.get(issue.id) === issue.version) {
         const unchanged = () => !before || !issueQueryChanged(before, issue, queryRef.current, 'filter')
         if (!issueMayMatchQuery(issue, queryRef.current, dataRef.current, unchanged)) invalidateSelection.current(issue.id, true)
       } else if (changed || !oldRecord || issue.version > oldRecord.version || issue.needsDetailRefresh) invalidateSelection.current(issue)
@@ -767,13 +769,24 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const visibleBoardGroups = boardGroups.filter(group => !isHidden(group))
       const drop = (group: Group, before?: Issue) => {
         if (!dragging || !onMoveIssueRecord) return
+        const { issue } = dragging
+        setDragging(undefined)
+        const move = (input: IssueUpdateInput) => {
+          if (before) input.sortOrder = (before.sortOrder ?? 0) - .5
+          void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
+        }
+        if (dragging.group === group.value) {
+          if (before) return before.id === issue.id ? undefined : move({})
+          const last = !group.hasMore && cache.peek(group.value, cache.pageAt(group.value, group.loaded - 1))?.items.at(-1)
+          if (last && last.id !== issue.id) move({ sortOrder: (last.sortOrder ?? 0) + 1 })
+          return
+        }
         if (labelGrouping) {
           // A single-select group swaps the issue's label from that group; a multi-select group adds the label.
           const grouping = query.groupBy === 'labels' ? 'label' : 'labelGroup'
-          const row = { labels: dragging.issue.labels } as unknown as MyIssuesRowData
+          const row = { labels: previewLabels(issue) } as unknown as MyIssuesRowData
           const update = groupMoveUpdate(row, grouping, `${grouping === 'label' ? 'label' : 'labelgroup'}-${group.value || 'none'}`, { data, labelGroupId: query.labelGroupId })
-          const issue = dragging.issue; setDragging(undefined)
-          if (update) void onMoveIssueRecord(issue, { ...update, ...(before ? { sortOrder: (before.sortOrder ?? 0) - .5 } : {}) }).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
+          if (update) move(update)
           return
         }
         const property = query.groupBy === 'status' ? 'stateId' : query.groupBy === 'priority' ? 'priority' : query.groupBy === 'assignee' ? 'assigneeId' : query.groupBy === 'project' ? 'projectId' : query.groupBy === 'cycle' ? 'cycleId' : undefined
@@ -782,13 +795,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         // A status column of another team's workflow moves the issue to its own team's equivalent status.
         if (property === 'stateId') {
           const target = data.states.find(state => state.id === group.value)
-          const next = target ? teamEquivalentState(data, dragging.issue.team.id, target) : undefined
-          if (target && !next) { setDragging(undefined); return }
+          const next = target ? teamEquivalentState(data, issue.team.id, target) : undefined
+          if (target && !next) return
           if (next) input.stateId = next.id
         }
-        if (before) input.sortOrder = (before.sortOrder ?? 0) - .5
-        const issue = dragging.issue; setDragging(undefined)
-        void onMoveIssueRecord(issue, input).then(() => setRetry(value => value + 1)).catch(error => setError(String(error.message ?? error)))
+        move(input)
       }
       const options = rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }
       return <BoardPickerProvider value={options}><div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
@@ -882,6 +893,7 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, 
   // Focus cases: a change of what decides an issue's bucket moves it to another group.
   if (query.groupBy === 'cases') { fields.delete('cases'); for (const item of query.groupCases ?? []) visit(item.filter) }
   // Server-only predicates cannot be compared on the cached row.
+  if (points && fields.has('subscriberIds')) return true
   if (points && [...fields].some(field => !['status', 'statusType', 'team', 'project', 'cycle', 'labels', 'label', 'labelGroup', 'assignee', 'creator', 'parent', 'estimate', 'none', 'milestone', 'projectMilestoneId'].includes(field) && !(field in before || field in after))) return true
   if (mode !== 'filter' && (before.archivedAt !== after.archivedAt || before.team.id !== after.team.id)) return true
   if (query.projectId && before.project?.id !== after.project?.id || query.stateId && before.state.id !== after.state.id) return true

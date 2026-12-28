@@ -1980,7 +1980,15 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				return false
 			}
 		}
-		data, err = repo.PagedWorkspaceMetadata(r.Context(), workspace, userID)
+		// Draft saves check membership here. The handler checks ownership,
+		// and draftRecordValidator projects current references with the
+		// credential's scope after decoding the body on this same facade.
+		if route, cold := scaleColdAuthorizationRoute(r); cold && s.store.BoundedMetadataEnabled() &&
+			(route.writer == "draft.created" || route.writer == "draft.updated") {
+			data, err = repo.LegacyIssueViewerPolicy(r.Context(), workspace, userID)
+		} else {
+			data, err = repo.PagedWorkspaceMetadata(r.Context(), workspace, userID)
+		}
 		ok = err == nil
 	}
 	if err != nil || !ok {

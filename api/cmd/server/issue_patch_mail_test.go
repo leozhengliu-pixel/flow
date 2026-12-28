@@ -10,15 +10,10 @@ import (
 	"flow/api/internal/store"
 )
 
-func TestIssuePatchQueuesCommittedMail(t *testing.T) {
-	f := scaleIssueUpdateSetup(t)
-	recipient := f.principals[2].user
-	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, edit: func(issue *domain.Issue) {
-		issue.SubscriberIDs = nil
-	}})
-	service := f.reset(t, "installed")
+func immediateIssueMail(t *testing.T, service *server, workspace string, recipient domain.User) {
+	t.Helper()
 	scope := store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "notificationPreferences", ID: recipient.ID}}}
-	if err := service.store.MutateWorkspaceScoped(t.Context(), f.data.Workspace.URLKey, "notification_preferences.updated", recipient.ID, nil, scope, func(data *domain.Bootstrap) error {
+	if err := service.store.MutateWorkspaceScoped(t.Context(), workspace, "notification_preferences.updated", recipient.ID, nil, scope, func(data *domain.Bootstrap) error {
 		prefs := defaultPreferences(recipient.ID)
 		prefs.EmailFormat = "immediate"
 		if data.NotificationPreferences == nil {
@@ -29,6 +24,16 @@ func TestIssuePatchQueuesCommittedMail(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestIssuePatchQueuesCommittedMail(t *testing.T) {
+	f := scaleIssueUpdateSetup(t)
+	recipient := f.principals[2].user
+	f.scaleTriageWriterFixture.prepare = f.prepare(scaleIssueUpdateCase{issue: f.triage.ID, edit: func(issue *domain.Issue) {
+		issue.SubscriberIDs = nil
+	}})
+	service := f.reset(t, "installed")
+	immediateIssueMail(t, service, f.data.Workspace.URLKey, recipient)
 	sent := make(chan struct{}, 1)
 	service.mailer = &smtpMailer{from: "sender@example.test", appURL: "https://example.test", transport: func(_ string, to []string, _ []byte) error {
 		if slices.Contains(to, recipient.Email) {

@@ -136,6 +136,7 @@ type taskCostSQL struct {
 }
 
 type taskCostSample struct {
+	referenceSQL                             func(string) string
 	projectBodies                            *taskCostSQL
 	headers, bodies, point, directory, other taskCostSQL
 	tx, wait, wall, raw                      time.Duration
@@ -363,6 +364,9 @@ func (c taskCostConn) QueryContext(ctx context.Context, q string, args []driver.
 	cost := ctx.Value(taskCostKey{}).(*taskCostSample)
 	group := &cost.other
 	switch {
+	case cost.referenceSQL != nil && strings.Contains(q, "FROM workspace_metadata_records"):
+		q = cost.referenceSQL(q)
+		group = &cost.bodies
 	case cost.projectBodies != nil && strings.Contains(q, "FROM workspace_metadata_records") &&
 		(strings.Contains(q, "field='projects' ORDER BY collection_order") ||
 			len(args) == 4 && captureString(args[2].Value) == "projects" && strings.Contains(q, "AND record_key=")):

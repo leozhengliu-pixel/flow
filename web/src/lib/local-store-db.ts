@@ -799,7 +799,8 @@ export class LocalStoreDB {
               }
             }
           }
-          rows.put({ ...current, input: { expectedVersion }, bytes: 0, outcome })
+          // Both cleanup paths age the receipt from its creation, even after a long wait offline.
+          rows.put({ ...current, createdAt: Date.now(), input: { expectedVersion }, bytes: 0, outcome })
           meta.put({ ...checkpoint, outboxBytes: Math.max(0, (checkpoint.outboxBytes ?? 0) - current.bytes) }, metaKey)
           if (!outcome.ok) markLocalStoreErase(outcome.status === 409 ? 'write-receipt-conflict' : 'write-rejected')
           result(true)

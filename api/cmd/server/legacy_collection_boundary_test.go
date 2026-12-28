@@ -35,7 +35,7 @@ func legacyCollectionBoundaryFunctionName(fn *ast.FuncDecl) string {
 }
 
 func TestLegacyCollectionHotBoundaries(t *testing.T) {
-	// Every account reader goes through server.accountCollections, which
+	// Every account reader goes through server.readAccountCollections, which
 	// with bounded metadata on copies the values out of the reviewed
 	// BeginAccountCollectionRead; the literal store.AccountCollections runs
 	// only in the flag-off passkey branch of that adapter. The HOT
@@ -95,7 +95,7 @@ func TestLegacyCollectionHotBoundaries(t *testing.T) {
 					return true
 				}
 				if selector.Sel.Name == "AccountCollections" {
-					if name == "server.accountCollections" {
+					if name == "server.readAccountCollections" {
 						offOnly := false
 						for _, ancestor := range ancestors {
 							if branch, ok := ancestor.(*ast.IfStmt); ok && legacyCollectionBoundaryNode(t, branch.Cond) == "!s.store.BoundedMetadataEnabled()" &&
@@ -164,7 +164,7 @@ func TestLegacyCollectionHotBoundaries(t *testing.T) {
 		}
 	}
 	for _, key := range []string{
-		"AccountCollections/server.accountCollections",
+		"AccountCollections/server.readAccountCollections",
 		"TrashSnapshot/server.authorizeWorkspaceRequest",
 		"TrashSnapshot/server.restoreAgentChangeEntity",
 	} {

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -399,17 +401,23 @@ func buildContentRecordRow(workspace, kind, resource string, raw []byte) (conten
 	return row, nil
 }
 
+type importContentKey struct{}
+
+const activityCycleDelete = `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id`
+const activityCycleInsert = `INSERT INTO issue_activity_cycles(workspace_key,activity_id,cycle_id,issue_id) VALUES`
+const activityCycleConflict = ` ON CONFLICT DO NOTHING`
+
 // syncActivityCycleRefs keeps issue_activity_cycles equal to the cycle
 // references of one activity row. An edit that drops a reference removes it.
 func syncActivityCycleRefs(ctx context.Context, tx *sqlTx, row contentRecordRow) error {
 	if row.kind != "activity" {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id=?`, row.workspace, row.id); err != nil {
+	if _, err := tx.ExecContext(ctx, activityCycleDelete+"=?", row.workspace, row.id); err != nil {
 		return err
 	}
 	for _, cycle := range row.cycleRefs {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO issue_activity_cycles(workspace_key,activity_id,cycle_id,issue_id) VALUES(?,?,?,?) ON CONFLICT DO NOTHING`, row.workspace, row.id, cycle, row.resource); err != nil {
+		if _, err := tx.ExecContext(ctx, activityCycleInsert+"(?,?,?,?)"+activityCycleConflict, row.workspace, row.id, cycle, row.resource); err != nil {
 			return err
 		}
 	}
@@ -443,8 +451,8 @@ func syncActivityCycleRefRows(ctx context.Context, tx *sqlTx, rows []contentReco
 		marks[i] = "?"
 		args = append(args, id)
 	}
-	if !activities[0].insertOnly {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM issue_activity_cycles WHERE workspace_key=? AND activity_id IN (`+strings.Join(marks, ",")+`)`, args...); err != nil {
+	if !activities[0].insertOnly || ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
+		if _, err := tx.ExecContext(ctx, activityCycleDelete+" IN ("+strings.Join(marks, ",")+`)`, args...); err != nil {
 			return err
 		}
 	}
@@ -459,7 +467,7 @@ func syncActivityCycleRefRows(ctx context.Context, tx *sqlTx, rows []contentReco
 	if len(tuples) == 0 {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO issue_activity_cycles(workspace_key,activity_id,cycle_id,issue_id) VALUES `+strings.Join(tuples, ",")+` ON CONFLICT DO NOTHING`, insertArgs...)
+	_, err := tx.ExecContext(ctx, activityCycleInsert+" "+strings.Join(tuples, ",")+activityCycleConflict, insertArgs...)
 	return err
 }
 
@@ -476,6 +484,7 @@ func contentRecordRowFor[T any](workspace, kind, resource string, item T) (conte
 }
 
 const contentRecordWriteBatchSize = 200
+const issueContentPageBytes = 5<<20 + 2048*contentRecordWriteBatchSize
 
 func writeContentRecordRows(ctx context.Context, tx *sqlTx, rows []contentRecordRow) error {
 	const chunk = contentRecordWriteBatchSize
@@ -681,12 +690,12 @@ type issueContentBatch struct {
 	size, links, limit int
 }
 
-func issueContentPage(ctx context.Context, tx *sqlTx, enabled bool) (*issueContentBatch, func()) {
+func issueContentPage(ctx context.Context, enabled bool) (*issueContentBatch, func()) {
 	store, _ := ctx.Value(legacyContentWriteBudgetKey{}).(*SQLiteStore)
-	if !enabled || !tx.batchIssueJournal || store == nil {
+	if !enabled || store == nil {
 		return nil, func() {}
 	}
-	_, release, err := store.tryMetadataWork(ctx, 5<<20+2048*contentRecordWriteBatchSize, true)
+	_, release, err := store.tryMetadataWork(ctx, issueContentPageBytes, true)
 	if err != nil {
 		return &issueContentBatch{limit: 1}, func() {}
 	}
@@ -697,12 +706,15 @@ func issueContentPage(ctx context.Context, tx *sqlTx, enabled bool) (*issueConte
 func (b *issueContentBatch) writeRow(ctx context.Context, tx *sqlTx, release func(), write func() error) error {
 	writes := tx.metadataWrites
 	err := write()
-	if b != nil && b.limit > 1 && tx.metadataWrites == writes && errors.Is(err, ErrMetadataWorkBudget) {
+	if (b != nil && b.limit > 1 || tx.releaseRollover != nil) && tx.metadataWrites == writes && errors.Is(err, ErrMetadataWorkBudget) {
 		if err := b.flush(ctx, tx); err != nil {
 			return err
 		}
 		release()
-		b.limit = 1
+		tx.dropRolloverActivities()
+		if b != nil {
+			b.limit = 1
+		}
 		return write()
 	}
 	return err
@@ -711,6 +723,29 @@ func (b *issueContentBatch) writeRow(ctx context.Context, tx *sqlTx, release fun
 func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 	if b == nil || len(b.rows) == 0 {
 		return nil
+	}
+	if ctx.Value(importContentKey{}) != nil || tx.rolloverActivities != nil {
+		// Each resource appears once. Charge the single-row upserts and
+		// cycle statements, less the text and bindings sent by this page.
+		n, actors := len(b.rows), 0
+		extra := (n-1)*(len(contentRecordUpsertPrefix)-1) + n*len(contentRecordUpsertSuffix)
+		if b.rows[0].kind == "activity" {
+			for _, row := range b.rows {
+				if row.actorID != "" {
+					actors++
+				}
+			}
+			if actors > 1 {
+				extra += (actors - 1) * (len(issueActorUpsertPrefix) + len(issueActorUpsertSuffix) - 1)
+			}
+			extra += (n-1)*(len(activityCycleDelete)+len(b.rows[0].workspace)) - len(" IN (")
+			if b.links > 0 {
+				extra += (b.links-1)*(len(activityCycleInsert)+len(activityCycleConflict)-1) - 1
+			}
+		}
+		if err := tx.admitStatementWriteBytes(extra); err != nil {
+			return err
+		}
 	}
 	err := writeContentRecordRows(ctx, tx, b.rows)
 	*b = issueContentBatch{limit: b.limit}
@@ -744,6 +779,128 @@ func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind s
 	return syncContentRecordsFrom(ctx, tx, workspace, kind, items, metadata, nil, scopes...)
 }
 
+var plainContentKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,191}$`)
+
+// Reuse locked issue history immediately, but leave all room for issue writes
+// until activity sync starts.
+func (tx *sqlTx) prepareRolloverActivities(ctx context.Context, s *SQLiteStore, before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) func() {
+	tx.indexRollover = func() { tx.indexRolloverActivities(ctx, s, before, after, loaded) }
+	return tx.dropRolloverActivities
+}
+
+func (tx *sqlTx) dropRolloverActivities() {
+	tx.indexRollover, tx.rolloverActivities, tx.rolloverStored = nil, nil, nil
+	if tx.releaseRollover != nil {
+		tx.releaseRollover()
+		tx.releaseRollover = nil
+	}
+}
+
+// Cycle links use the activity ID alone. Check both images across all chunks.
+func (tx *sqlTx) indexRolloverActivities(ctx context.Context, s *SQLiteStore, before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) {
+	work := 1024 * (1 + len(loaded))
+	images := []map[string][]domain.ActivityEvent{before, after}
+	for _, image := range images {
+		for issue, history := range image {
+			if _, ok := loaded[issue]; tx.dialect == "mysql" && (!ok || !plainContentKey.MatchString(issue)) {
+				return
+			}
+			for _, event := range history {
+				if tx.dialect == "mysql" && !plainContentKey.MatchString(event.ID) {
+					return
+				}
+				work += 320 + 8*len(event.ID)
+			}
+		}
+	}
+	_, release, err := s.tryMetadataWork(ctx, work, true)
+	if err != nil {
+		return
+	}
+	tx.releaseRollover = release
+	tx.rolloverActivities = map[string]string{}
+	fold := func(id string) string { return strings.ToUpper(strings.ToLower(strings.TrimSpace(StripNUL(id)))) }
+	issues, ids := map[string]int{}, map[string]int{}
+	for issue := range loaded {
+		issues[fold(issue)]++
+	}
+	tx.rolloverStored = map[contentRecordKey]bool{}
+	for i, image := range images {
+		for issue, history := range image {
+			for _, event := range history {
+				if i == 0 {
+					tx.rolloverStored[contentRecordKey{issue, event.ID}] = true
+				}
+				ids[fold(event.ID)]++
+			}
+		}
+	}
+	for issue, history := range after {
+		old := before[issue]
+		if _, ok := loaded[issue]; !ok || len(history) != len(old)+1 || len(old) > 0 && !reflect.DeepEqual(old, history[:len(old)]) {
+			continue
+		}
+		event := history[len(old)]
+		if event.UpdatedAt == nil && plainContentKey.MatchString(issue) && plainContentKey.MatchString(event.ID) &&
+			issues[fold(issue)] == 1 && ids[fold(event.ID)] == 1 {
+			tx.rolloverActivities[issue] = event.ID
+		}
+	}
+	if len(tx.rolloverActivities) == 0 {
+		tx.dropRolloverActivities()
+	}
+}
+
+// Check the whole kind before queuing any rows. Cycle links use the activity
+// ID alone. PostgreSQL strips NUL and MySQL can fold distinct spellings.
+func distinctImportContent[T any](dialect string, items map[string][]T, previous map[contentRecordKey][32]byte) bool {
+	if dialect == "sqlite" {
+		return true
+	}
+	resources, ids := map[string]string{}, map[string]string{}
+	check := func(seen map[string]string, key string, stored bool) bool {
+		if dialect == "postgres" {
+			return !strings.ContainsRune(key, 0)
+		}
+		if !plainContentKey.MatchString(key) {
+			return false
+		}
+		folded := strings.ToLower(key)
+		if earlier, ok := seen[folded]; ok {
+			return stored && earlier == key
+		}
+		seen[folded] = key
+		return true
+	}
+	for resource, values := range items {
+		if !check(resources, resource, false) {
+			return false
+		}
+		for _, value := range values {
+			var id string
+			switch v := any(value).(type) {
+			case domain.ActivityEvent:
+				id = v.ID
+			case domain.Comment:
+				id = v.ID
+			default:
+				return false
+			}
+			if !check(ids, id, false) {
+				return false
+			}
+		}
+	}
+	if dialect == "mysql" {
+		for k := range previous {
+			if !check(resources, k.resource, true) || !check(ids, k.id, true) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // syncContentRecordsFrom writes items as the kind's records. With base (the
 // records a full mutation loaded, see recordBase) it keeps records other
 // servers committed after the load instead of deleting or overwriting them.
@@ -760,8 +917,10 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	if err != nil {
 		return err
 	}
-	type key struct{ resource, id string }
+	type key = contentRecordKey
 	previous := map[key][32]byte{}
+	rollover := kind == "activity" && tx.rolloverActivities != nil
+	storedRows := map[string]int{}
 	for rows.Next() {
 		var k key
 		var raw []byte
@@ -770,6 +929,13 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			return err
 		}
 		previous[k] = sha256.Sum256(raw)
+		if rollover && tx.rolloverStored[k] {
+			storedRows[k.resource]++
+		} else if rollover && tx.dialect == "mysql" {
+			clear(tx.rolloverActivities)
+		} else if rollover {
+			delete(tx.rolloverActivities, k.resource)
+		}
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -777,15 +943,42 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	}
 	rows.Close()
 	resources := maps.Keys(items)
-	batch, release := issueContentPage(ctx, tx, kind == "activity")
+	batch, release := issueContentPage(ctx, rollover && len(tx.rolloverActivities) > 0 || kind == "activity" && tx.batchIssueJournal)
 	defer release()
 	if batch != nil {
+		if !rollover {
+			resources = slices.Values(sortedKeys(items))
+		} else if batch.limit > 1 && tx.dialect == "mysql" {
+			// One candidate can still group three cycle links.
+			if err := tx.readImportPacket(ctx); err != nil {
+				return err
+			} else if tx.importPacket < 4<<20 {
+				clear(tx.rolloverActivities)
+			}
+		}
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
-		resources = slices.Values(sortedKeys(items))
+	}
+	var imports *issueContentBatch
+	if store, ok := ctx.Value(importContentKey{}).(*SQLiteStore); ok && base != nil && batch == nil && len(items) > 1 {
+		charge := issueContentPageBytes
+		if tx.dialect == "mysql" {
+			charge += 320 * (len(items) + 2*len(previous))
+			for _, values := range items {
+				charge += 320 * len(values)
+			}
+		}
+		if _, done, err := store.tryMetadataWork(ctx, charge, true); err == nil {
+			if distinctImportContent(tx.dialect, items, previous) {
+				defer done()
+				imports = &issueContentBatch{limit: contentRecordWriteBatchSize}
+			} else {
+				done()
+			}
+		}
 	}
 	for resource := range resources {
 		values := items[resource]
-		if batch != nil && len(values) > 1 {
+		if batch != nil && !rollover && len(values) > 1 {
 			values = slices.Clone(values)
 			activities := any(values).([]domain.ActivityEvent)
 			slices.SortStableFunc(activities, func(a, b domain.ActivityEvent) int { return strings.Compare(a.ID, b.ID) })
@@ -824,7 +1017,27 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 					delete(previous, k)
 					continue
 				}
-				if batch != nil {
+				if imports != nil {
+					// Only single new rows use insert-only conflict detection. Repeated
+					// activity IDs must replace their cycle links in encounter order.
+					fresh := before == nil && len(values) == 1 && validMetadataKey(RecordKey{Kind: resource, ID: id}) &&
+						strings.TrimSpace(id) == id && strings.TrimSpace(resource) == resource
+					if !fresh || slices.ContainsFunc(imports.rows, func(row contentRecordRow) bool { return row.id == id }) {
+						if err := imports.flush(ctx, tx); err != nil {
+							return err
+						}
+					}
+					if fresh {
+						locked = []lockedContentRow{{batch: imports}}
+					}
+				}
+				if rollover && (batch == nil || batch.limit == 1 || before != nil || id == "" ||
+					tx.rolloverActivities[resource] != id || storedRows[resource] != len(values)-1) {
+					delete(tx.rolloverActivities, resource)
+					if err := batch.flush(ctx, tx); err != nil {
+						return err
+					}
+				} else if batch != nil {
 					locked = []lockedContentRow{{exists: before != nil, batch: batch}}
 				}
 				write := func() error { return writeEncodedContentRecord(ctx, tx, workspace, kind, resource, id, raw, locked...) }
@@ -834,6 +1047,9 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			}
 			delete(previous, k)
 		}
+	}
+	if err := imports.flush(ctx, tx); err != nil {
+		return err
 	}
 	if err := batch.flush(ctx, tx); err != nil {
 		return err

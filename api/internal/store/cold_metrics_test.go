@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -91,6 +92,10 @@ func TestColdMetricsNameLegacyViewAccessors(t *testing.T) {
 }
 
 func TestColdMetricsLogIntervalAndLifecycle(t *testing.T) {
+	synctest.Test(t, checkColdMetricsLogIntervalAndLifecycle)
+}
+
+func checkColdMetricsLogIntervalAndLifecycle(t *testing.T) {
 	buf := captureSlog(t)
 	// Interval 0 returns at once and logs nothing.
 	done := make(chan struct{})
@@ -101,19 +106,19 @@ func TestColdMetricsLogIntervalAndLifecycle(t *testing.T) {
 		t.Fatal("interval 0 did not return")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	done = make(chan struct{})
 	go func() { RunColdMetricsLog(ctx, 10*time.Millisecond); close(done) }()
 	time.Sleep(30 * time.Millisecond)
+	synctest.Wait()
 	if strings.Contains(buf.String(), "cold path") {
 		t.Fatal("a line was logged without a change")
 	}
 	coldSlotRefusals.Add(1)
 	t.Cleanup(func() { coldSlotRefusals.Add(-1) })
-	deadline := time.Now().Add(2 * time.Second)
-	for !strings.Contains(buf.String(), "bounded metadata: cold path") && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
-	if line := buf.String(); !strings.Contains(line, "slotRefusals=1") {
+	time.Sleep(10 * time.Millisecond)
+	synctest.Wait()
+	if line := buf.String(); !strings.Contains(line, "bounded metadata: cold path") || !strings.Contains(line, "slotRefusals=1") {
 		t.Fatalf("log = %q", line)
 	}
 	cancel()
