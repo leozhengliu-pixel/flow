@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Time in status updates every minute on visible board cards.
 - In My issues, split view opens the selected Insights result even when it is outside the loaded pages.
 - The My activity date stays visible when you open issues from an Insights chart.
 - Show hidden issues now reveals archived issues and issues awaiting triage in Insights results.
