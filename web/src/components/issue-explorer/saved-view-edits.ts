@@ -20,7 +20,8 @@ export function displayEdits(opened: SavedView['display'] = {}, draft: SavedView
       const before = new Set(left)
       if (before.size === new Set(right).size && right.every(item => before.has(item))) continue
     }
-    if (JSON.stringify(opened[key]) === JSON.stringify(draft[key])) continue
+    if ((left === undefined && right === false) || (left === false && right === undefined)) continue
+    if (JSON.stringify(left) === JSON.stringify(right)) continue
     const level = key === 'labelGroupId' ? 'grouping' : key === 'subLabelGroupId' ? 'subGrouping' : undefined
     if (level && draft[level] !== 'labelGroup' && draft[level] !== 'Label group') continue
     for (const field of pairs.find(pair => pair.includes(key)) ?? [key]) changes[field] = draft[field]

@@ -24,7 +24,7 @@ import { projectPeopleChoices } from './project-people'
 import { ProjectsDataView, type ProjectAction, type ProjectPageItem, type ProjectProperty, type ProjectPropertyOptions } from './projects-data-view'
 import { ProjectsPageSurface } from './projects-page-surface'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, type ProjectsDisplaySettings } from './projects-display-model'
+import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, projectsDisplayEqual, type ProjectsDisplaySettings } from './projects-display-model'
 import { ProjectsInsightsSidebar, type ProjectInsightFilter, type ProjectInsightMode } from './projects-insights-sidebar'
 import { projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
 import { ProjectsFilterBar } from './projects-filter-bar'
@@ -1034,7 +1034,9 @@ export function ProjectsPage({
       actions={actions}
       ariaLabel={viewEditor === 'edit' ? 'Edit project view' : 'New project view'}
       mode={viewEditor}
-      settingsChanged={() => Object.keys(displayEdits(openedSettings.display, view.state.display, 'orderingDirection')).length > 0 || JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters)}
+      settingsChanged={() => JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters) ||
+        view.state.display.timelineZoom !== openedSettings.display.timelineZoom ||
+        (!projectsDisplayEqual(view.state.display, openedSettings.display) && Object.keys(displayEdits(openedSettings.display, view.state.display, 'orderingDirection')).length > 0)}
       initialName={viewEditor === 'edit' ? savedView?.name : duplicateFrom?.name ?? ''}
       namePlaceholder="All projects"
       initialDescription={viewEditor === 'edit' ? savedView?.description : duplicateFrom?.description ?? ''}

@@ -707,7 +707,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const editorCard = editorMode && ((controls: ViewEditorControls) => <SavedViewEditor
     key={editorMode === 'edit' ? savedView?.id : duplicateFrom?.id}
     mode={editorMode}
-    settingsChanged={() => filtersChanged || Object.keys(displayEdits(displaySnapshot(openedSettings.display), displaySnapshot(display), 'orderDirection')).length > 0}
+    settingsChanged={() => filtersChanged || (!issueDisplayEqual(display, openedSettings.display) &&
+      Object.keys(displayEdits(displaySnapshot(openedSettings.display), displaySnapshot(display), 'orderDirection')).length > 0)}
     ariaLabel={editorMode === 'edit' ? 'Edit view' : 'New view'}
     initialName={editorMode === 'edit' ? savedView!.name : duplicateFrom?.name ?? ''}
     namePlaceholder="All issues"

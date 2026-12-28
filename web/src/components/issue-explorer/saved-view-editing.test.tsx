@@ -10,6 +10,7 @@ import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/
 import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
+import { displayEdits } from './saved-view-edits'
 import { decodeFiltersParam, encodeFiltersParam } from './advanced-filter'
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -378,6 +379,42 @@ describe('editing a saved view', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(update).not.toHaveBeenCalled()
     expect(finish).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['orderDirection', ['orderCompletedByRecency', 'showSubIssues', 'showEmptyGroups', 'showEmptyRows', 'nestedSubIssues', 'showTriageIssues', 'showArchived', 'showSubTeamIssues']],
+    ['orderingDirection', ['showEmptyGroups', 'showEmptyRows', 'onlyLeadTeamProjects']],
+  ] as const)('compares every display switch for %s with an unset switch', (direction, switches) => {
+    for (const key of switches) {
+      expect(displayEdits({}, { [key]: false }, direction)).toEqual({})
+      expect(displayEdits({ [key]: false }, {}, direction)).toEqual({})
+      expect(displayEdits({}, { [key]: true }, direction)).toEqual({ [key]: true })
+      expect(displayEdits({ [key]: true }, { [key]: false }, direction)).toEqual({ [key]: false })
+    }
+  })
+
+  it.each([false, true])('keeps shared empty project rows after undoing the personal toggle, rename %s', async rename => {
+    const user = userEvent.setup()
+    const display = { layout: 'board', grouping: 'Status', subGrouping: 'Team', properties: [] }
+    localStorage.setItem('flow:projects:view:workspace:workspace:view-1', JSON.stringify(display))
+    const { data, savedView } = setup({ resource: 'projects', display: { ...display, showEmptyRows: true } })
+    const update = vi.fn().mockResolvedValue(savedView)
+    render(<I18nProvider><ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey}
+      customerData={data} savedView={savedView} editingView onUpdateSavedView={update}/></I18nProvider>)
+    const name = screen.getByLabelText('View name')
+    await user.click(within(name.closest('section')!).getByRole('button', { name: 'Display options' }))
+    const rows = screen.getByRole('checkbox', { name: 'Show empty rows' })
+    expect(rows).not.toBeChecked()
+    await user.click(rows)
+    expect(rows).toBeChecked()
+    await user.click(rows)
+    expect(rows).not.toBeChecked()
+    await user.keyboard('{Escape}')
+    if (rename) fireEvent.change(name, { target: { value: 'Renamed' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    if (rename) expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+    else expect(update).not.toHaveBeenCalled()
+    expect(name).not.toBeInTheDocument()
   })
 
   it.each(['unchanged', 'rename', 'property'])('keeps restored hidden board columns personal on %s', async edit => {
