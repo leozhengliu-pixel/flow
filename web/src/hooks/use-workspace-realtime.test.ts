@@ -175,6 +175,31 @@ describe('useWorkspaceRealtime', () => {
     unmount()
   })
 
+  it('uses the latest address for a heartbeat and departure during queued renames', async () => {
+    const { rerender, unmount } = renderHook(({ route, issueId }) => useWorkspaceRealtime({
+      workspaceKey: 'acme', viewerId: 'u1', route, issueId, remoteRoute: true, onRemoteSync: vi.fn(),
+    }), { initialProps: { route: '/acme/issue/initial', issueId: 'i1' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(19_900) })
+    rerender({ route: '/acme/issue/first', issueId: 'i1' })
+    rerender({ route: '/acme/issue/next', issueId: 'i1' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect.soft(updatePresence).toHaveBeenLastCalledWith('tab-self', 'i1', '/acme/issue/next')
+    rerender({ route: '/acme/issue/last', issueId: 'i1' })
+    rerender({ route: '/acme/issue/other', issueId: 'i2' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+    expect(updatePresence).toHaveBeenLastCalledWith('tab-self', 'i2', '/acme/issue/other')
+    const [[, body]] = vi.mocked(navigator.sendBeacon).mock.calls
+    unmount()
+    vi.useRealTimers()
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result))
+      reader.onerror = () => reject(reader.error)
+      reader.readAsText(body as Blob)
+    })
+    expect(JSON.parse(text)).toEqual({ clientId: 'tab-self', issueId: 'i1', route: '/acme/issue/last', active: false })
+  })
+
   it('refreshes issue presence and sends the inactive presence to the paged endpoint on leave', async () => {
     const route = '/acme/issue/ACME-1'
     const { unmount } = renderHook(() => useWorkspaceRealtime({ workspaceKey: 'acme', viewerId: 'u1', route, issueId: 'i1', onRemoteSync: vi.fn() }))

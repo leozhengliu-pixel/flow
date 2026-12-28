@@ -318,15 +318,15 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     if (!workspaceKey) return
     const clientId = realtimeClientId()
     let active = true
-    let sent = path.current, requested = sent
+    let requested = path.current
     let sequence = 0
     const heartbeat = (signal?: AbortSignal) => {
       const run = ++sequence
-      return updatePresence(clientId, issueId, sent).then(rows => {
+      return updatePresence(clientId, issueId, requested).then(rows => {
         if (active && run === sequence && !signal?.aborted && Array.isArray(rows)) setPresence(rows)
       }).catch(() => undefined)
     }
-    const routes = liveReads(signal => { sent = requested; return heartbeat(signal) })
+    const routes = liveReads(heartbeat)
     publish.current = remote => {
       if (requested === path.current) return
       requested = path.current
@@ -339,7 +339,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
       routes.cancel()
       publish.current = undefined
       window.clearInterval(timer)
-      const body = new Blob([JSON.stringify({ clientId, issueId, route: sent, active: false })], { type: 'application/json' })
+      const body = new Blob([JSON.stringify({ clientId, issueId, route: requested, active: false })], { type: 'application/json' })
       navigator.sendBeacon(`/api/realtime/presence?workspace=${encodeURIComponent(workspaceKey)}&issues=paged`, body)
     }
   }, [issueId, page, path, workspaceKey, viewerId])
