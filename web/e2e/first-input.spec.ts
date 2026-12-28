@@ -9,12 +9,12 @@ type Workspace = {
 }
 
 const test = base.extend<{ workspace: Workspace; issue: { id: string; identifier: string; title: string } }>({
-  workspace: async ({ request, workspaceKey }, use) => {
+  workspace: async ({ request, workspaceKey }, provide) => {
     const response = await request.get('/api/bootstrap', { headers: { 'X-Workspace-Key': workspaceKey } })
     expect(response.ok()).toBe(true)
-    await use(await response.json())
+    await provide(await response.json())
   },
-  issue: async ({ request, workspaceKey, workspace }, use) => {
+  issue: async ({ request, workspaceKey, workspace }, provide) => {
     const { teams: [team], states, viewer } = workspace
     const response = await request.post('/api/issues', {
       headers: { 'X-Workspace-Key': workspaceKey },
@@ -24,16 +24,16 @@ const test = base.extend<{ workspace: Workspace; issue: { id: string; identifier
       },
     })
     expect(response.status()).toBe(201)
-    await use(await response.json())
+    await provide(await response.json())
   },
-  page: async ({ page, isMobile }, use) => {
+  page: async ({ page, isMobile }, provide) => {
     await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 })
     const errors: string[] = []
     page.on('pageerror', error => errors.push(error.message))
     page.on('console', message => {
       if (message.type() === 'error') errors.push(`${message.text()} (${message.location().url})`)
     })
-    await use(page)
+    await provide(page)
     expect(errors).toEqual([])
   },
 })
