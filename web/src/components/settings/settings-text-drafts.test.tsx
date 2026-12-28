@@ -152,3 +152,33 @@ it.each(['leave', 'viewer', 'workspace', 'sign out', 'navigate away'])('respects
   const values = change === 'leave' ? ['First', 'Last'] : ['First']
   expect(save.mock.calls).toEqual(values.map(codingPromptTemplate => [{ codingPromptTemplate }, data.workspace.urlKey]))
 })
+
+it.each(['Last', ''])('sends the waiting coding prompt %j before a reopened editor saves its next edit', async last => {
+  const data = makeBootstrap()
+  const page = () => <StrictMode><MemoryRouter><I18nProvider>
+    <CodingToolsSettingsPage data={data} onBack={vi.fn()} onReload={vi.fn()}/>
+  </I18nProvider></MemoryRouter></StrictMode>
+  let finish!: () => void, stored = ''
+  const save = vi.mocked(updateUserSettings).mockImplementation(patch => {
+    stored = patch.codingPromptTemplate!
+    const reply = { codingPromptTemplate: stored } as UserSettings
+    return stored === 'First' ? new Promise(resolve => { finish = () => resolve(reply) }) : Promise.resolve(reply)
+  })
+  const blur = async (value: string) => {
+    const input = screen.getByLabelText('Prompt template')
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    await act(async () => input.blur())
+  }
+  const view = render(page())
+  await blur('First')
+  await blur(last)
+  expect(save).toHaveBeenCalledOnce()
+  await act(async () => view.unmount())
+  expect.soft(stored).toBe(last)
+  render(page())
+  await blur('Newest')
+  await act(async () => finish())
+  expect.soft(save.mock.calls.map(([patch]) => patch.codingPromptTemplate)).toEqual(['First', last, 'Newest'])
+  expect(stored).toBe('Newest')
+})

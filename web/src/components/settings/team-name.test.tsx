@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { toast } from '@/lib/toast'
@@ -290,4 +291,34 @@ it('follows the next prompt after a second normalized blur before refresh', asyn
   rerender(page('Peer'))
   expect(input).toHaveValue('Peer')
   expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { projectUpdatePrompt: 'Mine' })
+})
+
+it('sends the waiting team prompt before a reopened editor saves its next edit', async () => {
+  const data = makeBootstrap()
+  const team = data.teams[0]
+  const page = () => <StrictMode><MentionShell data={data}><TeamWorkflowSettings data={data} team={team}
+    section="ai-updates" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell></StrictMode>
+  let finish!: () => void, stored = ''
+  const save = vi.mocked(updateStructuredTeamSettings).mockReset().mockImplementation((_id, patch) => {
+    stored = patch.projectUpdatePrompt!
+    const reply = { projectUpdatePrompt: stored } as typeof data.teamSettings[string]
+    return stored === 'First' ? new Promise(resolve => { finish = () => resolve(reply) }) : Promise.resolve(reply)
+  })
+  const blur = async (value: string) => {
+    const input = screen.getByLabelText('Project update prompt')
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    await act(async () => input.blur())
+  }
+  const view = render(page())
+  await blur('First')
+  await blur('Last')
+  expect(save).toHaveBeenCalledOnce()
+  await act(async () => view.unmount())
+  expect.soft(stored).toBe('Last')
+  render(page())
+  await blur('Newest')
+  await act(async () => finish())
+  expect.soft(save.mock.calls).toEqual(['First', 'Last', 'Newest'].map(projectUpdatePrompt => [team.id, { projectUpdatePrompt }]))
+  expect(stored).toBe('Newest')
 })

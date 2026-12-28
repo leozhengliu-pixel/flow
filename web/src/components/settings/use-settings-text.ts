@@ -16,8 +16,13 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
   useResetOnChange([server], () => {
     if (typeof draft !== 'string' && (draft.text === server || draft.accepted && server !== draft.preceding)) setDraft(server)
   })
-  // Navigation may unmount the field while an already blurred edit waits its turn.
   useLayoutEffect(() => { active.current = {} }, [scope])
+  useLayoutEffect(() => () => {
+    // Let navigation commit the new scope before sending the last blur.
+    const next = active.current.queued
+    active.current.queued = undefined
+    if (next) queueMicrotask(next)
+  }, [])
   useLayoutEffect(() => { active.current.saved = server }, [server, scope])
   const value = typeof draft === 'string' ? draft : draft.text
   const onChange = (text: string) => setDraft({ text, changed: true })
@@ -29,8 +34,10 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
     const session = active.current, owner = currentWriteSession(), workspace = currentWorkspaceKey()
     const preceding = session.pending
     const submit = async () => {
+      if (preceding !== undefined && (owner.aborted || currentWorkspaceKey() !== workspace || !sameTeam())) return
+      const unchanged = text === (session.pending ?? session.saved)
       session.pending = text
-      const ok = text === session.saved || await save(text)
+      const ok = unchanged || await save(text)
       if (active.current !== session) return
       if (ok !== false) {
         session.saved = text
@@ -39,7 +46,7 @@ export function useSettingsText(server: string, scope: string, save: (text: stri
       session.pending = undefined
       const next = session.queued
       session.queued = undefined
-      if (next && !owner.aborted && currentWorkspaceKey() === workspace && sameTeam()) next()
+      next?.()
     }
     if (session.pending !== undefined) session.queued = submit
     else void submit()
