@@ -434,6 +434,9 @@ func TestDiscussionCreateStatements(t *testing.T) {
 		if db.driver == "mysql" && (n == 5 && s.sql > 107 || n == 799 && s.sql > 220) {
 			t.Errorf("n=%d observed %d statements", n, s.sql)
 		}
+		if s.subscriptions != 0 {
+			t.Errorf("n=%d top-level comment read subscriptions %d times", n, s.subscriptions)
+		}
 		if s.probes != 0 {
 			t.Errorf("n=%d repeated inbox reads=%d", n, s.probes)
 		}
@@ -671,4 +674,92 @@ func TestDiscussionCreateRetriesUnreadSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiscussionReplyReadsFirstMute(t *testing.T) {
+	size := discussionSize{recipients: 5}
+	f, db := discussionFixture(t, []discussionSize{size}, false)
+	ws, issue := f.data.Workspace.URLKey, size.issue()
+	member, user := resourceAccessScaleJoin(t, f, "New subscriber", ws+"-subscriber@example.test", "member", f.data.Teams[0].ID)
+	channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true}}
+	authRequest[domain.NotificationPreferences](t, member, http.MethodPatch, f.host.URL+"/api/notification-preferences", domain.NotificationPreferences{Inbox: channel, Email: channel, EmailFormat: "immediate"}, ws, http.StatusOK)
+	peer := f.host
+	if db.driver != "sqlite" {
+		service := newDiscussionServer(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+		peer = httptest.NewServer(newTestHandler(t, service))
+		t.Cleanup(peer.Close)
+		if err := service.stopDeliveryScheduler(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var raw []byte
+	if err := db.QueryRow("SELECT data FROM workspace_states WHERE workspace_key=?", ws).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var root map[string]json.RawMessage
+	var manifest map[string]string
+	if json.Unmarshal(raw, &root) != nil || json.Unmarshal(root["_flowCollections"], &manifest) != nil {
+		t.Fatal("missing workspace manifest")
+	}
+	delete(root, "threadSubscriptions")
+	delete(manifest, "threadSubscriptions")
+	root["_flowCollections"] = mustJSON(t, manifest)
+	if _, err := db.Exec("UPDATE workspace_states SET data=? WHERE workspace_key=?", mustJSON(t, root), ws); err != nil {
+		t.Fatal(err)
+	}
+
+	thread := issue + "_root"
+	muteThenFollow := func() {
+		path := peer.URL + "/api/issues/" + issue
+		mute := authRequest[domain.ThreadSubscription](t, member, http.MethodPut, path+"/comments/"+thread+"/subscription", domain.ThreadSubscriptionInput{State: "muted"}, ws, http.StatusOK)
+		followed := authRequest[domain.Issue](t, member, http.MethodPatch, path, map[string][]string{"addedSubscriberIds": {user.ID}}, ws, http.StatusOK)
+		if mute.State != "muted" || mute.UserID != user.ID || mute.CommentID != thread || len(followed.SubscriberIDs) != 6 || !slices.Contains(followed.SubscriberIDs, user.ID) {
+			t.Fatal("expected a muted sixth subscriber")
+		}
+	}
+	if db.driver == "sqlite" {
+		// SQLite serializes writers before the manifest read.
+		muteThenFollow()
+	}
+	reads, locks, manifests := 0, 0, 0
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	observed := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		switch {
+		case strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?"):
+			manifests++
+		case manifests != 0 && strings.Contains(q, "ELSE NULL END,collection_order,") && strings.Contains(q, " FROM issue_records ") && (db.driver == "sqlite" || strings.HasSuffix(q, " FOR UPDATE")):
+			locks++
+			if locks == 1 && db.driver != "sqlite" {
+				muteThenFollow()
+			}
+		case strings.HasPrefix(q, "SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='threadSubscriptions'"):
+			reads++
+			if locks != 1 || len(args) != 2 || args[1] != thread {
+				t.Error("expected the root subscription lookup under the issue lock")
+			}
+		}
+	})
+	reply := postDiscussionComment(t, observed, f, issue, fmt.Sprintf(`{"body":"Reply","parentId":%q}`, thread), "reply")
+	if reply.ParentID == nil || *reply.ParentID != thread || manifests != 1 || locks != 1 || reads != 1 {
+		t.Fatalf("manifests=%d locks=%d thread reads=%d", manifests, locks, reads)
+	}
+	check := func(want int) {
+		t.Helper()
+		var notices, emails int
+		if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND owner_id=?", ws, issue, user.ID).Scan(&notices); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.QueryRow(`SELECT COUNT(*) FROM workspace_content_records d JOIN workspace_content_records n
+			ON n.workspace_key=d.workspace_key AND n.id=d.parent_id AND n.kind='notification'
+			WHERE d.workspace_key=? AND d.kind='delivery' AND d.owner_id=? AND n.resource_id=? AND d.id LIKE '%_email'`, ws, user.ID, issue).Scan(&emails); err != nil {
+			t.Fatal(err)
+		}
+		if notices != want || emails != want {
+			t.Fatalf("sixth subscriber notices=%d emails=%d want %d each", notices, emails, want)
+		}
+	}
+	check(0)
+	postDiscussionComment(t, ctx, f, issue, `{"body":"A new thread"}`, "top")
+	check(1)
 }

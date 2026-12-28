@@ -688,6 +688,7 @@ dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
 dialect	./cmd/server	TestDiscussionPlainEditBoundaries
 dialect	./cmd/server	TestDiscussionPlainEditDifferential
 dialect	./cmd/server	TestDiscussionPlainEditStatements
+dialect	./cmd/server	TestDiscussionReplyReadsFirstMute
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAdmissionAnswers
 dialect	./cmd/server	TestDocumentAdmissionExpiredSession
