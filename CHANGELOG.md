@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saving an SLA rule uses fewer database queries when a large project needs its first progress history.
 - Repeating an approval decision posts only one notice, even in long coding session threads.
 - Flow sends comment events after confirming the saved event ID when the database reply is lost.
 - Deleting a status checks which teams currently inherit it and requires a replacement if any of their issues use it.

@@ -95,4 +95,22 @@ func TestScopedProjectProgressDifferential(t *testing.T) {
 	if got := rebuild(true, 1); !sameProjectProgressHistories(got, want) {
 		t.Fatalf("scoped history %v differs from batched history %v", got.ProgressHistory, want.ProgressHistory)
 	}
+	if f.dialect == "sqlite" {
+		// Restore the moved issue and include a legacy key in the selection.
+		// Its bytes must survive the activity lookup.
+		id := "legacy\x00key"
+		for _, q := range []string{
+			"UPDATE issue_records SET project_id='selected',id=? WHERE workspace_key=? AND id=?",
+			"UPDATE workspace_content_records SET resource_id=? WHERE workspace_key=? AND resource_id=?",
+		} {
+			if _, err := tx.ExecContext(ctx, q, id, ws, issues[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		issues[0].ID = id
+		want := rebuild(false, 3)
+		if got := rebuild(true, 3); !sameProjectProgressHistories(got, want) {
+			t.Fatal("scoped history differs for a legacy SQLite issue key")
+		}
+	}
 }

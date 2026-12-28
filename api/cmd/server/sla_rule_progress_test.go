@@ -138,7 +138,7 @@ func TestSLARuleProgressCost(t *testing.T) {
 
 func TestSLARuleProgressStatements(t *testing.T) {
 	rec := resourceRecorder(t)
-	for _, tc := range []struct{ size, match int }{{10, 0}, {1001, 0}, {1001, 1000}} {
+	for _, tc := range []struct{ size, match int }{{10, 0}, {501, 500}, {1001, 0}, {1001, 1000}} {
 		t.Run(fmt.Sprintf("%d/match-%d", tc.size, tc.match), func(t *testing.T) {
 			s := sampleSLARuleProgress(t, rec, tc.size, tc.match)
 			for _, group := range []string{"priority", "start", "issues", "activities"} {
