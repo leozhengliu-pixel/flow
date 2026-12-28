@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Long label menus scroll to the highlighted label when you use the keyboard.
 - In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.

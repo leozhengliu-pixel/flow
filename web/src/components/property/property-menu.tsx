@@ -309,10 +309,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const createLabelText = kind === 'labels' ? 'Create new workspace label' : t('Create new label')
   const createLabel = () => { if (!canCreateLabel || !onCreate) return; setOpen(false); void onCreate(createName) }
   const createMilestone = () => { if (!canCreateMilestone || !onCreate) return; setOpen(false); void onCreate(createName) }
-  const revealProject = useRef(false)
+  const revealOption = useRef(false)
   useLayoutEffect(() => {
-    if (!revealProject.current) return
-    revealProject.current = false
+    if (!revealOption.current) return
+    revealOption.current = false
     if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
   })
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -328,7 +328,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       const submenuOption = command.filteredOptions.find(option => option.id === command.activeId && option.submenu)
       if (submenuOption) { event.preventDefault(); setOpenSubmenuId(submenuOption.id); return }
     }
-    revealProject.current = kind === 'project' && ['Home', 'End', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)
+    revealOption.current = (kind === 'project' || kind === 'labels') && ['Home', 'End', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)
     command.onKeyDown(event, labelRows)
   }
   const placeholder = searchPlaceholder ?? (kind === 'labels' ? 'Change or add labels…' : kind === 'project' ? 'Add to project…' : `Change ${label.toLowerCase()}…`)

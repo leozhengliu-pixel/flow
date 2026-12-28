@@ -172,6 +172,16 @@ it.each(['Project', 'Assignee', 'Status'])('keeps a live %s choice by ID and wai
   expect(choose).toHaveBeenCalledExactlyOnceWith(label === 'Status' ? 'p4' : '')
 })
 
+it('reveals the last of 240 labels from the keyboard', () => {
+  render(<I18nProvider><PropertyMenu embedded label="Labels" multiple options={projects}/></I18nProvider>)
+  const last = screen.getByText('Project 239').closest('button')!
+  const scroll = vi.fn()
+  Object.defineProperty(last, 'scrollIntoView', { configurable: true, value: scroll })
+  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'End' })
+  expect(last).toHaveAttribute('aria-selected', 'true')
+  expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+})
+
 it.each([30, 200, 201, 3000])('reveals the last of %i projects from the keyboard', count => {
   const options = Array.from({ length: count }, (_, id) => ({ id: String(id), label: 'Row ' + id }))
   render(<I18nProvider><PropertyMenu embedded label="Project" options={options}/></I18nProvider>)
