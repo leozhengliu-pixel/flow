@@ -71,9 +71,9 @@ export function useProjectProgressHistory(workspace: string | undefined, viewer:
       if (detail.force && eventId && eventId === lastForce) return
       if (detail.force) lastForce = eventId
       cache.expire(key)
-      // Only forced invalidations hide the chart while the next history loads.
-      if (detail.force) setRefresh(value => value + 1)
-      else setUpdate(value => value + 1)
+      const issueUpdate = detail.issueId || detail.issueIds?.length
+      if (issueUpdate && !detail.force && !detail.removedIssueIds?.length) setUpdate(value => value + 1)
+      else setRefresh(value => value + 1)
     }
     const updated = (event: Event) => {
       const detail = (event as CustomEvent<ProjectProgressChange>).detail

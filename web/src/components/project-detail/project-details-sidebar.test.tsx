@@ -2,7 +2,7 @@ import * as tips from '@/components/ui/tooltip'
 import { addDays, format, startOfDay } from 'date-fns'
 import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
-import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -374,33 +374,37 @@ describe('project sidebar parity', () => {
     onTestFinished(() => read.mockRestore())
     const { container } = renderSidebar({ ...project, startDate: date }, { data, projectIssues: [{ ...data.issues[0], project }] })
     const chart = () => container.querySelector('.project-details-sidebar__chart')
-    const invalidate = (issueId: string, force = false) => act(() => {
-      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, issueId, force } }))
+    const invalidate = (change: Omit<IssueQueryInvalidation, 'workspaceKey'>) => act(() => {
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, ...change } }))
     })
     await act(async () => answer(1))
     const original = chart()
     expect(original).toBeInTheDocument()
-    invalidate('outside')
+    invalidate({ issueId: 'outside' })
     expect(read).toHaveBeenCalledTimes(2)
     expect(chart()).toBe(original)
     await act(async () => answer(2))
-    invalidate(data.issues[0].id)
+    invalidate({ issueIds: [data.issues[0].id] })
     expect(chart()).toBe(original)
     await act(async () => answer(0))
     expect(chart()).toBeNull()
-    invalidate('outside')
+    invalidate({ issueId: 'outside' })
     await act(async () => answer(1))
     expect(chart()).toBeInTheDocument()
-    invalidate('outside', true)
+    invalidate({ issueId: 'outside', force: true })
     expect(chart()).toBeNull()
     expect(screen.getByText(/Loading progress history/)).toBeVisible()
     await act(async () => answer(1))
     expect(chart()).toBeInTheDocument()
-    invalidate('outside')
+    invalidate({ issueId: data.issues[0].id, removedIssueIds: [data.issues[0].id] })
+    expect(chart()).toBeNull()
+    await act(async () => answer(1))
+    expect(chart()).toBeInTheDocument()
+    invalidate({ issueId: 'outside' })
     await act(async () => refuse())
     expect(chart()).toBeNull()
     expect(screen.getByText('Could not load progress history')).toBeVisible()
-    expect(read).toHaveBeenCalledTimes(6)
+    expect(read).toHaveBeenCalledTimes(7)
   })
 
   it('shows the initiatives without a menu when the viewer may not edit them', async () => {
