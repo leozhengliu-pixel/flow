@@ -2103,9 +2103,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   }, [authReady,detailViewerId,detailLookupId,detailWorkspaceKey,recordIdentifier,missingIssueRecord,detailAccessPending,detailVersion,detailSyncVersion,syncClient]);
   const historyIssueId=selectedIssue?.id;
   const historyIssueSummary=Boolean(selectedIssue?.isSummary);
-  const historyRequests = useMemo(() => new IssueHistoryRequests(), [data?.viewer.id, data?.workspace.id, data?.workspace.urlKey]);
+  const historyRequests = useMemo(() => new IssueHistoryRequests(setData), [setData]);
   const { props: historyProps, historyUnverified } = useIssueHistory({
-    requests: historyRequests, data, issue: selectedIssue, setData, visit: issueVisit, checkpoint: Boolean(localCheckpointRef.current),
+    requests: historyRequests, data, issue: selectedIssue, visit: issueVisit, checkpoint: Boolean(localCheckpointRef.current),
     enabled: data?.workspace.urlKey === detailWorkspaceKey && data.viewer.id === detailViewerId,
     accessPending: detailAccessPending === detailWorkspaceKey,
   });
@@ -2864,8 +2864,12 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       user: data.viewer,
     };
     updateIssueComments(issue.id, (comments) => [...comments, temporary]);
+    const posts = historyRequests.posts.get(issue.id) ?? new Set<Promise<Comment>>();
+    const post = createComment(issue.id, body, bodyData, parentId);
+    historyRequests.posts.set(issue.id, posts);
+    posts.add(post);
     try {
-      const saved = await createComment(issue.id, body, bodyData, parentId);
+      const saved = await post;
       updateIssueComments(issue.id, (comments) =>
         comments.some(comment => comment.id === saved.id)
           ? comments.filter(comment => comment.id !== temporary.id)
@@ -2880,6 +2884,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
         description: error instanceof Error ? error.message : undefined,
       });
       throw error;
+    } finally {
+      posts.delete(post);
+      if (!posts.size) historyRequests.posts.delete(issue.id);
     }
   };
   const editCommentOptimistically = async (
@@ -3077,6 +3084,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       Promise.all(recordIds.map(id => fetchIssueRecord(id, signal, workspaceKey).catch(id === issueId ? failed : () => undefined))),
       historyRead.catch(failed),
     ]);
+    if (history && !refresh.stale) await historyRequests.waitForPosts(issueId, data, history);
     refresh.done();
     if (signal?.aborted || !inWorkspace(dataRef.current)) return;
     const issues = records.filter((record): record is Issue => Boolean(record));
@@ -5388,7 +5396,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       <IssuePreview
         key={JSON.stringify([data.viewer.id, data.workspace.id, issue.id])}
         requests={historyRequests}
-        setData={setData}
         enabled={detailAccessPending !== data.workspace.urlKey}
         checkpoint={Boolean(localCheckpointRef.current)}
         issue={issue}
@@ -9009,9 +9016,8 @@ function PreviewCycleProgress({ data, issue, children }: { data: BootstrapData; 
 
 type IssueDetailsProps = Omit<React.ComponentProps<typeof DetailPane>, "comments" | "activities"> & { historyUnverified?: boolean };
 
-function IssuePreview({ requests, setData, enabled, checkpoint, ...props }: IssueDetailsProps & {
+function IssuePreview({ requests, enabled, checkpoint, ...props }: IssueDetailsProps & {
   requests: IssueHistoryRequests;
-  setData: React.Dispatch<SetStateAction<BootstrapData | null>>;
   enabled: boolean;
   checkpoint: boolean;
 }) {
@@ -9034,7 +9040,7 @@ function IssuePreview({ requests, setData, enabled, checkpoint, ...props }: Issu
     onIssueAccessLost?.(issueId);
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
   });
-  const history = useIssueHistory({ requests, data, issue, setData, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
+  const history = useIssueHistory({ requests, data, issue, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
   const updated = useLatestRef(onIssueUpdated);
   useEffect(() => {
     if (!ready || !enabled || !access.current || !(isSummary || needsDetailRefresh)) return;

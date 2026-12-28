@@ -46,6 +46,22 @@ function listActivities(data: BootstrapData) {
 export class IssueHistoryRequests {
   reader?: { id: string; signal?: AbortSignal; lost?: () => void; finish: (success: boolean) => void }
   private latest = new Map<string, { stale: boolean }>()
+  readonly setData: Dispatch<SetStateAction<BootstrapData | null>>
+  constructor(setData: IssueHistoryRequests['setData']) { this.setData = setData }
+
+  attach(reader: NonNullable<IssueHistoryRequests['reader']>) {
+    this.reader = reader
+    return () => { if (this.reader === reader) this.reader = undefined }
+  }
+
+  readonly posts = new Map<string, Set<Promise<Comment>>>()
+
+  // Only the create response identifies the saved comment. Identical posts can have distinct IDs.
+  async waitForPosts(id: string, data: BootstrapData, page: IssueHistoryPage) {
+    const pending = this.posts.get(id)
+    if (pending && page.comments?.some(comment => comment.user.id === data.viewer.id &&
+      !data.comments[id]?.some(known => known.id === comment.id))) await Promise.allSettled(pending)
+  }
 
   invalidate(id: string) {
     const previous = this.latest.get(id)
@@ -61,11 +77,10 @@ export class IssueHistoryRequests {
   }
 }
 
-export function useIssueHistory({ requests, data, issue, setData, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
+export function useIssueHistory({ requests, data, issue, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
   requests: IssueHistoryRequests
   data: BootstrapData | null
   issue?: Issue | null
-  setData: Dispatch<SetStateAction<BootstrapData | null>>
   enabled: boolean
   accessPending?: boolean
   checkpoint?: boolean
@@ -73,6 +88,7 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
   access?: RefObject<AbortController | undefined>
   onAccessLost?: () => void
 }) {
+  const { setData } = requests
   const location = useLocation()
   const { t } = useI18n()
   const id = issue?.id, workspace = data?.workspace.urlKey, workspaceId = data?.workspace.id, viewerId = data?.viewer.id
@@ -112,6 +128,7 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
       const page: IssueHistoryPage = await (warm ?? (scope
         ? loadLocalIssueHistory(id, scope, signal, undefined, !first)
         : fetchIssueHistory(id, signal, undefined, workspace)))
+      if (currentRead()) await requests.waitForPosts(id, data, page)
       if (!currentRead()) return
       request.current = undefined
       if (first && scope) performance.mark('flow:local-store:detail-history-ready')
@@ -173,10 +190,10 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
 
   useEffect(() => {
     if (!id || !enabled) return
-    requests.reader = { id, signal: access?.current?.signal, lost: onAccessLost, finish(success) {
+    const detach = requests.attach({ id, signal: access?.current?.signal, lost: onAccessLost, finish(success) {
       if (success && historyLocation) setVerifiedHistory({ location: historyLocation, key: navigationKey })
       setIssueHistoryState({ key, loading: false, error: !success })
-    } }
+    } })
     let lastForce: string | undefined
     const edits = accessReadWindow(910)
     const listener = (event: Event) => {
@@ -196,7 +213,7 @@ export function useIssueHistory({ requests, data, issue, setData, enabled, acces
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     window.addEventListener('flow-issue-history-changed', listener)
     return () => {
-      requests.reader = undefined
+      detach()
       if (active.current || edits.pending()) expire(id, requests)
       edits.cancel(); active.current?.abort(); active.current = undefined
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
