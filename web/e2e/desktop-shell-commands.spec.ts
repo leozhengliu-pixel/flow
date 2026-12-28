@@ -37,7 +37,7 @@ test('desktop shell commands keep commands first, list real shortcuts and open t
 
   // A command query keeps the command groups before the entity quick results.
   await page.keyboard.type('pro')
-  await expect(palette.getByRole('option', { name: command })).toBeVisible()
+  await expect(palette.getByRole('option', { name: /^Create new project…/ })).toBeVisible()
   await expect(palette.locator('[cmdk-group-heading]').filter({ hasText: /Quick results for/ })).toBeVisible({ timeout: 10_000 })
   const headings = await palette.locator('[cmdk-group-heading]').allTextContents()
   const quick = headings.findIndex(heading => heading.startsWith('Quick results for'))
