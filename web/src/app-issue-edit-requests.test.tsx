@@ -1217,15 +1217,41 @@ it.each(['list', 'assigned', 'board'] as const)('drops a live batch removal from
 })
 
 it('counts twenty foreign edits outside My issues', async () => {
-  const { counts, edit } = await openPage({ page: 'unaffected', local: false, inbox: 'none' })
+  const { counts, edit, reads } = await openPage({ page: 'unaffected', local: false, inbox: 'none' })
+  const badge = '/api/notifications?limit=1'
   for (let i = 0; i < 20; i++) {
     edit()
     await advance(80)
     await advance(120)
   }
-  await advance(3500)
-  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 2 })
+  // The burst ends before the five-second deadline, which falls before two seconds of quiet.
+  expect(reads(badge)).toBe(0)
+  await advance(1100)
+  expect(reads(badge)).toBe(1)
+  await advance(2400)
+  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, [badge]: 1 })
   expect(document.body.textContent).not.toContain('Task 1')
+})
+
+it('applies drafts and access changes while the hidden Inbox badge is waiting', async () => {
+  const { edit, reads, send } = await openPage({ page: 'list', local: false, inbox: 'none' })
+  const badge = '/api/notifications?limit=1'
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  edit()
+  await advance(3000)
+  expect(reads(badge)).toBe(0)
+  send('draft.created', { entity: { id: 'draft-1', userId: viewer.id, type: 'issue', title: 'Note', body: '' } }, 'draft-1', viewer.id)
+  await advance(100)
+  expect(screen.getByRole('link', { name: /^Drafts/ })).toHaveTextContent('1')
+  expect(reads(badge)).toBe(0)
+  const access = send('issue.permissions_updated', { issueIds: ['issue-1'] })
+  await advance(100)
+  expect(access).toHaveBeenCalledOnce()
+  expect(reads(badge)).toBe(1)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(3000)
+  expect(reads(badge)).toBe(1)
 })
 
 it('combines indirect Inbox counts and catches up once when the tab returns', async () => {
