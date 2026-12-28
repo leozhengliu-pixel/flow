@@ -10,10 +10,11 @@ function BindTrigger({ bind, ...props }: TriggerProps & { bind: (props: TriggerP
   return null
 }
 
-export function DeferredMenu({ trigger, open, contextMenu, onFirstClick, children }: {
+export function DeferredMenu({ trigger, open, contextMenu, hintOnly, onFirstClick, children }: {
   trigger: ReactElement<TriggerProps>
   open?: boolean
   contextMenu?: boolean
+  hintOnly?: boolean
   /** A plain button can open its controlled popover directly, including via Enter or Space. */
   onFirstClick?: () => void
   children: (slot: ReactElement) => ReactElement
@@ -21,6 +22,7 @@ export function DeferredMenu({ trigger, open, contextMenu, onFirstClick, childre
   const [started, setStarted] = useState(false)
   const [bound, setBound] = useState<TriggerProps>()
   const pending = useRef<(props: TriggerProps) => void>(undefined)
+  const touch = useRef(false)
   const active = started || open || !!bound
   // Binding updates the trigger alone. Keep the menu element stable across that update.
   const menu = useMemo(() => active && children(<BindTrigger {...trigger.props} bind={props => {
@@ -46,11 +48,21 @@ export function DeferredMenu({ trigger, open, contextMenu, onFirstClick, childre
     },
   } : {
     'data-state': 'closed',
-    onClickCapture: start, onKeyDownCapture: start, onContextMenuCapture: start,
-    onPointerDownCapture: start, onPointerMoveCapture: start,
-    onBlur: () => { pending.current = undefined },
-    onFocus: event => { pending.current = props => props.onFocus?.(event); setStarted(true) },
+    ...(hintOnly ? {
+      onPointerDownCapture: event => { touch.current = event.pointerType === 'touch' },
+    } : {
+      onClickCapture: start, onKeyDownCapture: start, onContextMenuCapture: start,
+      onPointerDownCapture: start, onPointerMoveCapture: start,
+    }),
+    onBlur: () => { touch.current = false; pending.current = undefined },
+    onFocus: event => {
+      // Touch focus follows pointerup, just before the click would dismiss the hint.
+      if (touch.current && !event.currentTarget.matches(':focus-visible')) return
+      pending.current = props => props.onFocus?.(event)
+      setStarted(true)
+    },
     onPointerEnter: event => {
+      if (hintOnly && event.pointerType === 'touch') return
       // Start the tooltip delay after Strict Mode has replayed mount effects.
       let move: TriggerProps['onPointerMove']
       pending.current = props => { move = props.onPointerMove }

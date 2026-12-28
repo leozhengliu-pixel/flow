@@ -778,7 +778,7 @@ function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[numbe
   if ('label' in props) {
     const { label } = props
     const badge = <span className={styles.badge}><i style={{ backgroundColor: labelColors.dot(label.color) }}/><span data-i18n-ignore>{label.name}</span></span>
-    return <DeferredMenu trigger={badge}>{slot =>
+    return <DeferredMenu hintOnly trigger={badge}>{slot =>
       <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start">{slot}</LabelHoverPreview>
     }</DeferredMenu>
   }
