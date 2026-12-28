@@ -269,7 +269,7 @@ func (r *candidateRows) Next(dest []driver.Value) error {
 	r.elapsed += time.Since(start)
 	if err == nil {
 		r.count++
-		if r.trace.omitSearchCatalog && strings.Contains(r.query, "SELECT field FROM metadata_catalog_collections") {
+		if r.trace.omitSearchCatalog && strings.Contains(r.query, "field FROM metadata_catalog_collections WHERE workspace_key=") {
 			dest[0] = "incomplete"
 		}
 		if r.trace.nullDocumentKeyAt > 0 && strings.Contains(r.query, "metadata_catalog) matching_records") && strings.Contains(r.query, " AS sort_value") {

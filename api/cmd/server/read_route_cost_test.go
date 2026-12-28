@@ -103,7 +103,7 @@ func (s *readCostSample) observe(q string, elapsed time.Duration, count, rows in
 	case strings.Contains(q, " AS sort_value FROM metadata_catalog WHERE"):
 		group = "shellsByKey"
 		s.terms += count * strings.Count(q, "metadata_search_documents")
-	case strings.HasPrefix(q, "SELECT record_key,") && strings.Contains(q, "metadata_catalog) matching_records"):
+	case strings.HasSuffix(q, " LIMIT 4096") && strings.Contains(q, "metadata_catalog) matching_records"):
 		group = "orderedKeys"
 		s.terms += count * strings.Count(q, "metadata_search_documents")
 	case strings.Contains(q, " AS sort_value") && strings.Contains(q, "metadata_catalog) matching_records"):
@@ -235,6 +235,9 @@ func TestDocumentSearchBatchesCost(t *testing.T) {
 	}
 	useProductionAggregateLookups(t)
 	enableLocalStoreShadowTest(t)
+	// A broad single term distinguishes grouped continuations from the
+	// earlier two-term-only first page on network databases.
+	pairFirst, singleFirst := 0, 0
 	measure := func(f readCostFixture, name, query string, terms, headers, accepted, newest, step int) {
 		t.Helper()
 		var samples []readCostSample
@@ -244,8 +247,20 @@ func TestDocumentSearchBatchesCost(t *testing.T) {
 			if first != min(64, headers) && !(first == 192 && headers >= 192) {
 				t.Fatalf("%s first page rows=%d", name, first)
 			}
+			if headers >= 192 {
+				want := &pairFirst
+				if terms == 1 {
+					want = &singleFirst
+				}
+				if *want == 0 {
+					*want = first
+				}
+				if first != *want || singleFirst == 192 && pairFirst != 192 || f.db.driver == "sqlite" && singleFirst == 64 && pairFirst != 64 {
+					t.Fatalf("%s inconsistent first rows=%d pair=%d single=%d", name, first, pairFirst, singleFirst)
+				}
+			}
 			later, lists, shells := (headers-first)/64, 0, 0
-			if first == 192 && later > 0 {
+			if singleFirst == 192 && later > 0 {
 				later, lists, shells = 0, 1, later
 			}
 			if s.statements["firstPage"] != 1 || s.statements["laterPages"] != later || s.rows["laterPages"] != 64*later ||
@@ -264,7 +279,7 @@ func TestDocumentSearchBatchesCost(t *testing.T) {
 			}
 		}
 		reportReadCost(t, name, "firstPage", samples)
-		t.Logf("%s first=%d later=%d branches=%d", name, samples[0].rows["firstPage"], samples[0].statements["laterPages"], samples[0].terms)
+		t.Logf("%s first=%d later=%d lists=%d byKey=%d branches=%d", name, samples[0].rows["firstPage"], samples[0].statements["laterPages"], samples[0].statements["orderedKeys"], samples[0].statements["shellsByKey"], samples[0].terms)
 	}
 	f := newReadCostFixture(t, false)
 	measure(f, "two terms", "orchard+harvest", 2, 192, 160, 4999, 1)

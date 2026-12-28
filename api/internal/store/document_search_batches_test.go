@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,7 +66,7 @@ func TestDocumentSearchBatchSnapshot(t *testing.T) {
 			t.Fatalf("chunks=%d text reads=%d err=%v", chunks, texts, err)
 		}
 	})
-	for _, limit := range []int{40, 64, 65, 128, 129, 160, 192, 193, 200, 201} {
+	for _, limit := range []int{40, 64, 65, 128, 129, 160, 192, 193, 200, 201, 320} {
 		t.Run(fmt.Sprintf("limit-%d", limit), func(t *testing.T) {
 			req := q
 			req.Limit = limit
@@ -106,6 +107,30 @@ func TestDocumentSearchBatchSnapshot(t *testing.T) {
 			}
 		})
 	}
+	t.Run("borrowed transaction", func(t *testing.T) {
+		opts := metadataReadOptions(f.dialect)
+		wantPages := 1
+		if f.dialect != "sqlite" {
+			opts.Isolation = sql.LevelReadCommitted
+			wantPages = 3
+		}
+		tx, err := view.db.BeginTx(t.Context(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		pinned := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: view.db, workspace: workspace, reader: tx})
+		pages := 0
+		run := WithSQLStatementObserver(pinned, func(statement string) {
+			if _, ok := searchCatalogPageSelection(statement); ok {
+				pages++
+			}
+		})
+		got, err := view.SearchMetadata(run, policy, q)
+		if err != nil || pages != wantPages || len(got.Documents) != 160 || got.Documents[159].ID != docs[159].ID {
+			t.Fatalf("borrowed pages=%d want %d documents=%d err=%v", pages, wantPages, len(got.Documents), err)
+		}
+	})
 	t.Run("optional work refused", func(t *testing.T) {
 		release, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
 		if err != nil {

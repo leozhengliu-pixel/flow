@@ -182,14 +182,34 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 	// Force database/sql to report a Scan error on the 65th document.
 	policy, access, err := f.repository.IssueQueryAccess(t.Context(), f.data.Workspace.URLKey, f.viewer.ID)
 	personalCheck(t, err)
-	trace := &candidateTrace{nullDocumentKeyAt: 65}
-	ctx := context.WithValue(t.Context(), candidateTraceKey{}, trace)
-	_, err = f.repository.SearchMetadata(ctx, policy, store.SearchMetadataQuery{
+	req := store.SearchMetadataQuery{
 		Scope: store.IssueRecordQuery{Workspace: f.data.Workspace.URLKey, Access: &access}, Types: map[string]bool{"document": true},
 		Terms: []string{"apricot", "quince"}, Limit: 160, SkipSharedCache: true,
-	})
+	}
+	trace := &candidateTrace{nullDocumentKeyAt: 65}
+	ctx := context.WithValue(t.Context(), candidateTraceKey{}, trace)
+	_, err = f.repository.SearchMetadata(ctx, policy, req)
 	if err == nil || !strings.Contains(err.Error(), "Scan error") || trace.nullDocumentKeyAt != 0 {
 		t.Fatalf("second chunk scan: %v", err)
+	}
+	// The driver reports fetched rows at Close. Check this before the
+	// first visibility pass, including the two chunks still to decode.
+	closed, chunks := 0, 0
+	trace = &candidateTrace{observe: func(q string, _ time.Duration, _, rows int) {
+		if strings.Contains(q, "metadata_catalog) matching_records") {
+			closed += rows
+		}
+	}}
+	ctx = store.WithSearchMetadataTiming(context.WithValue(t.Context(), candidateTraceKey{}, trace), func(phase string, _ time.Duration) {
+		if phase == "visibility" {
+			chunks++
+			if closed != 192 {
+				t.Errorf("visibility pass %d after closing %d rows", chunks, closed)
+			}
+		}
+	})
+	if _, err := f.repository.SearchMetadata(ctx, policy, req); err != nil || chunks != 3 {
+		t.Fatalf("visibility passes=%d err=%v", chunks, err)
 	}
 	check("apricot quince", "document", 160, 3)
 }
