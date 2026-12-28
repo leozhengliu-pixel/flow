@@ -2534,9 +2534,6 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
-	if err := tx.checkAgentChatClose(ctx); err != nil {
-		return err
-	}
 	// Failure records can commit independently of the workspace lock.
 	// Reserve the SQLite writer before rereading the webhook on retry.
 	if event != nil && (event.Type == "webhook.updated" || event.Type == "webhook.deleted") {

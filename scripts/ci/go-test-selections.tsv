@@ -2313,7 +2313,6 @@ dialect	./cmd/server	TestWorkerChatBatchReusedCallID
 dialect	./cmd/server	TestWorkerChatBatchUndo
 dialect	./cmd/server	TestWorkerChatCardWithoutFinalText
 dialect	./cmd/server	TestWorkerChatClaimFinishesSavedAnswer
-dialect	./cmd/server	TestWorkerChatCloseAfterReclaim
 dialect	./cmd/server	TestWorkerChatCorruptReplyBody
 dialect	./cmd/server	TestWorkerChatDelayedReadRetries
 dialect	./cmd/server	TestWorkerChatDeniedCallEndsEmptyWait
@@ -2344,7 +2343,6 @@ dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedAccounting
 dialect	./cmd/server	TestWorkerChatRetryKeepsClaimedCursor
 dialect	./cmd/server	TestWorkerChatStopAfterWriteMarker
 dialect	./cmd/server	TestWorkerChatStopBeforeAwaiting
-dialect	./cmd/server	TestWorkerChatStopBeforeGapTimer
 dialect	./cmd/server	TestWorkerChatStopBeforeResponseRetry
 dialect	./cmd/server	TestWorkerChatStopBeforeSelection
 dialect	./cmd/server	TestWorkerChatStopDuringCompletion

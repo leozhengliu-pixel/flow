@@ -654,14 +654,6 @@ func (c *workerChatReply) cursorStart(cursor *domain.AgentWorkerCursor) (int64, 
 func (c *workerChatReply) update(ctx context.Context, final bool, change func(*workerChatDraft)) (bool, error) {
 	for range workerChatUpdateAttempts {
 		finished, err := c.updateOnce(ctx, final, change)
-		if errors.Is(err, store.ErrAgentChatStopped) {
-			// Replay admitted activities on a fresh draft without changing other timers' run.
-			next := *c
-			next.run.CancelRequested = true
-			c = &next
-			change = func(d *workerChatDraft) { d.fail("", agentReasonUserStop, true, c.durationMS()) }
-			continue
-		}
 		if errors.Is(err, errWorkerChatStale) {
 			continue
 		}
@@ -725,7 +717,7 @@ func (c *workerChatReply) draft(ctx context.Context, stored domain.AgentMessage)
 	}
 	draft := &workerChatDraft{c: c, message: message}
 	if _, current := c.cursorStart(message.WorkerCursor); current && store.AgentSessionHasOffloaded(one) {
-		draft.fail("Part of the saved reply is missing. Please try again.", agentReasonRunFailed, c.run.CancelRequested, c.durationMS())
+		draft.fail("Part of the saved reply is missing. Please try again.", agentReasonRunFailed, false, c.durationMS())
 	}
 	return draft, nil
 }
@@ -751,7 +743,7 @@ func (c *workerChatReply) save(ctx context.Context, stored domain.AgentMessage, 
 	mutationCtx := c.ctx(ctx)
 	if draft.activity != nil {
 		// Scoped to agentSessions alone, the mutation would drop the activity.
-		mutationCtx = store.WithAgentChatClose(withAgentReplyFields(mutationCtx), c.run)
+		mutationCtx = withAgentReplyFields(mutationCtx)
 	}
 	mutate := func(data *domain.Bootstrap) error {
 		session, err := ownedAgentSession(data, c.run.SessionID)
@@ -792,7 +784,7 @@ func (c *workerChatReply) save(ctx context.Context, stored domain.AgentMessage, 
 	} else {
 		err = c.s.store.MutateWorkspace(mutationCtx, c.run.WorkspaceKey, event, c.run.SessionID, nil, mutate)
 	}
-	if err != nil && !errors.Is(err, errAgentLiveSkip) && !errors.Is(err, errWorkerChatStale) && !errors.Is(err, store.ErrAgentChatStopped) {
+	if err != nil && !errors.Is(err, errAgentLiveSkip) && !errors.Is(err, errWorkerChatStale) {
 		log.Printf("save worker chat reply %s: %v", c.info.MessageID, err)
 	}
 	return err
