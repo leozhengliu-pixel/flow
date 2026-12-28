@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 
+import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { fetchInitiativeProjectUpdatesSubscription, setInitiativeProjectUpdatesSubscription, setPulseSubscription } from "@/lib/api";
 import { request } from "@/lib/api-client";
 import { endsSession, registerSessionCacheClearer } from "@/lib/session-cache-registry";
@@ -118,23 +119,27 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
   const [choice, setChoice] = useState<{ key: string; value: boolean | undefined }>(() => ({ key, value: sessionPulseChoice(type, id) }));
   const [server, setServer] = useState<{ key: string; value: boolean }>();
   const [saving, setSaving] = useState(false);
+  useResetOnChange([key, fallback], () => {
+    setServer(undefined);
+    if (!saving && choice.key === key) setChoice({ key, value: undefined });
+  });
   const current = choice.key === key ? choice.value : sessionPulseChoice(type, id);
   useEffect(() => {
     const sync = (event: Event) => {
       const detail = (event as CustomEvent<PulseSubscriptionChange>).detail;
-      if (detail && choiceKey(detail.type, detail.id) === key) setChoice({ key, value: detail.subscribed });
+      if (!saving && detail && choiceKey(detail.type, detail.id) === key) setChoice({ key, value: detail.subscribed });
     };
     window.addEventListener(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, sync);
     return () => window.removeEventListener(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, sync);
-  }, [key]);
+  }, [key, saving]);
   useEffect(() => {
     if (!refresh || !id) return;
     const controller = new AbortController();
     fetchPulseSubscriptionState(type, id, controller.signal)
-      .then(state => { if (typeof state?.subscribed === "boolean") setServer({ key, value: state.subscribed }); })
+      .then(state => { if (!controller.signal.aborted && typeof state?.subscribed === "boolean") setServer({ key, value: state.subscribed }); })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [id, key, refresh, type]);
+  }, [fallback, id, key, refresh, type]);
   const subscribed = current ?? (server?.key === key ? server.value : fallback);
   const toggle = useCallback(async (next: boolean) => {
     const previous = current;
