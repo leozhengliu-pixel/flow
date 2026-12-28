@@ -114,6 +114,29 @@ func checkCandidateBranches(t *testing.T, s *SQLiteStore, q IssueRecordQuery, wo
 	}
 }
 
+func waitForCandidateIndex(t *testing.T, f scaleFixture, term, issueID string) {
+	t.Helper()
+	// Wait for the imported phrase before comparing independent reads.
+	// Keep the probe outside the statement observer and exercise each query once.
+	if f.dialect == "mysql" {
+		for attempt := 1; ; attempt++ {
+			var id string
+			err := f.db.QueryRowContext(t.Context(), issueTextDocuments+mysqlMetadataTermMatch+" AND s.issue_id=?", f.data.Workspace.URLKey, mysqlBooleanPhrase(term), issueID).Scan(&id)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, sql.ErrNoRows) || attempt == 20 {
+				t.Fatalf("imported phrase after %d probes: %v", attempt, err)
+			}
+			select {
+			case <-t.Context().Done():
+				t.Fatal(t.Context().Err())
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+}
+
 func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ws, public := f.data.Workspace, f.data.Teams[0]
@@ -139,25 +162,7 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 	if err := f.ImportIssues(t.Context(), ws.URLKey, items); err != nil {
 		t.Fatal(err)
 	}
-	// Wait for the imported split phrase before comparing independent reads.
-	// Keep the probe outside the statement observer and exercise each query once.
-	if f.dialect == "mysql" {
-		for attempt := 1; ; attempt++ {
-			var id string
-			err := f.db.QueryRowContext(t.Context(), issueTextDocuments+mysqlMetadataTermMatch+" AND s.issue_id=?", ws.URLKey, mysqlBooleanPhrase(long), items[5].ID).Scan(&id)
-			if err == nil {
-				break
-			}
-			if !errors.Is(err, sql.ErrNoRows) || attempt == 20 {
-				t.Fatalf("imported split phrase after %d probes: %v", attempt, err)
-			}
-			select {
-			case <-t.Context().Done():
-				t.Fatal(t.Context().Err())
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-	}
+	waitForCandidateIndex(t, f, long, items[5].ID)
 	policy := domain.Bootstrap{Workspace: ws, Teams: []domain.Team{public, private}, Viewer: f.data.Viewer,
 		TeamMembers: []domain.TeamMember{{TeamID: public.ID, UserID: f.data.Viewer.ID, Role: "member"}}}
 	scope := func(role string) IssueRecordQuery {
@@ -270,10 +275,10 @@ func TestIssueCandidateVisibilityDifferential(t *testing.T) {
 				return nil
 			})
 			cancel()
-			// SQLite carries the rowids from preflight into the body query.
-			wantSearches := 2
-			if f.dialect == "sqlite" {
-				wantSearches = 1
+			// SQLite carries rowids and MySQL carries issue IDs from preflight.
+			wantSearches := 1
+			if f.dialect == "postgres" {
+				wantSearches = 2
 			}
 			if searches != wantSearches || bodies != 1 || view.MetadataWorkUsedForTesting() != baseline {
 				t.Fatalf("cancel=%t searches=%d bodies=%d work=%d baseline=%d err=%v", stop, searches, bodies, view.MetadataWorkUsedForTesting(), baseline, err)

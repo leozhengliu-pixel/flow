@@ -2898,6 +2898,7 @@ dialect	./internal/store	TestCalendarOfCyclesWithoutRows
 dialect	./internal/store	TestCallbackRecipientAdmission
 dialect	./internal/store	TestCallbackRuleMultiplicityAdmission
 dialect	./internal/store	TestCandidateRowsDifferential
+dialect	./internal/store	TestCandidateRowsOneSearch
 dialect	./internal/store	TestCandidateSpoolOwnership
 dialect	./internal/store	TestCanonicalCancellationRelease
 dialect	./internal/store	TestCanonicalHeadersAndLargeOwnership
@@ -5305,6 +5306,7 @@ dialect	./internal/store	TestTransformTimestampInputsClearedRegistries
 dialect	./internal/store	TestTransformTimestampInputsNativeIdentity
 dialect	./internal/store	TestTransformTimestampInputsScopeAndOpaqueGuards
 dialect	./internal/store	TestTriageAttachmentStatementCount
+dialect	./internal/store	TestTriageCandidateDescriptionProjection
 dialect	./internal/store	TestTriageMoveDocumentDifferential
 dialect	./internal/store	TestTriageMoveRechecksAttachedDocuments
 dialect	./internal/store	TestTriageMoveRechecksInlineStamp

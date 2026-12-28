@@ -242,3 +242,129 @@ func TestCandidateRowsDifferential(t *testing.T) {
 		t.Fatalf("released source work=%d full decodes=%d", view.MetadataWorkUsedForTesting(), view.WorkspaceMetadataDecodes())
 	}
 }
+
+// Run the old size check against the same ordered subquery that the ordinary
+// projection reader is about to execute. Both searches use one read snapshot.
+func twoSearchCandidatePage(t *testing.T, s *SQLiteStore, q IssueRecordQuery, terms []string) []domain.Issue {
+	t.Helper()
+	tx, err := s.db.BeginTx(t.Context(), metadataReadOptions(s.dialect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	ctx := context.WithValue(t.Context(), workspaceReadKey{}, workspaceRead{database: s.db, workspace: q.Workspace, reader: tx})
+	length := (&ResourceRead{store: s}).byteLength
+	var count, total, largest, longest int64
+	var searches int
+	observe := func(query string) {
+		if strings.Contains(query, "issue_search_documents") {
+			searches++
+		}
+	}
+	ctx = WithSQLStatementArgsObserverForTesting(ctx, func(query string, args []any) {
+		observe(query)
+		prefix, page, ok := strings.Cut(query, "SELECT output.list_data,NULL,")
+		if !ok {
+			return
+		}
+		_, from, ok := strings.Cut(page, " FROM (SELECT i.id FROM ")
+		if !ok {
+			t.Fatal("missing candidate subquery")
+		}
+		from, _, ok = strings.Cut(from, " ORDER BY CASE WHEN output.identifier=")
+		if !ok {
+			t.Fatal("missing projection order")
+		}
+		size := prefix + "SELECT COUNT(*),SUM(" + length("output.list_data") + "),MAX(" + length("output.list_data") + "),MAX(" + length("output.id") + ") FROM (SELECT i.id FROM " + from
+		if err := tx.QueryRowContext(WithSQLStatementObserver(t.Context(), observe), size, args[:len(args)-1]...).Scan(&count, &total, &largest, &longest); err != nil {
+			t.Fatal(err)
+		}
+	})
+	var page []domain.Issue
+	err = s.SearchIssueCandidateTerms(ctx, q, terms, nil, 2000, func(issue domain.Issue) error {
+		page = append(page, issue)
+		return nil
+	})
+	if err != nil || searches != 2 || count != 500 || int64(len(page)) != count || total < largest || largest <= 0 || longest <= 0 {
+		t.Fatalf("old searches=%d count=%d rows=%d bytes=%d max=%d id=%d err=%v", searches, count, len(page), total, largest, longest, err)
+	}
+	return page
+}
+
+func TestCandidateRowsOneSearch(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws := f.data.Workspace
+	issues := issueSearchProjectionIssues(f.data, 501)
+	shared := &issues[500]
+	shared.Team = domain.Team{ID: "candidate-private", Key: "PRI", Private: true}
+	// Cross a reservation boundary with full-width IDs and tied update times.
+	for i := range issues {
+		issues[i].ID = fmt.Sprintf("%03d%s", i, strings.Repeat("界", 188))
+	}
+	shared.Permissions = []domain.IssuePermission{{ID: "share", IssueID: shared.ID, SubjectType: "user", SubjectID: f.data.Viewer.ID, Role: "viewer"}}
+	shared.Description = strings.Repeat("界", IssueCandidateDescriptionRunes+1)
+	if err := f.ImportIssues(t.Context(), ws.URLKey, issues); err != nil {
+		t.Fatal(err)
+	}
+	waitForCandidateIndex(t, f, issueSearchProjectionTerm, shared.ID)
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(t.Context(), ws.URLKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	source, err := view.BeginIssueSuggestionCandidates(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	baseline := view.MetadataWorkUsedForTesting()
+	q := IssueRecordQuery{Workspace: ws.URLKey, IncludeDescription: true, Access: &IssueRecordAccess{
+		UserID: f.data.Viewer.ID, WorkspaceID: ws.ID, VisibleTeamIDs: []string{f.data.Teams[0].ID},
+	}}
+	terms := []string{shared.Identifier, issueSearchProjectionTerm}
+	var searches, bodies int
+	ctx := WithSQLStatementObserver(source.Context(t.Context()), func(query string) {
+		if strings.Contains(query, "issue_search_documents") {
+			searches++
+		}
+		if strings.Contains(query, "output.list_data ELSE NULL END") {
+			bodies++
+		}
+	})
+	for _, visible := range []bool{true, false} {
+		if !visible {
+			if _, err := f.db.ExecContext(t.Context(), "DELETE FROM issue_permission_records WHERE workspace_key=? AND issue_id=?", ws.URLKey, shared.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want := twoSearchCandidatePage(t, f.SQLiteStore, q, terms)
+		var got []domain.Issue
+		searches, bodies = 0, 0
+		err := view.SearchIssueCandidateTerms(ctx, q, terms, nil, 2000, func(issue domain.Issue) error {
+			if !visible && issue.ID == shared.ID {
+				t.Fatal("revoked issue returned")
+			}
+			got = append(got, issue)
+			return nil
+		})
+		wantSearches := 1
+		if f.dialect == "postgres" {
+			wantSearches = 2
+		}
+		if err != nil || searches != wantSearches || bodies != 1 || view.MetadataWorkUsedForTesting() != baseline {
+			t.Fatalf("visible=%t searches=%d bodies=%d work=%d baseline=%d err=%v", visible, searches, bodies, view.MetadataWorkUsedForTesting(), baseline, err)
+		}
+		if !reflect.DeepEqual(got, want) || (got[0].ID == shared.ID) != visible {
+			t.Fatalf("visible=%t ordered page differs or wrong first issue, rows=%d", visible, len(got))
+		}
+	}
+
+	// The description allowance alone exceeds this budget. Refuse before
+	// fetching any bodies, even after the ID selection succeeds.
+	defer view.SetMetadataWorkLimitForTesting(baseline + 4<<20)()
+	searches, bodies = 0, 0
+	err = view.SearchIssueCandidateTerms(ctx, q, terms, nil, 2000, func(domain.Issue) error { t.Fatal("unexpected visitor"); return nil })
+	if !errors.Is(err, ErrMetadataWorkBudget) || searches != 1 || bodies != 0 || view.MetadataWorkUsedForTesting() != baseline {
+		t.Fatalf("oversized page searches=%d bodies=%d work=%d err=%v", searches, bodies, view.MetadataWorkUsedForTesting(), err)
+	}
+}
