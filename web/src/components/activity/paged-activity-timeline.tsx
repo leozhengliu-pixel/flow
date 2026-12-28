@@ -9,7 +9,7 @@ import { ActivityTimeline } from './activity-timeline'
 type Cursor = { commentsCursor?: string; activitiesCursor?: string }
 type Page = IssueHistoryPage
 
-export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onAccessLost?: (id: string) => void }) {
+export function PagedActivityTimeline({ issueId, cursors, onNewest, onAccessLost, ...props }: ComponentProps<typeof ActivityTimeline> & { issueId: string; cursors?: Cursor; onNewest?: () => void; onAccessLost?: (id: string) => void }) {
   const { t } = useI18n()
   const [page, setPage] = useState<Page>()
   const [request, setRequest] = useState<Cursor>()
@@ -44,6 +44,8 @@ export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props
   }
   const load = async (target: Cursor | undefined, older: boolean) => {
     if (loading) return
+    // The newest page and its write handlers belong to the live reader.
+    if (!target && onNewest) { setPrevious([]); setRequest(undefined); setPage(undefined); setError(''); return onNewest() }
     setLoading(true); setError('')
     const controller = new AbortController(); active.current = controller
     try {

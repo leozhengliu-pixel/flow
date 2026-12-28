@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Returning from older issue activity shows live comments again and keeps the draft you were typing.
 - Full issue pages and Triage close the discussion and clear its comments when access to current or older activity is refused.
 - Retrying an unchanged issue comment reuses its original send, even if you started typing another comment.
 - Issue activity keeps saved edits, reactions, resolutions and deletions when new comments arrive at the same time.

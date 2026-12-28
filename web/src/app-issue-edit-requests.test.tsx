@@ -1963,3 +1963,24 @@ it.each(['issue', 'triage'].flatMap(view => ['refresh', 'older'].map(source => (
     for (const map of [current().comments, current().activities, current().issueHistoryCursors]) expect(map ?? {}).not.toHaveProperty('issue-1')
   },
 )
+
+it.each(historyPages)('returns to live comments from older activity on the %s', async page => {
+  const older = { ...firstComment, id: 'old', body: 'Older note' }
+  const { comments, send, history, reads, actions } = await openDiscussion(page, firstComment, { older })
+  const editor = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+  act(() => { editor.editor.commands.insertContent('Still typing') })
+  fireEvent.click(screen.getByText('Older activity'))
+  await advance(200)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(older.body)
+  fireEvent.click(screen.getByText('Newer activity'))
+  await advance(200)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(firstComment.body)
+  const before = reads(history), beforeActions = reads(actions)
+  comments.push(myPost)
+  send('comment.created', { entity: makeIssue(), commentId: myPost.id }, 'issue-1', viewer.id)
+  await advance(1500)
+  expect(reads(history)).toBe(before + 1)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(2)
+  expect(reads(actions)).toBe(beforeActions + 1)
+  expect(screen.getByRole('textbox', { name: 'Leave a comment…' })).toHaveTextContent('Still typing')
+})
