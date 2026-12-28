@@ -171,6 +171,7 @@ func (s *server) loopInstructionReferences(ctx context.Context, workspace string
 		case "issue":
 			issue := grouped[mention.ID]
 			if issue == nil {
+				grouped = nil // Keep all subsequent reads in mention order.
 				item, err := s.store.IssueRecord(ctx, workspace, mention.ID)
 				if err != nil && mention.Label != "" {
 					item, err = s.issueByIdentifier(ctx, workspace, mention.Label)

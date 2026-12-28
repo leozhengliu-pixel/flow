@@ -1564,6 +1564,7 @@ dialect	./cmd/server	TestReferenceLastOwnerCanLeaveAndWorkspaceAdminCanManageTea
 dialect	./cmd/server	TestReferencePrivateTeamDisappearsFromDirectoriesWhenAdminLeaves
 dialect	./cmd/server	TestReferenceTextCost
 dialect	./cmd/server	TestReferenceTextDifferential
+dialect	./cmd/server	TestReferenceTextPointReadOrder
 dialect	./cmd/server	TestReferenceTextStatements
 dialect	./cmd/server	TestReferenceWebhooksAllPublicTeamsAndExplicitPrivateMembership
 dialect	./cmd/server	TestRefusalReasonAfterTheSessionEnded

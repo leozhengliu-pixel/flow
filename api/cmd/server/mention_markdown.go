@@ -805,7 +805,10 @@ func (s *server) mentionReferencedIssues(ctx context.Context, query store.IssueR
 	for _, identifier := range identifiers {
 		if issue := grouped[identifier]; issue != nil && strings.EqualFold(issue.Identifier, identifier) {
 			issues = append(issues, *issue)
-		} else if issue, err := s.store.AuthorizedIssueRecord(ctx, query, identifier); err == nil && strings.EqualFold(issue.Identifier, identifier) {
+			continue
+		}
+		grouped = nil // Only an uninterrupted prefix may use the page.
+		if issue, err := s.store.AuthorizedIssueRecord(ctx, query, identifier); err == nil && strings.EqualFold(issue.Identifier, identifier) {
 			issues = append(issues, issue)
 		}
 	}
