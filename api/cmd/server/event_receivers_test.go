@@ -1136,7 +1136,7 @@ func TestEventWorkspaceWorkLimits(t *testing.T) {
 				restore = f.reader.SetMetadataWorkLimitForTesting(1 << 20)
 			} else {
 				var err error
-				restore, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (1 << 20))
+				restore, err = f.reader.HoldMetadataReadWorkForTesting(f.reader.MetadataWorkReadRoomForTesting() - (4 << 10))
 				if err != nil {
 					t.Fatal(err)
 				}
