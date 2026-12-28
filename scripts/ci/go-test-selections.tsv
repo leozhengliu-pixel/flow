@@ -1265,6 +1265,7 @@ dialect	./cmd/server	TestMilestoneConcurrentEditors
 dialect	./cmd/server	TestMilestoneSuspendedLead
 dialect	./cmd/server	TestMissedChangesReachEveryStream
 dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
+dialect	./cmd/server	TestMovedDocumentsCost
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMySQLMixedCollationWrites
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL

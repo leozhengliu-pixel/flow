@@ -1,0 +1,218 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+)
+
+func movedDocumentID(issue string, i int) string { return fmt.Sprintf("%s-doc-%04d", issue, i) }
+
+func seedMovedDocuments(t *testing.T, timed bool) referenceFixture {
+	t.Helper()
+	issues, projects, people := 3, 2, 3
+	if timed {
+		issues, projects, people = 20_000, 2_500, 800
+	}
+	f := seedReferenceLists(t, issues, projects, people)
+	ws := f.data.Workspace
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	other := domain.Team{ID: "moved-team", Key: "MOV", Name: "Destination"}
+	if err := f.repository.MutateWorkspace(ctx, ws.URLKey, "test.move_documents", "", nil, func(d *domain.Bootstrap) error {
+		d.Teams = append(d.Teams, other)
+		d.TeamSettings[other.ID] = domain.TeamSettings{TeamID: other.ID, Access: "public"}
+		d.States = append(d.States, domain.WorkflowState{ID: "moved-todo", TeamID: other.ID, Name: "Todo", Type: "unstarted", Default: true})
+		at := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+		for index, count := range []int{5, 500, 1} {
+			issue := referenceIssue(index)
+			for i := count - 1; i >= 0; i-- {
+				id := movedDocumentID(issue, i)
+				team := f.data.Teams[0].ID
+				d.Documents = append(d.Documents, domain.Document{ID: id, SlugID: id, Title: id, Creator: f.data.Viewer, IssueID: issue, IssueTeamID: team, InheritedTeamIDs: []string{team}, CreatedAt: at, UpdatedAt: at})
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repository.SetTeamMembership(ctx, ws.ID, other.ID, f.viewer.ID, "member", true); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := f.repository.PrepareBoundedMetadata(ctx); err != nil || !report.Ready || !f.repository.RecordJournalReady() || !f.repository.BoundedMetadataEnabled() {
+		t.Fatalf("move fixture not ready: %v", err)
+	}
+	if err := f.repository.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	if f.db.driver == "postgres" {
+		if _, err := f.db.Exec("ANALYZE workspace_metadata_records, metadata_catalog_relations, record_versions, metadata_search_documents, team_memberships"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Logf("%s issues=%d projects=%d members=%d", f.db.driver, issues, projects, people)
+	return f
+}
+
+type movedDocumentSQL struct {
+	orders, reads, writes, rows, singles int
+	ids                                  []string
+}
+
+func (s *movedDocumentSQL) observe(q string, args []any) string {
+	if len(args) < 2 || args[1] != "documents" {
+		return "other"
+	}
+	switch {
+	case strings.HasPrefix(q, "SELECT collection_order FROM workspace_metadata_records WHERE"), strings.HasPrefix(q, "SELECT record_key,collection_order FROM workspace_metadata_records WHERE"):
+		s.orders++
+		s.reads += len(args) - 2
+		return "orders"
+	case strings.HasPrefix(q, "INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES"):
+		s.writes++
+		if len(args) == 5 {
+			s.singles++
+		}
+		for row := range slices.Chunk(args, 5) {
+			s.rows++
+			s.ids = append(s.ids, row[2].(string))
+		}
+		return "upserts"
+	case strings.HasPrefix(q, "INSERT INTO metadata_search_documents("):
+		return "search"
+	}
+	return "other"
+}
+
+func measureMovedDocuments(t *testing.T, f referenceFixture, rec *telemetry.Recorder, issue, team string, n int, report bool) (movedDocumentSQL, time.Duration, time.Duration) {
+	t.Helper()
+	r := f.request(t, http.MethodPatch, "/api/issue-records/"+issue, map[string]string{"teamId": team})
+	ctx := rec.BeginRequest(t.Context(), r.URL.Path, r.Method)
+	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+	elapsed := func(stage telemetry.Stage) time.Duration {
+		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+	}
+	var tx atomic.Int64
+	ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
+	var mu sync.Mutex
+	var stats movedDocumentSQL
+	var previous, commitBefore, held time.Duration
+	driver := map[string]time.Duration{}
+	group := "other"
+	split := func() {
+		sql := elapsed(telemetry.SQL)
+		driver[group] += sql - previous
+		previous = sql
+	}
+	// The document lock query has returned by the next statement. Measure
+	// through the final observed statement before commit, plus SQL commit
+	// itself. This excludes acquisition and gives a lower bound without
+	// installing a commit hook (which changes SQLite journal flushing).
+	var locked time.Time
+	var locking, done bool
+	mark := func() {
+		if done {
+			return
+		}
+		if locking {
+			locked = time.Now()
+			locking = false
+			commitBefore = elapsed(telemetry.CommitSQL)
+		}
+		if !locked.IsZero() {
+			if committed := elapsed(telemetry.CommitSQL) - commitBefore; committed > 0 {
+				held += committed
+				done = true
+			} else {
+				held = time.Since(locked)
+			}
+		}
+	}
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		mu.Lock()
+		defer mu.Unlock()
+		mark()
+		if locked.IsZero() && strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records") && strings.Contains(q, "record_key IN (") && len(args) > 2 && args[1] == "documents" {
+			locking = true
+		}
+		split()
+		group = stats.observe(q, args)
+	})
+	w := httptest.NewRecorder()
+	start := time.Now()
+	f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+	wall := time.Since(start)
+	rec.EndRequest(ctx, w.Code, false, 0)
+	mu.Lock()
+	defer mu.Unlock()
+	mark()
+	split()
+	if report {
+		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
+		control := elapsed(telemetry.SQLBegin) + elapsed(telemetry.CommitSQL)
+		t.Logf("documents=%d tx=%d order statements/keys=%d/%d upsert statements/rows=%d/%d single=%d driverSQL=%v begin+commit=%s admissionWait=%s serverIncludingUninstrumentedSQL=%s wall=%s", n, tx.Load(), stats.orders, stats.reads, stats.writes, stats.rows, stats.singles, driver, control, wait, wall-previous-wait-control, wall)
+	}
+	var got domain.Issue
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ID != issue || got.Team.ID != team {
+		t.Fatalf("move %s: HTTP %d issue=%q team=%q", issue, w.Code, got.ID, got.Team.ID)
+	}
+	if stats.rows != n || !done || held <= 0 {
+		t.Fatalf("move %s: document rows=%d want %d, observed commit=%t held=%s", issue, stats.rows, n, done, held)
+	}
+	slices.Sort(stats.ids)
+	for i, id := range stats.ids {
+		if id != movedDocumentID(issue, i) {
+			t.Fatalf("document %d: %s", i, id)
+		}
+	}
+	return stats, wall, held
+}
+
+func movedDocumentRecorder(t *testing.T) *telemetry.Recorder {
+	t.Helper()
+	rec, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	t.Cleanup(func() { rec.Close(context.Background()) })
+	return rec
+}
+
+func TestMovedDocumentsCost(t *testing.T) {
+	useProductionAggregateLookups(t)
+	timed := flag.Lookup("test.run").Value.String() == "^TestMovedDocumentsCost$"
+	f := seedMovedDocuments(t, timed)
+	rec := movedDocumentRecorder(t)
+	for index, n := range []int{5, 500} {
+		issue := referenceIssue(index)
+		measureMovedDocuments(t, f, rec, issue, "moved-team", n, true)
+		if !timed {
+			continue
+		}
+		var wall, held [7]time.Duration
+		for i := range wall {
+			team := f.data.Teams[0].ID
+			if i%2 == 1 {
+				team = "moved-team"
+			}
+			_, wall[i], held[i] = measureMovedDocuments(t, f, rec, issue, team, n, false)
+		}
+		slices.Sort(wall[:])
+		slices.Sort(held[:])
+		t.Logf("documents=%d n=7 request p50=%s document locks held p50 lower bound=%s", n, wall[3], held[3])
+	}
+}
