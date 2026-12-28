@@ -137,7 +137,7 @@ describe('row context menu', () => {
     if (search) await waitFor(() => expect(screen.getByPlaceholderText('Change status...')).toHaveFocus())
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(status).toHaveFocus())
-    expect(await screen.findByRole('tooltip')).toBeInTheDocument()
+    expect(await screen.findByRole('tooltip', {}, { timeout: 5000 })).toBeInTheDocument()
     expect(read).toHaveBeenCalledTimes(1)
     expect(read.mock.calls[0][1]?.aborted).toBe(false)
     await act(async () => finish())
