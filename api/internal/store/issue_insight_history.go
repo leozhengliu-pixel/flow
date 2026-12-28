@@ -49,16 +49,27 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 	fields := []string{"metadata.stateId", "metadata.state", "metadata.stateBeforeId", "metadata.stateBefore", "metadata.stateType", "metadata.stateBeforeType"}
 	columns := []string{"resource_id", "created_at"}
 	for _, field := range fields {
-		columns = append(columns, "COALESCE("+s.jsonText("data", field)+",'')")
+		columns = append(columns, "COALESCE("+s.jsonText("a.data", field)+",'')")
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id IN ("+strings.Join(marks, ",")+") AND ("+s.jsonText("data", "metadata.stateId")+" IS NOT NULL OR "+s.jsonText("data", "metadata.state")+" IS NOT NULL) ORDER BY resource_id,created_at,id", args...)
+	// Older transitions may only carry IDs. Defer the workflow fallback
+	// until exit so a recorded exit type still takes precedence.
+	from := "workspace_content_records a"
+	for i, alias := range []string{"wf_enter", "wf_before"} {
+		from += " LEFT JOIN workspace_metadata_records " + alias + " ON " + alias + ".workspace_key=a.workspace_key AND " + alias + ".field='states' AND " +
+			s.metadataRecordKeyEquals(alias+".record_key", s.jsonText("a.data", fields[2*i]))
+		for _, field := range []string{"teamId", "type"} {
+			columns = append(columns, "COALESCE("+s.jsonText(alias+".data", field)+",'')")
+		}
+	}
+	fallback := make(map[string]string, len(issues))
+	rows, err := s.db.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+from+" WHERE a.workspace_key=? AND a.kind='activity' AND resource_id IN ("+strings.Join(marks, ",")+") AND ("+s.jsonText("a.data", "metadata.stateId")+" IS NOT NULL OR "+s.jsonText("a.data", "metadata.state")+" IS NOT NULL) ORDER BY resource_id,created_at,a.id", args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var issueID, date, id, name, beforeID, beforeName, stateType, beforeType string
-		if err := rows.Scan(&issueID, &date, &id, &name, &beforeID, &beforeName, &stateType, &beforeType); err != nil {
+		var team, current, priorTeam, prior, issueID, date, id, name, beforeID, beforeName, stateType, beforeType string
+		if err := rows.Scan(&issueID, &date, &id, &name, &beforeID, &beforeName, &stateType, &beforeType, &team, &current, &priorTeam, &prior); err != nil {
 			return nil, err
 		}
 		at, err := time.Parse(time.RFC3339Nano, date)
@@ -70,11 +81,17 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 		if id == "" {
 			continue
 		}
+		if team != "" && team != issue.Team.ID {
+			current = ""
+		}
+		if priorTeam != "" && priorTeam != issue.Team.ID {
+			prior = ""
+		}
 		previous := resolve(beforeID, beforeName, issue.Team.ID)
 		intervals := result[issueID]
 		if len(intervals) == 0 {
 			if previous != "" {
-				intervals = append(intervals, IssueStatusInterval{StateID: previous, StateType: cmp.Or(beforeType, stateByID[previous].Type), EnteredAt: issue.CreatedAt, ExitedAt: &at})
+				intervals = append(intervals, IssueStatusInterval{StateID: previous, StateType: cmp.Or(beforeType, stateByID[previous].Type, prior), EnteredAt: issue.CreatedAt, ExitedAt: &at})
 			}
 		} else {
 			last := &intervals[len(intervals)-1]
@@ -84,9 +101,10 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 			if last.StateID == previous {
 				last.StateType = cmp.Or(last.StateType, beforeType)
 			}
-			last.StateType = cmp.Or(last.StateType, stateByID[last.StateID].Type)
+			last.StateType = cmp.Or(last.StateType, stateByID[last.StateID].Type, fallback[issue.ID])
 			last.ExitedAt = &at
 		}
+		fallback[issueID] = current
 		result[issueID] = append(intervals, IssueStatusInterval{StateID: id, StateType: stateType, EnteredAt: at})
 	}
 	if err := rows.Err(); err != nil {
@@ -104,7 +122,7 @@ func (s *SQLiteStore) IssueInsightIntervals(ctx context.Context, workspace strin
 			if last.StateID == issue.State.ID {
 				last.StateType = cmp.Or(last.StateType, issue.State.Type)
 			}
-			last.StateType = cmp.Or(last.StateType, stateByID[last.StateID].Type)
+			last.StateType = cmp.Or(last.StateType, stateByID[last.StateID].Type, fallback[issue.ID])
 		}
 	}
 	return result, nil
