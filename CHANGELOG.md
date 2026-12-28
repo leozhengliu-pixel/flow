@@ -14,6 +14,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Replies and comments on selected text keep later typing when an earlier send finishes.
 - Status previews start a fresh history request after you leave both the preview and its menu.
 - Back skips a full-page issue that closed automatically when it became unavailable.
+- Older issue activity refreshes in place after reconnecting and confirming access.
+- Open project and initiative updates and visible project update indicators refresh after reconnecting.
+- Document sharing marks people who can no longer be added and keeps the other selections and search text.
+- Document Owner menus offer active members and keep the current owner visible for removal.
+- Document sharing and inline mentions respect workspace suspensions when opening a document directly.
 - Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
 - Selected issues stay selected when a teammate moves another issue across a page boundary.
 - Grouped lists and boards keep the last page visible when teammates repeatedly move issues to the front.

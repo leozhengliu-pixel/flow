@@ -2118,3 +2118,47 @@ it.each(['title', 'caret'])('preserves the current %s when a delayed comment fai
   expect(focused).toHaveFocus()
   if (target === 'caret') expect(box.editor.state.selection.from).toBe(3)
 })
+
+it.each(historyPages)('refreshes the open older activity after verified reconnect on the %s', async page => {
+  const older = { ...firstComment, id: 'old', body: 'Older note' }
+  const { probe, send, history, reads } = await openDiscussion(page, firstComment, { older, visible: true })
+  fireEvent.click(screen.getByText('Older activity'))
+  await advance(200)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(older.body)
+  const editor = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+  act(() => { editor.focus(); editor.editor.commands.insertContent('Still typing') })
+  const scroll = editor.closest('.issue-scroll')!
+  scroll.scrollTop = 137
+  const cursor = history + '?commentsCursor=more&activitiesCursor=-'
+  expect(reads(cursor)).toBe(1)
+  probe.older = { ...older, body: 'Updated older note', version: older.version + 1 }
+  let release!: () => void
+  probe.holdHistory = new Promise(resolve => { release = resolve })
+  send('workspace.resync_required', {})
+  await advance(200)
+  expect(reads(cursor)).toBe(1)
+  release()
+  await advance(1700)
+  expect(document.querySelector('.comment-card')).toHaveTextContent('Updated older note')
+  expect(reads(cursor)).toBe(2)
+  expect(editor).toHaveTextContent('Still typing')
+  expect(editor).toHaveFocus()
+  expect(scroll.scrollTop).toBe(137)
+  fireEvent.click(screen.getByText('Newer activity'))
+  await advance(300)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(firstComment.body)
+  expect(screen.queryByText('Newer activity')).toBeNull()
+})
+
+it.each(historyPages)('does not refresh older activity after access is lost on the %s', async page => {
+  const older = { ...firstComment, id: 'old', body: 'Older note' }
+  const { probe, send, history, reads } = await openDiscussion(page, firstComment, { older, visible: true })
+  fireEvent.click(screen.getByText('Older activity'))
+  await advance(200)
+  expect(document.querySelector('.comment-card')).toHaveTextContent(older.body)
+  probe.visible = false
+  send('workspace.resync_required', {})
+  await advance(1900)
+  expect(reads(history + '?commentsCursor=more&activitiesCursor=-')).toBe(1)
+  expect(document.querySelector('.comment-card')).toBeNull()
+})

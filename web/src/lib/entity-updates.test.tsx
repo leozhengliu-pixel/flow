@@ -1,11 +1,13 @@
 import { act, render, renderHook } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { makeBootstrap, project } from '@/test/fixtures'
 import type { BootstrapData, ProjectUpdate } from '@/types/flow'
-import { entityUpdatesEventTarget, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, requestEntityUpdates, useEntityUpdatesLoader } from './entity-updates'
+import { entityUpdatesEventTarget, projectUpdatesSnapshot, rebaseBootstrapProjectUpdates, requestEntityUpdates, useEntityUpdatesLoader, useProjectHistory, useRequestEntityUpdates } from './entity-updates'
 import { projectHasUpdates } from './project-has-updates'
 
 vi.mock('@/lib/api', async original => ({
@@ -192,4 +194,60 @@ it.each(['sign-out', 'switch'])('discards collected team answers at workspace %s
   rerender(change === 'switch' ? { ...data, workspace: { ...data.workspace, urlKey: 'other' } } : null)
   await act(async () => { await vi.advanceTimersByTimeAsync(100) })
   expect(setData).not.toHaveBeenCalled()
+})
+
+const reconnect = () => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true, reconnect: true } }))
+
+it('expires closed histories on reconnect and refreshes only open histories without clearing the preview', async () => {
+  vi.useFakeTimers()
+  let release!: (rows: ProjectUpdate[]) => void
+  vi.mocked(listProjectUpdates).mockResolvedValueOnce([]).mockReturnValueOnce(new Promise(resolve => { release = resolve })).mockResolvedValue([])
+  vi.mocked(listInitiativeUpdates).mockResolvedValue([])
+  const data = makeBootstrap({ issueCollectionPaged: true, projectUpdates: { open: [update] }, initiativeUpdates: { away: [] } })
+  const { result } = renderHook(() => {
+    const [current, setData] = useState<BootstrapData | null>(data)
+    useEntityUpdatesLoader(current, setData)
+    useRequestEntityUpdates('initiative', ['shown'])
+    return { data: current!, setData }
+  })
+  const preview = renderHook(() => useProjectHistory('open'), {
+    wrapper: ({ children }) => <WorkspaceStoreProvider data={result.current.data} session={null} account={null}>{children}</WorkspaceStoreProvider>,
+  })
+  await act(async () => { requestEntityUpdates('project', [project.id]) })
+  expect(result.current.data.projectUpdates[project.id]).toEqual([])
+  await act(async () => { reconnect(); reconnect(); reconnect() })
+  expect(listProjectUpdates).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(listProjectUpdates).mock.calls[1][0]).toBe('open')
+  expect(listInitiativeUpdates).toHaveBeenCalledTimes(2)
+  expect(result.current.data.projectUpdates).toEqual({ open: [update] })
+  expect(result.current.data.initiativeUpdates).toEqual({ shown: [] })
+  await act(async () => { release([]) })
+  expect(result.current.data.projectUpdates.open).toEqual([])
+  preview.unmount()
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+  expect(listInitiativeUpdates).toHaveBeenCalledTimes(3)
+  expect(listProjectUpdates).toHaveBeenCalledTimes(2)
+  await act(async () => {
+    result.current.setData(current => mergeWorkspaceDirectory(current, makeBootstrap({ issueCollectionPaged: true })))
+  })
+  expect(result.current.data.projectUpdates[project.id]).toBeUndefined()
+  await act(async () => { requestEntityUpdates('project', [project.id]) })
+  expect(listProjectUpdates).toHaveBeenCalledTimes(3)
+})
+
+it('supersedes an outstanding read on reconnect even if its reply arrives last', async () => {
+  let release!: (rows: ProjectUpdate[]) => void
+  vi.mocked(listProjectUpdates).mockReturnValueOnce(new Promise(resolve => { release = resolve })).mockResolvedValue([update])
+  const { result } = renderHook(() => {
+    const [current, setData] = useState<BootstrapData | null>(() => makeBootstrap({ issueCollectionPaged: true }))
+    useEntityUpdatesLoader(current, setData)
+    useRequestEntityUpdates('project', [project.id])
+    return current?.projectUpdates[project.id]
+  })
+  await act(async () => {
+    reconnect()
+    expect(vi.mocked(listProjectUpdates).mock.calls[0][1]?.aborted).toBe(true)
+  })
+  await act(async () => { release([]) })
+  expect(result.current).toEqual([update])
 })

@@ -1,8 +1,9 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
 import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { accessReadWindow } from '@/lib/inbox-unread'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
@@ -28,9 +29,20 @@ export function requestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (str
   }
 }
 
+const VISIBLE_EVENT = 'flow:visible-update-histories'
+function useVisibleHistory(kind: EntityUpdatesKind, key?: string, mode?: 'team') {
+  useEffect(() => {
+    if (!key) return
+    const include = (event: Event) => (event as CustomEvent<Request[]>).detail.push({ kind, ids: key.split(','), mode })
+    window.addEventListener(VISIBLE_EVENT, include)
+    return () => window.removeEventListener(VISIBLE_EVENT, include)
+  }, [key, kind, mode])
+}
+
 /** Requests updates for the given entities whenever the id list changes. */
 export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (string | undefined)[], mode?: 'team') {
   const key = ids.filter(Boolean).join(',')
+  useVisibleHistory(kind, key, mode)
   useEffect(() => {
     if (key) requestEntityUpdates(kind, key.split(','), mode)
   }, [key, kind, mode])
@@ -38,6 +50,7 @@ export function useRequestEntityUpdates(kind: EntityUpdatesKind, ids: readonly (
 
 export function useProjectHistory(id?: string, kind: EntityUpdatesKind = 'project') {
   const data = useContext(ApplicationStoreContext)?.data
+  useVisibleHistory(kind, id)
   const missing = Boolean(id && data?.issueCollectionPaged && !entityUpdates(data, kind, id))
   const [failed, setFailed] = useState<string>()
   const error = missing && failed === id
@@ -123,12 +136,36 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
   const viewerId = data?.viewer.id
   const paged = Boolean(data?.issueCollectionPaged)
   const latest = useLatestRef(data)
-  const [dates, setDates] = useState<UpdateDates>(() => new Map())
-  useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => setDates(new Map()))
+  const pending = useRef<AbortController | undefined>(undefined)
+  const [{ dates, resume }, reset] = useState<{ dates: UpdateDates; resume: Request[] }>(() => ({ dates: new Map(), resume: [] }))
+  useResetOnChange([data?.workspace.id, workspaceKey, viewerId, data?.sync?.authzEpoch, paged], () => reset({ dates: new Map(), resume: [] }))
 
   useEffect(() => {
     if (!paged || !workspaceKey || !viewerId) return
-    const controller = new AbortController()
+    const reads = accessReadWindow()
+    const onReconnect = (event: Event) => {
+      const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (detail?.workspaceKey !== workspaceKey || !detail.reconnect) return
+      reads.changed(() => {
+        pending.current?.abort()
+        const visible: Request[] = []
+        window.dispatchEvent(new CustomEvent(VISIBLE_EVENT, { detail: visible }))
+        const keep = new Set(visible.flatMap(({ kind, ids }) => ids.map(id => `${kind}:${id}`)))
+        const retain = <T,>(kind: EntityUpdatesKind, rows: Record<string, T> = {}) =>
+          Object.fromEntries(Object.entries(rows).filter(([id]) => keep.has(`${kind}:${id}`)))
+        // Keep displayed rows during the read. A fresh loader retires pending reads and loaded IDs together.
+        setData(current => current?.workspace.urlKey === workspaceKey && current.viewer.id === viewerId && current.issueCollectionPaged
+          ? { ...current, projectUpdates: retain('project', current.projectUpdates), initiativeUpdates: retain('initiative', current.initiativeUpdates) } : current)
+        reset({ dates: new Map(), resume: visible })
+      })
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
+    return () => { reads.cancel(); window.removeEventListener(ISSUE_QUERY_INVALIDATED, onReconnect) }
+  }, [paged, workspaceKey, viewerId, data?.sync?.authzEpoch, setData])
+
+  useEffect(() => {
+    if (!paged || !workspaceKey || !viewerId) return
+    const controller = pending.current = new AbortController()
     const loaded = new Set<string>()
     const inflight = new Map<string, Request['mode']>()
     const ready = new Map<string, (current: BootstrapData) => BootstrapData>()
@@ -209,18 +246,15 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       pump()
     }
     window.addEventListener(REQUEST_EVENT, onRequest)
-    // Updates posted while the connection was down were never announced here.
-    const onReconnect = (event: Event) => { if ((event as CustomEvent<IssueQueryInvalidation>).detail?.reconnect) dates.clear() }
     window.addEventListener('flow:pulse-activity', onActivity)
-    window.addEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
+    for (const { kind, ids, mode } of resume) requestEntityUpdates(kind, ids, mode)
     return () => {
       controller.abort()
-      window.removeEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
       window.clearTimeout(timer)
       ready.clear()
       window.removeEventListener(REQUEST_EVENT, onRequest)
       window.removeEventListener('flow:pulse-activity', onActivity)
     }
-  }, [dates, latest, paged, setData, viewerId, workspaceKey])
+  }, [dates, latest, paged, resume, setData, viewerId, workspaceKey])
   return dates
 }

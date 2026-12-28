@@ -70,7 +70,9 @@ export function documentOwner(document: Pick<FlowDocument, 'permissions' | 'crea
   if (!permissions.length) return document.creator
   const owner = permissions.find(permission => permission.role === 'owner' && permission.subjectType === 'user')
   if (!owner) return undefined
-  return users.find(user => user.id === owner.subjectId) ?? (owner.subjectId === document.creator.id ? document.creator : undefined)
+  return users.find(user => user.id === owner.subjectId) ?? (owner.subjectId === document.creator.id ? document.creator : {
+    id: owner.subjectId, name: 'Unknown user', displayName: '', email: '', active: false, emailVerified: false,
+  })
 }
 
 /** Teams the viewer belongs to ("My teams"). */

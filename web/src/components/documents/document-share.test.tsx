@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { ApiError } from '@/lib/api-client'
-import type { DocumentAccess } from '@/lib/document-access-api'
+import { DOCUMENT_ACCESS_CHANGED_EVENT, type DocumentAccess } from '@/lib/document-access-api'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, DocumentPermission, FlowDocument, User } from '@/types/flow'
 import type { DocumentActionContext } from './document-actions'
@@ -179,6 +179,39 @@ describe('DocumentShare', () => {
     const user = await open()
     await user.type(screen.getByRole('combobox', { name: 'Add people' }), 'zz')
     expect(await screen.findByText('Everyone already has access')).toBeVisible()
+  })
+
+  it.each(['suspended', 'removed', 'guest', 'granted', 'inactive'])('keeps the search and other picks when a recipient becomes %s', async change => {
+    const ctx = context()
+    const { rerender } = mount(ctx)
+    const user = await open()
+    const input = screen.getByRole('combobox', { name: 'Add people' })
+    await user.type(input, 'maya{Enter}team{Enter}still searching')
+    const submit = within(screen.getByRole('dialog')).getByRole('button', { name: 'Share' })
+    expect(submit).toBeEnabled()
+    if (change === 'granted') {
+      api.getDocumentAccess.mockResolvedValue(access({ permissions: [grant('p-4', maya.id, 'commenter')] }))
+      window.dispatchEvent(new CustomEvent(DOCUMENT_ACCESS_CHANGED_EVENT))
+    } else {
+      const data = { ...ctx.data }
+      if (change === 'removed') data.users = data.users.filter(user => user.id !== maya.id)
+      if (change === 'inactive') data.users = data.users.map(user => user.id === maya.id ? { ...user, active: false } : user)
+      if (change === 'suspended' || change === 'guest') data.members = data.members.map(member => member.user.id !== maya.id ? member :
+        change === 'guest' ? { ...member, role: 'guest' } : { ...member, status: 'suspended' })
+      rerender(<I18nProvider><Harness ctx={{ ...ctx, data }}/></I18nProvider>)
+    }
+    api.changeDocumentAccess.mockResolvedValue(access())
+    await user.keyboard('{Control>}{Enter}{/Control}')
+    expect(api.changeDocumentAccess).not.toHaveBeenCalled()
+    expect(submit).toBeDisabled()
+    expect(screen.getByText('Can’t add')).toBeVisible()
+    await user.click(submit)
+    expect(api.changeDocumentAccess).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Remove Maya Chen' }))
+    expect(input).toHaveValue('still searching')
+    expect(screen.getByRole('button', { name: 'Remove Teammate' })).toBeVisible()
+    await user.click(submit)
+    expect(api.changeDocumentAccess).toHaveBeenCalledWith('doc-1', { grants: [{ subjectType: 'user', subjectId: teammate.id, role: 'editor' }] })
   })
 
   it('invites a picked person with the chosen role and tells the viewer', async () => {
