@@ -12,7 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Deleting a status checks which teams currently inherit it and requires a replacement if any of their issues use it.
 - Status deletion coordinates with team moves, stops if it cannot verify inheritance, and reports how many issues moved to the replacement.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
-- Bulk status changes, checklist creation from templates and automatic sub-issue closure use fewer database queries.
+- Bulk status changes, checklist creation from templates and automatic sub-issue closure use fewer database queries. Checklist creation and automatic closure check the MySQL packet limit before grouping large writes.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
 - Opening several documents together takes fewer database reads.
 - Live updates for multiple issues fetch issue details and shared references together.

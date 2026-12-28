@@ -952,6 +952,7 @@ func (w *issueRowWrite) persistChanges(writeCtx context.Context, tx *sqlTx, prio
 			seen[issue.ID] = true
 		}
 	}
+	group = group && s.issueGroupsFitPacket(writeCtx, tx, w.workspace, changed)
 	if group {
 		prepared := context.WithValue(writeCtx, legacyIssueHistoryPreparedKey{}, true)
 		for part := range slices.Chunk(changed, 100) {

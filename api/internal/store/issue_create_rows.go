@@ -40,7 +40,7 @@ func (s *SQLiteStore) writeIssueCreateRows(ctx context.Context, tx *sqlTx, works
 				}
 				absent[issue.ID] = nil
 			}
-			if len(absent) == len(batch) {
+			if len(absent) == len(batch) && s.issueGroupsFitPacket(ctx, tx, workspace, batch) {
 				writeCtx := withIssueRecordWriteAdmission(ctx, s)
 				for part := range slices.Chunk(batch, 100) {
 					if err := s.recordIssueFieldHistory(writeCtx, tx, workspace, part, absent); err != nil {
