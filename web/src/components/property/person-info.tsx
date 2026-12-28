@@ -1,6 +1,7 @@
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { Slot } from '@radix-ui/react-slot'
 import { useId, useImperativeHandle, useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactElement, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import { UserAvatar } from '@/components/ui/user-avatar'
 import { useI18n } from '@/i18n/i18n'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
@@ -79,7 +80,11 @@ export function PersonHover({ children, person, side = 'right', userId }: { chil
     <Slot
       aria-describedby={open ? id : undefined}
       onPointerMove={event => {
-        if (event.pointerType !== 'touch' && !event.defaultPrevented) activate(event.currentTarget, h => h.onPointerMove?.(event))
+        if (event.pointerType === 'touch' || event.defaultPrevented) return
+        // Start the delay after Strict Mode has replayed mount effects.
+        const target = event.currentTarget
+        if (anchor !== target) flushSync(() => setAnchor(target))
+        handlers.current.onPointerMove?.(event)
       }}
       onPointerLeave={event => {
         handlers.current.onPointerLeave?.(event)

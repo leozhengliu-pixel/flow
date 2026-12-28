@@ -44,9 +44,10 @@ it('keeps the focused trigger and uses the renamed person on first keyboard use'
   expect(screen.queryByRole('tooltip')).toBeNull()
 })
 
-it('ignores touch and delays a pointer preview', () => {
+it.each([false, true])('ignores touch and delays a single pointer move (Strict Mode %s)', reactStrictMode => {
   vi.useFakeTimers()
-  render(<I18nProvider><PersonHover person={teammate}><button>Member</button></PersonHover></I18nProvider>)
+  const choose = vi.fn()
+  render(<I18nProvider><PersonHover person={teammate}><button onClick={choose}>Member</button></PersonHover></I18nProvider>, { reactStrictMode })
   const button = screen.getByRole('button')
   fireEvent.pointerMove(button, { pointerType: 'touch' })
   fireEvent.pointerDown(button, { pointerType: 'touch' })
@@ -59,4 +60,7 @@ it('ignores touch and delays a pointer preview', () => {
   act(() => vi.advanceTimersByTime(1))
   expect(screen.getByRole('tooltip')).toHaveTextContent(teammate.displayName)
   expect(button).toHaveAttribute('aria-describedby', screen.getByRole('tooltip').id)
+  fireEvent.click(button)
+  expect(choose).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('tooltip')).toBeNull()
 })
