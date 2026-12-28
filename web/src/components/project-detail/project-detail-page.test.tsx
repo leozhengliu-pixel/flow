@@ -356,7 +356,13 @@ it('keeps project menus idle across issue edits and follows live changes while o
   expect(toggle).toHaveBeenCalledWith(current.id, false)
   await waitFor(() => expect(trigger).toHaveFocus())
 
-  await user.click(screen.getByLabelText('Setup project notifications'))
+  const notifications = screen.getByLabelText('Setup project notifications')
+  await user.click(notifications)
+  expect(screen.getByRole('checkbox', { name: /An issue is added/ })).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(notifications).toHaveFocus())
+  expect(screen.queryByRole('checkbox', { name: /An issue is added/ })).toBeNull()
+  await user.click(notifications)
   refresh({ project: { ...current, name: 'Renamed' } })
   expect(document.querySelector('.project-notifications')).toHaveTextContent('Renamed')
   const subscription = { ...resource, events: ['issueAdded'] }
