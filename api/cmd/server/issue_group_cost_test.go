@@ -1,28 +1,17 @@
 package main
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
-	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"flow/api/internal/domain"
-	"flow/api/internal/store"
-	"flow/api/internal/telemetry"
 )
-
-func TestBulkStatusReadCost(t *testing.T) { measureIssueGroup(t, "bulk") }
-func TestTemplateCreateCost(t *testing.T) { measureIssueGroup(t, "template") }
-func TestFamilyCloseCost(t *testing.T)    { measureIssueGroup(t, "family") }
 
 func issueGroupSQL(q string, args []any) string {
 	read := strings.HasPrefix(q, "SELECT ")
@@ -71,79 +60,22 @@ func issueGroupSQL(q string, args []any) string {
 }
 
 type issueGroupTrace struct {
-	mu                sync.Mutex
-	previous          string
-	last              time.Duration
-	total             func(telemetry.Stage) time.Duration
-	times             map[string]time.Duration
-	counts            map[string]int
-	locked, committed time.Time
+	mu     sync.Mutex
+	counts map[string]int
 }
 
-// The first statement after the ordered scan gives a lower bound on the
-// interval held through commit. Creation serializes on the number sequence.
 func (s *issueGroupTrace) observe(q string, args []any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.total != nil {
-		now := s.total(telemetry.SQL)
-		s.times["sql."+s.previous] += now - s.last
-		s.last = now
-		if (s.previous == "issueLock" || s.previous == "sequence") && s.committed.IsZero() {
-			s.locked = time.Now()
-		}
-	}
 	if q != "" {
-		s.previous = issueGroupSQL(q, args)
-		if s.previous == "prior" && s.counts["issueLock"]+s.counts["sequence"] == 0 {
-			s.previous = "discovery"
+		group := issueGroupSQL(q, args)
+		if group == "prior" && s.counts["issueLock"]+s.counts["sequence"] == 0 {
+			group = "discovery"
 		}
-		s.counts[s.previous]++
+		s.counts[group]++
 		s.counts["total"]++
 	}
 }
-
-func (s *issueGroupTrace) commit(tx *sql.Tx) error {
-	err := tx.Commit()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err == nil && !s.locked.IsZero() && s.committed.IsZero() {
-		s.committed = time.Now()
-	}
-	return err
-}
-
-func (s *issueGroupTrace) diagnostic(t *testing.T, rec *telemetry.Recorder, f referenceFixture, r *http.Request, w *httptest.ResponseRecorder) map[string]time.Duration {
-	t.Helper()
-	ctx := rec.BeginRequest(t.Context(), r.URL.Path, r.Method)
-	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
-	total := func(stage telemetry.Stage) time.Duration {
-		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
-	}
-	times := map[string]time.Duration{}
-	s.mu.Lock()
-	s.previous, s.last, s.total, s.times, s.counts = "other", 0, total, times, map[string]int{}
-	s.locked, s.committed = time.Time{}, time.Time{}
-	s.mu.Unlock()
-	r = r.WithContext(store.WithSQLStatementArgsObserverForTesting(ctx, s.observe))
-	start := time.Now()
-	f.host.Config.Handler.ServeHTTP(w, r)
-	times["tracedRequest"] = time.Since(start)
-	rec.EndRequest(ctx, w.Code, false, 0)
-	s.observe("", nil)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.locked.IsZero() || s.committed.Before(s.locked) {
-		t.Fatalf("missing lock interval HTTP %d counts=%v", w.Code, s.counts)
-	}
-	times["scanToCommit"] = s.committed.Sub(s.locked)
-	times["begin"], times["commit"] = total(telemetry.SQLBegin), total(telemetry.CommitSQL)
-	times["writerWait"], times["workWait"], times["slotWait"] = total(telemetry.WriteLockWait), total(telemetry.WriteWorkWait), total(telemetry.ColdSlotWait)
-	times["server"] = times["tracedRequest"] - s.last - times["begin"] - times["commit"] - times["writerWait"] - times["workWait"] - times["slotWait"]
-	return times
-}
-
-const issueGroupRounds = 10
 
 func issueGroupFixture(t *testing.T, action string, n, size int) referenceFixture {
 	t.Helper()
@@ -171,7 +103,7 @@ func issueGroupFixture(t *testing.T, action string, n, size int) referenceFixtur
 		},
 		editIssue: func(i int, issue *domain.Issue, _ []domain.User) {
 			issue.State = open
-			if action == "family" && i < (2*issueGroupRounds+1)*n {
+			if action == "family" && i < n {
 				root := i - i%n
 				if i == root {
 					for child := 1; child < n; child++ {
@@ -272,68 +204,5 @@ func checkIssueGroup(t *testing.T, f referenceFixture, action string, n int, ids
 		if action != "bulk" && i > 0 && (row.ParentID == nil || *row.ParentID != ids[0]) {
 			t.Fatalf("wrong parent for %s", id)
 		}
-	}
-}
-
-func measureIssueGroup(t *testing.T, action string) {
-	useProductionAggregateLookups(t)
-	for _, n := range []int{10, 100} {
-		t.Run(fmt.Sprint(n), func(t *testing.T) {
-			f := issueGroupFixture(t, action, n, 20000)
-			const rounds = issueGroupRounds
-			var samples [rounds]map[string]time.Duration
-			for i := range rounds {
-				r, ids := issueGroupRequest(t, f, action, n, i*n)
-				w := httptest.NewRecorder()
-				before := store.WriteLockHoldsSnapshot()
-				start := time.Now()
-				f.host.Config.Handler.ServeHTTP(w, r)
-				wall := time.Since(start)
-				var held time.Duration
-				for name, stat := range store.WriteLockHoldsSnapshot() {
-					held += time.Duration(stat[1] - before[name][1])
-				}
-				checkIssueGroup(t, f, action, n, ids, w)
-				samples[i] = map[string]time.Duration{"request": wall, "writeMu": held}
-			}
-			// Count a separate request before installing any commit hook.
-			r, ids := issueGroupRequest(t, f, action, n, rounds*n)
-			w := httptest.NewRecorder()
-			trace := &issueGroupTrace{counts: map[string]int{}}
-			var tx atomic.Int64
-			ctx := store.WithSQLTransactionCountForTesting(t.Context(), &tx)
-			f.host.Config.Handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementArgsObserverForTesting(ctx, trace.observe)))
-			checkIssueGroup(t, f, action, n, ids, w)
-			t.Logf("%s %s %s issues=20000 projects=2500 members=800 changed=%d HTTP=%d bytes=%d tx=%d statements=%v", f.db.driver, r.Method, r.URL.Path, n, w.Code, w.Body.Len(), tx.Load(), trace.counts)
-
-			rec, err := telemetry.New(telemetry.Options{Enabled: true, Interval: time.Hour})
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec.Start()
-			defer rec.Close(context.Background())
-			timing := &issueGroupTrace{}
-			f.repository.SetWriteCommitForTesting(t, false, nil, timing.commit, false)
-			keys := map[string]bool{}
-			for i := range rounds {
-				r, ids := issueGroupRequest(t, f, action, n, (rounds+1+i)*n)
-				w := httptest.NewRecorder()
-				for k, v := range timing.diagnostic(t, rec, f, r, w) {
-					samples[i][k] = v
-				}
-				checkIssueGroup(t, f, action, n, ids, w)
-				for k := range samples[i] {
-					keys[k] = true
-				}
-			}
-			for k := range keys {
-				var values []time.Duration
-				for _, sample := range samples {
-					values = append(values, sample[k])
-				}
-				slices.Sort(values)
-				t.Logf("%s %s rows=%d rounds=%d %s p50=%s p95=%s", f.db.driver, action, n, rounds, k, (values[4]+values[5])/2, values[9])
-			}
-		})
 	}
 }

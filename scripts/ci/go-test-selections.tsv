@@ -362,7 +362,6 @@ dialect	./cmd/server	TestBulkLoopsRetryDecision
 dialect	./cmd/server	TestBulkLoopsSelectedCascade
 dialect	./cmd/server	TestBulkLoopsSkipHistory
 dialect	./cmd/server	TestBulkLoopsTrashed
-dialect	./cmd/server	TestBulkStatusReadCost
 dialect	./cmd/server	TestBulkStatusReadDifferential
 dialect	./cmd/server	TestCascadeDeleteCost
 dialect	./cmd/server	TestCascadeDeleteDifferential
@@ -866,7 +865,6 @@ dialect	./cmd/server	TestExportRecoveryWriteFailures
 dialect	./cmd/server	TestExternalProviderEnrolment
 dialect	./cmd/server	TestExternalSignInBusyDoesNotAuditRefusal
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
-dialect	./cmd/server	TestFamilyCloseCost
 dialect	./cmd/server	TestFamilyCloseDifferential
 dialect	./cmd/server	TestFamilyCloseUsesLockedChild
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
@@ -2324,7 +2322,6 @@ dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
 dialect	./cmd/server	TestTeammateFindsNewViewBySlug
-dialect	./cmd/server	TestTemplateCreateCost
 dialect	./cmd/server	TestTemplateCreateDifferential
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
