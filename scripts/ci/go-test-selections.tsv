@@ -1206,6 +1206,7 @@ dialect	./cmd/server	TestLoopNextRunReopenedOutcomes
 dialect	./cmd/server	TestLoopReadsDifferential
 dialect	./cmd/server	TestLoopReplyAndTimeoutDifferential
 dialect	./cmd/server	TestLoopRunColdToolWrite
+dialect	./cmd/server	TestLoopRunReadFailures
 dialect	./cmd/server	TestLoopRunReads
 dialect	./cmd/server	TestLoopRunReadsDifferential
 dialect	./cmd/server	TestLoopRunRestartAfterCommit
@@ -2449,6 +2450,8 @@ dialect	./cmd/server	TestWorkerDefinitionDifferential
 dialect	./cmd/server	TestWorkerDefinitionSourceHold
 dialect	./cmd/server	TestWorkerDraftLoopGolden
 dialect	./cmd/server	TestWorkerExpiryContinuesAfterReadError
+dialect	./cmd/server	TestWorkerExpiryContinuesPastUnreadablePage
+dialect	./cmd/server	TestWorkerExpiryRetriesHealedRunWithNewExpirations
 dialect	./cmd/server	TestWorkerGuardStartReads
 dialect	./cmd/server	TestWorkerLoopActivityChecksHeldAttempt
 dialect	./cmd/server	TestWorkerLoopActivityRetriesRecordRead
@@ -2474,6 +2477,7 @@ dialect	./cmd/server	TestWorkerMCPChecksAttempt
 dialect	./cmd/server	TestWorkerPayloadAfterTeamAccessEnds
 dialect	./cmd/server	TestWorkerQuestionChecksCurrentStop
 dialect	./cmd/server	TestWorkerReplyGolden
+dialect	./cmd/server	TestWorkerReplyReadCancellation
 dialect	./cmd/server	TestWorkerRunChecksClaimAttempt
 dialect	./cmd/server	TestWorkerRunResponseWaitsForAccessRead
 dialect	./cmd/server	TestWorkerRunStoredJSON

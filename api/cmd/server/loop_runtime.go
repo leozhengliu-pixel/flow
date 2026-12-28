@@ -192,7 +192,7 @@ func (s *server) listLoopRuns(w http.ResponseWriter, r *http.Request) {
 func (s *server) getLoopRun(w http.ResponseWriter, r *http.Request) {
 	data, ok, err := s.store.WorkspaceMetadataFieldsScoped(r.Context(), workspaceKey(r), store.MetadataRecordScope{}, "viewer")
 	if err != nil {
-		writeError(w, http.StatusNotFound, "loop run not found")
+		issueRequestAccessError(w, r, err)
 		return
 	}
 	if !ok {
@@ -201,6 +201,10 @@ func (s *server) getLoopRun(w http.ResponseWriter, r *http.Request) {
 	}
 	id, runID := r.PathValue("id"), r.PathValue("runId")
 	run, err := s.store.LoopRun(r.Context(), data.Workspace.URLKey, runID)
+	if err != nil && !errors.Is(err, store.ErrLoopRunNotFound) {
+		issueRequestAccessError(w, r, err)
+		return
+	}
 	if err != nil || run.LoopID != id {
 		writeError(w, http.StatusNotFound, "loop run not found")
 		return

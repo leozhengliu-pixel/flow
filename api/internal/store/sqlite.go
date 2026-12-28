@@ -66,8 +66,9 @@ type SQLiteStore struct {
 	chatSnapshotFlags sync.Map
 	accountSink       atomic.Pointer[func(string)]       // see SetAccountAccessSink
 	agentReplies      atomic.Pointer[AgentReplyListener] // see SetAgentReplyListener
-	agentRunWake      agentRunWaker                      // see AgentRunWake
-	agentRunCancel    agentRunWaker                      // see AgentRunCancelWake
+	agentRunExpiry    atomic.Pointer[agentRunExpiryCursor]
+	agentRunWake      agentRunWaker // see AgentRunWake
+	agentRunCancel    agentRunWaker // see AgentRunCancelWake
 	coordinator       WorkspaceCoordinator
 	// deletionMu serializes starting a workspace purge with canceling the
 	// deletion (workspace_purge.go).
