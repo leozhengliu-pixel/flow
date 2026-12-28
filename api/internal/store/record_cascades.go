@@ -157,8 +157,12 @@ func writeCascadePage(ctx context.Context, tx *sqlTx, workspace, field string, k
 		}
 	}
 	tx.metadataWritten = true
-	if _, err := tx.ExecContext(ctx, prefix+clause, append([]any{workspace, field}, args...)...); err != nil {
+	result, err := tx.ExecContext(ctx, prefix+clause, append([]any{workspace, field}, args...)...)
+	if err != nil {
 		return err
+	}
+	if rowsAffected(result) != int64(len(keys)) {
+		return ErrConcurrentWrite
 	}
 	// Keep the single-row bill, after ExecContext classifies the first write.
 	return tx.admitStatementWriteBytes(bill - len(prefix+clause) - common)

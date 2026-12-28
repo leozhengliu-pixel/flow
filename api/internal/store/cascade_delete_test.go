@@ -104,3 +104,17 @@ func TestCascadeDeleteCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestCascadeDeleteAffectedRows(t *testing.T) {
+	f, _ := userDraftsFixture(t)
+	tx := projectFixtureTx(t, f)
+	keys := []string{"draft-own", "draft-missing"}
+	changes := []metadataRecordChange{
+		{field: "drafts", key: keys[0], drop: true},
+		{field: "drafts", key: keys[1], drop: true},
+	}
+	err := writeCascadePage(t.Context(), tx, f.data.Workspace.URLKey, "drafts", keys, issueReferences{}, changes)
+	if !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("short draft delete: got %v, want concurrent write", err)
+	}
+}
