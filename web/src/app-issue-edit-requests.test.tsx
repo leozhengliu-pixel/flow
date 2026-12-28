@@ -142,6 +142,7 @@ type Probe = {
   versionReadStatus?: number
   refreshSignal?: AbortSignal | null
   triage?: boolean
+  triageReply?: () => Response
   preview?: boolean | 'split'
   initialComments?: Comment[]
   initialActivities?: ActivityEvent[]
@@ -368,6 +369,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
       for (const row of selected) Object.assign(row, body.update, { priorityLabel: 'Medium', version: row.version + 1 })
       return Response.json(selected)
     }
+    if (path === records && probe.triageReply) return probe.triageReply()
     if (path === records || path === groups) {
       // No sub-issues. A positive hierarchy probe switches My issues to a tree.
       if (params.get('filter')?.includes('hasSubIssues')) return Response.json({ groups: [] })
@@ -396,7 +398,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     return Response.json([])
   })
   await act(async () => {
-    render(<MemoryRouter initialEntries={[probe.triage ? { pathname: route, state: { returnTo: teamTriagePath(workspaceKey, team) } } : route]}>
+    render(<MemoryRouter initialEntries={[...(probe.triageReply ? [myIssuesPath(workspaceKey)] : []), probe.triage ? { pathname: route, state: { returnTo: teamTriagePath(workspaceKey, team) } } : route]}>
       <RouterBack/>
       <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
@@ -409,7 +411,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   await advance(3000)
   if (page === 'closed') fireEvent.click(screen.getByLabelText('Close cycle details'))
   await advance(500)
-  expect(document.body.textContent).toContain(page === 'unaffected' ? 'Task 2' : issue.title)
+  expect(document.body.textContent).toContain(probe.triageReply ? 'Triage' : page === 'unaffected' ? 'Task 2' : issue.title)
   if (page === 'unaffected') expect(document.body.textContent).not.toContain(issue.title)
   expect(Boolean(document.querySelector('[aria-label="Issue board"]'))).toBe(cycleBoard || page === 'board')
   if (cycleBoard) expect(Boolean(document.querySelector('[data-cycle-progress]'))).toBe(page === 'cycle')
@@ -1830,6 +1832,18 @@ it.each(['timeout', 'truncated'])('checks the saved subscribers after an uncerta
   expect(error).toHaveBeenCalledWith('The server could not confirm this change. It may have been saved.')
   expect(probe.refreshSignal).toBeDefined()
   expect(option()).toHaveAttribute('aria-checked', 'true')
+})
+
+it.each(['absent', 'refused'])('Back leaves Triage after replacing an initially %s issue', async reason => {
+  const second = makeIssue({ id: 'issue-2', identifier: 'TST-2', state: backlog, triagedAt: undefined })
+  const { data } = await openPage({ page: 'issue', local: false, inbox: 'none' }, {
+    triage: true, triageReply: () => reason === 'absent' ? Response.json({ items: [second] }) : Response.json({}, { status: 403 }),
+  })
+  const back = screen.getByTestId('router-back')
+  expect(back).toHaveTextContent(teamTriagePath(data.workspace.urlKey, second.team.key))
+  fireEvent.click(back)
+  await advance(500)
+  expect(back).toHaveTextContent(myIssuesPath(data.workspace.urlKey))
 })
 
 it.each(['detail', 'peek', 'triage'])('sends rapid label choices in order from %s while the first save waits', async view => {

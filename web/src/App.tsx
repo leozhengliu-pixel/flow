@@ -7269,7 +7269,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               if (!triageTeam) return;
               const triagePath = teamTriagePath(data.workspace.urlKey, triageTeam.key);
               if (!issue) {
-                navigateTo(triagePath);
+                navigateTo(triagePath, { replace });
                 return;
               }
               if (data.issueCollectionPaged) setData(current => current ? { ...current, issues: mergeIssueRecords(current.issues, [issue]) } : current);
