@@ -192,6 +192,10 @@ func TestIssueLabelIntentAdmissionRace(t *testing.T) {
 
 // Receipts for both changes and no-ops must survive an opposite choice.
 func TestIssueLabelIntentReplay(t *testing.T) {
+	checkIssueChoiceReplay(t, false)
+}
+
+func checkIssueChoiceReplay(t *testing.T, subscribers bool) {
 	enableLocalStoreShadowTest(t)
 	f := scaleIssueUpdateSetup(t)
 	id := scaleIssueBatchBulk(t, f, 3)[2]
@@ -202,8 +206,12 @@ func TestIssueLabelIntentReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	body, clear := `{"addedLabelIds":["triage-l-public"]}`, "clearLabels"
+	if subscribers {
+		body, clear = string(mustJSON(t, map[string]any{"addedSubscriberIds": []string{f.data.Viewer.ID}})), "clearSubscribers"
+	}
 	send := func(key string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(`{"addedLabelIds":["triage-l-public"]}`))
+		r := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
 		r.Header = scaleSmallReadRequest(f.scalePlatformFixture, path).Header
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set(localStoreHeader, f.data.Viewer.ID)
@@ -215,11 +223,19 @@ func TestIssueLabelIntentReplay(t *testing.T) {
 	}
 	keys := []string{"667e3c46-1d81-4fc8-a556-776cdb6a906b", "667e3c46-1d81-4fc8-a556-776cdb6a906c"}
 	for _, key := range keys {
-		checkIntentIssue(t, send(key), 2, "triage-l-public")
+		if subscribers {
+			if got := checkIntentIssue(t, send(key), 2); !slices.Equal(got.SubscriberIDs, []string{f.principals[2].user.ID, f.data.Viewer.ID}) {
+				t.Fatalf("added subscribers %v", got.SubscriberIDs)
+			}
+		} else {
+			checkIntentIssue(t, send(key), 2, "triage-l-public")
+		}
 	}
-	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+path, map[string]any{"clearLabels": true}, ws, 200)
+	authRequest[domain.Issue](t, f.admin, http.MethodPatch, f.host.URL+path, map[string]any{clear: true}, ws, 200)
 	for _, key := range keys {
-		checkIntentIssue(t, send(key), 3)
+		if got := checkIntentIssue(t, send(key), 3); subscribers && len(got.SubscriberIDs) != 0 {
+			t.Fatal("replay changed subscribers")
+		}
 	}
 }
 
@@ -644,6 +660,7 @@ func TestBatchLabelIntentReceivers(t *testing.T) {
 					requireSeparateLabelEdits(t, f, s, ids, body)
 					requireSeparateLabelEdits(t, f, s, ids, map[string]any{"removedLabelIds": sets[ids[0]]})
 					requireSeparateLabelEdits(t, f, s, ids, map[string]any{"clearLabels": true})
+					requireSeparateLabelEdits(t, f, s, ids, map[string]any{"clearSubscribers": true})
 					if w := f.batch(s, f.data.Viewer, nil, ids, map[string]any{"priority": 2}, false); w.Code != 200 {
 						t.Fatalf("priority status %d", w.Code)
 					}
