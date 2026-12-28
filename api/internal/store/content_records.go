@@ -285,7 +285,15 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 			return ErrConcurrentWrite
 		}
 		row.insertOnly = !existed
-		tx.noteNotificationRow(row, previous, existed)
+		if row.insertOnly && ctx.Value(documentCommentInboxKey{}) != nil {
+			// Scoped inserts replace individual upserts. Keep their suffix
+			// charge and let the page signal each successful insert once.
+			if err := tx.admitStatementWriteBytes(len(contentRecordUpsertSuffix)); err != nil {
+				return err
+			}
+		} else {
+			tx.noteNotificationRow(row, previous, existed)
+		}
 		return locked[0].batch.add(ctx, tx, row)
 	}
 	_, err = tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, row.args()...)

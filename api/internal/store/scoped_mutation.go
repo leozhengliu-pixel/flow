@@ -1023,6 +1023,16 @@ func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, works
 		}
 	}
 	tx.dropRolloverActivities()
+	if eventType == "document.comment_created" && !tx.batchIssueJournal {
+		// The cold facade shares its parent's work budget.
+		store := s
+		if s.coldParent != nil {
+			store = s.coldParent
+		}
+		if store.metadataResidency != nil {
+			ctx = context.WithValue(ctx, documentCommentInboxKey{}, store)
+		}
+	}
 	return written, tx.writeIssueInbox(ctx, workspace, data)
 }
 

@@ -13,6 +13,7 @@ import (
 
 type sqlitePromotionRetryKey struct{}
 type issueContentPageKey struct{}
+type documentCommentInboxKey struct{}
 type inboxGroupLockKey struct{}
 
 // After SQLite rejects a read snapshot's promotion, acquire the journal's
@@ -152,11 +153,30 @@ func writeInboxPart[T any](ctx context.Context, tx *sqlTx, workspace, kind strin
 	}
 	deletePage := tx.batchIssueJournal && !slices.ContainsFunc(part, func(k contentRecordKey) bool { return changes[k] >= 0 })
 	batch, release := issueContentPage(ctx, tx.batchIssueJournal && !deletePage)
-	defer release()
+	defer func() { release() }()
+	baseCtx := ctx
 	ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
+	documentStore, _ := ctx.Value(documentCommentInboxKey{}).(*SQLiteStore)
 	for _, key := range part {
 		resource, id := key.resource, key.id
 		before := locked[key]
+		// Scope the optional page to a run of new keys. Flush in lock
+		// order and give the space back before an update or removal.
+		if documentStore != nil {
+			fresh := !before.exists && changes[key] >= 0
+			if fresh && batch == nil {
+				pageCtx := context.WithValue(baseCtx, legacyContentWriteBudgetKey{}, documentStore)
+				batch, release = issueContentPage(pageCtx, true)
+				batch.commentInbox = true
+				ctx = context.WithValue(baseCtx, issueContentPageKey{}, batch)
+			} else if !fresh && batch != nil {
+				if err := batch.flush(ctx, tx); err != nil {
+					return err
+				}
+				release()
+				batch, release, ctx = nil, func() {}, baseCtx
+			}
+		}
 		before.batch = batch
 		if _, conflict := base[key]; conflict {
 			index := changes[key]
