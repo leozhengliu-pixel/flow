@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import type { Editor } from '@tiptap/react'
 import { Fragment, type ReactNode } from 'react'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
-import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
@@ -58,9 +58,8 @@ vi.mock('react-virtuoso', async original => ({
   }) => data ? data.map((item, i) => <Fragment key={i}>{itemContent(i, item)}</Fragment>) : totalCount ? itemContent(0) : null,
 }))
 
-beforeAll(async () => {
-  await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage, WorkspaceSecondaryPage].map(page => page.preload()))
-})
+// Resolve the shared route imports during module loading, before any test installs its clock.
+await Promise.all([DetailPane, MyIssuesPage, IssueExplorerPage, CycleDetailPage, WorkspaceSecondaryPage].map(page => page.preload()))
 
 afterEach(() => {
   cleanup()

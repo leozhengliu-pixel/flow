@@ -258,6 +258,8 @@ describe('workspace search',()=>{
   })
 
   it('opens presets before drafting a date in the custom dialog',async()=>{
+    vi.useFakeTimers({toFake:['Date'],now:new Date(2026,11,31,12)})
+    onTestFinished(()=>{vi.useRealTimers()})
     const onChange=vi.fn()
     render(<I18nProvider><SearchMenus state={readSearchState(new URLSearchParams())} onChange={onChange}/></I18nProvider>)
     fireEvent.pointerDown(screen.getByRole('button',{name:'Add filter'}),{button:0,ctrlKey:false})

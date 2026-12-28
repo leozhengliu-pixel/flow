@@ -188,6 +188,8 @@ describe('complete issue grouping', () => {
   })
 
   it('redraws the edited title alone with loaded pages and an initially empty detail collection', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 7, 3, 12) })
+    onTestFinished(() => { vi.useRealTimers() })
     const items = [makeIssue({ version: 1 }), makeIssue({ version: 1, id: 'other', identifier: 'TST-2', title: 'Unchanged' })]
     const records = vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items, total: 2, hasMore: false })
     const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
