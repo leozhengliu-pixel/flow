@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue lists can load project and user details on PostgreSQL 15 and earlier.
 - Issue edits retry authorization while the workspace’s local copy catches up with API key activity.
 - Projects and Initiatives can load paged lists in larger workspaces within the existing memory limit.
 - CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.

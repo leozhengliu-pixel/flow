@@ -308,16 +308,13 @@ func issueReferenceProjection(dialect string, milestones bool) string {
 			THEN CASE WHEN SUBSTR(data,` + end + `-1,1)<>X'5C'
 				THEN INSERT(data,` + start + "," + end + "-" + start + ",'') END END END"
 	case "postgres":
-		// LATIN1 round trips arbitrary nonzero bytes, even in old imports.
-		// Plain json retains key order and duplicates. Keep Unicode escapes
-		// out of the server decoder (notably escaped NUL and lone surrogates).
-		const doc = "convert_from(data,'LATIN1')"
-		return guard + `CASE WHEN position(decode('00','hex') in data)=0 AND position(decode('5c75','hex') in data)=0 THEN
-			CASE WHEN ` + doc + ` IS JSON OBJECT THEN (
-			SELECT convert_to('{'||coalesce(string_agg(to_json(k)::text||':'||v::text,',' ORDER BY n),'')||'}','LATIN1')
-			FROM json_each(` + doc + `::json) WITH ORDINALITY e(k,v,n)
-			WHERE CASE WHEN field='projects' THEN lower(k COLLATE "C") IN ('id','name','icon','color')
-				ELSE k NOT IN ('profile','bio') END) END END END`
+		// Splice only complete JSON strings on keys ignored by both decoders.
+		// LATIN1 round trips nonzero bytes without parsing the document or
+		// normalizing duplicate keys. Leave invalid escapes and controls intact.
+		return guard + `CASE WHEN position(decode('00','hex') in data)=0 THEN
+			convert_to(regexp_replace(convert_from(data,'LATIN1') COLLATE "C",
+				'([{,]\s*"(description|profile|bio)"\s*:\s*")([^"\\\x01-\x1f]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"',
+				'\1"','g'),'LATIN1') END END`
 	default:
 		// Keep duplicate members in document order. For non-string display
 		// values let Go report the original type (including booleans).

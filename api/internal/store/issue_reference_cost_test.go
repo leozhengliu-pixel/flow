@@ -218,6 +218,9 @@ func TestIssueReferenceDifferential(t *testing.T) {
 	check(project, `{"id":"inside","description":"`+padding+`\"more","name":"last"}`, false)
 	check(project, `{"id":"inside","description":"`+padding+`","name":"last"} trailing`, false)
 	check(project, `{"id":"inside","description":"`+padding+`","name":true}`, false)
+	for _, tail := range []string{`\\\"","name":"last"}`, `\x"}`, "\n\"}"} {
+		check(project, `{"id":"inside","name":"first","description":"`+padding+tail, false)
+	}
 	for _, raw := range []string{`null`, `[]`, `"project"`, `false`, `{"id":`, `{}{}`, `{"name":"x"}` + "\x00"} {
 		check(project, strings.Repeat(" ", 5000)+raw, false)
 	}
