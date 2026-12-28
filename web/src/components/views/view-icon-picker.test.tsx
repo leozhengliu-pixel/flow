@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -68,4 +68,33 @@ it.each([true, false])('keeps typed HEX digits through incoming colors, complete
   expect(hex).toHaveValue(complete ? '#abcdef' : '#654321')
   if (complete) expect(onChange).toHaveBeenCalledExactlyOnceWith({ icon: 'Page', color: '#abcdef' })
   else expect(onChange).not.toHaveBeenCalled()
+})
+
+it.each(['pointercancel', 'lostpointercapture', 'pointerup'])('ends a color drag once on %s', async end => {
+  const user = userEvent.setup(), onChange = vi.fn()
+  const page = (color: string) => <I18nProvider><ViewIconPicker color={color} icon="Page" onChange={onChange}/></I18nProvider>
+  const { rerender } = render(page('#123456'))
+  await user.click(screen.getByRole('button', { name: 'Choose icon' }))
+  await waitFor(() => expect(screen.getByLabelText('Search icons…')).toHaveFocus())
+  const hex = screen.getByLabelText('HEX color') as HTMLInputElement
+  const pad = screen.getByLabelText('Saturation and brightness')
+  vi.spyOn(pad, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 100, 100))
+  const pointer = { pointerId: 1, clientX: 50, clientY: 30, bubbles: true }
+  if (end === 'pointerup') await user.click(hex)
+  fireEvent.pointerDown(pad, pointer)
+  const preview = hex.value
+  expect(preview).not.toBe('#123456')
+  rerender(page('#654321'))
+  if (end === 'pointerup') fireEvent.blur(hex)
+  expect(onChange).not.toHaveBeenCalled()
+  fireEvent(pad, new PointerEvent(end, pointer))
+  fireEvent.lostPointerCapture(pad, pointer)
+  await user.click(hex)
+  await user.tab()
+  const color = end === 'pointerup' ? preview : '#654321'
+  expect(hex).toHaveValue(color)
+  if (end === 'pointerup') expect(onChange).toHaveBeenCalledExactlyOnceWith({ icon: 'Page', color })
+  else expect(onChange).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Rocket' }))
+  expect(onChange).toHaveBeenLastCalledWith({ icon: 'Rocket', color })
 })

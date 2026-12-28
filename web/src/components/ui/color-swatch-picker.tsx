@@ -103,6 +103,7 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
   const revert = () => {
     const before = baseline.current ?? color
     if (baseline.current) onPreview?.(before)
+    setHue(lchOf(before, hue).h)
     baseline.current = null
     setLive(null)
     setTypedHex(undefined)
@@ -116,10 +117,16 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
     const rect = event.currentTarget.getBoundingClientRect()
     return at({ ...position, h: 360 * clamp((event.clientY - rect.top) / rect.height) })
   }
+  const pointer = useRef<number | null>(null)
+  const cancel = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (pointer.current === event.pointerId) { pointer.current = null; revert() }
+  }
   const drag = (pick: (event: PointerEvent<HTMLCanvasElement>) => readonly [string, Lch]) => ({
-    onPointerDown: (event: PointerEvent<HTMLCanvasElement>) => { event.currentTarget.setPointerCapture?.(event.pointerId); preview(...pick(event)) },
-    onPointerMove: (event: PointerEvent<HTMLCanvasElement>) => { if (event.currentTarget.hasPointerCapture?.(event.pointerId)) preview(...pick(event)) },
-    onPointerUp: (event: PointerEvent<HTMLCanvasElement>) => { event.currentTarget.releasePointerCapture?.(event.pointerId); commit(...pick(event)) },
+    onPointerDown: (event: PointerEvent<HTMLCanvasElement>) => { if (pointer.current !== null) return; pointer.current = event.pointerId; event.currentTarget.setPointerCapture?.(event.pointerId); preview(...pick(event)) },
+    onPointerMove: (event: PointerEvent<HTMLCanvasElement>) => { if (pointer.current === event.pointerId) preview(...pick(event)) },
+    onPointerUp: (event: PointerEvent<HTMLCanvasElement>) => { if (pointer.current !== event.pointerId) return; pointer.current = null; commit(...pick(event)) },
+    onPointerCancel: cancel,
+    onLostPointerCapture: cancel,
   })
   const nudge = (event: KeyboardEvent<HTMLCanvasElement>, next: Lch | null) => {
     if (!next) return
@@ -134,7 +141,7 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
       <button aria-label={`${t('Selected color')} ${shown}`} className="csp-swatch csp-current" style={{ '--palette-color': shown } as CSSProperties} type="button"><FlowGlyph height={9} name="swatchCheck" width={10}/></button>
       <label>
         <span>HEX</span>
-        <input aria-label={t('HEX color')} maxLength={7} onBlur={() => { const next = typed(draft); if (next) commit(...next); else revert() }} onChange={event => { setTypedHex(event.target.value); const next = typed(event.target.value); if (next && event.target.value.trim().length >= 6) preview(...next) }} onKeyDown={event => { if (event.key !== 'Enter') return; event.preventDefault(); const next = typed(draft); if (next) commit(...next) }} spellCheck={false} value={draft}/>
+        <input aria-label={t('HEX color')} maxLength={7} onBlur={() => { if (typedHex === undefined) return; const next = typed(typedHex); if (next) commit(...next); else revert() }} onChange={event => { setTypedHex(event.target.value); const next = typed(event.target.value); if (next && event.target.value.trim().length >= 6) preview(...next) }} onKeyDown={event => { if (event.key !== 'Enter') return; event.preventDefault(); const next = typedHex && typed(typedHex); if (next) commit(...next) }} spellCheck={false} value={draft}/>
       </label>
       {note && <span className="csp-custom-note">{note}</span>}
     </div>
