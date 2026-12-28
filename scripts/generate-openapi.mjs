@@ -100,6 +100,9 @@ const objectBody = properties => ({ content: jsonBody({ type: 'object', properti
       rows: margin, segments: margin, cells: array(object({ row: text, segment: text, count })),
       states: array(object({ id: text, name: text, type: text, color: text })) }),
   ] }
+  groups.description += '\n\nFor aggregate=insightCountsV1, groupBy=none, slice and segment are required. ' +
+    'Supply each query parameter at most once. Use archived=false (default) or archived=all. ' +
+    'Example request\n\nGET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority'
   groups.parameters = Object.entries({ aggregate: { enum: ['estimatePoints', 'insightCountsV1'] }, groupBy: text, slice, segment,
     hideEmptySlice: flag, hideEmptySegment: flag, archived: text, teamId: text, includeSubTeams: flag, stateId: text, projectId: text, filter: text, q: text, releaseId: text })
     .map(([name, schema]) => ({ name, in: 'query', schema }))

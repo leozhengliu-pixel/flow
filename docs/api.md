@@ -20,12 +20,18 @@ node scripts/generate-openapi.mjs --check  # CI: fails when stale
 
 ## Insights count charts
 
-The internal `GET /api/issue-records/groups` route accepts
-`aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority`.
+For `aggregate=insightCountsV1`, the internal groups route requires
+`groupBy=none`, `slice` and `segment`. Supply each query parameter at most once.
+Pass multiple IDs in a single comma-separated value.
+
+```http
+GET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority
+```
+
 Use `status`, `statusType` or `priority` for the slice and `priority` or
 `none` for the segment. The same workspace, viewer, team restrictions,
 `teamId`, `includeSubTeams`, `projectId`, `stateId`, `q` and `filter` apply
-as on issue pages. Set `archived` to `false` or `all`. The optional booleans
+as on issue pages. Use `archived=false` (default) or `archived=all`. The optional booleans
 `hideEmptySlice` and `hideEmptySegment` exclude priority zero on that axis.
 
 A complete `InsightCountsV1` answer carries `kind`, `complete`, `slice`,

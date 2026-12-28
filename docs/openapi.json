@@ -17699,7 +17699,7 @@
           "issue-records"
         ],
         "summary": "GET /api/issue-records/groups",
-        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.\n\nFor aggregate=insightCountsV1, groupBy=none, slice and segment are required. Supply each query parameter at most once. Use archived=false (default) or archived=all. Example request\n\nGET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority",
         "responses": {
           "2XX": {
             "description": "Issue groups or a complete count chart or page fallback for insightCountsV1.",
