@@ -2798,7 +2798,6 @@ function StatusesSettings({
       setStates(next)
       setCounts(Object.fromEntries(usage.groups.map(group => [group.value, group.count])))
       setLoadError(undefined)
-      return true
     } catch (error) {
       if (!current()) return
       if (readRefused(error)) { setStates([]); setCounts({}); setDeleting(null); setEditing(null); setCreateType(null) }
@@ -2815,7 +2814,7 @@ function StatusesSettings({
     if (inherited) {
       setStates(teamWorkflowStates(data, team.id));
       setCounts({});
-    } else if (!await readStatuses()) return;
+    } else await readStatuses();
     await onReload();
   };
   const run = async (action: () => Promise<unknown>) => {

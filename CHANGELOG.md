@@ -2383,6 +2383,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Saving a team status refreshes workspace data even when a newer read supplies the status list.
 - A second blur after saving a channel or project prompt now follows the next update, including a cleared channel.
 - Saving identity provider groups preserves updates to other names and follows each saved name separately.
 - Settings finishes saving edits after you leave a field and navigate to another page in the same workspace.

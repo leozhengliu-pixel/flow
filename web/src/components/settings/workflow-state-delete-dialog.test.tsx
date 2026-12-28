@@ -379,8 +379,8 @@ describe('workflow refresh', () => {
 
 describe('status read order', () => {
   const data = makeBootstrap({ states: [], issueCollectionPaged: true })
-  const page = (current = data) => <I18nProvider><TeamWorkflowSettings data={current} team={current.teams[0]}
-    section="statuses" onNavigate={vi.fn()} onReload={vi.fn()}/></I18nProvider>
+  const page = (current = data, onReload = vi.fn()) => <I18nProvider><TeamWorkflowSettings data={current} team={current.teams[0]}
+    section="statuses" onNavigate={vi.fn()} onReload={onReload}/></I18nProvider>
   const reviewed = stateList.map(state => state === staged ? { ...state, name: 'Reviewed' } : state)
   function hold() {
     let finish!: () => void, refuse!: () => void
@@ -417,6 +417,22 @@ describe('status read order', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('refreshes the parent once when a later automatic read wins after a rename', async () => {
+    const reload = vi.fn()
+    const view = render(page(data, reload))
+    await screen.findByText(/75675/)
+    await edit()
+    const immediate = hold()
+    await submit()
+    vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(reviewed)
+    view.rerender(page({ ...data }, reload))
+    await screen.findByText('Reviewed')
+    await act(async () => immediate.finish())
+    expect(screen.getByText('Reviewed')).toBeVisible()
+    expect(screen.getByText(/75675/)).toBeVisible()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
   it('keeps the explicit reload when an earlier automatic read finishes', async () => {
     const view = render(page())
     await screen.findByText(/75675/)
@@ -432,17 +448,19 @@ describe('status read order', () => {
   })
 
   it.each([true, false])('checks an explicit refusal against later reads, superseded %s', async superseded => {
-    const view = render(page())
+    const reload = vi.fn()
+    const view = render(page(data, reload))
     await screen.findByText(/75675/)
     await edit()
     const immediate = hold()
     await submit()
     if (superseded) {
       vi.mocked(fetchWorkflowStates).mockResolvedValueOnce(reviewed)
-      view.rerender(page({ ...data }))
+      view.rerender(page({ ...data }, reload))
       await screen.findByText('Reviewed')
     }
     await act(async () => immediate.refuse())
+    expect(reload).toHaveBeenCalledOnce()
     if (superseded) {
       expect(screen.queryByRole('alert')).toBeNull()
       expect(screen.getByText('Reviewed')).toBeVisible()
