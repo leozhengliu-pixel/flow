@@ -210,7 +210,7 @@ func (s *server) listIssueRecords(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.URL.Query().Get("includeStatusHistory") == "true" {
-		intervals, err := s.store.IssueInsightIntervals(r.Context(), query.Workspace, page.Items, metadata.States)
+		intervals, err := s.store.IssueInsightIntervals(r.Context(), query, page.Items, metadata.States)
 		if err != nil {
 			issueRecordsErrorFor(w, r, err)
 			return

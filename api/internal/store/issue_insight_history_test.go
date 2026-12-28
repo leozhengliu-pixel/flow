@@ -41,7 +41,7 @@ func TestInsightHistoryReadsAllTransitionsWithoutUnrelatedContent(t *testing.T) 
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	result, err := repo.IssueInsightIntervals(t.Context(), data.Workspace.URLKey, []domain.Issue{issue}, states)
+	result, err := repo.IssueInsightIntervals(t.Context(), IssueRecordQuery{Workspace: data.Workspace.URLKey}, []domain.Issue{issue}, states)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestInsightHistoryUsesStatusChangedAtWithoutFabricatingOldStates(t *testing
 	issue.ID = "no-history"
 	changed := issue.CreatedAt.Add(time.Hour)
 	issue.StatusChangedAt = &changed
-	result, err := repo.IssueInsightIntervals(t.Context(), data.Workspace.URLKey, []domain.Issue{issue}, data.States)
+	result, err := repo.IssueInsightIntervals(t.Context(), IssueRecordQuery{Workspace: data.Workspace.URLKey}, []domain.Issue{issue}, data.States)
 	if err != nil {
 		t.Fatal(err)
 	}

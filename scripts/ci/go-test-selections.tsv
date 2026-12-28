@@ -969,6 +969,7 @@ dialect	./cmd/server	TestIssueCreationAutomationDifferential
 dialect	./cmd/server	TestIssueCreationDifferential
 dialect	./cmd/server	TestIssueCreationRepeatedLabels
 dialect	./cmd/server	TestIssueCreationReplayAfterStateDeletion
+dialect	./cmd/server	TestIssueDeleteCanceledBeforeCommit
 dialect	./cmd/server	TestIssueDeleteCoordinatedFamily
 dialect	./cmd/server	TestIssueDeleteDescendantEndpointBatches
 dialect	./cmd/server	TestIssueDeleteDescendantEndpointEdit
@@ -1042,6 +1043,8 @@ dialect	./cmd/server	TestIssueSimilarDuringPeerLag
 dialect	./cmd/server	TestIssueSocketSignInPolicy
 dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
+dialect	./cmd/server	TestIssueStatusHistoryMemberStateTypes
+dialect	./cmd/server	TestIssueStatusHistorySharedIssue
 dialect	./cmd/server	TestIssueTaskDetailDuringPeerLag
 dialect	./cmd/server	TestIssueTemplateDeletionDifferential
 dialect	./cmd/server	TestIssueTitlePriorityPointHTTP
@@ -2210,6 +2213,7 @@ dialect	./cmd/server	TestTrashAuthorizationGolden
 dialect	./cmd/server	TestTrashIsolatesIssueHeaders
 dialect	./cmd/server	TestTrashKeepsDirectIssueShare
 dialect	./cmd/server	TestTrashListDuringPeerLag
+dialect	./cmd/server	TestTrashRelationEndpointEdit
 dialect	./cmd/server	TestTrashRestoreAfterConcurrentKeyUse
 dialect	./cmd/server	TestTrashRestoreAuthorizationGolden
 dialect	./cmd/server	TestTrashRestoreCurrentLabels
@@ -2237,8 +2241,10 @@ dialect	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderReloadedGolden
 dialect	./cmd/server	TestTriageSuggestionReorderOverPeerRows
+dialect	./cmd/server	TestTriageSuggestionsAfterQuickRestore
 dialect	./cmd/server	TestTriageSuggestionsBrowserDelivery
 dialect	./cmd/server	TestTriageSuggestionsDuringPeerLag
+dialect	./cmd/server	TestTriageSuggestionsRestoredDuringPrune
 dialect	./cmd/server	TestTriageSuggestionsWithLongTargetIdsAreStored
 dialect	./cmd/server	TestTriageTeamMoveKeepsStaleMemberSnapshots
 dialect	./cmd/server	TestTriageTeamMoveMemberSnapshots

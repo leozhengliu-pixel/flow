@@ -137,6 +137,60 @@ func TestWriterCatchUpAuthorizationBusy(t *testing.T) {
 	}
 }
 
+func TestMutationCancellationResponse(t *testing.T) {
+	canceled := fmt.Errorf("scoped image metadata: %w", context.Canceled)
+	for _, tc := range []struct {
+		name       string
+		disconnect bool
+		err        error
+		status     int
+	}{
+		{"client left", true, canceled, http.StatusRequestTimeout},
+		{"internal cancellation", false, canceled, http.StatusInternalServerError},
+		{"internal deadline", false, context.DeadlineExceeded, http.StatusInternalServerError},
+		{"other failure", true, errors.New("write failed"), http.StatusInternalServerError},
+		{"uncertain commit", true, errors.Join(store.ErrCommitOutcomeUnknown, canceled), http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if tc.disconnect {
+				cancel()
+			}
+			logs := captureServerLogs(t)
+			for _, respond := range []func(http.ResponseWriter, *http.Request){
+				func(w http.ResponseWriter, r *http.Request) { respondMutation(w, tc.err, http.StatusOK, nil) },
+				func(w http.ResponseWriter, r *http.Request) { writeInternalError(w, r, tc.err) },
+				func(w http.ResponseWriter, r *http.Request) { writeStoreFailure(w, tc.err, "write failed") },
+				func(w http.ResponseWriter, r *http.Request) { writeAPIStoreFailure(w, tc.err, "write failed") },
+			} {
+				r := httptest.NewRequestWithContext(ctx, http.MethodPatch, "/api/issues/id", nil)
+				w := httptest.NewRecorder()
+				before := strings.Count(logs.String(), "internal error response")
+				apiErrorEnvelope(http.HandlerFunc(respond)).ServeHTTP(w, r)
+				logged := strings.Count(logs.String(), "internal error response") > before
+				if w.Code != tc.status || logged != (tc.status == http.StatusInternalServerError) {
+					t.Errorf("status=%d logged=%t: %s", w.Code, logged, w.Body.String())
+				}
+				if tc.status == http.StatusServiceUnavailable && (decodeErrorBody(t, w)["code"] != "write_unconfirmed" || w.Header().Get("Retry-After") != "") {
+					t.Errorf("unexpected commit response: %s", w.Body.String())
+				}
+			}
+		})
+	}
+	t.Run("MCP caller left", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		w := newToolRecorder(httptest.NewRequestWithContext(ctx, http.MethodDelete, "/api/issues/id", nil))
+		respondMutation(w, canceled, http.StatusNoContent, nil)
+		_, err := w.result()
+		var failure *internalHandlerError
+		if w.Code != http.StatusInternalServerError || !errors.As(err, &failure) || failure.cause != "canceled" {
+			t.Fatalf("tool status=%d error=%v", w.Code, err)
+		}
+	})
+}
+
 func TestDocumentSaveReadDeadlineResponse(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

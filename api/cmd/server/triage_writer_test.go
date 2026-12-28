@@ -575,7 +575,7 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 				got, _ := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
 					head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
 					before = f.storedSuggestions(t)
-					if err := service.pruneIssueSuggestionTargets(t.Context(), workspace, stale); err != nil {
+					if err := service.pruneIssueSuggestionTargets(t.Context(), store.PostCommitJob{Workspace: workspace}, stale); err != nil {
 						t.Fatal(err)
 					}
 					return nil
