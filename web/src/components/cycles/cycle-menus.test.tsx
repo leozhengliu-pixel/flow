@@ -414,3 +414,49 @@ it('keeps the cycle dialog open on Escape during composition', async () => {
   expect(screen.queryByLabelText('Cycle name')).toBeNull()
   expect(save).not.toHaveBeenCalled()
 })
+
+it.each(['Remote', ''])('defers a cycle description change to %j until blur and starts fresh Undo history', async description => {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (text: string) => <MentionShell data={data}>
+    <CycleActions cycle={{ ...data.cycles[0], description: text }} onUpdate={save} onReload={vi.fn()}/>
+  </MentionShell>
+  const { rerender } = render(page('Old text'))
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+  const field = () => screen.getByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  const box = field()
+  act(() => { box.focus(); box.editor.commands.setTextSelection({ from: 2, to: 5 }) })
+  rerender(page(description))
+  expect(field()).toBe(box)
+  expect(box).toHaveFocus()
+  expect(box).toHaveTextContent('Old text')
+  expect(box.editor.state.selection).toMatchObject({ from: 2, to: 5 })
+  await user.click(screen.getByLabelText('Cycle name'))
+  expect(field().textContent).toBe(description)
+  expect(field().editor.can().undo()).toBe(false)
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Cycle name'), { target: { value: 'Renamed' } })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Renamed', description }))
+})
+
+it('keeps typing in a focused cycle description through a matching update and a clear', async () => {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (description: string) => <MentionShell data={data}>
+    <CycleActions cycle={{ ...data.cycles[0], description }} onUpdate={save} onReload={vi.fn()}/>
+  </MentionShell>
+  const { rerender } = render(page('Old'))
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+  const box = screen.getByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  act(() => { box.focus(); box.editor.commands.setTextSelection(4) })
+  rerender(page('Remote'))
+  expect(box).toHaveFocus()
+  act(() => { box.editor.commands.insertContent(' draft') })
+  rerender(page('Old draft'))
+  rerender(page(''))
+  expect(box).toHaveFocus()
+  expect(box).toHaveTextContent('Old draft')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ description: 'Old draft' }))
+})
