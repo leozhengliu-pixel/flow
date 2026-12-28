@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -313,6 +314,105 @@ func TestJoinedAccessRoleChangesHTTP(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestJoinedRoleChangeBetweenReadsHTTP(t *testing.T) {
+	f := newStreamCredentialFixture(t)
+	doc := liveEditDocument(t, f.scalePlatformFixture, "Role change")
+	user := f.member(t)
+	client := f.signIn(t, user)
+	_, token := (documentSaves{host: f.host}).session(client)
+	reader, peer := f.peers.stores[0], f.peers.stores[1]
+	if err := reader.MutateWorkspace(workspaceFixtureContext(t.Context()), f.workspace, "identity_provider.updated", "workspace", nil, func(data *domain.Bootstrap) error {
+		data.WorkspaceSettings.DisableAdminBypass = false
+		data.IdentityProviders = []domain.IdentityProvider{{ID: "provider", Enabled: true, Enforced: true, Issuer: "https://sso.example.test"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.ReloadWorkspace(t.Context(), f.workspace); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, firstRead string }{
+		{"issue", "/api/issue-records/" + f.issue.ID, "FROM team_memberships WHERE workspace_id=? AND user_id=?"},
+		{"document", "/api/documents/" + doc, "FROM auth_sessions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			read := func(ctx context.Context) *httptest.ResponseRecorder {
+				t.Helper()
+				q := outageRequest{http.MethodGet, tc.path, "", outageCookie(f.workspace, token)}
+				w := q.serve(ctx, f.host.Config.Handler)
+				if w.Header().Get("Set-Cookie") != "" || w.Header().Get("Retry-After") != "" {
+					t.Fatalf("HTTP %d changed the cookie or requested a retry", w.Code)
+				}
+				return w
+			}
+			member := read(ctx)
+			if member.Code != http.StatusForbidden || decodeErrorBody(t, member)["code"] != "authentication_method_required" {
+				t.Fatalf("member: HTTP %d, want sign-in policy refusal", member.Code)
+			}
+			if err := peer.UpdateMemberRole(ctx, f.data.Workspace.ID, user.ID, "admin"); err != nil {
+				t.Fatal(err)
+			}
+			stream := f.open(t, client, f.host.URL, "", "")
+			owner := f.open(t, f.admin, f.host.URL, "", "")
+			shown := f.edit(t)
+			streamWait(t, "the edit before the role change", func() bool {
+				text, _, _ := stream.state()
+				return strings.Contains(text, shown)
+			})
+			admin := read(ctx)
+			if admin.Code != http.StatusOK {
+				t.Fatalf("admin: HTTP %d", admin.Code)
+			}
+
+			// The observer runs before execution. Commit on the peer after
+			// the viewer (issue) or session (document), before the age read.
+			var first, changed atomic.Bool
+			during := read(store.WithSQLStatementObserver(ctx, func(query string) {
+				if strings.Contains(query, "FROM auth_sessions") && strings.Contains(query, "created_at") {
+					if first.Load() && changed.CompareAndSwap(false, true) {
+						ok, err := peer.UpdateMemberRoleWithChange(ctx, f.data.Workspace.ID, user.ID, "member")
+						if err != nil || !ok {
+							t.Errorf("peer role change: committed=%t err=%v", ok, err)
+						}
+					}
+				} else if strings.Contains(query, tc.firstRead) {
+					first.Store(true)
+				}
+			}))
+			if !changed.Load() {
+				t.Fatal("did not reach the age read after the first read")
+			}
+			if during.Code == admin.Code {
+				compareSmallRead(t, during, admin)
+			} else {
+				compareSmallRead(t, during, member)
+			}
+			compareSmallRead(t, read(ctx), member)
+
+			// A peer announcement can arrive after the request returns.
+			// The next delivery must also respect the credential age limit.
+			start := time.Now()
+			streamWait(t, "stream closure or credential expiry", func() bool {
+				_, _, closed := stream.state()
+				return closed || time.Since(start) > streamCredentialAge
+			})
+			next := f.edit(t)
+			streamWait(t, "the next edit on the owner's stream", func() bool {
+				text, _, _ := owner.state()
+				return strings.Contains(text, next)
+			})
+			streamWait(t, "the member's stream to close", func() bool {
+				_, _, closed := stream.state()
+				return closed
+			})
+			if text, _, _ := stream.state(); strings.Contains(text, next) {
+				t.Error("member received the next edit")
+			}
+		})
 	}
 }
 
