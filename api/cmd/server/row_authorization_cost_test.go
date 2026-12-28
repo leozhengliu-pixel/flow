@@ -97,6 +97,7 @@ func TestRowAuthorizationCost(t *testing.T) {
 			keys := map[string]bool{}
 			driver := map[string]time.Duration{}
 			var mu sync.Mutex
+			var multiUser bool
 			stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
 			elapsed := func(stage telemetry.Stage) time.Duration {
 				return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
@@ -127,7 +128,11 @@ func TestRowAuthorizationCost(t *testing.T) {
 					case "bodies":
 						// Every point SELECT or ordinal must return exactly
 						// one body for this request to succeed.
-						rows[group] += strings.Count(q, " THEN data ELSE NULL END")
+						width := strings.Count(q, " THEN data ELSE NULL END")
+						rows[group] += width
+						if width > 1 && len(args) == 4*width && args[2] == "users" && args[6] == "users" {
+							multiUser = true
+						}
 					}
 				})
 			}
@@ -160,6 +165,9 @@ func TestRowAuthorizationCost(t *testing.T) {
 			t.Logf("issues=%d references=%d tx=%d statements=%v rows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s wall=%s batchLockHeld=%s", size.n, len(keys), tx.Load(), counts, rows, driver, wait, wall-last-wait, wall, held)
 			if tx.Load() == 0 || counts["count"] != size.pages || counts["lengths"] != size.pages || counts["bodies"] == 0 || counts["chunks"] != 0 || len(keys) != size.distinct || rows["lengths"] != size.rows || rows["bodies"] != size.rows {
 				t.Errorf("want %d distinct keys, %d length pages and %d short bodies", size.distinct, size.pages, size.rows)
+			}
+			if size.n == 1000 && (!multiUser || counts["bodies"] >= rows["bodies"]) {
+				t.Errorf("want a multi-user read and fewer body statements than bodies, got multiUser=%t statements=%d bodies=%d", multiUser, counts["bodies"], rows["bodies"])
 			}
 			mu.Unlock()
 		}
