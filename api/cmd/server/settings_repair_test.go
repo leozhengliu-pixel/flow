@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -193,5 +194,60 @@ func TestSettingsRepairConcurrentCycleAssignment(t *testing.T) {
 	}
 	if assigned != 200 || code != 200 || err != nil || issue.Version != 5 || issue.CycleID != nil {
 		t.Fatalf("assignment=%d inheritance=%d version=%d cycle=%q err=%v", assigned, code, issue.Version, optionalID(issue.CycleID), err)
+	}
+}
+
+func TestSettingsRepairInlineCycles(t *testing.T) {
+	for _, tc := range []struct{ name, child, grandchild string }{
+		{"repeated", "shared", "shared"},
+		{"empty", "", "next"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := store.DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "inline.db")}
+			f := settingsRepairFixture(t, cfg, false, false)
+			ws := f.data.Workspace.URLKey
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.inline_cycles", "", nil, func(d *domain.Bootstrap) error {
+				grandchild := domain.Team{ID: "detail", Key: "DET", Name: "Detail"}
+				d.Teams = append(d.Teams, grandchild)
+				settings := teamCascadeSettings(grandchild.ID, "planning")
+				settings.InheritCycles = true
+				d.TeamSettings[grandchild.ID] = settings
+				for _, team := range []string{"planning", grandchild.ID} {
+					d.CycleSettings[team] = domain.CycleSettings{Enabled: true, DurationWeeks: 1}
+				}
+				d.Cycles = append(d.Cycles,
+					domain.Cycle{ID: tc.child, TeamID: "planning", Status: "upcoming"},
+					domain.Cycle{ID: tc.grandchild, TeamID: grandchild.ID, Status: "upcoming"},
+					domain.Cycle{ID: "completed", TeamID: d.Teams[0].ID, Status: "completed"})
+				for i := range d.Issues {
+					issue := &d.Issues[i]
+					switch issue.ID {
+					case "planned":
+						issue.CycleID = &tc.child
+					case "unplanned":
+						issue.Team, issue.Identifier, issue.CycleID = grandchild, "DET-904", &tc.grandchild
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for id, want := range map[string]string{"planned": tc.child, "unplanned": tc.grandchild} {
+				issue, err := f.repository.IssueRecord(t.Context(), ws, id)
+				if err != nil || issue.Version != 3 || issue.CycleID == nil || *issue.CycleID != want {
+					t.Fatalf("seed %s version=%d cycle=%v err=%v", id, issue.Version, issue.CycleID, err)
+				}
+			}
+			if code := settingsRepairRequest(t.Context(), f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`); code != 200 {
+				t.Fatal("inherit", code)
+			}
+			reopened := openScaleServerTestStore(t, cfg)
+			for _, id := range []string{"planned", "unplanned"} {
+				issue, err := reopened.IssueRecord(t.Context(), ws, id)
+				if err != nil || issue.Version != 4 || issue.CycleID != nil {
+					t.Errorf("%s version=%d cycle=%v err=%v", id, issue.Version, issue.CycleID, err)
+				}
+			}
+		})
 	}
 }

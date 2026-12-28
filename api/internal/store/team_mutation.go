@@ -267,7 +267,11 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 				snap.moveSettings = append(teamChain(next.TeamSettings, parent), snap.hintID)
 			}
 			if scopedSettings && settingsInput.InheritCycles != nil && *settingsInput.InheritCycles && !moving && settingsInput.DefaultStateID == nil && settingsInput.Access == nil {
-				snap.removedCycles = map[string]string{}
+				// Inline cycles can have empty or repeated IDs. Let the callback
+				// resolve those by team before it changes the cycle list.
+				if s.dialect != "sqlite" || len(next.Cycles) == 0 || splitDeltaField(reflect.ValueOf(next.Cycles)) {
+					snap.removedCycles = map[string]string{}
+				}
 			}
 			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, "team_id", resolve(&next), &snap, nil)
 			if err != nil {
