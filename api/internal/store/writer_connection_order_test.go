@@ -27,10 +27,11 @@ func TestWriterTakesConnectionBeforeStoreLock(t *testing.T) {
 	}
 	label := addDeletionLabel(t, repo, "project")
 
-	// A reader holds the only connection in a read transaction.
+	// Hold the single writer connection directly. A normal read transaction
+	// can use the separate snapshot pool.
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	reader, err := repo.db.BeginTx(ctx, metadataReadOptions(repo.dialect))
+	reader, err := repo.db.DB.BeginTx(ctx, metadataReadOptions(repo.dialect))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,12 +39,20 @@ func TestWriterTakesConnectionBeforeStoreLock(t *testing.T) {
 	if err := reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM workspace_states`).Scan(&stamp); err != nil {
 		t.Fatal(err)
 	}
+	waits := repo.db.Stats().WaitCount
 	written := make(chan error, 1)
 	go func() {
 		written <- repo.MutateLabelDeletion(ctx, "test-workspace", "label.deleted", label.ID, false, removeTestLabel(label.ID))
 	}()
-	// Let the writer queue for the connection.
-	time.Sleep(100 * time.Millisecond)
+	for repo.db.Stats().WaitCount == waits {
+		select {
+		case err := <-written:
+			t.Fatalf("writer finished before waiting for the connection: %v", err)
+		case <-ctx.Done():
+			t.Fatal("writer did not queue for the connection")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	// The reader then takes the store's read lock, as ResolveAccess does.
 	locked := make(chan struct{})
 	go func() {

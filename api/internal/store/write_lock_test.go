@@ -103,10 +103,11 @@ func TestCopyOnWriteMutationDoesNotBlockReaders(t *testing.T) {
 	}
 	writer := make(chan error, 1)
 	go func() { writer <- writeTitle(t.Context(), "Second writer", nil) }()
+	waitForWriteLockWaiting(t, &repo.writeMu.local, 1)
 	select {
 	case <-writer:
 		t.Fatal("a second writer ran while the first held the writer lock")
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 	releaseWriter()
 	if err := <-done; err != nil {
