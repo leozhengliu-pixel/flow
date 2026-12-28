@@ -1,3 +1,4 @@
+import { useOptionalTranslate } from '@/i18n/i18n'
 import * as Popover from '@radix-ui/react-popover'
 import { Search, SmilePlus } from 'lucide-react'
 import { useMemo, useState, type ReactNode, type Ref } from 'react'
@@ -32,7 +33,8 @@ export function EmojiPicker({ children, contentRef, label = 'Add reaction', alig
 }
 
 function EmojiGroup({ name, emojis, onSelect }: { name: string; emojis: string[]; onSelect: (emoji: string) => void }) {
-  return <section className="emoji-group"><h4>{name}</h4><div>{emojis.map((emoji, index) => <Popover.Close asChild key={`${emoji}-${index}`}><button type="button" aria-label={emojiNames[emoji] ?? `emoji ${index + 1}`} title={emojiNames[emoji]} onClick={() => onSelect(emoji)}>{emoji}</button></Popover.Close>)}</div></section>
+  const t = useOptionalTranslate()
+  return <section className="emoji-group"><h4>{name}</h4><div>{emojis.map((emoji, index) => <Popover.Close asChild key={`${emoji}-${index}`}><button type="button" aria-label={emojiNames[emoji] ?? t('emoji {number}').replace('{number}', () => String(index + 1))} title={emojiNames[emoji]} onClick={() => onSelect(emoji)}>{emoji}</button></Popover.Close>)}</div></section>
 }
 
 export function ReactionPills({ reactions = {}, viewerId, onToggle }: { reactions?: Record<string,string[]>; viewerId: string; onToggle: (emoji:string)=>void|Promise<void> }) {
