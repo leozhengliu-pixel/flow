@@ -299,7 +299,9 @@ func TestLoopLookupPropagatesReadErrors(t *testing.T) {
 			r.SetPathValue("id", id)
 			w := httptest.NewRecorder()
 			f.service.withLoopRef(handler)(w, r)
-			if w.Code != want || w.Body.Len() == 0 {
+			if want == http.StatusRequestTimeout {
+				checkCanceledLoopRead(t, w)
+			} else if w.Code != want || w.Body.Len() == 0 {
 				t.Errorf("%s %s: got %d, want %d with a body", method, id, w.Code, want)
 			}
 		}

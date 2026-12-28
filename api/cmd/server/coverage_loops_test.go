@@ -15,6 +15,13 @@ import (
 	"flow/api/internal/store"
 )
 
+func checkCanceledLoopRead(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	if w.Code != http.StatusRequestTimeout || strings.TrimSpace(w.Body.String()) != `{"error":"Request canceled"}` {
+		t.Fatalf("expected only the cancellation error, got HTTP %d with %d bytes", w.Code, w.Body.Len())
+	}
+}
+
 func TestLoopReadsDifferential(t *testing.T) {
 	for _, repo := range scaleServerTestStores(t) {
 		f := setupPolicyDifferential(t, repo)
@@ -118,14 +125,13 @@ func TestLoopReadsDifferential(t *testing.T) {
 				t.Fatal("missing workspace changed")
 			}
 		}
-		cancelled, cancel := context.WithCancel(t.Context())
-		cancel()
 		r, w := f.request(f.data.Viewer, nil, nil), httptest.NewRecorder()
+		r.Method, r.URL.Path = http.MethodGet, "/api/loops/"+targetID
 		r.SetPathValue("id", targetID)
+		cancelled, cancel := context.WithCancel(r.Context())
+		cancel()
 		(&server{store: f.probe}).getLoop(w, r.WithContext(cancelled))
-		if w.Body.Len() != 0 {
-			t.Fatal("cancelled scoped read released a loop")
-		}
+		checkCanceledLoopRead(t, w)
 		if before != pointRecordFingerprint(t, repo, workspace, "loops") || f.probe.WorkspaceMetadataDecodes() != 0 {
 			t.Fatal("loop read changed canonical state or decoded complete metadata")
 		}
