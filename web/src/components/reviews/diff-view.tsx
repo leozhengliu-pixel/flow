@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { DiffContentRows, DiffInlineComposer, type DiffCommentTarget } from "@/components/reviews/diff-content";
 import { ReviewDraftHost } from "./review-drafts";
-import { useReviewDraft } from "./use-review-draft";
+import { createDraft, useReviewDraft } from "./use-review-draft";
 import { useStableCallback } from "@/hooks/use-latest-ref";
 import { Toggle } from "@/components/ui/toggle";
 import { DisplayIcon } from "@/components/ui/view-action-icons";
@@ -127,6 +127,8 @@ function ReviewDiff({
   const targetFile = commentLine && files.find(file => file.path === commentLine.path);
   const hasTarget = commentLine && targetFile?.kind === "text" &&
     targetFile.computed?.commentableLines[commentLine.side === "LEFT" ? "original" : "modified"].includes(commentLine.line);
+  const targetReady = targetFile?.kind === "text" && targetFile.computed?.state === "ready" && !sourceFile(targetFile.path)?.patchUnavailable;
+  const missing = !targetFile || (targetReady && !hasTarget);
   const commentCount = (path: string) => [...threads.entries()].filter(([key]) => key.startsWith(`${path}:`)).reduce((sum, [, list]) => sum + list.filter((thread) => !thread.resolved).length, 0);
   const openThreads = files.reduce((sum, file) => sum + commentCount(file.path), 0);
   const visibleFiles = files.filter((file) => file.path === linked?.path || (!(preferences.hideReviewed && reviewed.has(file.path)) && (!onlyCommented || commentCount(file.path) > 0)));
@@ -194,14 +196,14 @@ function ReviewDiff({
   const startComment = useStableCallback(async (target: DiffCommentTarget) => {
     if (commentLine?.path === target.path && commentLine.side === target.side && commentLine.line === target.line) return;
     if (draft?.body.current && !(await confirmDiscard())) return;
-    replace({ target, body: { current: "" }, busy: false });
+    replace(createDraft(target));
   });
   const editLine = useCallback(({ path, line, content }: { path: string; line: DiffLine; content: string }) => {
     onEditLine?.({ path, lineNumber: line.newNumber ?? line.oldNumber ?? 0, content });
   }, [onEditLine]);
 
   const submitInlineComment = async (body: string) => {
-    if (!draft || draft.busy || !body.trim() || !hasTarget || targetFile.computed?.state !== "ready") return;
+    if (!draft || draft.busy || !body.trim() || !hasTarget || !targetReady) return;
     replace({ ...draft, busy: true });
     try {
       await commentOnReview(review.id, body.trim(), draft.target);
@@ -213,6 +215,12 @@ function ReviewDiff({
       toast.error(error instanceof Error ? error.message : t("Could not submit comment"));
     }
   };
+
+  const composer = draft && (
+    <DiffInlineComposer line={draft.target.line} side={draft.target.side} inputRef={draft.inputRef}
+      readDraft={() => draft.body.current} onBodyChange={draft.setBody}
+      busy={draft.busy || !targetReady || !hasTarget} onCancel={clearComment} onSubmit={submitInlineComment} />
+  );
 
   return (
     <div className={`review-changes${editable ? " is-editable" : ""}${preferences.wrap ? " is-wrapped" : ""}`}>
@@ -316,7 +324,7 @@ function ReviewDiff({
           </aside>
         )}
         <div className="review-changes-files">
-          {draft?.body.current && !hasTarget && (
+          {draft?.body.current && missing && (
             <section className="review-inline-comment review-missing-file">
               <strong>{t("File no longer in this diff")}</strong>
               <code data-i18n-ignore>{draft.target.path}</code>
@@ -407,22 +415,13 @@ function ReviewDiff({
                                 } : undefined}
                               />
                             ))}
-                            {composing && draft && (
-                              <DiffInlineComposer
-                                line={line}
-                                side={side}
-                                readDraft={() => draft.body.current}
-                                onBodyChange={value => { draft.body.current = value; }}
-                                busy={draft.busy}
-                                onCancel={clearComment}
-                                onSubmit={submitInlineComment}
-                              />
-                            )}
+                            {composing && composer}
                           </>
                         );
                       }}
                     />
                   )}
+                  {!isCollapsed && file === targetFile && !hasTarget && !missing && composer}
                 </article>
               );
             })
