@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, type ClipboardEvent } from 'react'
 import { documentSourceToDoc } from '@/components/documents/document-json-doc'
 import { DocumentBlocks } from '@/components/documents/document-json-view'
 import { NearEditor } from '@/components/editor/near-editor'
 import { editorMarkdown } from '@/components/editor/editor-markdown'
-import { EditorContent, useEditor } from '@tiptap/react'
-import { ClipboardOrigin } from '@/components/editor/clipboard-origin'
+import { ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list'
+import { EditorContent, useEditor, type JSONContent } from '@tiptap/react'
+import { ClipboardOrigin, withClipboardMarker } from '@/components/editor/clipboard-origin'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
 import { LinkBehavior } from '@/components/editor/link-behavior'
 import { EmbedNode } from '@/components/editor/embeds/embed-extension'
@@ -24,12 +25,64 @@ type CommentProps = { body: string; data?: Record<string, unknown>; version?: nu
 const words = /^[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*$/u
 const simpleBold = /^(?:[\p{L}\p{N}]+ )*\*\*[\p{L}\p{N}]+(?: [\p{L}\p{N}]+)*\*\*(?: [\p{L}\p{N}]+)*$/u
 
+// Leave markup, escapes, @names, issue keys and URL syntax to the editor.
+// Allow dots at sentence boundaries only, never inside a domain.
+const prose = /^[\p{L}\p{M}\p{N}\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\u200d ,.!?'’“”"()[\]，。！？、…—–（）؟،]*$/u
+const orderedList = new RegExp(`^(?:${ORDERED_LIST_MARKER_PATTERN})[.)](?: |$)`)
+
+function literalText(text: string) {
+  return prose.test(text) && text === text.trim() && !orderedList.test(text)
+    && !/\.(?![ .,'")\]’”!?]|$)|\]\(|^\[[ xX(]?\](?: |$)/.test(text)
+}
+
+function unformatted(node: JSONContent) {
+  return (!node.attrs || !Object.keys(node.attrs).length) && (!node.marks || Array.isArray(node.marks) && !node.marks.length)
+}
+
+function paragraphs({ body, data }: CommentProps) {
+  if (!data) return body && body === body.trim() ? body.split('\n\n') : undefined
+  if (!validDocument(data) || data.selection || !unformatted(data) || !data.content.length) return
+  const result: string[] = []
+  for (const block of data.content) {
+    if (block?.type !== 'paragraph' || !unformatted(block)) return
+    if (block.content !== undefined && !Array.isArray(block.content)) return
+    let text = ''
+    for (const node of block.content ?? []) {
+      if (node?.type !== 'text' || !unformatted(node) || typeof node.text !== 'string' || !node.text) return
+      text += node.text
+    }
+    result.push(text)
+  }
+  return result
+}
+
+// Preserve the editor's open paragraph slice for selections within one comment.
+function copyParagraphs(event: ClipboardEvent<HTMLDivElement>) {
+  const selection = event.currentTarget.ownerDocument.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed || !event.clipboardData) return
+  const range = selection.getRangeAt(0)
+  if (!event.currentTarget.contains(range.commonAncestorContainer)) return
+  const parts = Array.from(range.cloneContents().querySelectorAll('p'), p => p.textContent)
+  if (!parts.length) parts.push(range.toString())
+  const html = parts.map((text, i) => {
+    const p = document.createElement('p')
+    if (!i) p.setAttribute('data-pm-slice', '1 1 []')
+    p.textContent = text
+    return p.outerHTML
+  })
+  event.preventDefault()
+  event.clipboardData.setData('text/plain', parts.join('\n\n'))
+  event.clipboardData.setData('text/html', withClipboardMarker(html.join('')))
+}
+
 export function ActivityComment(props: CommentProps) {
   const t = useOptionalTranslate()
   const { body, data } = props
-  // A literal paragraph has no interactive nodes, marks or references.
-  if (!data && words.test(body)) {
-    return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror"><p>{body}</p></div></div>
+  const lines = paragraphs(props)
+  if (lines?.every(literalText)) {
+    return <div><div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror" onCopy={copyParagraphs}>
+      {lines.map((line, i) => <p key={i}>{line || <br className="ProseMirror-trailingBreak"/>}</p>)}
+    </div></div></div>
   }
   const structured = validDocument(data)
   const comment = <RichComment {...props} immediate/>
@@ -87,6 +140,6 @@ function commentContent(body: string, data?: Record<string, unknown>) {
   return { content: body || ' ', contentType: 'markdown' as const }
 }
 
-function validDocument(value?: Record<string, unknown>): value is Record<string, unknown> {
+function validDocument(value?: Record<string, unknown>): value is Record<string, unknown> & { content: JSONContent[] } {
   return value?.type === 'doc' && Array.isArray(value.content)
 }
