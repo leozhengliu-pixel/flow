@@ -21,6 +21,8 @@ var ErrIssueVersion = errors.New("issue version conflict")
 // ErrNoMutation discards an idempotent operation without persisting an event.
 var ErrNoMutation = errors.New("no mutation")
 
+type issueFamilyRowsObserverKey struct{}
+
 type IssueMutationScope struct {
 	archive           *scheduledIssueArchive
 	RelatedIDs        []string
@@ -305,6 +307,9 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		if bodies != nil {
 			raw = bodies[id]
+			if observe, ok := ctx.Value(issueFamilyRowsObserverKey{}).(func(map[string][]byte)); ok {
+				observe(bodies)
+			}
 		}
 		// Keep only a small target or the family locked for a status edit.
 		// The writer checks for intervening writes before using these rows.
