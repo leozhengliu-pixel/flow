@@ -96,7 +96,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
-- The issue title stays in the editor when a save fails, so Retry shows the text it will save.
+- If an issue title save fails while you keep typing, the latest title stays visible when you leave the field and Retry saves that text.
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
 - Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.

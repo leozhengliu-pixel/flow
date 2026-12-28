@@ -1,13 +1,14 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { makeBootstrap, project } from '@/test/fixtures'
+import { ProjectOverview } from './project-overview'
 import { ProjectDetailPage } from './project-detail-page'
 
-vi.mock('./project-overview', () => ({ ProjectOverview: ({ pickerRequest }: { pickerRequest?: { kind: string } }) => <div data-picker={pickerRequest?.kind}>overview body</div> }))
+vi.mock('./project-overview', () => ({ ProjectOverview: vi.fn(({ pickerRequest }: { pickerRequest?: { kind: string } }) => <div data-picker={pickerRequest?.kind}>overview body</div>) }))
 vi.mock('./project-activity', () => ({ ProjectActivity: () => <div>activity body</div> }))
 vi.mock('./project-details-sidebar', () => ({ ProjectDetailsSidebar: ({ pickerRequest }: { pickerRequest?: { kind: string } }) => <aside data-picker={pickerRequest?.kind}>details sidebar</aside> }))
 vi.mock('./project-insights', () => ({ ProjectInsights: () => <aside>insights panel</aside> }))
@@ -53,6 +54,26 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('project detail header and tabs', () => {
+  it('commits the latest project name on blur after a previous save is refused', async () => {
+    const real = await vi.importActual<typeof import('./project-overview')>('./project-overview')
+    await vi.mocked(ProjectOverview).withImplementation(real.ProjectOverview, async () => {
+      let refuse!: () => void
+      const onUpdate = vi.fn().mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('offline')) }))
+        .mockResolvedValue(undefined)
+      renderPage({ onUpdate })
+      const name = screen.getByLabelText('Project name')
+      fireEvent.change(name, { target: { value: 'First' } })
+      fireEvent.blur(name)
+      expect(onUpdate).toHaveBeenCalledExactlyOnceWith(project.id, { name: 'First' })
+      fireEvent.focus(name)
+      fireEvent.change(name, { target: { value: 'Second' } })
+      await act(async () => { refuse() })
+      await act(async () => { fireEvent.blur(name) })
+      expect(name).toHaveValue('Second')
+      expect(onUpdate).toHaveBeenLastCalledWith(project.id, { name: 'Second' })
+    })
+  })
+
   it('shows the Projects crumb only when opened from a projects list', async () => {
     const user = userEvent.setup()
     const { unmount } = renderPage()
