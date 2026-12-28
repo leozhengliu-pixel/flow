@@ -112,7 +112,7 @@ export function PersonHoverPreview({ person, projectName, workspaceName }: { per
 }
 
 export function PersonPicker({ deferMenu, menuProps, ariaLabel, closeOnSelect, emptyOptionLabel, emptyOptionShortcut, emptyOptionEnd, emptyOptionIcon, emptyTriggerLabel, hoverClassName, hoverContent, icon, label, multiple = false, onChange, optionHoverClassName, optionHoverContent, people, searchPlaceholder, searchShortcut, selectedId, selectedIds = [], showUnselectedGroupWhenEmpty = false, surfaceClassName, trigger, triggerClassName, unselectedGroupLabel, value, embedded = false, side, alignOffset, extraOptions = [], hideSearch = false, numberedOptions = false, open, onOpenChange, tooltip, tooltipShortcut }: {
-  ariaLabel: string
+  ariaLabel: string | ((selectedName?: string) => string)
   closeOnSelect?: boolean
   hideSearch?: boolean
   emptyOptionLabel?: string
@@ -200,7 +200,7 @@ export function PersonPicker({ deferMenu, menuProps, ariaLabel, closeOnSelect, e
     side={side}
     alignOffset={alignOffset}
     hideSearch={hideSearch}
-    ariaLabel={t(ariaLabel)}
+    ariaLabel={t(typeof ariaLabel === 'function' ? ariaLabel(selected?.label) : ariaLabel)}
     closeOnSelect={closeOnSelect}
     compact
     hoverClassName={hoverClassName}

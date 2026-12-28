@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { labelChoice } from '@/lib/labels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
 import { readFileSync } from 'node:fs'
@@ -623,4 +624,59 @@ it.each([30, 200, 201, 3000])('shows the same nested guide with hidden headers a
   await waitFor(() => expect(container.querySelector('[data-issue-row-id="1"]')).toBeInTheDocument())
   expect(container.querySelector('[data-issue-row-id="1"]')).toHaveAttribute('data-nested', 'true')
   expect(container.querySelector('[data-issue-row-id="2"]')).toHaveAttribute('data-nested', 'false')
+})
+
+it.each(['kept', 'removed', 'disabled', 'renamed'])('transfers the highlighted label across two moves when %s', async state => {
+  localStorage.setItem('flow:locale', 'en-US')
+  const alpha = { ...label, id: 'a', name: 'Alpha', groupId: undefined }
+  const alpine = { ...alpha, id: 'b', name: 'Alpine' }
+  const row = issueToExplorerRow(makeIssue({ labels: [alpha] }), 'flow')
+  const change = vi.fn()
+  const list = (id: string) => {
+    const options = explorerPropertyOptions(makeBootstrap({ labels: [alpha, alpine] }))
+    const labels = options.labels.filter(item => id !== 'third' || state !== 'removed' || item.id !== 'b').map(item =>
+      id === 'third' && item.id === 'b' ? { ...item, disabled: state === 'disabled', label: state === 'renamed' ? 'Blue' : item.label } : item)
+    return <I18nProvider><MyIssuesList groups={[{ id, label: id, issues: [row] }]} onPropertyChange={change}
+      displayProperties={new Set(['labels'])} propertyOptions={{ ...options, labels }}/></I18nProvider>
+  }
+  const view = render(list('first'))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+  await userEvent.type(await screen.findByRole('textbox'), 'Al{End}')
+  const current = () => document.getElementById(screen.getByRole('textbox').getAttribute('aria-activedescendant') ?? '')
+  expect(current()).toHaveTextContent('Alpine')
+  view.rerender(list('second'))
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
+  expect.soft(current()).toHaveTextContent('Alpine')
+  view.rerender(list('third'))
+  await waitFor(() => expect(screen.getByRole('textbox')).toHaveFocus())
+  if (state === 'kept') {
+    await userEvent.keyboard('{Enter}')
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'labels', 'b')
+  } else {
+    expect(screen.getByRole('textbox')).not.toHaveAttribute('aria-activedescendant')
+    await userEvent.keyboard('{Enter}')
+    expect(change).not.toHaveBeenCalled()
+    await userEvent.keyboard('{Home}{Enter}')
+    expect(change).toHaveBeenCalledExactlyOnceWith(row, 'removeLabel', 'a')
+  }
+})
+
+it('closes the status picker before its own choice moves the row', async () => {
+  localStorage.setItem('flow:locale', 'en-US')
+  const change = vi.fn()
+  const options = explorerPropertyOptions(makeBootstrap())
+  function List() {
+    const [moved, setMoved] = useState(false)
+    const state = moved ? backlog : started
+    const row = issueToExplorerRow(makeIssue({ state }), 'flow')
+    return <MyIssuesList propertyOptions={options} groups={[{ id: state.id, label: state.name, issues: [row] }]}
+      displayProperties={new Set(['status'])} onPropertyChange={(_, property, id) => { change(property, id); setMoved(true) }}/>
+  }
+  render(<I18nProvider><List/></I18nProvider>)
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  await userEvent.type(await screen.findByRole('textbox'), 'Backlog{Enter}')
+  const trigger = await screen.findByRole('combobox', { name: /Current status is Backlog/ })
+  expect.soft(trigger).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.keyboard('{Enter}')
+  expect(change).toHaveBeenCalledExactlyOnceWith('status', backlog.id)
 })

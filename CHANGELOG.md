@@ -8,6 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Team Documents skips redrawing the list when a teammate edits an unrelated issue.
+- My Issues keeps the same relative date filter while grouped results load.
+- Filtered lists and boards show matching issues or a loading error while the hidden issue count is still being fetched.
+- Filtered lists and boards share a date cutoff for rows and totals. They refresh in place at local midnight and keep your page when you return to the tab.
 - A focused issue title follows teammates’ renames until you start typing.
 - The team name in settings keeps your changes while a teammate updates the team.
 - Project and initiative names, summaries and descriptions keep your edits when a teammate makes a change. Milestone names and descriptions do too.
@@ -25,17 +28,19 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - View names follow teammates’ renames until you start typing. Removing an initiative view closes its editor even if the view returns.
 - Person previews open from the keyboard again after a cancelled touch.
 - Project chat groups and settings follow the latest request when you refresh or switch providers.
-- Project details and Overview show renamed statuses and leads, including their accessible names.
+- Project details and Overview show renamed statuses and leads, including their accessible names. Opening the lead picker keeps the same value when the previous lead leaves the directory.
 - Inbox notification times update while the page stays open.
 - Time in status updates each minute on visible rows in Assigned, Cycle and saved lists.
 - Workspace issue lists and Insights keep the latest status name and color while a label change saves.
 - Person previews open after one mouse move in development builds.
 - When you select an Insights bar, issue details keep the status name returned with each issue until a newer workflow change arrives.
-- Filtered issue lists refresh the hidden issue count with the list during bursts of teammate edits.
+- Filtered issue lists refresh the hidden issue count once per local edit and share the list refresh during bursts of teammate edits.
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
-- My issues clears the split preview if access to the issues behind an Insights bar is refused.
+- My issues keeps a refused or removed preview closed when you leave Insights and restores your selection after a successful reconnect.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
-- In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups.
+- In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups. The highlighted choice follows it only while still visible and available.
+- Choosing a status closes the picker even when the issue moves to a different group.
+- Boards ignore drops on another copy of the same issue and skip labels already on the card. You can still reorder cards within a column.
 - The label picker stays open when you remove the last label from a list row or board card.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
 - Issue lists keep the new label name when a teammate renames a label while you’re adding it.

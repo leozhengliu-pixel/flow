@@ -10,7 +10,8 @@ import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { I18nProvider } from '@/i18n/i18n'
 import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { backlog, makeBootstrap, makeIssue } from '@/test/fixtures'
-import type { BootstrapData } from '@/types/flow'
+import type { BootstrapData, SavedView } from '@/types/flow'
+import { encodeFiltersParam } from './advanced-filter'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { IssueExplorerPage } from './issue-explorer-page'
 
@@ -25,14 +26,16 @@ afterEach(() => {
 
 const pages = ['workspace', 'assigned'] as const
 
-function showPage(page: typeof pages[number] | 'activity', data: BootstrapData, options: Partial<MyIssuesDisplayOptions>) {
+function showPage(page: typeof pages[number] | 'activity', data: BootstrapData, options: Partial<MyIssuesDisplayOptions>, saved = false) {
   const slug = data.workspace.urlKey
   const key = page === 'workspace' ? `${slug}:issue-explorer:workspace:all` : `${slug}:my-issues:${page}`
-  localStorage.setItem(`${key}:display`, JSON.stringify({ layout: 'list', grouping: 'none', ordering: 'priority', nestedSubIssues: false, ...options, properties: [...options.properties ?? ['id']] }))
+  const display = { layout: 'list', grouping: 'none', ordering: 'priority', nestedSubIssues: false, ...options, properties: [...options.properties ?? ['id']] }
+  localStorage.setItem(`${key}:display`, JSON.stringify(display))
+  const savedView: SavedView | undefined = saved ? { id: 'view-1', name: 'Mine', description: '', resource: 'issues', scope: 'personal', ownerId: data.viewer.id, view: 'all', filters: [], display, createdAt: '', updatedAt: '' } : undefined
   const props = { onOpenIssue: vi.fn(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
   const pageView = (data: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
     {page === 'workspace'
-      ? <IssueExplorerPage {...props} data={data} scope={{ kind: 'workspace' }} view="all" viewHref={view => `#${view}`} onNavigateView={vi.fn()}/>
+      ? <IssueExplorerPage {...props} savedView={savedView} data={data} scope={{ kind: 'workspace' }} view="all" viewHref={view => `#${view}`} onNavigateView={vi.fn()}/>
       : <MyIssuesPage {...props} data={data} initialView={page} renderIssuePreview={issue => <div title={issue.title}>Preview {issue.identifier}</div>}/>}
   </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider></MemoryRouter>
   const view = render(pageView(data))
@@ -319,5 +322,183 @@ it('refreshes the hidden total with the paged list for remote edits and immediat
     refresh({ issues: [makeIssue({ priority: 1 })] })
     await advance(0)
     expect(screen.getByText('7 issues')).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
+
+it.each(['refusal', 'removal', 'reconnect'])('checks the Assigned preview after closing a drill on %s', async reason => {
+  const { matches, link } = await splitDrill()
+  if (reason === 'reconnect') await act(async () => { fireEvent.click(link) })
+  else {
+    vi.mocked(api.listIssueRecords).mockRejectedValue(new api.ApiError('Denied', 403))
+    vi.mocked(api.listIssueRecordGroups).mockRejectedValue(new api.ApiError('Denied', 403))
+  }
+  const detail = { workspaceKey: 'workspace', eventId: 'sync', ...(reason === 'removal' ? { removedIssueIds: [matches[0].id] } : { force: true, reconnect: true }) }
+  await refreshDrill(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail })))
+  if (reason === 'reconnect') {
+    expect(screen.getByText('Preview TST-2')).toBeVisible()
+    // Applying the event repeats its ID after the announcement.
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { ...detail, reconnect: undefined, appliedEventId: 'sync' } })) })
+    expect(screen.getByText('Preview TST-2')).toBeVisible()
+    fireEvent.keyDown(document.body, { key: 'k' })
+    expect(await screen.findByText('Preview TST-1')).toBeVisible()
+  } else {
+    expect(await screen.findByText('Could not load insights')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Close view insights' }))
+    expect(await screen.findByText('Could not load issues')).toBeVisible()
+    fireEvent.keyDown(document.body, { key: 'j' })
+    expect(screen.queryByText(/^Preview TST-/)).toBeNull()
+  }
+})
+
+const high = { id: 'p', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' } as const
+const windows = ['pastDay', 'pastWeek', 'pastMonth'] as const
+const layouts = ['list', 'board'] as const
+const rollingCases = windows.flatMap(completedWindow => layouts.flatMap(layout =>
+  [true, false].flatMap(saved => [true, false].map(match => ({ completedWindow, layout, saved, match })))))
+
+it.each(rollingCases)('settles delayed $completedWindow reads on $layout (saved=$saved, match=$match)', async ({ completedWindow, layout, saved, match }) => {
+  const url = location.href
+  if (saved) history.replaceState(null, '', '?filter=' + encodeFiltersParam([high]))
+  else localStorage.setItem('workspace:issue-explorer:workspace:all:filters', JSON.stringify([high]))
+  const items = match ? [makeIssue({ priority: 2 })] : []
+  const later = () => new Promise<void>(resolve => setTimeout(resolve, 1))
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => {
+    await later()
+    return { groups: match ? [{ value: 'all', count: 1 }] : [] }
+  })
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async query => {
+    await later()
+    return { items, total: query?.includeTotal ? 3 : items.length, hasMore: false }
+  })
+  const counts = vi.spyOn(api, 'listInsightCounts').mockImplementation(async () => {
+    await later()
+    return { kind: 'insightCountsV1', complete: false, fallback: 'pages' }
+  })
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+  }
+  const calls = () => [groups.mock.calls.length, records.mock.calls.length, counts.mock.calls.length]
+  vi.useFakeTimers({ now: new Date(2026, 10, 1, 11) })
+  try {
+    const cutoff = Date.now()
+    const refresh = showPage('workspace', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {}, favorites: [], subscriptions: [] }), { layout, completedWindow }, saved)
+    await settle()
+    expect(calls()).toEqual([1, 2, 0])
+    const since = new Date(cutoff - [1, 7, 30][windows.indexOf(completedWindow)] * 86400000).toISOString()
+    expect(JSON.stringify(groups.mock.calls[0][0].filter)).toContain(since)
+    expect(JSON.stringify(records.mock.calls.find(([query]) => query?.includeTotal)?.[0]?.filter)).toContain(since)
+    if (match) expect(screen.getByText(items[0].title)).toBeVisible()
+    else expect(screen.getAllByRole('button', { name: 'Clear Filters' })[0]).toBeVisible()
+    refresh({})
+    const toggle = screen.getByRole('button', { name: saved ? 'Open view insights' : 'Open insights' })
+    fireEvent.click(toggle)
+    await settle()
+    expect(calls()).toEqual([1, 3, 1])
+    fireEvent.click(toggle)
+    await settle()
+    expect(calls()).toEqual([1, 3, 1])
+    await act(async () => { await vi.advanceTimersByTimeAsync(60000) })
+    await settle()
+    expect(calls()).toEqual([1, 3, 1])
+    await act(async () => { await vi.advanceTimersByTimeAsync(new Date().setHours(24, 0, 0, 0) - Date.now()) })
+    await settle()
+    expect(calls()).toEqual([2, 5, 1])
+    expect(JSON.stringify(groups.mock.calls[1][0].filter)).not.toContain(since)
+  } finally {
+    vi.useRealTimers()
+    history.replaceState(null, '', url)
+  }
+})
+
+it.each(layouts)('publishes the filtered %s before the optional total and retries a failed page', async layout => {
+  localStorage.setItem('workspace:issue-explorer:workspace:all:filters', JSON.stringify([high]))
+  const item = makeIssue({ priority: 2 })
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  let refuse = true
+  const signals: AbortSignal[] = []
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async (query, signal) => {
+    if (query?.includeTotal) {
+      signals.push(signal!)
+      return new Promise(() => {})
+    }
+    if (refuse) throw new api.ApiError('Invalid page', 400)
+    return { items: [item], total: 1, hasMore: false }
+  })
+  showPage('workspace', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout, properties: new Set(['id', 'priority']) })
+  await act(async () => {})
+  expect(screen.getByText('Could not load issues')).toBeVisible()
+  refuse = false
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText(item.title)).toBeVisible()
+  expect(signals.map(signal => signal.aborted)).toEqual([true, false])
+  fireEvent.click(document.querySelector('[data-property="priority"]')!)
+  expect(await screen.findByRole('option', { name: /Low/ })).toBeVisible()
+  expect(records).toHaveBeenCalledTimes(4)
+})
+
+it.each(layouts)('keeps one immediate total through a local %s refresh and renews on invalidation', async layout => {
+  localStorage.setItem('workspace:issue-explorer:workspace:all:filters', JSON.stringify([high]))
+  const item = makeIssue({ priority: 2 })
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+  const signals: AbortSignal[] = []
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  vi.spyOn(api, 'listIssueRecords').mockImplementation(async (query, signal) => {
+    if (query?.includeTotal) {
+      signals.push(signal!)
+      if (signals.length === 2) await pending
+    }
+    return { items: [item], total: 3, hasMore: false }
+  })
+  vi.useFakeTimers()
+  try {
+    const refresh = showPage('workspace', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout, properties: new Set(['id', 'priority']) })
+    await act(async () => {})
+    fireEvent.click(document.querySelector('[data-property="priority"]')!)
+    expect(screen.getByRole('option', { name: /Low/ })).toBeVisible()
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    refresh({ issues: [{ ...item, priority: 4, version: 2 }] })
+    expect(signals).toHaveLength(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+    expect(groups).toHaveBeenCalledTimes(2)
+    expect(signals).toHaveLength(2)
+    expect(signals[1].aborted).toBe(false)
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
+    expect(signals[1].aborted).toBe(true)
+    expect(signals).toHaveLength(3)
+    await act(async () => release())
+    fireEvent.click(document.querySelector('[data-property="priority"]')!)
+    expect(screen.getByRole('option', { name: /High/ })).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
+
+it('settles delayed Assigned reads with a relative filter and subgroups', async () => {
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  localStorage.setItem('workspace:my-issues:assigned:filters', JSON.stringify([
+    { id: 'recent', field: 'dates', fieldLabel: 'Dates', operator: 'is', value: 'created:-1w', valueLabel: '1 week ago' },
+  ]))
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 1))
+    return { items: [makeIssue({ createdAt: new Date(2026, 10, 2, 10).toISOString() })], total: 1, hasMore: false }
+  })
+  vi.useFakeTimers({ now: new Date(2026, 10, 2, 11) })
+  try {
+    const refresh = showPage('assigned', data, { grouping: 'status', subGrouping: 'priority' })
+    for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    expect(records).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(records.mock.calls[0][0]?.filter)).toContain('createdAt')
+    expect(screen.getByText('Test issue')).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+    const issues = [makeIssue({ id: 'other', title: 'Updated' })]
+    linkRemoteIssues(data.issues, issues)
+    refresh({ issues })
+    expect(records).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Test issue')).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(new Date().setHours(24, 0, 0, 0) - Date.now()) })
+    for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    expect(records).toHaveBeenCalledTimes(2)
+    expect(records.mock.calls[1][0]?.filter).not.toEqual(records.mock.calls[0][0]?.filter)
+    fireEvent.click(within(screen.getByText('Test issue').closest('a')!).getByRole('checkbox'))
+    expect(screen.getByRole('toolbar', { name: '1 selected issue' })).toBeVisible()
   } finally { vi.useRealTimers() }
 })

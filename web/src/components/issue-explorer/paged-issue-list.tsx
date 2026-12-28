@@ -61,9 +61,10 @@ async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, sign
 /** One loaded identifier per team key and digit count: the column is sized from these. */
 const EMPTY_IDENTIFIERS: ReadonlyMap<string, string> = new Map()
 
-export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, readBaseTotal, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
+export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, readBaseTotal, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
   data: BootstrapData
   query: IssueQueryInput
+  queryAtOpen?: IssueQueryInput
   onOpenIssueRecord: (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor) => void
   onTotalChange?: (count: number) => void
   readBaseTotal?: (signal: AbortSignal) => Promise<void>
@@ -93,7 +94,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const hideGroupHeaders = Boolean(rowProps.hideGroupHeaders) || query.groupBy === 'none'
   const [generation, readController] = useIssueReadGeneration(workspaceKey, false)
   const authority = JSON.stringify([viewerId, workspaceKey, data.workspace.id, data.sync?.authzEpoch, generation])
-  const signature = pagedIssueListSignature(viewerId, authority, query)
+  // Midnight changes the request, while the same view keeps its pages and mounted rows.
+  const requestKey = pagedIssueListSignature(viewerId, authority, query)
+  const signature = queryAtOpen ? pagedIssueListSignature(viewerId, authority, nested ? { ...queryAtOpen, nested: true } : queryAtOpen) : requestKey
   const [fullRetry, setRetry] = useState(0)
   const [estimateRevision, setEstimateRevision] = useState(0)
   const [orderRevision, setOrderRevision] = useState(0)
@@ -102,6 +105,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const pointsPending = useRef(false)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const active = useRef<ListRequest | undefined>(undefined)
+  // A local edit starts its total immediately. Its trailing list reload takes over that read.
+  const localTotal = useRef<AbortController>(undefined)
+  const cancelLocalTotal = useCallback(() => { localTotal.current?.abort(); localTotal.current = undefined }, [])
+  useEffect(() => cancelLocalTotal, [cancelLocalTotal, signature, readBaseTotal])
   // Set once the refresh timer fires, until that reload starts: it reads after any write that lands meanwhile.
   const reloadQueued = useRef(false)
   // A load or page fetch still in flight is never abandoned for a write: on a busy workspace the next write lands
@@ -221,6 +228,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const readFailed = useCallback((request: ListRequest, error: unknown) => {
     if (request.abort.signal.aborted) return
     if (readRefused(error)) {
+      cancelLocalTotal()
       request.abort.abort()
       request.retryTimer?.abort()
       edits.current.cancel()
@@ -234,12 +242,17 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       setLoading(false)
     }
     setError(error instanceof Error ? error.message : String(error))
-  }, [cache, updateGroups, setLoading, setError])
+  }, [cache, updateGroups, setLoading, setError, cancelLocalTotal])
   useEffect(() => {
     const request: ListRequest = { removals: new Set(), signature, session: currentReadSession(), abort: readController(), pending: new Set<string>(), pageParts: new Map(), pageFailures: 0, ready: false, settled: false, outdated: false }
     // A forced refresh already cleared the selection, records and groups together.
     const cleared = active.current?.cleared && loadingRef.current && !groupsRef.current.length &&
       !cachedState.groups.length && !cache.retainedEntities && !groupSelection.current.records.size
+    const inherited = reloadQueued.current && localTotal.current
+    if (inherited) {
+      localTotal.current = undefined
+      request.abort.signal.addEventListener('abort', () => inherited.abort(), { once: true })
+    } else cancelLocalTotal()
     active.current = request
     reloadQueued.current = false
     pointsPending.current = false
@@ -269,10 +282,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const pageFor = (value: string) => part('page:' + value, () => firstPage(value, part))
       // Start the likely first page alongside counts. Only successful work is reused.
       const initial = haveCounts || firstGroup === undefined ? undefined : pageFor(firstGroup).then(page => ({ page }), error => ({ error }))
+      if (readBaseTotal && !inherited) void part('base', () => readBaseTotal(request.abort.signal)).catch(() => undefined)
       const [result, totals] = await Promise.all([
         part('groups', () => listIssueRecordGroups(initialQuery, request.abort.signal, workspaceKey).catch(checkRefusal)),
         separateTotal ? part('total', () => listIssueRecordGroups({ ...initialQuery, groupBy: 'none', nested: false }, request.abort.signal, workspaceKey).catch(checkRefusal)) : undefined,
-        readBaseTotal && part('base', () => readBaseTotal(request.abort.signal)),
       ])
       if (request.abort.signal.aborted) return
       haveCounts = true
@@ -322,7 +335,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         settle(request)
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
-  }, [readBaseTotal, readController, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
+  }, [cancelLocalTotal, readBaseTotal, readController, requestKey, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
   const [mounted] = useState(() => new Set<{ id: string }>())
   const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
     const { selectedIds, onSelectIssue } = rowProps
@@ -360,6 +373,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
+      cancelLocalTotal()
       detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
@@ -420,12 +434,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
-  }, [cache, invalidateSelection, requestRefresh, updateGroups])
+  }, [cache, cancelLocalTotal, invalidateSelection, requestRefresh, updateGroups])
   const observedIssues = useRef(data.issues)
   useEffect(() => {
     if (observedIssues.current === data.issues) return
     // Merging a summary creates a new object. The whole series still identifies remote edits.
     const foreign = onlyRemoteIssues(observedIssues.current, data.issues)
+    cancelLocalTotal()
     const oldRecords = issueIndex(observedIssues.current)
     observedIssues.current = data.issues
     let refresh = false, updated = false, estimatesChanged = false
@@ -460,7 +475,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (readBaseTotal && (!foreign || !refresh && !edits.current.pending())) {
       const read = () => { if (active.current) void readBaseTotal(active.current.abort.signal) }
       if (foreign) edits.current.changed(read)
-      else read()
+      else if (refresh || updated && edits.current.pending()) {
+        localTotal.current = new AbortController()
+        void readBaseTotal(localTotal.current.signal)
+      } else read()
     }
     if (refresh && foreign) {
       pointsPending.current ||= estimatesChanged
@@ -474,7 +492,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     // Publish loaded rows and their actions while the server checks order and membership.
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, data.issues, invalidateSelection, readBaseTotal, requestRefresh, rowProps.selectedIds])
+  }, [cache, cancelLocalTotal, data.issues, invalidateSelection, readBaseTotal, requestRefresh, rowProps.selectedIds])
   const acceptPage = useCallback((request: ListRequest, group: string, index: number, cursor: string | undefined,
     { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean) => {
     request.removals.delete(removed)

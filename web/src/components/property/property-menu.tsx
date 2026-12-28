@@ -166,8 +166,8 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
   const row = useContext(RowMenuContext)
   const saved = row?.moves.get(row.id)
-  const initialQuery = !embedded && !disabled && controlledOpen === undefined && saved?.label === label ? saved.query : undefined
-  const [localOpen, setLocalOpen] = useState(initialQuery !== undefined)
+  const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label ? saved : undefined
+  const [localOpen, setLocalOpen] = useState(transfer !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
   const present = useExitPresence(open)
   const options = useMemo(() => typeof sourceOptions === 'function' ? sourceOptions(present) : sourceOptions, [sourceOptions, present])
@@ -177,7 +177,11 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     const person = optionPerson(option, label, directory.users)
     return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person } : option
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
-  const setOpen = (next: boolean) => { setLocalOpen(next); onOpenChange?.(next) }
+  const setOpen = (next: boolean) => {
+    if (!next && row?.moves.get(row.id)?.label === label) row.moves.delete(row.id)
+    setLocalOpen(next)
+    onOpenChange?.(next)
+  }
   const [activeTrigger, setActiveTrigger] = useState<string>()
   const [hoverOpen, setHoverOpen] = useState(false)
   // A press hides the tooltip before click opens the menu. Escape returns focus
@@ -232,7 +236,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const kind = explicitKind ?? (multiple && label === 'Labels' ? 'labels' : label === 'Project' ? 'project' : 'standard')
   const orderedOptions = useMemo(() => kind === 'labels' ? menuOptions.map(option => option.groupLabel ? { ...option, keywords: `${option.keywords ?? ''} ${option.groupLabel}` } : option) : multiple ? [...menuOptions.filter(option => selectedSet.has(option.id)), ...menuOptions.filter(option => !selectedSet.has(option.id))] : menuOptions, [menuOptions, multiple, kind, selectedSet])
   const { inputRef: commandInputRef, ...command } = usePropertyCommand<MenuRow>({
-    initialQuery,
+    transfer,
     highlightOnOpen: kind !== 'labels' && highlightOnOpen,
     autoFocus: kind !== 'project-labels',
     closeOnSelect: closeOnSelect ?? !multiple,
@@ -252,9 +256,9 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // A moving row reads the search before the previous group unmounts it.
   useLayoutEffect(() => {
     if (!row || !open || embedded || controlledOpen !== undefined) return
-    row.moves.set(row.id, { label, query: command.query })
+    row.moves.set(row.id, { label, query: command.query, activeId: command.activeId })
     return () => { row.moves.delete(row.id) }
-  }, [row, open, embedded, controlledOpen, label, command.query])
+  }, [row, open, embedded, controlledOpen, label, command.query, command.activeId])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return
     if (document.activeElement === document.body) commandInputRef.current?.focus({ preventScroll: true })
@@ -280,7 +284,9 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   }) : undefined
   const labelRowCount = labelRows?.length ?? 0
   // A short search can match a child before its path is displayed.
-  if (labelRows && command.activeId !== undefined && !labelRows.some(row => row.id === command.activeId) &&
+  if (command.restoring && !(labelRows ?? command.filteredOptions).some(row => row.id === command.activeId && !row.disabled)) {
+    command.setActiveId(null)
+  } else if (labelRows && command.activeId !== undefined && !labelRows.some(row => row.id === command.activeId) &&
       command.filteredOptions.some(option => option.id === command.activeId)) {
     command.setActiveId(labelRows.find(row => !row.disabled)?.id)
   }
@@ -432,7 +438,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     }
     if (event.key === 'Enter' && event.target === commandInputRef.current) {
       // Losing the last match must not turn Enter into a create or first-row action.
-      if (labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
+      if (command.waiting || labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
       if (!command.filteredOptions.length && (canCreateLabel || canCreateMilestone || canCreateStandard)) {
         event.preventDefault()
         if (canCreateLabel) createLabel()
