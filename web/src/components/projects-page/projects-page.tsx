@@ -17,6 +17,7 @@ import { customerFilterOptions } from '@/components/issue-explorer/issue-explore
 import type { ProjectCustomerFilterChoice } from './project-customer-filter'
 import { currentProjectMilestone, type indexMilestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
+import { savedViewEdits } from '@/components/issue-explorer/saved-view-edits'
 import { SavedViewEditor, SavedViewMenu, type SavedViewTarget } from '@/components/issue-explorer/saved-view-editor'
 import { NewProjectDialog, type NewProjectDraft, type NewProjectMilestoneDraft } from './new-project-dialog'
 import { projectPeopleChoices } from './project-people'
@@ -835,9 +836,8 @@ export function ProjectsPage({
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: owner and resource stay; scope moves only through "Save to".
-        const destination = target ?? initialSaveTarget
         const snapshot = savedViewSnapshot()
-        await onUpdateSavedView(savedView.id, { name, description, ...visual, filters: snapshot.filters, display: snapshot.display, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
+        await onUpdateSavedView(savedView.id, savedViewEdits({ ...savedView, display: { properties: DEFAULT_PROJECTS_DISPLAY.properties, ...savedView.display } }, openedSettings, { ...snapshot, name, description, ...visual }, target === initialSaveTarget ? undefined : target))
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })

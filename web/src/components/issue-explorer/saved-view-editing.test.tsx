@@ -41,19 +41,28 @@ afterEach(() => history.replaceState(null, '', '/'))
 
 describe('editing a saved view', () => {
   describe.each(['issues', 'projects'] as const)('%s list', resource => {
-    function editor() {
-      const { data, savedView } = setup({ resource, description: 'Old' })
+    function editor(overrides: Partial<SavedView> = {}) {
+      const { data, savedView } = setup({ resource, description: 'Old', ...overrides })
       const update = vi.fn().mockResolvedValue(savedView)
-      const view = (name: string, description: string) => {
-        const props = { savedView: { ...savedView, name, description }, editingView: true, onUpdateSavedView: update }
+      const view = (name: string, description: string, changes?: Partial<SavedView>) => {
+        const props = { savedView: { ...savedView, name, description, ...changes }, editingView: true, onUpdateSavedView: update }
         return resource === 'issues' ? page(data, props) : <I18nProvider>
           <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
         </I18nProvider>
       }
       const { rerender } = render(view(savedView.name, savedView.description))
-      return { update, refresh: (text: string) => rerender(view(text, text)),
+      return { update, receive: (changes: Partial<SavedView>) => rerender(view(savedView.name, savedView.description, changes)), refresh: (text: string) => rerender(view(text, text)),
         name: screen.getByLabelText('View name'), description: screen.getByLabelText('Description (optional)') }
     }
+
+    it('sends only a rename after a teammate changes filters and display', async () => {
+      const { name, description, receive, update } = editor({ filters: [urgent], description: '' })
+      fireEvent.change(name, { target: { value: 'Local' } })
+      receive({ filters: [high], display: { grouping: 'priority' }, scope: 'workspace' })
+      expect.soft(description).toHaveValue('')
+      await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: 'Local' })
+    })
 
     it.each([false, true])('closes an unchanged list view without saving, peer refresh %s', async peer => {
       const { name, refresh, update } = editor()
@@ -95,7 +104,8 @@ describe('editing a saved view', () => {
       refresh('Third')
       expect(update).not.toHaveBeenCalled()
       await act(async () => { fireEvent.keyDown(name, { key: 'Enter' }) })
-      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', expect.objectContaining({ name: 'Same', description: edited ? 'Same' : 'Third' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', edited ? { name: 'Same', description: 'Same' } : { name: 'Same' })
+      expect({ description: 'Third', ...update.mock.calls[0][1] }).toMatchObject({ name: 'Same', description: edited ? 'Same' : 'Third' })
     })
   })
 
@@ -159,7 +169,8 @@ describe('editing a saved view', () => {
     await user.click(within(card).getByRole('button', { name: /^Save$/ }))
     await waitFor(() => expect(update).toHaveBeenCalledOnce())
     const input = update.mock.calls[0][1]
-    expect(input).toMatchObject({ name: 'Renamed', scope: 'personal', teamId: '', filters: [urgent] })
+    expect(input).toEqual({ name: 'Renamed' })
+    expect({ ...savedView, ...input }).toMatchObject({ name: 'Renamed', scope: 'personal', teamId: '', filters: [urgent] })
     expect(input).not.toHaveProperty('ownerId')
     expect(input).not.toHaveProperty('resource')
     expect(finish).toHaveBeenCalled()
@@ -176,13 +187,29 @@ describe('editing a saved view', () => {
     expect(finish).toHaveBeenCalledOnce()
   })
 
+  it('keeps newer display options while changing layout', async () => {
+    const user = userEvent.setup()
+    const { data, savedView } = setup({ display: { layout: 'list', showEmptyGroups: false } })
+    const update = vi.fn().mockResolvedValue(savedView)
+    const view = (savedView: SavedView) => page(data, { savedView, editingView: true, onUpdateSavedView: update })
+    const { rerender } = render(view(savedView))
+    await user.click(screen.getByRole('button', { name: 'Display options' }))
+    await user.click(screen.getByRole('tab', { name: 'Board' }))
+    await user.keyboard('{Escape}')
+    rerender(view({ ...savedView, display: { layout: 'list', showEmptyGroups: true } }))
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update.mock.calls[0][1].display).toMatchObject({ layout: 'board', showEmptyGroups: true })
+  })
+
   it('saves an edit to just the filters', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup()
     const update = vi.fn().mockResolvedValue(savedView)
     render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
     await addPriorityFilter(user, /Urgent/)
+    expect(screen.getByLabelText('Description (optional)')).toHaveValue('Issues with urgent priority')
     await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(Object.keys(update.mock.calls[0][1])).toEqual(['filters'])
     expect(update).toHaveBeenCalledWith(savedView.id, expect.objectContaining({ filters: [expect.objectContaining({ field: 'priority' })] }))
   })
 
