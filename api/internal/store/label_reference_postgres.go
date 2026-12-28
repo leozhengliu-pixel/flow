@@ -20,7 +20,7 @@ type labelReferenceBatch struct {
 
 // Walk each index in its own collation, then take the union of both
 // sources and all label batches in the byte order of the other writers.
-func visitPostgresLabelReferences(ctx context.Context, tx *sqlTx, workspace string, ids []string, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead, sources ...labelReferenceSource) error {
+func visitPostgresLabelReferences(ctx context.Context, tx *sqlTx, workspace string, ids []string, visit labelReferenceVisitor, work *ResourceRead, sources ...labelReferenceSource) error {
 	const pageSize = 100
 	var keys []RecordKey
 	seen := map[RecordKey]*labelReferenceBatch{}
@@ -103,10 +103,11 @@ func visitPostgresLabelReferences(ctx context.Context, tx *sqlTx, workspace stri
 			end++
 		}
 		var suffix string
+		var bindings []any
 		if end == len(keys) {
-			suffix = tail
+			suffix, bindings = tail, tailArgs
 		}
-		if err := group.lockAndVisit(ctx, tx, workspace, keys[:end], visit, work, suffix, tailArgs); err != nil {
+		if err := group.lockAndVisit(ctx, tx, workspace, keys[:end], visit, work, suffix, bindings); err != nil {
 			return err
 		}
 		keys = keys[end:]
@@ -175,7 +176,7 @@ func admitLabelPage(ctx context.Context, work *ResourceRead, keys []RecordKey, s
 	return release
 }
 
-func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit func(metadataRecordKey, metadataRecord) error, work *ResourceRead, tail string, tailArgs []any) error {
+func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit labelReferenceVisitor, work *ResourceRead, tail string, tailArgs []any) error {
 	where, args := recordFencePredicate(workspace, keys, false)
 	if b.indexed {
 		// The catalog identified candidates. Check the current label IDs
@@ -195,26 +196,8 @@ func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, worksp
 		table += " FORCE INDEX (PRIMARY)"
 	}
 	from := table + " WHERE " + where + order + fenceLock(tx, true)
-	visitPage := func(from string, args []any) error {
-		page, err := readLabelReferencePage(ctx, tx, "SELECT field,record_key,collection_order,data"+from, args, false)
-		if err != nil {
-			return err
-		}
-		if len(page) != len(keys) {
-			return ErrConcurrentWrite
-		}
-		for i, item := range page {
-			if item.key != (metadataRecordKey{keys[i].Kind, keys[i].ID}) {
-				return ErrConcurrentWrite
-			}
-			if err := visit(item.key, item.row); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	if work == nil {
-		return visitPage(from, args)
+		return visitLabelPage(ctx, tx, workspace, keys, visit, from, args, false)
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT "+labelDataLength(tx)+from, args...)
 	if err != nil {
@@ -238,10 +221,7 @@ func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, worksp
 	if release := admitLabelPage(ctx, work, keys, sizes); release != nil {
 		defer release()
 		where, args := recordFencePredicate(workspace, keys, false)
-		if tail != "" {
-			args = append(args, tailArgs...)
-		}
-		return visitPage(table+" WHERE "+where+tail+order, args)
+		return visitLabelPage(ctx, tx, workspace, keys, visit, table+" WHERE "+where+tail+order, append(args, tailArgs...), true)
 	}
 	for i, key := range keys {
 		release, err := work.retain(ctx, 8*sizes[i]+2048)
@@ -261,7 +241,7 @@ func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, worksp
 			err = ErrConcurrentWrite
 		}
 		if err == nil {
-			err = visit(k, row)
+			err = visit(k, row, nil)
 		}
 		release()
 		if err != nil {
@@ -269,4 +249,58 @@ func (b labelReferenceBatch) lockAndVisit(ctx context.Context, tx *sqlTx, worksp
 		}
 	}
 	return nil
+}
+
+func visitLabelPage(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, visit labelReferenceVisitor, from string, args []any, admitted bool) error {
+	page, err := readLabelReferencePage(ctx, tx, "SELECT field,record_key,collection_order,data"+from, args, false)
+	if err != nil {
+		return err
+	}
+	if len(page) != len(keys) {
+		return ErrConcurrentWrite
+	}
+	// Only group ordinary replacements within an admitted single-field page.
+	field := keys[0].Kind
+	group := admitted && field == keys[len(keys)-1].Kind && field != "favorites" && field != "subscriptions"
+	var ids []string
+	var values []any
+	keyBytes, body := 0, 0
+	for i, item := range page {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if item.key != (metadataRecordKey{keys[i].Kind, keys[i].ID}) {
+			return ErrConcurrentWrite
+		}
+		var queue func([]byte)
+		if group {
+			queue = func(data []byte) {
+				ids = append(ids, item.key.key)
+				values = append(values, item.key.key, data)
+				keyBytes += len(item.key.key)
+				body += len(data) + len(item.key.key)
+			}
+		}
+		if err := visit(item.key, item.row, queue); err != nil {
+			return err
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	where, bindings := bindList("record_key", ids)
+	query := "UPDATE workspace_metadata_records SET data=CASE record_key" + strings.Repeat(" WHEN ? THEN ?", len(ids)) + " ELSE data END WHERE workspace_key=? AND field=? AND " + where
+	const point = "UPDATE workspace_metadata_records SET data=? WHERE workspace_key=? AND field=? AND record_key=?"
+	// CASE binds each key twice. Keep the point writes if batching would
+	// increase the transaction byte charge or exceed the page budget.
+	if body > MetadataRecordPageMaxBytes || len(query)+keyBytes > len(point)*len(ids) {
+		for i, id := range ids {
+			if _, err := tx.ExecContext(ctx, point, values[2*i+1], workspace, field, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, query, append(append(values, workspace, field), bindings...)...)
+	return err
 }

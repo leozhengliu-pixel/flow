@@ -327,7 +327,7 @@ func TestPointLabelDeleteCatalogPages(t *testing.T) {
 	})
 	visits := map[string]int{}
 	var order []string
-	err := visitLabelReferenceCandidates(observed, tx, workspace, []string{"projects"}, ids, true, func(k metadataRecordKey, _ metadataRecord) error {
+	err := visitLabelReferenceCandidates(observed, tx, workspace, []string{"projects"}, ids, true, func(k metadataRecordKey, _ metadataRecord, _ func([]byte)) error {
 		visits[k.key]++
 		order = append(order, k.key)
 		return nil
@@ -491,7 +491,7 @@ func TestLabelReferencePageLockOrder(t *testing.T) {
 			}
 		})
 		var visited []string
-		err := visitLabelReferenceCandidates(ctx, tx, workspace, []string{"projects"}, []string{label}, false, func(key metadataRecordKey, row metadataRecord) error {
+		err := visitLabelReferenceCandidates(ctx, tx, workspace, []string{"projects"}, []string{label}, false, func(key metadataRecordKey, row metadataRecord, _ func([]byte)) error {
 			var project domain.Project
 			if err := json.Unmarshal(row.data, &project); err != nil {
 				return err
@@ -662,7 +662,7 @@ func TestLabelReferenceDiscovery(t *testing.T) {
 				pages = append(pages, stmt)
 			})
 			var visited []string
-			err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, []string{label}, indexed, func(k metadataRecordKey, _ metadataRecord) error {
+			err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, []string{label}, indexed, func(k metadataRecordKey, _ metadataRecord, _ func([]byte)) error {
 				visited = append(visited, k.key)
 				return nil
 			}, work)
@@ -749,7 +749,7 @@ func TestLabelReferenceDiscovery(t *testing.T) {
 				})
 				work := &ResourceRead{store: f.SQLiteStore}
 				defer work.Close()
-				err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, []string{label}, change == "catalog unlinked", func(k metadataRecordKey, _ metadataRecord) error {
+				err := visitLabelReferenceCandidates(ctx, tx, ws, []string{"projects"}, []string{label}, change == "catalog unlinked", func(k metadataRecordKey, _ metadataRecord, _ func([]byte)) error {
 					if change == "unlinked" && k.key == id(1) || change == "catalog unlinked" && k.key == id(2) {
 						t.Error("visited unlinked project")
 					}
