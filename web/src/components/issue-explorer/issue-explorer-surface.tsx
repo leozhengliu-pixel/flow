@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactElement, type ReactNode } from 'react'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type ReactElement, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { FlowDropdownMenuContent, FlowMenuItem } from '@/components/ui/row-context-menu'
 import { FlowTooltip, ScopedFlowTooltip } from '@/components/ui/tooltip'
@@ -118,7 +119,12 @@ export function IssueExplorerSurface({
     return () => removeEventListener('keydown', onKey)
   })
   const filterMenu = (trigger: ReactElement, align: 'center' | 'end' = 'center') => <MyIssuesFilterMenu open={filterOpen} onOpenChange={changeFilterOpen} filters={filters} options={filterOptions} optionsPending={refreshing} issueCountScope={issueCountScope} onToggle={onFilterToggle} onAdvanced={onAdvancedFilter} align={align} trigger={trigger} />
-  const displayMenu = <MyIssuesDisplayMenu {...displayMenuProps} phoneExtraActions={<DisplayMenuActionRow label="Insights" checked={Boolean(insightsOpen)} onChange={value => onInsightsOpenChange?.(value)}/>} open={displayOpen} onOpenChange={changeDisplayOpen} options={displayOptions} onChange={onDisplayOptionsChange} />
+  const toggleDisplay = useStableCallback(changeDisplayOpen)
+  const toggleInsights = useStableCallback((value: boolean) => onInsightsOpenChange?.(value))
+  const displayMenu = useMemo(() => <MyIssuesDisplayMenu {...displayMenuProps}
+    phoneExtraActions={<DisplayMenuActionRow label="Insights" checked={insightsOpen} onChange={toggleInsights}/>}
+    open={displayOpen} onOpenChange={toggleDisplay} options={displayOptions} onChange={onDisplayOptionsChange}
+  />, [displayMenuProps, insightsOpen, toggleInsights, displayOpen, toggleDisplay, displayOptions, onDisplayOptionsChange])
   const editorControls: ViewEditorControls = {
     filterButton: <ScopedFlowTooltip label={t('Add Filter')} shortcut="F" disabled={filterOpen}><span className={styles.cardDisplay}>{filterMenu(<ToolbarButton label={t('Add filter')} className={styles.cardButton}><FilterIcon /></ToolbarButton>, 'end')}</span></ScopedFlowTooltip>,
     displayButton: <span className={styles.cardDisplay}>{displayMenu}</span>,
