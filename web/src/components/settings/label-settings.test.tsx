@@ -1,3 +1,4 @@
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import { simulateMenuExit } from '@/test/menu-exit'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -330,4 +331,15 @@ it('returns to the filter if the label disappears during the rename handoff', as
     view.rerender(menu(true))
     await waitFor(() => expect(screen.getByLabelText('Filter by name…')).toHaveFocus())
   } finally { styles.mockRestore() }
+})
+
+it('names the label filter in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><div className="settings-app"><div className="settings-main" data-settings-page="team">
+    <DomainLabelsSettings resourceType="issue" onReload={vi.fn()} data={makeBootstrap()}/>
+  </div></div></I18nProvider>)
+  const filter = screen.getByRole('button', { name: '添加筛选条件' })
+  expect(filter).toBeVisible()
+  expect(filter.matches(visibilitySelectors('settings/team-subpages', '.domain-labels-page'))).toBe(true)
 })

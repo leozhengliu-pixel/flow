@@ -358,7 +358,7 @@ html:root .settings-app .settings-main .settings-crumb .settings-crumb-icon svg 
 
 /* The reference's team label toolbar drops its "Add filter" button between 380px and 600px wide (it is there at 375px). */
 @media (min-width: 380px) and (max-width: 600px) {
-  html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-page button[aria-label="Add filter"] { display: none; }
+  html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-page button[aria-keyshortcuts="F"] { display: none; }
   html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-toolbar.label-settings-toolbar { grid-template-columns: minmax(0, 1fr) 32px; }
   html:root .settings-app .settings-main[data-settings-page="team"] .domain-labels-search { width: calc(100% - 18px); }
 }
