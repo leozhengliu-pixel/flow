@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Inbox checks for changes to visible notifications when issue sharing changes.
 - Project totals, cycle charts, presence and Inbox check pending changes when you switch back to the tab.
 - Workspace guidance, label names and descriptions keep your edits when someone else saves a change.
 - Team agent guidance keeps your unsaved edits and asks before leaving when someone else saves a change.

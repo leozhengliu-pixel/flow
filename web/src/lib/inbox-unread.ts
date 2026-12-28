@@ -142,6 +142,7 @@ export function inboxAccessChanged(event: { type: string; payload?: unknown }, v
     return typeof userId !== 'string' || !userId || userId === viewerId
   }
   return /^(team_member|membership)\./.test(event.type)
+    || event.type === 'issue.shared' || event.type === 'issue.unshared'
     || /^team\.(updated|settings_updated|archived|unarchived|deleted)$/.test(event.type)
     || /\.permissions?_(updated|deleted)$/.test(event.type)
     || event.type === 'resync' || event.type === 'workspace.resync_required' || event.type === 'sync.resource_baseline'

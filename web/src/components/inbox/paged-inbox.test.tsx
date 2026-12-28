@@ -794,3 +794,20 @@ it.each(['first page', 'next page'])('remembers a linked row found on the %s bef
   await act(async () => { window.dispatchEvent(new Event('online')) })
   expect(screen.getByRole('heading', { name: 'Daily Pulse' })).toBeVisible()
 })
+
+it.each(['issue.shared', 'issue.unshared'])('checks the Inbox on %s during a burst of edits', async type => {
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([dailyPulse]))
+  const { result } = renderHook(() => usePagedInbox({ enabled: true, viewerId: viewer.id, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+  await waitFor(() => expect(result.current.settled).toBe(true))
+  const read = vi.mocked(fetchInboxNotifications).mockClear()
+  vi.useFakeTimers()
+  try {
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'comment.created', actorId: teammate.id } }))
+      await vi.advanceTimersByTimeAsync(500)
+      window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type, actorId: teammate.id, aggregateId: assignment.issueId } }))
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
