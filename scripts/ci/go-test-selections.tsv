@@ -773,9 +773,14 @@ dialect	./cmd/server	TestDocumentWebhookOnReplicaBehind
 dialect	./cmd/server	TestDocumentWithAnEmptyProject
 dialect	./cmd/server	TestDocumentWritesOfInlineDocuments
 dialect	./cmd/server	TestDraftDiscardAllRevisions
+dialect	./cmd/server	TestDraftDiscardDifferential
 dialect	./cmd/server	TestDraftDiscardRevision
+dialect	./cmd/server	TestDraftDiscardSelection
 dialect	./cmd/server	TestDraftEventFields
 dialect	./cmd/server	TestDraftFormAnswersPrivate
+dialect	./cmd/server	TestDraftSaveDifferential
+dialect	./cmd/server	TestDraftWriteAfterTeamRemoval
+dialect	./cmd/server	TestDraftWriteStatements
 dialect	./cmd/server	TestDynamicGETResultRejectsBootstrap
 dialect	./cmd/server	TestEditAnswerFollowsAccessChange
 dialect	./cmd/server	TestEditAnswerOfToolRecordsNamedFields

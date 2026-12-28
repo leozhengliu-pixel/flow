@@ -2208,6 +2208,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 - When Flow briefly cannot read account or workspace records, requests answer 503 and can be retried, and background work waits and tries again.
+- Saving a draft loads the member directory once, and discarding one skips updates to unrelated display names.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.
 - Let the integration retry admission test reach its rollback check on loaded CI runners.
