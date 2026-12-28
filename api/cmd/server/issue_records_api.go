@@ -959,6 +959,10 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		if issuePermissionRank(issueRole(s, accessData, *issue)) < issuePermissionRank("editor") {
 			return store.ErrAuthForbidden
 		}
+		input := plan.input
+		if replay, ok := ctx.Value(agentLabelReplayKey{}).(*agentLabelReplay); ok {
+			replay.filter(data, issue, &input)
+		}
 		if input.ExpectedDocumentVersion != nil {
 			var version int64
 			if issue.DocumentContent != nil {

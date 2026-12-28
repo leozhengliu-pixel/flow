@@ -38,6 +38,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Unsent chat text stays with the person and workspace that wrote it.
 - The command menu opens as soon as its code finishes loading.
 - Moving through the Inbox no longer recalculates the styles of the whole page at every step.
+- Agent Undo and Restore keep later issue labels and report deleted labels and changed single-choice groups.
 - Narrow notification and review pages include a Back to Inbox control.
 - Open issue filters, including Subscribers, group live edits into one count refresh per second.
 - Project member menus reflect departures and allow suspended members to be removed. Current suspended leads and initiative owners remain visible.
