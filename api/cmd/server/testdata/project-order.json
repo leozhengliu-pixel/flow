@@ -1,0 +1,42 @@
+{
+  "projects": [
+    { "id": "april", "health": "onTrack", "startDate": "2026-04-01", "targetDate": "2026-04-30", "startDateResolution": "month", "targetDateResolution": "month" },
+    { "id": "unset", "health": "onTrack" },
+    { "id": "half", "health": "atRisk", "startDate": "2026-01-01", "targetDate": "2026-06-30", "startDateResolution": "halfYear", "targetDateResolution": "halfYear" },
+    { "id": "late", "health": "offTrack", "startDate": "2026-02-18", "targetDate": "2026-02-20" },
+    { "id": "fiscal", "health": "onTrack", "startDate": "2025-10-01", "targetDate": "2026-09-30", "startDateResolution": "year", "targetDateResolution": "year" },
+    { "id": "early", "health": "atRisk", "startDate": "2026-02-01", "targetDate": "2026-02-02" },
+    { "id": "quarter", "health": "onTrack", "startDate": "2026-04-01", "targetDate": "2026-06-30", "startDateResolution": "quarter", "targetDateResolution": "quarter" },
+    { "id": "october", "health": "noUpdate", "startDate": "2026-10-01", "targetDate": "2026-10-05" },
+    { "id": "empty", "health": "noUpdate", "startDate": "", "targetDate": "" },
+    { "id": "prior", "health": "offTrack", "startDate": "2025-12-23", "targetDate": "2025-12-31" },
+    { "id": "tie", "health": "onTrack", "startDate": "2026-02-18", "targetDate": "2026-02-20" }
+  ],
+  "latestUpdates": {
+    "april": "2026-04-02T10:00:00.123000001Z",
+    "half": "2026-04-02T10:00:00.123Z",
+    "late": "2026-04-02T10:00:00Z",
+    "fiscal": "2026-01-31T22:00:00Z",
+    "early": "2026-04-02T05:00:00.123-05:00",
+    "quarter": "2026-04-02T11:00:00+02:00",
+    "prior": "2025-12-31T00:00:00Z",
+    "tie": "2026-05-01T00:00:00Z"
+  },
+  "cases": [
+    {
+      "ordering": "Target date",
+      "asc": ["prior", "early", "late", "tie", "april", "half", "quarter", "fiscal", "october", "unset", "empty"],
+      "desc": ["october", "fiscal", "quarter", "half", "april", "tie", "late", "early", "prior", "empty", "unset"]
+    },
+    {
+      "ordering": "Start date",
+      "asc": ["fiscal", "prior", "half", "early", "late", "tie", "april", "quarter", "october", "unset", "empty"],
+      "desc": ["october", "quarter", "april", "tie", "late", "early", "half", "prior", "fiscal", "empty", "unset"]
+    },
+    {
+      "ordering": "Health updated",
+      "asc": ["prior", "fiscal", "quarter", "late", "half", "early", "april", "tie", "unset", "october", "empty"],
+      "desc": ["tie", "april", "early", "half", "late", "quarter", "fiscal", "prior", "empty", "october", "unset"]
+    }
+  ]
+}
