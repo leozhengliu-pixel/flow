@@ -76,7 +76,7 @@ interface DescriptionEditorProps {
   loadingFallback?: ReactNode
   state?: string
   onChange?: (snapshot: DescriptionSnapshot) => void
-  /** Only standalone fields that save on blur can discard an unsent edit. */
+  /** Standalone fields keep changed text through refreshes until blur. */
   blurDraft?: React.RefObject<string | undefined>
   onBlur?: () => void
   onSubmit?: () => void
@@ -813,14 +813,7 @@ function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, o
       }}/>}
       {blocked && <button type="button" onClick={() => window.location.reload()}>{t('Reload latest version')}</button>}
     </div>}
-    <EditorContent editor={editor} onKeyDown={blurDraft ? event => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
-      event.preventDefault()
-      blurDraft.current = undefined
-      const saved = parseDescriptionContent(value, state)
-      editor.commands.setContent(saved.content, { emitUpdate: false, contentType: saved.contentType })
-      editor.view.dom.blur()
-    } : undefined}/>
+    <EditorContent editor={editor}/>
     {editor.isEditable && <HeadingActions editor={editor} rootRef={rootRef}/>}
     {outline && <OutlineMinimap editor={editor} rootRef={rootRef}/>}
     <BubbleMenu editor={editor} options={{placement:'top',offset:6,shift:{padding:12},flip:true}} shouldShow={showsSelectionToolbar}><SelectionToolbar editor={editor} actions={selectionActions}/></BubbleMenu>
