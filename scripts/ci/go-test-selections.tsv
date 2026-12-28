@@ -5132,6 +5132,9 @@ dialect	./internal/store	TestStartupMigratesLegacyAuditLogOnce
 dialect	./internal/store	TestStartupRepairsCatalogAndApplicationIdentity
 dialect	./internal/store	TestStartupRestoresLostFullTextEntries
 dialect	./internal/store	TestStartupRetainsRepeatedProjectTimestamps
+dialect	./internal/store	TestStatusHistoryCost
+dialect	./internal/store	TestStatusHistoryDifferential
+dialect	./internal/store	TestStatusHistoryLookupBound
 dialect	./internal/store	TestStoredViewerCurrentRead
 dialect	./internal/store	TestStoredViewerJoinOrder
 dialect	./internal/store	TestStoredViewerLastOwner
