@@ -98,6 +98,17 @@ type TeamMembershipChangeResult struct {
 	Kept    *domain.TeamMemberKept
 }
 
+type teamDescendantPointReadsKey struct{}
+
+// WithTeamDescendantPointReadsForTesting compares the same sync request
+// with the original one-team role lookup for every descendant.
+func WithTeamDescendantPointReadsForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, teamDescendantPointReadsKey{}, true)
+}
+
 type teamMembershipWriteHookKey struct{}
 
 // WithTeamMembershipWriteHookForTesting runs hook in every membership change
@@ -281,17 +292,29 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if request.KeepOwners && currentRole == "owner" {
 			return keep(domain.TeamMemberKeptOwner, ErrTeamOwnerProtected)
 		}
-		for _, descendant := range domain.TeamSubtreeIDs(&data, []string{teamID}) {
-			if !domain.InheritsParentTeams(workspaceRole) || descendant == teamID {
-				continue
+		if domain.InheritsParentTeams(workspaceRole) {
+			// Only existence affects the receipt. Keep subtree order between
+			// pages and stop at the first page with a membership.
+			pageSize := 500
+			if testing.Testing() && ctx.Value(teamDescendantPointReadsKey{}) == true {
+				pageSize = 1
 			}
-			var descendantRole string
-			err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, descendant, userID).Scan(&descendantRole)
-			if err == nil {
-				return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return result, err
+			for ids := range slices.Chunk(descendantTeamIDs(&data, teamID), pageSize) {
+				var err error
+				if len(ids) == 1 {
+					var role string
+					err = tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, ids[0], userID).Scan(&role)
+				} else {
+					clause, args := bindList("team_id", ids)
+					var found int
+					err = tx.QueryRowContext(ctx, `SELECT 1 FROM team_memberships WHERE workspace_id=? AND user_id=? AND `+clause+` LIMIT 1`, append([]any{workspaceID, userID}, args...)...).Scan(&found)
+				}
+				if err == nil {
+					return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return result, err
+				}
 			}
 		}
 		if currentRole == "owner" && !request.SelfLeave {
