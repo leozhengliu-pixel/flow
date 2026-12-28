@@ -1529,8 +1529,11 @@ func TestTeamMemberAuditCancellation(t *testing.T) {
 				if ctx.Err() != context.Canceled || rec.Code != status {
 					t.Fatalf("deletes=%d canceled=%v status=%d, want %d", deletes.Load(), ctx.Err(), rec.Code, status)
 				}
-				if mode == "rollback" && decodeErrorBody(t, rec)["error"] != "Request canceled" {
-					t.Errorf("unexpected cancellation response: %s", rec.Body.String())
+				if mode == "rollback" {
+					body := decodeErrorBody(t, rec)
+					if body["error"] != "Request canceled" || body["type"] != "INVALID_INPUT" || body["code"] != "INVALID_INPUT" {
+						t.Errorf("unexpected cancellation response: %s", rec.Body.String())
+					}
 				}
 				if logged := strings.Contains(logs.String(), "internal error response"); logged != (status == http.StatusInternalServerError) {
 					t.Errorf("status=%d logged internal error=%t", rec.Code, logged)
