@@ -3477,6 +3477,8 @@ dialect	./internal/store	TestJSONStringSourceExactBytesAndSeeks
 dialect	./internal/store	TestJournalBarrierEventIdentity
 dialect	./internal/store	TestJournalBarrierMapping
 dialect	./internal/store	TestJournalBarrierRefusals
+dialect	./internal/store	TestJournalFlushDifferential
+dialect	./internal/store	TestJournalFlushStatements
 dialect	./internal/store	TestJournalProjectProofBounds
 dialect	./internal/store	TestJournalRepairForgetsRemovedWorkspace
 dialect	./internal/store	TestJournalRepairIsNotTheRequestsWrite
