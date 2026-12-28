@@ -3,8 +3,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { I18nProvider } from '@/i18n/i18n'
-import { label, makeIssue } from '@/test/fixtures'
-import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
+import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import * as previews from '@/components/property/label-hover-preview'
 import * as actions from './use-issue-row-actions'
 import { MyIssuesList } from './my-issues-list'
 
@@ -44,4 +45,23 @@ it('mounts no idle context menus and opens the latest issue on the first context
   fireEvent.contextMenu(screen.getByText(edited.title))
   await userEvent.click(await screen.findByText('Delete'))
   expect(next).toHaveBeenCalledWith(edited, 'delete')
+})
+
+it('mounts no idle label previews and reads the current label on first hover and click', async () => {
+  const preview = vi.spyOn(previews, 'LabelHoverPreview')
+  const page = (name: string) => {
+    const current = { ...label, name, description: name + ' description', groupId: undefined }
+    const issue = makeIssue({ labels: [current] })
+    const data = makeBootstrap({ issues: [issue], labels: [current] })
+    return <I18nProvider><MyIssuesList hideGroupHeaders groups={[{ id: 'all', label: 'All', issues: [issueToExplorerRow(issue, 'flow')] }]}
+      propertyOptions={explorerPropertyOptions(data)}/></I18nProvider>
+  }
+  const view = render(page('Original'))
+  view.rerender(page('Renamed'))
+  expect.soft(preview).not.toHaveBeenCalled()
+  const badge = screen.getByText('Renamed')
+  await userEvent.hover(badge)
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Renamed description')
+  await userEvent.click(badge)
+  expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
 })

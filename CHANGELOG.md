@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue labels load their previews when you interact with the badge.
 - Issue rows load their context menus on first interaction.
 - Issue lists skip redrawing unchanged rows when only their action handlers change.
 - Connecting to a workspace with no other viewers skips redundant presence updates.

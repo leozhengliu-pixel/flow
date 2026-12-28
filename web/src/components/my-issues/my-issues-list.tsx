@@ -696,7 +696,13 @@ export function MergedLabelBadge({ chip, className, dotsClassName }: { chip: Lab
 }
 function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[number];directory:() => MyIssuesContextOption[]}|{children:ReactNode;color:string}){
   const labelColors=useLabelColors()
-  if('label'in props){const{label}=props;return <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start"><span className={styles.badge}><i style={{backgroundColor:labelColors.dot(label.color)}}/><span data-i18n-ignore>{label.name}</span></span></LabelHoverPreview>}
+  if ('label' in props) {
+    const { label } = props
+    const badge = <span className={styles.badge}><i style={{ backgroundColor: labelColors.dot(label.color) }}/><span data-i18n-ignore>{label.name}</span></span>
+    return <DeferredMenu trigger={badge}>{slot =>
+      <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start">{slot}</LabelHoverPreview>
+    }</DeferredMenu>
+  }
   return <span className={styles.badge}><i style={{backgroundColor:props.color}}/><span data-i18n-ignore>{props.children}</span></span>
 }
 
