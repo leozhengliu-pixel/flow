@@ -753,3 +753,34 @@ it('retries a durable choice on an unsupported peer and keeps the original ID', 
     expect(patch.mock.calls.map(([headers]) => headers.get('X-Flow-Local-Mutation'))).toEqual([id, id])
   } finally { tab.close() }
 })
+
+it.each(['append', 'sweep'])('keeps a receipt for an hour after delayed settlement during %s', async cleanup => {
+  vi.useFakeTimers()
+  const hour = 3600000
+  const edit: OutboxEdit = { id: 'late', editor: 'tab', issueId: 'issue', createdAt: Date.now() - 2 * hour,
+    order: 1, bytes: 300, input: { clearLabels: true } }
+  let row = edit
+  const remove = vi.fn()
+  const db = Object.create(LocalStoreDB.prototype, {
+    valid: { value: true },
+    transaction: { value: (_stores: string[], _mode: string, work: (tx: unknown, done: () => void) => void) => {
+      const request = { result: [row] as unknown, onsuccess: () => {} }
+      const rows = {
+        getAll: () => request, put: (value: OutboxEdit) => { row = value }, add: vi.fn(), delete: remove,
+        openCursor: () => { request.result = { value: row, delete: remove, continue: vi.fn() }; return request },
+      }
+      const meta = { get: () => ({ result: { bytes: 0 } }), put: vi.fn() }
+      work({ objectStore: (key: string) => key === '_outbox' ? rows : meta }, () => {})
+      request.onsuccess()
+    } },
+  }) as LocalStoreDB
+  await db.settleEdit(edit, { ok: true })
+  const prune = () => cleanup === 'append'
+    ? db.appendEdit({ ...edit, id: 'new', createdAt: Date.now() }, 10240)
+    : db.clearSettledEdits(Date.now() - hour)
+  await prune()
+  expect(remove).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(hour + 1)
+  await prune()
+  expect(remove).toHaveBeenCalledOnce()
+})
