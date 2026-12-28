@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Triage updates the queue, title and sidebar count when snoozes end or you return to the tab.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move or overlap across pages.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
 - Back and Forward remember your place in issue lists, board columns and Projects.

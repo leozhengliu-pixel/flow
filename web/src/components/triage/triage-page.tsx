@@ -31,6 +31,7 @@ import {
   addedToTriageAt, formatSnoozeDate, isSnoozed, isTriageCandidate, readTriageDisplay, snoozePresets, sortTriageIssues, TRIAGE_DISPLAY_PROPERTIES, TRIAGE_ORDERINGS,
   TRIAGE_CHANGED_EVENT, TRIAGE_SHORTCUTS, triageDisplayKey, triageIssueFilter, writeTriageDisplay, type TriageActionKind, type TriageDisplaySettings, type TriageOrdering,
 } from './triage-model'
+import { useTriageSummary } from './use-triage-count'
 import { TriageResponsibilityDialog } from './triage-responsibility-dialog'
 import { MyIssuesListError } from '@/components/my-issues/my-issues-list'
 import { TriageEmptyPage, TriageIllustration, TriageNotSelectedPage } from './triage-not-selected-page'
@@ -83,7 +84,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
   const query = useMemo(() => ({ teamId: team.id, archived: 'false' as const, filter: triageIssueFilter() }), [team.id])
   const { issues, loading, error, retry } = useScopedIssueRecords(data, query, predicate, enabled)
   const options = useMemo(() => explorerPropertyOptions(data, issues), [data, issues])
-  const active = useMemo(() => issues.filter(issue => !isSnoozed(issue)), [issues])
+  const { active } = useTriageSummary(issues, data.teamSettings, team.id, Boolean(data.issueCollectionPaged), true)
   const visible = useMemo(() => sortTriageIssues(applyExplorerFilters(display.showSnoozed ? issues : active, filters, data), display), [active, data, display, filters, issues])
   const selected = selectedKey ? visible.find(issue => issue.identifier.toUpperCase() === selectedKey) : undefined
   const showId = display.properties.includes('id')
