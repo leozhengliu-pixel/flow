@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import * as rowInputs from '@/components/initiatives/use-row-input'
+import * as icons from '@/components/documents/document-icon'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { getCommandContext, resetCommandContext, OPEN_COMMAND_MENU_EVENT } from '@/components/command/command-context'
 import { I18nProvider } from '@/i18n/i18n'
@@ -19,7 +21,7 @@ vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof 
 const prompt = vi.hoisted(() => vi.fn().mockResolvedValue(undefined))
 vi.mock('@/components/ui/action-dialog-service', async importOriginal => ({ ...(await importOriginal<typeof import('@/components/ui/action-dialog-service')>()), promptAction: prompt }))
 vi.mock('@/lib/route-pages', () => ({
-  AgentChatPanel: ({ pageContext }: { pageContext?: unknown }) => <div data-testid="agent-panel">{JSON.stringify(pageContext)}</div>,
+  AgentChatPanel: ({ pageContext, data }: { pageContext?: unknown; data: BootstrapData }) => <div data-testid="agent-panel" data-issue={data.issues[0]?.title}>{JSON.stringify(pageContext)}</div>,
 }))
 
 import { encodeFiltersParam } from '@/components/issue-explorer/advanced-filter'
@@ -50,12 +52,14 @@ function setup(documents: FlowDocument[], overrides: Partial<BootstrapData> = {}
   const onNavigate = vi.fn()
   const onReload = vi.fn().mockResolvedValue(undefined)
   const onReloadResources = vi.fn().mockResolvedValue(undefined)
-  const view = render(
+  const list = (current: BootstrapData, reload = onReload) => (
     <I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 48 }}>
-      <TeamDocuments creating={false} data={data} documents={documents} onNavigate={onNavigate} onNew={vi.fn()} onReload={onReload} onReloadResources={onReloadResources} resources={[]} team={data.teams[0]}/>
-    </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider>,
+      <TeamDocuments creating={false} data={current} documents={current.documents} onNavigate={onNavigate} onNew={vi.fn()} onReload={reload} onReloadResources={onReloadResources} resources={[]} team={current.teams[0]}/>
+    </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider>
   )
-  return { ...view, data, onNavigate, onReload, onReloadResources }
+  const view = render(list(data))
+  const refresh = (next: Partial<BootstrapData>, reload = onReload) => view.rerender(list({ ...data, ...next }, reload))
+  return { ...view, data, refresh, onNavigate, onReload, onReloadResources }
 }
 
 const menuLabels = () => within(screen.getByRole('menu')).getAllByRole('menuitem').map(item => item.getAttribute('data-menu-item') ?? item.textContent)
@@ -68,6 +72,119 @@ describe('team documents list', () => {
     window.history.replaceState(null, '', '/')
     resetCommandContext()
     for (const mock of Object.values(api)) mock.mockReset().mockResolvedValue(undefined)
+  })
+
+  it('skips document row inputs when only issues change', () => {
+    const input = vi.spyOn(rowInputs, 'useRowInput')
+    try {
+      const doc = makeDocument()
+      const { data, refresh } = setup([doc])
+      expect(input).toHaveBeenCalledWith(doc)
+      input.mockClear()
+      for (let version = 2; version <= 6; version++) {
+        refresh({ documents: [doc], issues: [{ ...data.issues[0], version, title: 'Edit ' + version }] })
+      }
+      expect(input.mock.calls.filter(([value]) => value === doc)).toHaveLength(0)
+    } finally { input.mockRestore() }
+  })
+
+  it('uses a teammate’s new title and the latest reload on the first menu rename', async () => {
+    const { data, refresh, onReload } = setup([makeDocument()])
+    const documents = [makeDocument({ title: 'Updated elsewhere' })]
+    refresh({ documents })
+    const reload = vi.fn().mockResolvedValue(undefined)
+    refresh({ documents, issues: [{ ...data.issues[0], title: 'Another edit' }] }, reload)
+    expect(screen.getByText('Updated elsewhere')).toBeVisible()
+    prompt.mockResolvedValueOnce('Final plan')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByText('Rename…'))
+    expect(prompt).toHaveBeenCalledWith('Rename document', 'Updated elsewhere', expect.anything())
+    expect(api.updateDocument).toHaveBeenCalledWith(documents[0].id, { title: 'Final plan' })
+    await waitFor(() => expect(reload).toHaveBeenCalledOnce())
+    expect(onReload).not.toHaveBeenCalled()
+  })
+
+  it('renders only the renamed document picker on a workspace refresh', () => {
+    const picker = vi.spyOn(icons, 'DocumentIconPicker')
+    try {
+      const documents = Array.from({ length: 12 }, (_, i) => makeDocument({ id: String(i), title: 'Plan ' + i }))
+      const { data, refresh } = setup(documents)
+      expect(picker).toHaveBeenCalled()
+      picker.mockClear()
+      refresh({ teams: structuredClone(data.teams), users: structuredClone(data.users),
+        documents: documents.map((doc, i) => ({ ...doc, title: i ? doc.title : 'New title' })) })
+      expect(screen.getByText('New title')).toBeVisible()
+      expect(picker).toHaveBeenCalledTimes(1)
+    } finally { picker.mockRestore() }
+  })
+
+  it.each(['open', 'closed'])('updates owner choices on membership changes alone (picker %s)', async mode => {
+    const members: BootstrapData['members'] = [viewer, teammate].map(user => ({ user, status: 'active', role: 'member', joinedAt: '' }))
+    const { refresh } = setup([makeDocument()], { members })
+    const user = userEvent.setup()
+    const open = () => user.click(screen.getByRole('button', { name: 'Change owner: Viewer' }))
+    if (mode === 'open') await open()
+    refresh({ members: [members[0], { ...members[1], status: 'suspended' }] })
+    if (mode === 'closed') await open()
+    expect(await screen.findByRole('option', { name: 'Viewer' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'Teammate' })).toBeNull()
+    expect(api.replaceDocumentPermissions).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    refresh({ members })
+    await open()
+    await user.click(await screen.findByRole('option', { name: 'Teammate' }))
+    expect(api.replaceDocumentPermissions).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows the renamed creator as owner before and after reopening the picker', async () => {
+    const { refresh } = setup([makeDocument()])
+    refresh({ users: [{ ...viewer, displayName: 'New owner name' }, teammate] })
+    const user = userEvent.setup()
+    const open = () => user.click(screen.getByRole('button', { name: 'Change owner: New owner name' }))
+    await open()
+    expect(await screen.findByRole('option', { name: 'New owner name' })).toHaveAttribute('aria-checked', 'true')
+    await user.keyboard('{Escape}')
+    await open()
+    expect(await screen.findByRole('option', { name: 'New owner name' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('shows a teammate’s new ownership and date and removes their latest pin on first menu use', async () => {
+    const doc = makeDocument()
+    const { data, refresh, container } = setup([doc])
+    const updated = { ...doc, updatedAt: iso(minute), permissions: [permission(doc.id, teammate.id, 'owner')] }
+    const users = data.users.map(user => user.id === teammate.id ? { ...user, displayName: 'New owner' } : user)
+    const pin = { id: 'new-pin', teamId: 'team-1', resourceType: 'document' as const, resourceId: doc.id, title: doc.title, position: 0, createdAt: '', updatedAt: '' }
+    refresh({ documents: [updated], users })
+    expect(screen.getByRole('button', { name: 'Change owner: New owner' })).toBeVisible()
+    expect(container.querySelector('time:not(.is-created)')).toHaveAttribute('datetime', updated.updatedAt)
+    refresh({ documents: [updated], users, teamPinnedResources: [pin] })
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByText('Remove from overview'))
+    expect(api.deleteTeamResource.mock.calls[0]?.slice(0, 2)).toEqual(['team-1', pin.id])
+  })
+
+  it('refreshes the right-click menu when a teammate pins the document while it is open', () => {
+    const doc = makeDocument()
+    const { container, refresh } = setup([doc])
+    fireEvent.contextMenu(container.querySelector('.team-docs-row')!)
+    expect(menuLabels()).toContain('Pin to overview')
+    refresh({ teamPinnedResources: [{ id: 'remote-pin', teamId: 'team-1', resourceType: 'document', resourceId: doc.id, title: doc.title, position: 0, createdAt: '', updatedAt: '' }] })
+    expect(menuLabels()).toContain('Remove from overview')
+  })
+
+  it('refreshes relative dates while a document stays focused', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    try {
+      vi.setSystemTime(now)
+      const { container } = setup([makeDocument()])
+      const row = container.querySelector<HTMLElement>('.team-docs-row')!
+      act(() => row.focus())
+      expect(within(row).getByText('2min ago')).toBeVisible()
+      act(() => { vi.advanceTimersByTime(minute) })
+      expect(within(row).getByText('3min ago')).toBeVisible()
+      expect(row).toHaveFocus()
+    } finally { vi.useRealTimers() }
   })
 
   it('reuses the project directory across document searches in project order', () => {
@@ -308,6 +425,19 @@ describe('team documents list', () => {
       expect(getCommandContext()).toBeUndefined()
     })
 
+    it('passes issue edits to the agent on first open and while it stays open', async () => {
+      const { data, refresh } = setup([makeDocument()])
+      const edit = (title: string) => refresh({ issues: [{ ...data.issues[0], title }] })
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('checkbox', { name: 'Select document' }))
+      edit('Before opening')
+      await user.click(screen.getByRole('button', { name: 'Ask agent' }))
+      const panel = await screen.findByTestId('agent-panel')
+      expect(panel).toHaveAttribute('data-issue', 'Before opening')
+      edit('While open')
+      expect(panel).toHaveAttribute('data-issue', 'While open')
+    })
+
     it('opens the agent with the selected documents as context', async () => {
       const user = userEvent.setup()
       setup([makeDocument(), makeDocument({ id: 'doc-2', slugId: 'two', title: '' })])
@@ -402,7 +532,7 @@ describe('team documents list', () => {
       const categories = within(dates).getAllByRole('option')
       expect(categories.map(row => row.querySelector('[class*="valueLabel"]')?.textContent)).toEqual(['Created date', 'Updated date'])
       expect([glyph(categories[0]), glyph(categories[1])]).toEqual(['createdDate', 'updatedDate'])
-      fireEvent.mouseMove(categories[1])
+      fireEvent.pointerMove(categories[1], { pointerType: 'mouse' })
       const presets = await screen.findByRole('listbox', { name: 'Updated date' })
       expect(within(presets).getAllByRole('option').map(row => row.textContent).slice(0, 3)).toEqual(['1 day ago', '3 days ago', '1 week ago'])
     })

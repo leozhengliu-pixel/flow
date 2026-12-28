@@ -606,6 +606,21 @@ export type IssueRecordGroupsInput = IssueQueryInput & { aggregate?: 'estimatePo
 export type IssueRecordGroup = { value: string; count: number; estimatePoints?: number }
 
 export function listIssueRecordGroups(filters: IssueRecordGroupsInput, signal?: AbortSignal, workspaceKey?: string): Promise<{ groups: IssueRecordGroup[] }> {
+  return readIssueGroups(filters, signal, workspaceKey)
+}
+
+export type InsightCounts = {
+  kind: 'insightCountsV1'; complete: true; slice: 'status' | 'statusType' | 'priority'; segment: 'none' | 'priority'; issueCount: number
+  states: Pick<BootstrapData['states'][number], 'id' | 'name' | 'type' | 'color'>[]
+  rows: { key: string; count: number }[]; segments: { key: string; count: number }[]
+  cells: { row: string; segment: string; count: number }[]
+}
+
+export function listInsightCounts(scope: IssueQueryInput, axes: Pick<InsightCounts, 'slice' | 'segment'> & { hideEmptySlice?: boolean; hideEmptySegment?: boolean }, signal: AbortSignal, workspace: string) {
+  return readIssueGroups<InsightCounts | { kind: 'insightCountsV1'; complete: false; fallback: 'pages' }>({ ...scope, ...axes, aggregate: 'insightCountsV1', groupBy: 'none' }, signal, workspace)
+}
+
+function readIssueGroups<T>(filters: Record<string, unknown>, signal?: AbortSignal, workspaceKey?: string): Promise<T> {
   const params = new URLSearchParams()
   for (const [key, value] of Object.entries(filters)) {
     if (value === undefined || key === 'cursor' || key === 'groupValue' || key === 'groupValues') continue
@@ -858,7 +873,9 @@ export async function updateWorkspacePreferences(
   const headers = new Headers(init.headers);
   if (workspaceKey) headers.set('X-Workspace-Key', workspaceKey);
   const settings = await request<WorkspaceSettings>('/api/workspace/preferences', { ...init, headers });
-  window.dispatchEvent(new CustomEvent('flow:workspace-preferences-updated', { detail: { workspaceKey, settings } }));
+  const [field, other] = Object.keys(input);
+  const groups = !other && (field === 'scimTeamGroupMapping' || field === 'scimRoleGroups') ? { field, keys: Object.keys(input[field] ?? {}) } : undefined;
+  window.dispatchEvent(new CustomEvent('flow:workspace-preferences-updated', { detail: { workspaceKey, settings, groups } }));
   return settings;
 }
 export function fetchWorkspacePreferences(workspaceKey: string): Promise<WorkspaceSettings> {
@@ -3424,10 +3441,11 @@ export async function createComment(
   body: string,
   bodyData?: Record<string, unknown>,
   parentId?: string,
+  creationKey?: string,
 ): Promise<Comment> {
   return request(`/api/issues/${issueId}/comments`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(creationKey && { "Idempotency-Key": creationKey }) },
     body: JSON.stringify({ body, bodyData, parentId }),
   });
 }

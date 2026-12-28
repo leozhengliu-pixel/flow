@@ -2,7 +2,9 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 
-import { I18nProvider } from '@/i18n/i18n'
+import { Link } from 'react-router-dom'
+import { EditorShell } from './mention-field-shell'
+import * as dialogs from '@/components/ui/action-dialog-service'
 import { browserTimezone, defaultTeamTimezone, timezoneLabel, timezoneOptions } from '@/lib/team-timezones'
 import { makeBootstrap, viewer } from '@/test/fixtures'
 
@@ -29,14 +31,28 @@ function renderForm(props: Partial<Parameters<typeof TeamCreateSettings>[0]> = {
     viewerRole: 'admin',
   })
   render(
-    <I18nProvider>
+    <EditorShell data={data}>
+      <Link to="/other">Leave editor</Link>
       <TeamCreateSettings data={data} onBack={onBack} onCreate={onCreate} onCreated={onCreated} {...props} />
-    </I18nProvider>,
+    </EditorShell>,
   )
   return { onCreate, onCreated, onBack }
 }
 
 describe('TeamCreateSettings', () => {
+  it('keeps an edited team when route navigation is canceled', async () => {
+    const user = userEvent.setup()
+    const confirm = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(false)
+    try {
+      renderForm()
+      const name = screen.getByRole('textbox', { name: 'Icon & Name' })
+      await user.type(name, 'Example')
+      await user.click(screen.getByText('Leave editor'))
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(name).toHaveValue('Example')
+    } finally { confirm.mockRestore() }
+  })
+
   it('renders the reference fields in order with their copy and defaults', () => {
     renderForm()
     expect(screen.getByRole('heading', { name: 'Create a new team' })).toBeInTheDocument()

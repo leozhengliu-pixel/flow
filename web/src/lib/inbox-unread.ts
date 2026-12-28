@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { fetchInboxNotifications } from '@/lib/api'
-import { request } from '@/lib/api-client'
+import { waitForVisibility } from '@/lib/wait-for-visibility'
+import { isConnectivityError, request } from '@/lib/api-client'
 import { cosmeticTeamChange } from '@/lib/realtime-dispatch'
 import { mixedIssueEdits } from '@/lib/realtime-event-queue'
 import type { RealtimeEvent } from '@/types/flow'
@@ -19,6 +20,7 @@ let queued = false
 let retries = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 let due = 0
+let activity: { deadline: number; controller: AbortController } | undefined
 let generation = 0
 let countVersion = 0
 let activeWorkspace: string | undefined
@@ -44,23 +46,35 @@ function validState(value: unknown): value is InboxNotificationState {
 
 /**
  * Reads after changes of access: the first change reads at once, and those
- * that follow within `span` share one read at its end.
+ * that follow within `span` share one read at its end. During a sustained
+ * burst, optionally wait for a quiet gap up to a fixed deadline.
  */
-export function accessReadWindow(span = 5000) {
+export function accessReadWindow(span = 5000, burst?: { quiet: number; maximum: number }) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let waiting: (() => void) | undefined
+  let started = 0
+  const flush = () => {
+    timer = undefined
+    const next = waiting
+    waiting = undefined
+    if (next) start(next)
+  }
   const start = (read: () => void) => {
-    timer = setTimeout(() => {
-      timer = undefined
-      const next = waiting
-      waiting = undefined
-      if (next) start(next)
-    }, span)
+    started = Date.now()
+    timer = setTimeout(flush, span)
     read()
   }
   return {
     pending() { return Boolean(waiting) },
-    changed(read: () => void) { if (timer) waiting = read; else start(read) },
+    changed(read: () => void) {
+      if (!timer) return start(read)
+      waiting = read
+      if (!burst) return
+      const now = Date.now()
+      const due = Math.min(started + burst.maximum, Math.max(started + span, now + burst.quiet))
+      clearTimeout(timer)
+      timer = setTimeout(flush, due - now)
+    },
     cancel() { clearTimeout(timer); timer = waiting = undefined },
   }
 }
@@ -68,6 +82,8 @@ const countWindow = accessReadWindow()
 
 function resetRequests(workspaceKey?: string) {
   countWindow.cancel()
+  activity?.controller.abort()
+  activity = undefined
   generation++
   countVersion++
   activeWorkspace = workspaceKey
@@ -119,7 +135,7 @@ export const INBOX_ACTIVITY_EVENT = 'flow:inbox-activity'
  */
 export function inboxRealtimeRelevant(event: Pick<RealtimeEvent, 'type' | 'actorId' | 'payload'>, viewerId: string) {
   if (overlay?.viewerId === viewerId) return false
-  if (/^notifications?\./.test(event.type)) return true
+  if (/^notifications?\./.test(event.type) || event.type === 'issue.deleted' || event.payload?.removedIssueIds?.length) return true
   if (event.type === 'presence.updated' || event.type.startsWith('favorite') || event.type.startsWith('subscription.')) return false
   if (event.type === 'project.updated' && event.payload?.progressHistory === true && !event.actorId) return false
   // Loop run progress signals never create notifications.
@@ -138,6 +154,7 @@ export function inboxAccessChanged(event: { type: string; payload?: unknown }, v
     return typeof userId !== 'string' || !userId || userId === viewerId
   }
   return /^(team_member|membership)\./.test(event.type)
+    || event.type === 'issue.shared' || event.type === 'issue.unshared'
     || /^team\.(updated|settings_updated|archived|unarchived|deleted)$/.test(event.type)
     || /\.permissions?_(updated|deleted)$/.test(event.type)
     || event.type === 'resync' || event.type === 'workspace.resync_required' || event.type === 'sync.resource_baseline'
@@ -194,7 +211,7 @@ export const inboxUnread = {
       })
     inflight = response
       .catch((error: unknown) => {
-        if (generation === run && countVersion === version && local && !scope && !queued && retries < 2) {
+        if (generation === run && countVersion === version && !scope && !queued && retries < 2 && (local || isConnectivityError(error))) {
           inboxUnread.schedule(workspaceKey, 8000 * 2 ** retries++, true)
         }
         if (generation !== run || !scope || !error || typeof error !== 'object' || !('status' in error)) return
@@ -212,20 +229,34 @@ export const inboxUnread = {
       })
     return inflight
   },
-  /**
-   * Refreshes within `delay`. A pending refresh is kept (only moved earlier),
-   * so a steady stream of events costs one request per window instead of
-   * postponing it forever.
-   */
-  schedule(workspaceKey: string, delay = 600, retry = false) {
+  // Direct notices keep the earliest deadline. Other activity may produce a
+  // notification, so check after quiet and at least every five seconds while visible.
+  schedule(workspaceKey: string, delay: number | 'activity' = 600, retry = false) {
     if (configured && configured.workspaceKey !== workspaceKey) return
     if (activeWorkspace !== workspaceKey) resetRequests(workspaceKey)
     if (!retry) retries = 0
-    const at = Date.now() + delay
-    if (timer && due <= at) return
-    if (timer) clearTimeout(timer)
+    const now = Date.now()
+    const deadline = activity?.deadline ?? now + 5000
+    const at = delay === 'activity' ? Math.min(deadline, now + 2000)
+      : activity && !retry ? Math.min(due, now + delay) : now + delay
+    if ((timer && !activity || retry && activity) && due <= at) return
+    if (activity && delay === 'activity' && due === at) return
+    clearTimeout(timer)
+    activity?.controller.abort()
+    const pending = activity = delay === 'activity' ? { deadline, controller: new AbortController() } : undefined
     due = at
-    timer = setTimeout(() => { timer = undefined; void inboxUnread.refresh(workspaceKey) }, delay)
+    timer = setTimeout(async () => {
+      timer = undefined
+      if (pending) {
+        const { signal } = pending.controller
+        if (inflight) await inflight
+        if (signal.aborted) return
+        if (document.visibilityState === 'hidden') await waitForVisibility(signal).catch(() => undefined)
+        if (signal.aborted) return
+        activity = undefined
+      }
+      void inboxUnread.refresh(workspaceKey)
+    }, at - now)
   },
   /** What the viewer can open may have changed. */
   accessChanged(workspaceKey: string) {
@@ -263,11 +294,9 @@ export function useInboxUnread(workspaceKey: string | undefined, enabled: boolea
   return count
 }
 
-const getUnreadState = () => state
 const skipUnreadSubscription = () => () => undefined
 
 export function useInboxUnreadCount(workspaceKey?: string) {
-  const snapshot = useSyncExternalStore(workspaceKey ? inboxUnread.subscribe : skipUnreadSubscription, getUnreadState, getUnreadState)
-  if (!workspaceKey) return undefined
-  return snapshot.workspaceKey === workspaceKey ? snapshot.count : 0
+  const count = () => !workspaceKey ? undefined : state.workspaceKey === workspaceKey ? state.count : 0
+  return useSyncExternalStore(workspaceKey ? inboxUnread.subscribe : skipUnreadSubscription, count, count)
 }

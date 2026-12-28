@@ -1,14 +1,15 @@
+import { useBylineUsers } from '@/hooks/use-byline-users'
 import { format } from 'date-fns'
 import { Archive, ArrowUp, Bell, BellOff, CheckCircle2, ChevronRight, Copy, Edit3, Ellipsis, Info, Link2, Paperclip, RotateCcw, SmilePlus, Trash2 } from 'lucide-react'
-import type { ActivityEvent, Comment, ThreadSubscription, ThreadSubscriptionState, WorkflowState } from '@/types/flow'
+import type { ActivityEvent, BootstrapData, Comment, ThreadSubscription, ThreadSubscriptionState, WorkflowState } from '@/types/flow'
 import { Avatar } from '@/components/issue/issue-row'
 import { PersonCardHover } from '@/components/property/assignee-hover-card'
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
 import { AttributedAction, ViaApp } from '@/components/ui/via-app'
-import { activityActor, attributedActorAvatar, attributedActorName, sameActivityActor } from '@/lib/actor-attribution'
+import { activityActor, attributedActorAvatar, attributedActorName, liveBotActor, sameActivityActor } from '@/lib/actor-attribution'
 import { useEditorPrinting } from '@/components/editor/editor-viewport'
 import { Composer } from '@/components/editor/composer'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { useActivityPage, hasAgentThread, useAgentCommentThreadIds, useStandaloneAgentSessions, type AgentThreadControls } from '@/components/agent/issue-agent-task-context'
 import { toast } from '@/lib/toast'
@@ -38,11 +39,15 @@ import { activityBlockExpanded, expandActivityBlock, activityCollapseReasons, gr
 import './activity-timeline.css'
 import { CommentActions } from './comment-actions'
 import { useCommentActions } from '@/hooks/use-comment-actions'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { sameJsonValue } from '@/lib/same-json-value'
 import { asIs } from '@/lib/as-is'
+
+const ReplyUser = createContext<Comment['user'] | undefined>(undefined)
 
 export function ActivityTimeline({
   events,
-  comments,
+  comments: records,
   viewerId,
   canModerate = false,
   context,
@@ -71,7 +76,7 @@ export function ActivityTimeline({
   threadSummariesEnabled?: boolean
   parentId?: string
   parentType?: 'issue' | 'document'
-  onReply: (body: string, bodyData: Record<string, unknown> | undefined, parentId: string) => Promise<void>
+  onReply: (body: string, bodyData: Record<string, unknown> | undefined, parentId: string, creationKey?: string) => Promise<void>
   onEdit: (id: string, body: string, bodyData?: Record<string, unknown>) => Promise<void>
   onDelete: (id: string) => Promise<void>
   onReaction: (id: string, emoji: string) => Promise<void>
@@ -85,9 +90,13 @@ export function ActivityTimeline({
   /** Renders an agent session that has no source comment (a delegation); it sits at its chronological position. */
   renderAgentSession?: (taskId: string) => ReactNode
 }) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
+  const author = useBylineUsers(records, context?.users, comment => comment.user)
+  const comments = records.map(comment => {
+    const user = author(comment), botActor = liveBotActor(comment.botActor)
+    return user === comment.user && botActor === comment.botActor ? comment : { ...comment, user, botActor }
+  })
   const printing = useEditorPrinting()
-  const page = useActivityPage()
   const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
   const now = useCurrentTimeMs(30_000)
   const agentCommentIds = useAgentCommentThreadIds()
@@ -96,28 +105,6 @@ export function ActivityTimeline({
   const explicitThreadState = (rootId: string): ThreadSubscriptionState | null => rootId in threadOverrides
     ? threadOverrides[rootId]
     : threadSubscriptions?.find(item => item.commentId === rootId && item.userId === viewerId)?.state ?? null
-  const changeThread = onThreadSubscription
-    ? (rootId: string, state: ThreadSubscriptionState | null) => void run(rootId, async () => {
-      await onThreadSubscription(rootId, state)
-      setThreadOverrides(current => ({ ...current, [rootId]: state }))
-    }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update thread subscription')))
-    : undefined
-  /** The thread's subscription and resolve controls, repeated in the menu of the agent replies inside it. */
-  const agentThreadControls = (item: Comment): AgentThreadControls => {
-    const state = explicitThreadState(item.id)
-    const participating = item.user.id === viewerId || Boolean(replies.get(item.id)?.some(reply => reply.user.id === viewerId))
-    const following = state === 'subscribed' || (participating && state !== 'muted')
-    return {
-      following,
-      onToggleSubscription: changeThread ? () => changeThread(item.id, following ? (participating ? 'muted' : null) : 'subscribed') : undefined,
-      resolved: Boolean(item.resolved),
-      onResolve: onResolve ? () => void run(item.id, async () => {
-        await onResolve(item.id, !item.resolved)
-        if (parentId) inlineCommentsState.resolveMark(parentType, parentId, item.id, !item.resolved)
-      }) : undefined,
-      parentIssueId: parentType === 'issue' ? parentId : undefined,
-    }
-  }
   const [replying, setReplying] = useState<string | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<Comment | null>(null)
@@ -133,7 +120,6 @@ export function ActivityTimeline({
       replies.set(comment.parentId, items)
     }
   }
-  const threadIdsOf = (rootId: string) => [rootId, ...(replies.get(rootId) ?? []).map((reply) => reply.id)]
   // Like the reference app, a thread reads oldest to newest with the reply box at the bottom, whatever order the page arrived in.
   for (const thread of replies.values()) thread.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
   const topLevel = comments.filter((comment) => !comment.parentId || !commentIds.has(comment.parentId))
@@ -169,8 +155,23 @@ export function ActivityTimeline({
     }
   }
 
+  const reply = useStableCallback(onReply)
+  const edit = useStableCallback(onEdit)
+  const react = useStableCallback((id: string, emoji: string) => run(id, () => onReaction(id, emoji)))
+  const resolve = useStableCallback((id: string, resolved: boolean) => run(id, async () => {
+    if (!onResolve) return
+    await onResolve(id, resolved)
+    if (parentId) inlineCommentsState.resolveMark(parentType, parentId, id, resolved)
+  }))
+  const changeThread = useStableCallback((id: string, state: ThreadSubscriptionState | null) => void run(id, async () => {
+    if (!onThreadSubscription) return
+    await onThreadSubscription(id, state)
+    setThreadOverrides(current => ({ ...current, [id]: state }))
+  }).catch(error => toast.error(error instanceof Error ? error.message : t('Could not update thread subscription'))))
+  const withActions = new Set(commentActions.actions.map(action => action.commentId))
+
   return (
-    <>
+    <ReplyUser value={replyUser}>
       <div
         ref={timelineRef}
         className="timeline issue-activity-timeline"
@@ -181,195 +182,28 @@ export function ActivityTimeline({
           }
         }}
       >
-        {blocks.flatMap((block, index) => block[0].kind === 'event' ? <ActivityHistoryBlock key={block[0].id} entries={block.filter(item => item.kind === 'event')} context={context} now={now} position={blocks.length === 1 ? 'only' : index === 0 ? 'first' : index === blocks.length - 1 ? 'last' : 'middle'} nextCommentDate={blocks[index + 1]?.[0].createdAt} targetId={target?.id}/> : block.map((item) => {
-          return <Fragment key={`${item.kind}-${item.id}`}>{item.kind === 'agentSession' ? (
-          <div className="timeline-item agent-session" data-activity-anchor={`comment-${item.id}`} key={`agent-session-${item.id}`}>{renderAgentSession?.(item.id)}</div>
-        ) : (
-          <div
-            className={`timeline-item ${item.kind}`}
-            data-activity-anchor={item.kind === 'event' ? `activity-${item.id}` : undefined}
-            id={item.kind === 'comment' ? `comment-${item.id}` : `activity-${item.id}`}
-            key={`${item.kind}-${item.id}`}
-          >
-            {item.kind === 'event' ? (
-              <>
-                <div className="activity-event-icon">
-                  <ActivityEventIcon event={item} context={context} />
-                </div>
-                <div>
-                  <ActivityRow event={item} description={item.description} context={context} now={now} />
-                </div>
-              </>
-            ) : (
-              <ResolvedComment
-                comment={item}
-                keepMounted
-                printing={printing}
-                revealKey={targetComment && (targetComment.id === item.id || targetComment.parentId === item.id) ? target?.key : undefined}
-                activitySummary={resolvedSummary(item, replies.get(item.id) ?? [], t)}
-                threadSummariesEnabled={threadSummariesEnabled}
-                busy={busy === item.id}
-                onResolve={
-                  onResolve
-                    ? (resolved) =>
-                        run(item.id, async () => {
-                          await onResolve(item.id, resolved)
-                          if (parentId) inlineCommentsState.resolveMark(parentType, parentId, item.id, resolved)
-                        })
-                    : undefined
-                }
-              >
-                {/* The reference app comment thread: one card with the root comment, its replies and a reply input. */}
-                <div className="comment-thread" data-has-replies={(replies.get(item.id) ?? []).length > 0 || undefined}>
-                  <article className="comment-card" data-activity-anchor={`comment-${item.id}`}>
-                    <header>
-                      <Avatar id={item.user.id} name={attributedActorName(item.user, item.botActor)} avatarUrl={attributedActorAvatar(item.user, item.botActor)} />
-                      <strong data-i18n-ignore>{attributedActorName(item.user, item.botActor)}</strong><ViaApp user={item.user} botActor={item.botActor} />
-                      <a href={`${page}#comment-${item.id}`} title={format(new Date(item.createdAt), 'PPpp')}>
-                        <span>{activityTimeLabel(item.createdAt, now, locale)}</span>
-                      </a>
-                      {item.editedAt && <span>{t('(edited)')}</span>}
-                      <div className="comment-card__actions">
-                        <EmojiPicker align="end" onSelect={(emoji) => run(item.id, () => onReaction(item.id, emoji))}>
-                          <button type="button" aria-label="Add reaction">
-                            <SmilePlus size={14} />
-                          </button>
-                        </EmojiPicker>
-                        <CommentMenu
-                          id={item.id}
-                          own={item.user.id === viewerId}
-                          canDelete={item.user.id === viewerId || canModerate}
-                          body={item.body}
-                          resolved={Boolean(item.resolved)}
-                          thread={changeThread ? {
-                            state: explicitThreadState(item.id),
-                            participating: item.user.id === viewerId || Boolean(replies.get(item.id)?.some(reply => reply.user.id === viewerId)),
-                            onChange: state => changeThread(item.id, state),
-                          } : undefined}
-                          onEdit={() => setEditing(item.id)}
-                          onDelete={() => setDeleting(item)}
-                          onResolve={
-                            onResolve
-                              ? () =>
-                                  run(item.id, async () => {
-                                    await onResolve(item.id, !item.resolved)
-                                    if (parentId) inlineCommentsState.resolveMark(parentType, parentId, item.id, !item.resolved)
-                                  })
-                              : undefined
-                          }
-                        />
-                      </div>
-                    </header>
-                    {editing === item.id && (
-                      <Composer
-                        compact
-                        initialValue={item.body}
-                        initialData={item.bodyData}
-                        placeholder="Edit comment…"
-                        onUpload={onUpload}
-                        onCancel={() => setEditing(null)}
-                        onSubmit={async (body, data) => {
-                          await onEdit(item.id, body, {
-                            ...data,
-                            ...(item.bodyData?.selection ? { selection: item.bodyData.selection } : {}),
-                          })
-                          setEditing(null)
-                        }}
-                      />
-                    )}
-                    {(printing || editing !== item.id) && (
-                      <div className="comment-body">
-                        <ActivityComment body={item.body} data={item.bodyData} version={item.version} />
-                      </div>
-                    )}
-                    <ReactionPills
-                      reactions={item.reactions}
-                      viewerId={viewerId}
-                      onToggle={(emoji) => run(item.id, () => onReaction(item.id, emoji))}
-                    />
-                    <CommentActions commentId={item.id} model={commentActions} context={context} />
-                  </article>
-                  {(replies.get(item.id) ?? []).map((reply) => (
-                    <article className="comment-card comment-reply" id={`comment-${reply.id}`} data-activity-anchor={`comment-${reply.id}`} key={reply.id}>
-                      <header>
-                        <Avatar id={reply.user.id} name={attributedActorName(reply.user, reply.botActor)} avatarUrl={attributedActorAvatar(reply.user, reply.botActor)} />
-                        <strong data-i18n-ignore>{attributedActorName(reply.user, reply.botActor)}</strong><ViaApp user={reply.user} botActor={reply.botActor} />
-                        <a href={`${page}#comment-${reply.id}`} title={format(new Date(reply.createdAt), 'PPpp')}>
-                          {activityTimeLabel(reply.createdAt, now, locale)}
-                        </a>
-                        {reply.editedAt && <span>{t('(edited)')}</span>}
-                        <div className="comment-card__actions">
-                          <EmojiPicker align="end" onSelect={(emoji) => run(reply.id, () => onReaction(reply.id, emoji))}>
-                            <button type="button" aria-label="Add reaction">
-                              <SmilePlus size={14} />
-                            </button>
-                          </EmojiPicker>
-                          <CommentMenu
-                            id={reply.id}
-                            own={reply.user.id === viewerId}
-                            canDelete={reply.user.id === viewerId || canModerate}
-                            body={reply.body}
-                            onEdit={() => setEditing(reply.id)}
-                            onDelete={() => setDeleting(reply)}
-                          />
-                        </div>
-                      </header>
-                      {editing === reply.id && (
-                        <Composer
-                          compact
-                          initialValue={reply.body}
-                          initialData={reply.bodyData}
-                          placeholder="Edit comment…"
-                          onUpload={onUpload}
-                          onCancel={() => setEditing(null)}
-                          onSubmit={async (body, data) => { await onEdit(reply.id, body, data); setEditing(null) }}
-                        />
-                      )}
-                      {(printing || editing !== reply.id) && (
-                        <div className="comment-body reply-body">
-                          <ActivityComment body={reply.body} data={reply.bodyData} version={reply.version} />
-                        </div>
-                      )}
-                      <ReactionPills
-                        reactions={reply.reactions}
-                        viewerId={viewerId}
-                        onToggle={(emoji) => run(reply.id, () => onReaction(reply.id, emoji))}
-                      />
-                      <CommentActions commentId={reply.id} model={commentActions} context={context} />
-                    </article>
-                  ))}
-                  {renderAgentThread && hasAgentThread(agentCommentIds, threadIdsOf(item.id)) ? renderAgentThread(item, agentThreadControls(item), threadIdsOf(item.id)) : replying === item.id ? (
-                    <div className="comment-thread__composer">
-                      <Composer
-                        compact
-                        placeholder="Leave a reply…"
-                        onUpload={onUpload}
-                        onCancel={() => setReplying(null)}
-                        onSubmit={async (body, data) => {
-                          await onReply(body, data, item.id)
-                          setReplying(null)
-                        }}
-                      />
-                    </div>
-                  ) : replyUser ? (
-                    // The idle desktop reply is a one-line composer: the placeholder, the attach button and a send button that waits for text.
-                    <form className="comment-thread__reply" data-reply-idle="" onSubmit={event => event.preventDefault()} onClick={() => setReplying(item.id)}>
-                      <Avatar id={replyUser.id} name={replyUser.displayName} avatarUrl={replyUser.avatarUrl}/>
-                      <button type="button" className="comment-thread__reply-open" aria-label={t('Reply')}><span>{t('Leave a reply…')}</span></button>
-                      <button type="button" className="comment-thread__reply-tool" aria-label={t('Attach images, files, or videos')}><Paperclip size={14}/></button>
-                      <button type="submit" className="comment-thread__reply-send" aria-label={t('Submit comment')} disabled><ArrowUp size={14}/></button>
-                    </form>
-                  ) : (
-                    <button type="button" className="comment-thread__reply" aria-label={t('Reply')} onClick={() => setReplying(item.id)}>
-                      <span>{t('Leave a reply…')}</span>
-                    </button>
-                  )}
-                </div>
-              </ResolvedComment>
-            )}
-          </div>
-        )}</Fragment>
-        }))}
+        {blocks.map((block, index) => {
+          const item = block[0]
+          if (item.kind === 'event') return <ActivityHistoryBlock key={item.id} entries={block.filter(row => row.kind === 'event')}
+            context={context} now={now} position={blocks.length === 1 ? 'only' : index === 0 ? 'first' : index === blocks.length - 1 ? 'last' : 'middle'}
+            nextCommentDate={blocks[index + 1]?.[0].createdAt} targetId={target?.id}/>
+          if (item.kind === 'agentSession') return <div className="timeline-item agent-session" data-activity-anchor={`comment-${item.id}`} key={`agent-session-${item.id}`}>{renderAgentSession?.(item.id)}</div>
+          const thread = replies.get(item.id) ?? []
+          const ids = [item.id, ...thread.map(reply => reply.id)]
+          const hasActions = ids.some(id => withActions.has(id))
+          const editId = editing && ids.includes(editing) ? editing : null
+          return <CommentThread key={`comment-${item.id}`} item={item} replies={thread} now={now} printing={printing}
+            viewerId={viewerId} canModerate={canModerate} replyUser={!!replyUser} threadSummariesEnabled={threadSummariesEnabled}
+            revealKey={targetComment && (targetComment.id === item.id || targetComment.parentId === item.id) ? target?.key : undefined}
+            busy={!!item.resolved && busy === item.id} editing={editId} replying={replying === item.id}
+            setEditing={setEditing} setReplying={setReplying} setDeleting={setDeleting}
+            onReply={reply} onEdit={edit} onReaction={react} onResolve={onResolve ? resolve : undefined}
+            onUpload={editId || replying === item.id ? onUpload : undefined}
+            state={explicitThreadState(item.id)} changeThread={onThreadSubscription ? changeThread : undefined}
+            parentIssueId={parentType === 'issue' ? parentId : undefined}
+            renderAgentThread={renderAgentThread && hasAgentThread(agentCommentIds, ids) ? renderAgentThread : undefined}
+            commentActions={hasActions ? commentActions : undefined} context={hasActions ? context : undefined}/>
+        })}
       </div>
       <DeleteCommentDialog
         open={Boolean(deleting)}
@@ -380,8 +214,199 @@ export function ActivityTimeline({
           setDeleting(null)
         })}
       />
-    </>
+    </ReplyUser>
   )
+}
+
+type ThreadProps = Pick<ComponentProps<typeof ActivityTimeline>, 'viewerId' | 'canModerate' | 'threadSummariesEnabled' |
+  'onReply' | 'onEdit' | 'onReaction' | 'onResolve' | 'onUpload' | 'renderAgentThread' | 'context'> & {
+  item: Comment
+  replies: Comment[]
+  replyUser: boolean
+  now: number
+  printing: boolean
+  revealKey?: string
+  busy: boolean
+  editing: string | null
+  replying: boolean
+  setEditing: (id: string | null) => void
+  setReplying: (id: string | null) => void
+  setDeleting: (comment: Comment) => void
+  state: ThreadSubscriptionState | null
+  changeThread?: (id: string, state: ThreadSubscriptionState | null) => void
+  parentIssueId?: string
+  commentActions?: ReturnType<typeof useCommentActions>
+}
+
+const CommentThread = memo(function CommentThread({
+  item, replies, viewerId, canModerate = false, replyUser, now, printing, revealKey, threadSummariesEnabled,
+  busy, editing, replying, setEditing, setReplying, setDeleting, onReply, onEdit, onReaction, onResolve,
+  onUpload, state, changeThread, parentIssueId, renderAgentThread, commentActions, context,
+}: ThreadProps) {
+  const { t, locale } = useI18n()
+  const page = useActivityPage()
+  const participating = item.user.id === viewerId || replies.some(reply => reply.user.id === viewerId)
+  const following = state === 'subscribed' || (participating && state !== 'muted')
+  return <div className="timeline-item comment" id={`comment-${item.id}`}>
+    <ResolvedComment
+      comment={item}
+      keepMounted
+      printing={printing}
+      revealKey={revealKey}
+      activitySummary={resolvedSummary(item, replies, t)}
+      threadSummariesEnabled={threadSummariesEnabled}
+      busy={busy}
+      onResolve={onResolve ? resolved => onResolve(item.id, resolved) : undefined}
+    >
+      {/* The reference app comment thread: one card with the root comment, its replies and a reply input. */}
+      <div className="comment-thread" data-has-replies={replies.length > 0 || undefined}>
+        <article className="comment-card" data-activity-anchor={`comment-${item.id}`}>
+          <header>
+            <Avatar id={item.user.id} name={attributedActorName(item.user, item.botActor)} avatarUrl={attributedActorAvatar(item.user, item.botActor)} />
+            <strong data-i18n-ignore>{attributedActorName(item.user, item.botActor)}</strong><ViaApp user={item.user} botActor={item.botActor} />
+            <a href={`${page}#comment-${item.id}`} title={format(new Date(item.createdAt), 'PPpp')}>
+              <span>{activityTimeLabel(item.createdAt, now, locale)}</span>
+            </a>
+            {item.editedAt && <span>{t('(edited)')}</span>}
+            <div className="comment-card__actions">
+              <EmojiPicker align="end" onSelect={(emoji) => onReaction(item.id, emoji)}>
+                <button type="button" aria-label="Add reaction">
+                  <SmilePlus size={14} />
+                </button>
+              </EmojiPicker>
+              <CommentMenu
+                id={item.id}
+                own={item.user.id === viewerId}
+                canDelete={item.user.id === viewerId || canModerate}
+                body={item.body}
+                resolved={Boolean(item.resolved)}
+                thread={changeThread ? {
+                  state,
+                  participating,
+                  onChange: state => changeThread(item.id, state),
+                } : undefined}
+                onEdit={() => setEditing(item.id)}
+                onDelete={() => setDeleting(item)}
+                onResolve={onResolve ? () => void onResolve(item.id, !item.resolved) : undefined}
+              />
+            </div>
+          </header>
+          {editing === item.id && (
+            <Composer
+              compact
+              initialValue={item.body}
+              initialData={item.bodyData}
+              placeholder="Edit comment…"
+              onUpload={onUpload}
+              onCancel={() => setEditing(null)}
+              onSubmit={(body, data) => onEdit(item.id, body, {
+                ...data,
+                ...(item.bodyData?.selection ? { selection: item.bodyData.selection } : {}),
+              })}
+              onSent={() => setEditing(null)}
+            />
+          )}
+          {(printing || editing !== item.id) && (
+            <div className="comment-body">
+              <ActivityComment body={item.body} data={item.bodyData} version={item.version} />
+            </div>
+          )}
+          <ReactionPills
+            reactions={item.reactions}
+            viewerId={viewerId}
+            onToggle={(emoji) => onReaction(item.id, emoji)}
+          />
+          {commentActions && <CommentActions commentId={item.id} model={commentActions} context={context} />}
+        </article>
+        {replies.map((reply) => (
+          <article className="comment-card comment-reply" id={`comment-${reply.id}`} data-activity-anchor={`comment-${reply.id}`} key={reply.id}>
+            <header>
+              <Avatar id={reply.user.id} name={attributedActorName(reply.user, reply.botActor)} avatarUrl={attributedActorAvatar(reply.user, reply.botActor)} />
+              <strong data-i18n-ignore>{attributedActorName(reply.user, reply.botActor)}</strong><ViaApp user={reply.user} botActor={reply.botActor} />
+              <a href={`${page}#comment-${reply.id}`} title={format(new Date(reply.createdAt), 'PPpp')}>
+                {activityTimeLabel(reply.createdAt, now, locale)}
+              </a>
+              {reply.editedAt && <span>{t('(edited)')}</span>}
+              <div className="comment-card__actions">
+                <EmojiPicker align="end" onSelect={(emoji) => onReaction(reply.id, emoji)}>
+                  <button type="button" aria-label="Add reaction">
+                    <SmilePlus size={14} />
+                  </button>
+                </EmojiPicker>
+                <CommentMenu
+                  id={reply.id}
+                  own={reply.user.id === viewerId}
+                  canDelete={reply.user.id === viewerId || canModerate}
+                  body={reply.body}
+                  onEdit={() => setEditing(reply.id)}
+                  onDelete={() => setDeleting(reply)}
+                />
+              </div>
+            </header>
+            {editing === reply.id && (
+              <Composer
+                compact
+                initialValue={reply.body}
+                initialData={reply.bodyData}
+                placeholder="Edit comment…"
+                onUpload={onUpload}
+                onCancel={() => setEditing(null)}
+                onSubmit={(body, data) => onEdit(reply.id, body, data)}
+                onSent={() => setEditing(null)}
+              />
+            )}
+            {(printing || editing !== reply.id) && (
+              <div className="comment-body reply-body">
+                <ActivityComment body={reply.body} data={reply.bodyData} version={reply.version} />
+              </div>
+            )}
+            <ReactionPills
+              reactions={reply.reactions}
+              viewerId={viewerId}
+              onToggle={(emoji) => onReaction(reply.id, emoji)}
+            />
+            {commentActions && <CommentActions commentId={reply.id} model={commentActions} context={context} />}
+          </article>
+        ))}
+        {renderAgentThread ? renderAgentThread(item, {
+          following,
+          onToggleSubscription: changeThread ? () => changeThread(item.id, following ? (participating ? 'muted' : null) : 'subscribed') : undefined,
+          resolved: Boolean(item.resolved),
+          onResolve: onResolve ? () => void onResolve(item.id, !item.resolved) : undefined,
+          parentIssueId,
+        }, [item.id, ...replies.map(reply => reply.id)]) : replying ? (
+          <div className="comment-thread__composer">
+            <Composer
+              compact
+              placeholder="Leave a reply…"
+              onUpload={onUpload}
+              onCancel={() => setReplying(null)}
+              onCreateComment={(body, data, key) => onReply(body, data, item.id, key)}
+              onSent={() => setReplying(null)}
+            />
+          </div>
+        ) : replyUser ? (
+          // The idle desktop reply is a one-line composer: the placeholder, the attach button and a send button that waits for text.
+          <form className="comment-thread__reply" data-reply-idle="" onSubmit={event => event.preventDefault()} onClick={() => setReplying(item.id)}>
+            <ReplyUser.Consumer>{user => user && <Avatar id={user.id} name={user.displayName} avatarUrl={user.avatarUrl}/>}</ReplyUser.Consumer>
+            <button type="button" className="comment-thread__reply-open" aria-label={t('Reply')}><span>{t('Leave a reply…')}</span></button>
+            <button type="button" className="comment-thread__reply-tool" aria-label={t('Attach images, files, or videos')}><Paperclip size={14}/></button>
+            <button type="submit" className="comment-thread__reply-send" aria-label={t('Submit comment')} disabled><ArrowUp size={14}/></button>
+          </form>
+        ) : (
+          <button type="button" className="comment-thread__reply" aria-label={t('Reply')} onClick={() => setReplying(item.id)}>
+            <span>{t('Leave a reply…')}</span>
+          </button>
+        )}
+      </div>
+    </ResolvedComment>
+  </div>
+}, (a, b) => a.context === b.context && a.commentActions === b.commentActions &&
+  sameJsonValue(a, b) && sameReactionOrder(a.item, b.item) && a.replies.every((reply, i) => sameReactionOrder(reply, b.replies[i])))
+
+// The pills follow insertion order, while JSON object equality ignores it.
+function sameReactionOrder(a: Comment, b: Comment) {
+  return a.reactions === b.reactions || sameJsonValue(Object.keys(a.reactions ?? {}), Object.keys(b.reactions ?? {}))
 }
 
 /** "1 resolved comment from leo", "3 resolved comments from leo and Dev". */
@@ -475,7 +500,10 @@ function ActivityLabel({ part, context }: { part: { id: string; label: string };
   return label?.archivedAt ? <span className="activity-label" data-archived>{content}</span> : label ? <LabelHoverPreview label={label}><a className="activity-label" data-agent-entity="label" href={`/${context?.workspace.urlKey}/issues?label=${encodeURIComponent(part.id)}`}>{content}</a></LabelHoverPreview> : <span className="activity-label">{content}</span>
 }
 
-function ActivityHistoryBlock({ entries, context, now, position, nextCommentDate, targetId }: { entries: IssueActivityEntry[]; context?: ActivityContext; now: number; position: ActivityCollapsePosition; nextCommentDate?: string; targetId?: string }) {
+// Descriptions are already in the entries. Links also depend on the current issue read scope.
+type HistoryContext = ActivityContext & Partial<Pick<BootstrapData, 'viewer' | 'sync' | 'issueCollectionPaged'>>
+
+const ActivityHistoryBlock = memo(function ActivityHistoryBlock({ entries, context, now, position, nextCommentDate, targetId }: { entries: IssueActivityEntry[]; context?: HistoryContext; now: number; position: ActivityCollapsePosition; nextCommentDate?: string; targetId?: string }) {
   const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const [wasLast] = useState(position === 'last' || position === 'only')
@@ -489,7 +517,10 @@ function ActivityHistoryBlock({ entries, context, now, position, nextCommentDate
     {!open && partition.hidden.length > 0 && <button type="button" className="timeline-item event activity-event-group" aria-label={t('Expand all activity')} aria-expanded={false} onClick={() => { expandActivityBlock(blockKey, now); setExpanded(true) }}><span className="activity-event-icon"><ChevronRight size={14}/></span><span className="activity-row">{t('Show {count} events').replace('{count}', asIs(String(partition.hidden.length)))}{activityCollapseReasons(partition.hidden, t)}</span></button>}
     {!open && partition.after.map(render)}
   </div>
-}
+}, ({ context: a, ...previous }, { context: b, ...next }) =>
+  a?.workspace === b?.workspace && a?.users === b?.users && a?.states === b?.states && a?.labels === b?.labels &&
+  a?.issues === b?.issues && a?.viewer?.id === b?.viewer?.id && a?.sync?.authzEpoch === b?.sync?.authzEpoch &&
+  a?.issueCollectionPaged === b?.issueCollectionPaged && sameJsonValue(previous, next))
 
 function ActivityHistoryEntry({ row, context, now, targetId, nested = false }: { row: IssueActivityEntry; context?: ActivityContext; now: number; targetId?: string; nested?: boolean }) {
   const [expanded, setExpanded] = useState(false)

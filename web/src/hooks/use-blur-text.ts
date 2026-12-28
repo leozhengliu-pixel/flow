@@ -1,0 +1,75 @@
+import { useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react'
+
+type Field = HTMLInputElement | HTMLTextAreaElement
+type Options = { allowEmpty?: boolean; blurOnEnter?: boolean; escape?: 'save' | 'cancel'; done?: () => void }
+
+/** A completed save can precede the record refresh. Show its text until the next server value. */
+export function useBlurDraft(value: string, commit: (next: string) => Promise<unknown>, format = (text: string) => text.trim(), setEdit?: (text: string | undefined) => void) {
+  const raw = useRef<string | undefined>(undefined)
+  const revision = useRef(0)
+  const refused = useRef<number | undefined>(undefined)
+  const pending = useRef<{ text: string; revision: number } | undefined>(undefined)
+  const [accepted, setAccepted] = useState<{ source: string; text: string }>()
+  if (accepted && accepted.source !== value) setAccepted(undefined)
+  const saved = accepted?.source === value ? accepted.text : value
+
+  const onChange = (text?: string) => {
+    revision.current++
+    raw.current = text
+    setEdit?.(text)
+  }
+  const onBlur = () => {
+    if (raw.current === undefined) return
+    const text = format(raw.current)
+    if (pending.current?.text === text) {
+      // The running save covers this edit too, so its answer releases the text.
+      pending.current.revision = revision.current
+      return
+    }
+    if (!pending.current && refused.current !== revision.current && text === saved) return onChange(undefined)
+    const request = { text, revision: revision.current }
+    pending.current = request
+    void Promise.resolve(commit(text)).then(result => {
+      if (pending.current !== request) return
+      pending.current = undefined
+      // Team writes return the accepted field before the directory refresh.
+      setAccepted({ source: value, text: typeof result === 'string' ? result : text })
+      if (revision.current === request.revision) raw.current = undefined
+      setEdit?.(raw.current)
+    }, () => {
+      if (pending.current !== request) return
+      pending.current = undefined
+      refused.current = request.revision
+      setEdit?.(raw.current)
+    })
+  }
+  return { value: saved, blurDraft: () => raw.current, onChange, onBlur }
+}
+
+export function useBlurText(value: string, commit: (next: string) => Promise<unknown>, { allowEmpty, blurOnEnter, escape, done }: Options = {}) {
+  const [edit, setEdit] = useState<string>()
+  const draft = useBlurDraft(value, commit, text => text.replace(/\n/g, ' ').trim(), setEdit)
+  const cancelled = useRef(false)
+  return {
+    value: edit ?? draft.value,
+    onChange: (event: ChangeEvent<Field>) => draft.onChange(event.currentTarget.value),
+    onBlur: () => {
+      if (cancelled.current || (!allowEmpty && draft.blurDraft()?.trim() === '')) draft.onChange(undefined)
+      draft.onBlur()
+      cancelled.current = false
+      done?.()
+    },
+    onKeyDown: (event: KeyboardEvent<Field>) => {
+      if (event.nativeEvent.isComposing) return
+      if (event.key === 'Enter' && blurOnEnter) {
+        if (event.currentTarget instanceof HTMLTextAreaElement) event.preventDefault()
+        event.currentTarget.blur()
+      }
+      if (event.key === 'Escape' && escape) {
+        cancelled.current = escape === 'cancel'
+        event.currentTarget.blur()
+        setEdit(undefined)
+      }
+    },
+  }
+}

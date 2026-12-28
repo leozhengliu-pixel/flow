@@ -1,0 +1,149 @@
+import * as header from '@/components/content-view'
+import * as filter from '@/components/my-issues/my-issues-filter-menu'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { VirtuosoMockContext } from 'react-virtuoso'
+import { afterEach, expect, it, vi } from 'vitest'
+import { CycleDetailPage } from '@/components/cycles/cycle-detail-page'
+import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
+import * as menu from '@/components/property/property-menu'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { I18nProvider } from '@/i18n/i18n'
+import * as api from '@/lib/api'
+import { completed, makeIssue } from '@/test/fixtures'
+import type { BootstrapData } from '@/types/flow'
+import { IssueExplorerPage } from './issue-explorer-page'
+import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
+import { clearPagedIssueListCache } from './paged-issue-list-cache'
+
+vi.mock('@/components/cycles/use-cycle-graph', () => ({ useCycleGraph: () => ({}) }))
+
+afterEach(() => {
+  clearPagedIssueListCache()
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+const pages = ['Assigned', 'Cycle', 'Saved view'] as const
+
+async function liveRows(surface: typeof pages[number], statusChangedAt?: string) {
+  const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const cycleId = data.cycles[0].id
+  const first = makeIssue({ cycleId, version: 1, statusChangedAt })
+  const second = makeIssue({ id: 'other', identifier: 'TST-2', title: 'Second issue', cycleId, version: 1 })
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [{ value: 'all', count: 2 }] })
+  vi.spyOn(api, 'listIssueRecords').mockResolvedValue({ items: [first, second], total: 2, hasMore: false })
+  const menus = vi.spyOn(menu, 'PropertyMenu')
+  const priorityCalls = () => menus.mock.calls.filter(([props]) => props.label === 'Priority').length
+  const onUpdateIssue = vi.fn().mockResolvedValue({ ...second, state: completed, version: 2 })
+  const props = { onOpenIssue: vi.fn(), onUpdateIssue, onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
+  const display = { layout: 'list', grouping: 'none', nestedSubIssues: false, properties: ['priority', 'status', ...(statusChangedAt ? ['timeInStatus'] : [])] }
+  localStorage.setItem('workspace:my-issues:assigned:display', JSON.stringify({ ...display, orderCompletedByRecency: true }))
+  localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const savedView = { ...data.savedViews[0], display }
+  const content = (data: BootstrapData) => {
+    if (surface === 'Cycle') return <CycleDetailPage data={data} cycle={data.cycles[0]} team={data.teams[0]} onUpdateIssue={onUpdateIssue}
+      onBack={vi.fn()} onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={vi.fn()}/>
+    if (surface === 'Saved view') return <IssueExplorerPage {...props} data={data} scope={{ kind: 'workspace' }} savedView={savedView}
+      view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()}/>
+    return <MyIssuesPage {...props} data={data} initialView="assigned"/>
+  }
+  const page = (data: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider>
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{content(data)}</VirtuosoMockContext.Provider>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+  const view = render(page(data))
+  await screen.findByText(second.title)
+  expect(priorityCalls()).toBeGreaterThanOrEqual(2)
+  menus.mockClear()
+  const edited = { ...first, title: 'Edited by teammate', version: 2 }
+  if (surface === 'Saved view') {
+    vi.mocked(api.listIssueRecords).mockResolvedValue({ items: [edited, structuredClone(second)], total: 2, hasMore: false })
+    window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', issue: edited } }))
+  } else view.rerender(page({ ...data, issues: [edited] }))
+  await screen.findByText(edited.title)
+  return { priorityCalls, onUpdateIssue }
+}
+
+it.each(pages)('updates only one closed priority picker after a teammate edit in %s', async surface => {
+  const { priorityCalls } = await liveRows(surface)
+  expect(priorityCalls()).toBe(1)
+})
+
+it.each(pages)('shows a teammate edit and handles the first status selection on another row in %s', async surface => {
+  const { onUpdateIssue } = await liveRows(surface)
+  const row = screen.getByText('Second issue').closest<HTMLElement>('[data-issue-row-id]')!
+  fireEvent.click(within(row).getByLabelText(/Change status/))
+  fireEvent.click(await screen.findByRole('option', { name: /Done/ }))
+  const target = surface === 'Cycle' ? expect.objectContaining({ id: 'other' }) : 'other'
+  await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledWith(target, { stateId: completed.id }))
+})
+
+it.each(pages)('ticks only the visible status time in %s and keeps its picker usable', async surface => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  try {
+    const { priorityCalls } = await liveRows(surface, new Date(Date.now() - 300_000).toISOString())
+    const before = priorityCalls()
+    const time = screen.getByLabelText('5m in status')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(time).toHaveTextContent('6m')
+    expect(time).toHaveAccessibleName('6m in status')
+    expect(priorityCalls()).toBe(before)
+    fireEvent.click(within(time.closest<HTMLElement>('[data-issue-row-id]')!).getByLabelText(/Change status/))
+    expect(await screen.findByRole('option', { name: /Done/ })).toBeVisible()
+  } finally { vi.useRealTimers() }
+})
+
+function cyclePage(snapshot: BootstrapData, navigate = vi.fn()) {
+  return <MemoryRouter><I18nProvider><TooltipProvider>
+    <CycleDetailPage data={snapshot} cycle={snapshot.cycles[0]} team={snapshot.teams[0]} onUpdateIssue={vi.fn()} onBack={vi.fn()}
+      onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={navigate}/>
+  </TooltipProvider></I18nProvider></MemoryRouter>
+}
+
+it.each([
+  ['Due date', 'Overdue', '2026-11-02T23:59:55', '2026-11-03T00:00:05', false],
+  ['Created date', '1 day ago', '2026-11-02T10:00:00', '2026-11-02T10:01:00', true],
+] as const)('refreshes open cycle counts for %s with unchanged issues', async (field, preset, before, after, counted) => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  try {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+    vi.setSystemTime(new Date(before))
+    const data = mentionFixture({ teamMembers: [], favorites: [], issueSlas: [], teamSettings: {} })
+    data.issues = [makeIssue({ cycleId: data.cycles[0].id, dueDate: '2026-11-02', createdAt: new Date('2026-11-01T10:00:30').toISOString() })]
+    const view = render(cyclePage(data))
+    fireEvent.click(screen.getByRole('button', { name: 'Add filter' }))
+    fireEvent.mouseMove(await screen.findByRole('option', { name: /^Dates/ }))
+    const dates = await screen.findByRole('listbox', { name: 'Dates' })
+    fireEvent.pointerMove(within(dates).getByRole('option', { name: new RegExp(field) }), { pointerType: 'mouse' })
+    await screen.findByRole('listbox', { name: field })
+    const hasCount = () => screen.getByRole('option', { name: new RegExp('^' + preset) }).textContent?.includes('1 issue')
+    expect(hasCount()).toBe(counted)
+    vi.setSystemTime(new Date(after))
+    view.rerender(cyclePage(data))
+    expect(hasCount()).toBe(!counted)
+  } finally { vi.useRealTimers(); vi.unstubAllGlobals() }
+})
+
+it('keeps cycle controls idle and follows renamed cycles on the first menu selection', async () => {
+  const crumbs = vi.spyOn(header, 'ContentViewHeaderBreadcrumb')
+  const menu = vi.spyOn(filter, 'MyIssuesFilterMenu')
+  const data = mentionFixture({ teamMembers: [], favorites: [], issues: [], issueSlas: [], teamSettings: {} })
+  const cycle = data.cycles[0]
+  const view = render(cyclePage(data))
+  expect(crumbs).toHaveBeenCalled()
+  expect(menu).toHaveBeenCalled()
+  crumbs.mockClear()
+  menu.mockClear()
+  view.rerender(cyclePage({ ...data, issues: [makeIssue({ title: 'Remote edit' })] }))
+  expect.soft(crumbs).not.toHaveBeenCalled()
+  expect.soft(menu).not.toHaveBeenCalled()
+  const next = { ...cycle, id: 'next', number: 72, name: 'Renamed cycle' }
+  const changed = { ...data, cycles: [cycle, next] }
+  const navigate = vi.fn()
+  view.rerender(cyclePage(changed))
+  view.rerender(cyclePage(changed, navigate))
+  fireEvent.click(screen.getByRole('button', { name: 'Open cycle' }))
+  fireEvent.click(await screen.findByRole('option', { name: /Renamed cycle/ }))
+  expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
+})

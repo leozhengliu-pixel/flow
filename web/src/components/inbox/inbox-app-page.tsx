@@ -1,7 +1,9 @@
 import { useSubscriberPreview } from '@/lib/issue-label-choices'
+import { sameJsonValue } from '@/lib/same-json-value'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { workspaceFeatureEnabled } from '@/components/layout/sidebar-customization-state'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { toast } from '@/lib/toast'
@@ -39,6 +41,7 @@ import { PulseSummaryView } from './pulse-summary-view'
 import { useStoredState } from '@/hooks/use-stored-state'
 import { useInboxDisplayOptions } from './inbox-display-options'
 import { usePagedInbox } from './use-paged-inbox'
+import { ReviewDraftHost } from '@/components/reviews/review-drafts'
 import { EmbeddedReview } from '@/components/reviews/embedded-review'
 import { markdownPlainText } from '@/lib/markdown-plain-text'
 import { DocumentInboxView } from './hosts/document-inbox-view'
@@ -108,7 +111,7 @@ export interface InboxAppPageProps {
   onDeleteRelation: (issue: Issue, relationId: string) => Promise<void>
   onCreateSubIssue: (issue: Issue, input: SubIssueInput) => Promise<void>
   onReactIssue: (issue: Issue, emoji: string) => Promise<void>
-  onCreateComment: (issue: Issue, body: string, bodyData?: Record<string, unknown>, parentId?: string) => Promise<void>
+  onCreateComment: (issue: Issue, body: string, bodyData?: Record<string, unknown>, parentId?: string, creationKey?: string) => Promise<void>
   onEditComment: (issue: Issue, commentId: string, body: string, bodyData?: Record<string, unknown>) => Promise<void>
   onDeleteComment: (issue: Issue, commentId: string) => Promise<void>
   onReactComment: (issue: Issue, commentId: string, emoji: string) => Promise<void>
@@ -208,9 +211,18 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   const [retained, setRetained] = useState(() => ({ showRead: displayOptions.showRead, ids: new Set<string>() }))
   const retainedIds = retained.showRead === displayOptions.showRead ? retained.ids : NO_RETAINED_IDS
   if (selectedId && !retainedIds.has(selectedId)) setRetained({ showRead: displayOptions.showRead, ids: new Set(retainedIds).add(selectedId) })
+  const now = useCurrentTimeMs()
+  useResetOnChange([now], () => {
+    const rows = notifications.map(row => {
+      const timeLabel = relativeTime(row.timestamp, now)
+      return timeLabel === row.timeLabel ? row : { ...row, timeLabel }
+    })
+    if (rows.some((row, index) => row !== notifications[index])) setNotifications(rows)
+  })
+  const { users, teams, projects, initiatives, workspaceSettings } = inboxData
   const filterOptions = useMemo<InboxFilterOptions>(
-    () => buildInboxFilterOptions(notifications, displayOptions, inboxData, retainedIds),
-    [inboxData, displayOptions, notifications, retainedIds],
+    () => buildInboxFilterOptions(notifications, displayOptions, { users, teams, projects, initiatives, workspaceSettings }, retainedIds, now),
+    [users, teams, projects, initiatives, workspaceSettings, displayOptions, notifications, retainedIds, now],
   )
   const notificationsRef = useLatestRef(notifications)
   const sourceById = useMemo(() => new Map(source.map(notification => [notification.id, notification])), [source])
@@ -251,10 +263,12 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
   if (syncedSource?.listPending !== listPending || syncedSource.source !== source) {
     setSyncedSource({ listPending, source })
     const prior = new Map(notifications.map(row => [row.id, row]))
-    setNotifications(source.map(row => {
+    const rows = source.map(row => {
       const previous = prior.get(row.id)
-      return row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp, timeLabel: relativeTime(previous.timestamp) } : row
-    }))
+      const next = row.read && previous && previous.occurrenceCount === row.occurrenceCount ? { ...row, timestamp: previous.timestamp, timeLabel: relativeTime(previous.timestamp) } : row
+      return previous && sameJsonValue(previous, next) ? previous : next
+    })
+    if (rows.length !== notifications.length || rows.some((row, index) => row !== notifications[index])) setNotifications(rows)
     if (!listPending) setSelectedId(current => source.some(notification => notification.id === current) ? current : null)
   }
 
@@ -331,7 +345,6 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
       return projection && (linkedSession.current || matchesInboxTab(projection, scope)) ? current : null
     })
   }, [activeTab, displayOptions.priorityInbox, listPending, sourceByIdRef, tabNotifications])
-  const now = useCurrentTimeMs()
   const unreadFirst = displayOptions.showUnreadFirst || displayOptions.unreadGrouping === 'focus'
   const [openedUnread, setOpenedUnread] = useState(NO_RETAINED_IDS)
   if (!unreadFirst && openedUnread.size) setOpenedUnread(NO_RETAINED_IDS)
@@ -350,9 +363,9 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     return visible
   }, [displayOptions, filters, now, openedUnread, retainedIds, tabNotifications, unreadFirst])
   const filterHiddenCount = useMemo(() => {
-    const withoutFilters = tabNotifications.filter(notification => notificationVisibleForDisplay(notification, displayOptions, retainedIds))
+    const withoutFilters = tabNotifications.filter(notification => notificationVisibleForDisplay(notification, displayOptions, retainedIds, now))
     return Math.max(0, withoutFilters.length - withoutFilters.filter(notification => filters.every(filter => notificationMatchesFilter(notification, filter))).length)
-  }, [displayOptions, filters, retainedIds, tabNotifications])
+  }, [displayOptions, filters, retainedIds, tabNotifications, now])
 
   const tabCounts = useMemo(() => ({
     priority: notifications.filter(item => matchesInboxTab(item, 'priority') && !item.read && (!item.snoozedUntil || new Date(item.snoozedUntil).getTime() <= now)).length,
@@ -368,7 +381,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
     ])
   }
 
-  return <InboxPage key={contextScope}
+  return <ReviewDraftHost key={contextScope}><InboxPage
     notifications={visibleNotifications}
     selectedId={selectedId}
     onNotificationsChange={updateVisible}
@@ -589,7 +602,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
           onDelete={() => onDeleteIssue?.(issue) ?? Promise.resolve()}
           onCreateSubIssue={input => onCreateSubIssue(issue, input)}
           onReactIssue={emoji => onReactIssue(issue, emoji)}
-          onComment={(body, bodyData, parentId) => onCreateComment(issue, body, bodyData, parentId)}
+          onComment={(...args) => onCreateComment(issue, ...args)}
           onEditComment={(commentId, body, bodyData) => onEditComment(issue, commentId, body, bodyData)}
           onDeleteComment={commentId => onDeleteComment(issue, commentId)}
           onReactComment={(commentId, emoji) => onReactComment(issue, commentId, emoji)}
@@ -607,7 +620,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
         onCreateRelation: onCreateRelation ? (type, relatedIssueId) => onCreateRelation(issue, type, relatedIssueId) : undefined,
       }
     }}
-  />
+  /></ReviewDraftHost>
 }
 
 function readInboxFilters(): InboxFilterCondition[] {
@@ -982,8 +995,8 @@ function ProjectReminderDetail({ project, onOpen, overdue }: { project: Project;
   return <div className="flow-inbox-project-reminder"><header><span style={{ background: project.color }}/><div><small>Project update reminder</small><h2>{project.name}</h2></div></header><p>{overdue?'This project is missing its scheduled update.':'The next project update is due soon.'} Post an update to reset the cadence and notify subscribers.</p><dl><div><dt>Health</dt><dd>{overdue?'No update':project.health.replace(/([A-Z])/g,' $1')}</dd></div><div><dt>Status</dt><dd>{project.status.name}</dd></div>{project.targetDate&&<div><dt>Target date</dt><dd>{project.targetDate}</dd></div>}</dl><button type="button" onClick={onOpen}>Open project</button></div>
 }
 
-function relativeTime(value: string) {
-  const elapsed = Math.max(0, Date.now() - new Date(value).getTime())
+function relativeTime(value: string, now = Date.now()) {
+  const elapsed = Math.max(0, now - new Date(value).getTime())
   const minute = 60_000
   const hour = 60 * minute
   const day = 24 * hour
@@ -1010,9 +1023,9 @@ function sortablePriority(priority: number) {
 
 const NO_RETAINED_IDS: ReadonlySet<string> = new Set()
 
-function notificationVisibleForDisplay(notification: InboxProjection, display: InboxDisplayOptions, retainedIds: ReadonlySet<string>) {
+function notificationVisibleForDisplay(notification: InboxProjection, display: InboxDisplayOptions, retainedIds: ReadonlySet<string>, now: number) {
   if (!display.showRead && notification.read && !retainedIds.has(notification.id)) return false
-  return display.showSnoozed || !notification.snoozedUntil || new Date(notification.snoozedUntil).getTime() <= Date.now()
+  return display.showSnoozed || !notification.snoozedUntil || new Date(notification.snoozedUntil).getTime() <= now
 }
 
 /** Priority membership follows LS-0715 rule groups when Priority inbox is on. */
@@ -1029,10 +1042,10 @@ function matchesInboxTab(notification: InboxProjection, tab: InboxTab) {
   return tab === 'priority' ? priority : !priority
 }
 
-function buildInboxFilterOptions(notifications: InboxProjection[], display: InboxDisplayOptions, data: BootstrapData, retainedIds: ReadonlySet<string>): InboxFilterOptions {
+function buildInboxFilterOptions(notifications: InboxProjection[], display: InboxDisplayOptions, data: Pick<BootstrapData, 'users' | 'teams' | 'projects' | 'initiatives' | 'workspaceSettings'>, retainedIds: ReadonlySet<string>, now: number): InboxFilterOptions {
   // Menu counts describe the Inbox collection before user predicates, so a
   // zero-result filter never hides the options needed to change it.
-  const candidates = notifications.filter(notification => notificationVisibleForDisplay(notification, display, retainedIds))
+  const candidates = notifications.filter(notification => notificationVisibleForDisplay(notification, display, retainedIds, now))
   const count = (property: InboxFilterCondition['property'], value: string) => candidates.filter(notification => notificationMatchesFilter(notification, {
     id: 'count', property, operator: 'is', values: [{ value, valueLabel: value }],
   })).length

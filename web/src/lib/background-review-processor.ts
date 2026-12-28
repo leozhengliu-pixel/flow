@@ -13,6 +13,8 @@ import {
   reviewFileToInput,
 } from "./diff-computer";
 
+let nextRevision = 0;
+
 export type ReviewDiffKey = {
   reviewId: string;
   path: string;
@@ -93,6 +95,7 @@ export class BackgroundReviewProcessor {
   private concurrency: number;
   private preferStructural: boolean;
   private contentResolver?: BackgroundReviewProcessorOptions["contentResolver"];
+  private revisions = new Map<string, { patch?: string; key: string }>();
   private store = new Map<string, ComputedFileDiff>();
   private pendingUpdates: PendingDiffUpdate[] = [];
   private listeners = new Set<() => void>();
@@ -120,6 +123,7 @@ export class BackgroundReviewProcessor {
     }
     this.pendingJobs = [];
     this.listeners.clear();
+    this.revisions.clear();
     this.store.clear();
     this.pendingUpdates = [];
   }
@@ -146,8 +150,11 @@ export class BackgroundReviewProcessor {
     if (!reviewId || this.engagedReviewId === reviewId) this.engagedReviewId = null;
   }
 
-  getComputedDiff(reviewId: string, path: string, variant: DiffVariant = "basic"): ComputedFileDiff | undefined {
-    return this.store.get(diffStoreKey({ reviewId, path, variant }));
+  getComputedDiff(reviewId: string, file: ReviewFile | string, variant: DiffVariant = "basic"): ComputedFileDiff | undefined {
+    const path = typeof file === "string" ? file : file.path;
+    const revision = this.revisions.get(diffStoreKey({ reviewId, path, variant }));
+    if (!revision || (typeof file !== "string" && revision.patch !== file.patch)) return;
+    return this.store.get(revision.key);
   }
 
   getReviewDiffs(reviewId: string): ComputedFileDiff[] {
@@ -157,12 +164,13 @@ export class BackgroundReviewProcessor {
 
   areAllDiffsReady(review: CodeReview, variant: DiffVariant = "basic"): boolean {
     if (!review.files.length) return true;
-    return review.files.every((file) => this.getComputedDiff(review.id, file.path, variant)?.state === "ready");
+    return review.files.every((file) => this.getComputedDiff(review.id, file, variant)?.state === "ready");
   }
 
   applyPendingDiffUpdate(update: PendingDiffUpdate, notify = true) {
-    this.store.set(update.key, update.diff);
     this.pendingUpdates = this.pendingUpdates.filter((item) => item.key !== update.key);
+    if (this.revisions.get(diffStoreKey(update))?.key !== update.key) return;
+    this.store.set(update.key, update.diff);
     if (notify) this.emit();
   }
 
@@ -200,8 +208,7 @@ export class BackgroundReviewProcessor {
     file: ReviewFile,
     variant: DiffVariant = "basic",
   ): Promise<ComputedFileDiff> {
-    const key = diffStoreKey({ reviewId: review.id, path: file.path, variant });
-    const existing = this.store.get(key);
+    const existing = this.getComputedDiff(review.id, file, variant);
     if (existing?.state === "ready") return Promise.resolve(existing);
     const handle = this.enqueueFile(
       review,
@@ -209,11 +216,12 @@ export class BackgroundReviewProcessor {
       variant,
       this.engagedReviewId === review.id ? "high" : "low",
     );
+    const key = this.revisions.get(diffStoreKey({ reviewId: review.id, path: file.path, variant }))!.key;
     return handle.promise.then(() => {
       const ready = this.store.get(key);
       if (ready) return ready;
       // Fallback sync compute if queue was cancelled mid-flight.
-      return this.computer.computeSync(reviewFileToInput(file), variant);
+      return this.computer.computeSync({ ...reviewFileToInput(file), cacheKey: key }, variant);
     });
   }
 
@@ -235,7 +243,18 @@ export class BackgroundReviewProcessor {
     variant: DiffVariant,
     priority: DiffPriority,
   ): ProcessorJobHandle {
-    const key = diffStoreKey({ reviewId: review.id, path: file.path, variant });
+    const slot = diffStoreKey({ reviewId: review.id, path: file.path, variant });
+    let revision = this.revisions.get(slot);
+    // Compare the entire patch, keeping only the current revision in the review store.
+    if (!revision || revision.patch !== file.patch) {
+      if (revision) this.store.delete(revision.key);
+      revision = { patch: file.patch, key: `${slot}::${++nextRevision}` };
+      this.revisions.set(slot, revision);
+    }
+    const { key } = revision;
+    if (this.store.get(key)?.state === "ready") {
+      return { id: ++this.lastId, promise: Promise.resolve(), cancel: () => {}, setPriority: () => {} };
+    }
     const inflight = this.inFlightFile.get(key);
     if (inflight) {
       const id = ++this.lastId;

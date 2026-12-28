@@ -1,6 +1,6 @@
 /**
  * Owner picker for a document (list Owner column, "Edited" popover, ⌘K):
- * "No owner", the creator in its own group, then every other member, with a
+ * "No owner", the creator in its own group, then eligible members, with a
  * check on the current owner. Choosing writes the owner permission.
  */
 import { useMemo, useState, type ReactNode } from 'react'
@@ -28,7 +28,7 @@ export function DocumentOwnerPicker({ ctx, document, trigger, triggerClassName, 
   const open = controlledOpen ?? localOpen
   const owner = documentOwner(document, ctx.data.users)
   // Keep the current owner's hover card without building a people menu for every closed row.
-  const options = useMemo(() => open ? documentOwnerOptions({ ...ctx, t }, document)
+  const options = useMemo(() => open ? documentOwnerOptions({ ...ctx, t }, document, owner)
     : owner ? [{ id: owner.id, label: owner.displayName || owner.name, person: owner }] : [], [ctx, document, open, owner, t])
   return <PropertyMenu
     label="Owner"

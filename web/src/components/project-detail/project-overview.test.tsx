@@ -1,3 +1,4 @@
+import * as tips from '@/components/ui/tooltip'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { agentEntityPath } from '@/components/agent/agent-entity-refs'
 import { parseAppRoute } from '@/lib/app-routes'
@@ -9,8 +10,9 @@ import { I18nProvider } from '@/i18n/i18n'
 import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
 import { makeBootstrap, project } from '@/test/fixtures'
 
+const propertyRender = vi.hoisted(() => vi.fn())
 vi.mock('@/components/property/property-menu', () => ({
-  PropertyMenu: ({ label, onChange, options, selectedId, value }: { label: string; value: string; selectedId?: string; options: Array<{ id: string }>; onChange: (id: string) => void }) => <button aria-label={`Change ${label}`} onClick={() => onChange(options.find(option => option.id !== selectedId)?.id ?? '')}>{value}</button>,
+  PropertyMenu: ({ label, onChange, options, selectedId, value }: { label: string; value: string; selectedId?: string; options: Array<{ id: string }>; onChange: (id: string) => void }) => { propertyRender(label); return <button aria-label={`Change ${label}`} onClick={() => onChange(options.find(option => option.id !== selectedId)?.id ?? '')}>{value}</button> },
 }))
 vi.mock('@/components/views/view-icon-picker', () => ({ ViewIconPicker: ({ onChange }: { onChange: (value: { icon: string; color: string }) => void }) => <button aria-label="Change project icon" onClick={() => onChange({ icon: 'Cube', color: '#123456' })}>Icon</button>, ViewGlyph: ({ color, icon }: { color?: string; icon?: string }) => <svg data-team-icon={icon} style={{ color }} /> }))
 const descriptionRender = vi.hoisted(() => vi.fn())
@@ -20,6 +22,51 @@ vi.mock('@/components/projects-page/project-target-date-picker', () => ({ Projec
 import { ProjectOverview } from './project-overview'
 
 describe('project overview workflow', () => {
+  function overview() {
+    const data = makeBootstrap()
+    const props = { ...data, project, projectUpdates: [], projectIssues: [], integrationConnections: [], save: vi.fn(),
+      onTabChange: vi.fn() } as unknown as ComponentProps<typeof ProjectOverview>
+    return (changes: Partial<typeof props> = {}) => <I18nProvider><ProjectOverview {...props}
+      issueData={{ ...data, issues: [] }} projects={[project, { ...project, id: 'other' }]} {...changes}/></I18nProvider>
+  }
+
+  it('updates the status trigger from its directory and selects the next option', async () => {
+    const view = overview()
+    const { rerender } = render(view())
+    const status = { ...project.status, name: 'Renamed status' }
+    const save = vi.fn()
+    rerender(view({ projectStatuses: [status, { ...status, id: 'other' }], save }))
+    const button = screen.getByRole('button', { name: 'Change Status' })
+    expect(button).toHaveTextContent(status.name)
+    await userEvent.click(button)
+    expect(save).toHaveBeenCalledWith({ statusId: 'other' })
+  })
+
+  it('keeps the overview status picker idle during unrelated edits', () => {
+    const view = overview()
+    const { rerender } = render(view())
+    expect(propertyRender).toHaveBeenCalledWith('Status')
+    propertyRender.mockClear()
+    for (let i = 0; i < 5; i++) rerender(view())
+    expect(propertyRender).not.toHaveBeenCalledWith('Status')
+  })
+
+  it('uses a changed status on first selection and retains the unsubmitted description', async () => {
+    const view = overview()
+    const { rerender } = render(view())
+    const editor = screen.getByLabelText('Project description')
+    fireEvent.change(editor, { target: { value: 'Still editing' } })
+    const status = { ...project.status, name: 'Revised', id: 'revised' }
+    const save = vi.fn()
+    rerender(view({ project: { ...project, status }, projectStatuses: [status, project.status], save }))
+    expect(screen.getByLabelText('Project description')).toBe(editor)
+    expect(editor).toHaveValue('Still editing')
+    const change = screen.getByRole('button', { name: 'Change Status' })
+    expect(change).toHaveTextContent('Revised')
+    await userEvent.click(change)
+    expect(save).toHaveBeenCalledWith({ statusId: project.status.id })
+  })
+
   it('keeps the description editor stable across overview renders and commits the latest draft', () => {
     const data = makeBootstrap()
     const save = vi.fn().mockResolvedValue(undefined)
@@ -85,6 +132,27 @@ describe('project overview workflow', () => {
     await user.click(screen.getByRole('button', { name: 'Add document or link…' }))
     await user.click(await screen.findByText('Create new document…'))
     expect(onCreateResource).toHaveBeenCalledWith(project.id, { type: 'document', title: '' })
+  })
+
+  it('keeps the resource menu idle and creates on the latest project after a remote addition', async () => {
+    const tip = vi.spyOn(tips, 'FlowTooltip')
+    try {
+      const page = overview()
+      const labels = () => tip.mock.calls.map(([props]) => props.label)
+      const view = render(page({ onCreateResource: vi.fn() }))
+      expect(labels()).toContain('Add document or link')
+      tip.mockClear()
+      view.rerender(page({ onCreateResource: vi.fn() }))
+      expect.soft(labels()).not.toContain('Add document or link')
+      const changed = { ...project, resources: [{ id: 'link', type: 'link', title: 'Updated link', url: '/new' }] } as typeof project
+      const create = vi.fn().mockResolvedValue(undefined)
+      view.rerender(page({ project: changed, onCreateResource: vi.fn() }))
+      view.rerender(page({ project: changed, onCreateResource: create }))
+      expect(screen.getByText('Updated link')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: 'Add document or link…' }))
+      await userEvent.click(await screen.findByText('Create new document…'))
+      expect(create).toHaveBeenCalledWith(project.id, { type: 'document', title: '' })
+    } finally { tip.mockRestore() }
   })
 
   it('shows document resources with their live title and Untitled when empty', () => {

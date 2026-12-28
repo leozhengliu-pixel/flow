@@ -1,6 +1,6 @@
-import { useContext, useMemo } from 'react'
+import { use, useMemo } from 'react'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import { ApplicationStoreContext, WorkflowContext } from '@/store/application-store-contexts'
 
 /**
  * The status options a row's team can move to: its effective workflow (own, inherited or workspace statuses),
@@ -8,7 +8,7 @@ import { ApplicationStoreContext } from '@/store/application-store-contexts'
  * falls back to the options' own team tags.
  */
 export function useTeamStatusOptions<T extends { id: string; teamId?: string }>(options: T[], teamId: string | undefined): T[] {
-  const data = useContext(ApplicationStoreContext)?.data
+  const data = use(WorkflowContext) ?? use(ApplicationStoreContext)?.data
   const states = data?.states
   const teamSettings = data?.teamSettings
   return useMemo(() => {

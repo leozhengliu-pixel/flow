@@ -291,6 +291,7 @@ article>header .review-diff-counts{margin-left:auto;margin-right:4px}
 
 /* Inline code comment composer. */
 .review-inline-comment{position:relative;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;padding:12px 16px;border:1px solid var(--review-card-border);border-radius:8px;background:var(--review-card-bg);box-shadow:var(--ui-pill-shadow)}
+.review-missing-file{margin-bottom:8px;overflow-wrap:anywhere;white-space:pre-wrap}
 .review-inline-comment textarea{box-sizing:border-box;width:100%;min-height:46px;padding:0 24px 0 0;border:0;outline:0;resize:none;field-sizing:content;background:transparent;color:var(--review-fg);font:450 15px/24px var(--font)}
 .review-inline-comment textarea::placeholder{color:var(--review-fg-faint)}
 .review-inline-comment-close{position:absolute;top:8px;right:8px;width:24px;height:24px;flex-basis:24px}

@@ -6,7 +6,9 @@ import { useProjectHasUpdates } from './project-update-indicators'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import * as Popover from '@radix-ui/react-popover'
 import { BarChart3, CalendarDays, Check, ChevronDown, ChevronRight, CircleDot, Clock3, HeartPulse, ListFilter, MoreHorizontal, Plus, Send, Tags, Trash2, UserRound, Users, X } from 'lucide-react'
-import { Fragment, useContext, useEffect, useMemo, useState } from 'react'
+import { useRowInput } from './use-row-input'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { Fragment, memo, useContext, useEffect, useMemo, useState } from 'react'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { VirtualColumnList } from '@/components/ui/virtual-column-list'
 import { SearchableMenuItems } from '@/components/ui/searchable-menu-items'
@@ -96,7 +98,11 @@ const INITIATIVE_VIRTUALIZATION_THRESHOLD = 80
 
 export function InitiativesPage(props: Props) {
   const { t } = useI18n()
-  const { initiatives, initiativeUpdates, projects, projectUpdates, users, teams, labels, labelGroups, viewer, view, displayDefault, onViewChange, onOpen, onCreate, onCreateLabel, onCreateUpdate, onUpdate, onDelete, onCreateReminder, onSetDefault, onOpenSidebar, createOnMount = false } = props
+  const { viewer, view, displayDefault, onViewChange, onOpen, onCreate, onCreateLabel, onCreateUpdate, onUpdate, onDelete, onCreateReminder, onSetDefault, onOpenSidebar, createOnMount = false } = props
+  const initiatives = useRowInput(props.initiatives), initiativeUpdates = useRowInput(props.initiativeUpdates)
+  const projects = useRowInput(props.projects), projectUpdates = useRowInput(props.projectUpdates)
+  const users = useRowInput(props.users), teams = useRowInput(props.teams)
+  const labels = useRowInput(props.labels), labelGroups = useRowInput(props.labelGroups)
   const defaultProperties = displayDefault?.properties?.filter((item): item is Property => PROPERTY_ORDER.includes(item as Property)) ?? DEFAULT_PROPERTIES
   const defaultSort = displayDefault?.ordering && ['manual', 'name', 'status', 'priority', 'target', 'health', 'created', 'updated'].includes(displayDefault.ordering) ? displayDefault.ordering as Sort : 'manual'
   const defaultGrouping = displayDefault?.grouping && ['none','contributingTeam','leadTeam','owner','health','status','priority','label'].includes(displayDefault.grouping) ? displayDefault.grouping as Grouping : 'none'
@@ -160,7 +166,7 @@ export function InitiativesPage(props: Props) {
   }), [filterMode, filters, scopedInitiatives, props.teamContext, showTeamInitiatives, sort, view])
 
   const visibleIds = useMemo(() => new Set(visible.map(item => item.id)), [visible])
-  const columns = TABLE_PROPERTY_ORDER.filter(property => properties.has(property))
+  const columns = useMemo(() => TABLE_PROPERTY_ORDER.filter(property => properties.has(property)), [properties])
   const showDetails = detailsOpen && view !== 'planned'
   const columnGrid = `8px var(--li-select-width, 20px) minmax(280px,1fr) ${columns.map(property => `var(--li-column-${property}, ${columnWidth(property, showDetails)})`).join(' ')} 12px`
   const workspaceSlug = location.pathname.split('/').filter(Boolean)[0] ?? ''
@@ -226,7 +232,24 @@ export function InitiativesPage(props: Props) {
     localStorage.setItem('flow:initiatives:details-open', String(!open))
     return !open
   })
-  const renderInitiative = (initiative: Initiative, depth = 0, childCount = 0) => <InitiativeRow phoneCompact contextOnly={!visibleIds.has(initiative.id)} depth={depth} childCount={childCount} collapsed={collapsed.has(initiative.id)} onToggleChildren={() => setCollapsed(current => { const next = new Set(current); if (next.has(initiative.id)) next.delete(initiative.id); else next.add(initiative.id); return next; })} projectIds={graph.projectIds(initiative.id)} columns={columns} grid={columnGrid} href={initiativePath(workspaceSlug, initiative)} initiative={initiative} initiatives={initiatives} canParent={graph.canParent} initiativeUpdates={initiativeUpdates[initiative.id] ?? []} labelGroups={labelGroups} labels={labels} projects={projects} projectUpdates={projectUpdates} properties={properties} selected={selected.has(initiative.id)} teams={teams} users={users} onCreateLabel={onCreateLabel} onCreateReminder={remindAt => onCreateReminder(initiative.id, remindAt)} onCreateSubInitiative={() => { setCreatingParentId(initiative.id); setCreating(true) }} onDelete={onDelete} onNewUpdate={() => { setComposeUpdate(true); setUpdatesInitiative(initiative) }} onOpen={onOpen} onOpenUpdates={() => { setComposeUpdate(false); setUpdatesInitiative(initiative) }} onSelect={() => toggleSelected(initiative.id)} onUpdate={input => onUpdate(initiative.id, input)} onUpdateInitiative={onUpdate}/>
+  const rowActions = {
+    onOpen: useStableCallback(onOpen), onDelete: useStableCallback(onDelete), onUpdate: useStableCallback(onUpdate),
+    onCreateLabel: useStableCallback(onCreateLabel), onCreateReminder: useStableCallback(onCreateReminder),
+    select: useStableCallback(toggleSelected),
+    toggleChildren: useStableCallback((id: string) => setCollapsed(current => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id); else next.add(id)
+      return next
+    })),
+    createChild: useStableCallback((id: string) => { setCreatingParentId(id); setCreating(true) }),
+    showUpdates: useStableCallback((item: Initiative, compose: boolean) => { setComposeUpdate(compose); setUpdatesInitiative(item) }),
+  }
+  const renderInitiative = (initiative: Initiative, depth = 0, childCount = 0) => <InitiativeListRow {...rowActions}
+    contextOnly={!visibleIds.has(initiative.id)} depth={depth} childCount={childCount} collapsed={collapsed.has(initiative.id)}
+    projectIds={graph.projectIds(initiative.id)} columns={columns} grid={columnGrid} href={initiativePath(workspaceSlug, initiative)}
+    initiative={initiative} initiatives={initiatives} canParent={graph.canParent} initiativeUpdates={initiativeUpdates[initiative.id] ?? EMPTY_UPDATES}
+    labelGroups={labelGroups} labels={labels} projects={projects} projectUpdates={projectUpdates} properties={properties}
+    selected={selected.has(initiative.id)} teams={teams} users={users}/>
 
   const rowCount = remote.enabled ? remote.page?.total ?? 0 : visible.length
   const tableHeader = rowCount > 0 && <div className="li-columns" style={{ gridTemplateColumns: columnGrid }}><span aria-hidden="true"/><span aria-hidden="true"/><button aria-label="Order by Name" onClick={() => setSort('name')} style={{ gridColumn: 3 }} type="button">Name<InitiativeSortIcon/></button>{columns.map((property, index) => <ColumnHeader gridColumn={index + 4} key={property} property={property} onSort={setSort}/>)}</div>
@@ -295,6 +318,22 @@ function InitiativesBulkBar({ initiatives, users, labels, onClear, onDelete, onU
     <DropdownMenu.Separator/><DropdownMenu.Item className="danger" onSelect={() => void onDelete()}><Trash2 size={14}/>Delete</DropdownMenu.Item>
   </DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root><button aria-label="Ask Flow" aria-disabled="true" disabled title="Flow AI is not configured for this workspace" type="button"><AgentCursorGlyph size={14}/></button><button aria-label="Clear selected" onClick={onClear} type="button"><X size={14}/></button></div>
 }
+
+const EMPTY_UPDATES: InitiativeUpdate[] = []
+
+const InitiativeListRow = memo(function InitiativeListRow({ initiative, select, toggleChildren, createChild, showUpdates, onCreateReminder, onUpdate, ...row }:
+  Omit<Parameters<typeof InitiativeRow>[0], `on${string}`> & Pick<Props, 'onOpen' | 'onDelete' | 'onUpdate' | 'onCreateLabel' | 'onCreateReminder'> & {
+    select: (id: string) => void
+    toggleChildren: (id: string) => void
+    createChild: (id: string) => void
+    showUpdates: (item: Initiative, compose: boolean) => void
+  }) {
+  const { id } = initiative
+  return <InitiativeRow {...row} phoneCompact initiative={initiative} onToggleChildren={() => toggleChildren(id)} onSelect={() => select(id)}
+    onCreateReminder={remindAt => onCreateReminder(id, remindAt)} onCreateSubInitiative={() => createChild(id)}
+    onNewUpdate={() => showUpdates(initiative, true)} onOpenUpdates={() => showUpdates(initiative, false)}
+    onUpdate={input => onUpdate(id, input)} onUpdateInitiative={onUpdate}/>
+})
 
 function InitiativeRowContent({ phone, children }: { phone: boolean; children: React.ReactNode }) {
   return phone ? <div className="li-row-content">{children}</div> : <>{children}</>

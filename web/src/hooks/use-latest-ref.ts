@@ -20,3 +20,8 @@ export function useStableCallback<Args extends unknown[], Result>(callback: (...
   const latest = useLatestRef(callback)
   return useCallback((...args: Args) => latest.current(...args), [latest])
 }
+
+export function useOptionalAction<Args extends unknown[]>(action?: (...args: Args) => void | Promise<void>) {
+  const run = useStableCallback((...args: Args) => action?.(...args))
+  return action && run
+}

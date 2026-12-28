@@ -250,3 +250,16 @@
 .operations-description-field:focus-within{border-color:var(--focus-ring);box-shadow:0 0 0 1px var(--focus-ring)}
 :root[data-theme="light"] .operations-dialog>.operations-field{color:var(--muted)}
 :root[data-theme="light"] .operations-description-field{border-color:var(--border);background:var(--theme-control);color:var(--theme-text-primary)}
+
+@media print {
+  html:has(.app > .archive-page [data-trash-id]) {
+    &, body, #root, .app, .archive-page, .archive-list {
+      display: block !important;
+      height: auto !important;
+      overflow: visible !important;
+    }
+    .app > :not(.archive-page) { display: none !important; }
+    .archive-list div:has([data-trash-id]) { display: contents !important; }
+    [data-trash-id] { break-inside: avoid; }
+  }
+}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { makeBootstrap, makeIssue, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, Issue, Team, WorkflowState } from '@/types/flow'
 import { DEFAULT_INSIGHTS, type SavedViewInsightsConfig } from './insight-config'
-import { buildInsightData } from './insight-data'
+import { buildInsightCounts, buildInsightData } from './insight-data'
 import { insightTargetMatches } from './insight-interaction'
 import { timeInStatusTree } from './insight-options'
 import { applyExplorerFilters, issueToExplorerRow } from './issue-explorer-model'
@@ -135,4 +135,42 @@ describe('status insights across team workflows', () => {
     const done = timeInStatusTree(data).find(node => node.label === 'Done')!
     expect(done.values).toEqual(['p-done', 's-done'])
   })
+})
+
+describe('count chart parity with list samples', () => {
+  for (const slice of ['status', 'statusType', 'priority'] as const) {
+    for (const segment of ['priority', 'none'] as const) {
+      it(`matches ${slice} by ${segment} across teams and hidden priorities`, () => {
+        const list = [...issues(subTeam, 's-done', 2, { priority: 2 }), ...issues(parentTeam, 'p-done', 3, { priority: 3 }),
+          ...issues(subTeam, 's-done-canceled', 4, { priority: 0 }), ...issues(parentTeam, 'p-review', 1, { priority: 2 }),
+          ...issues(parentTeam, 'p-progress', 1, { priority: 4 })]
+        const data = dataset(list)
+        for (const hideEmptySegment of [false, true]) for (const hideEmptySlice of [false, true]) {
+          const config = { ...DEFAULT_INSIGHTS, slice, segment, hideEmptySegment, hideEmptySlice }
+          const reference = insight(list, config, data)
+          const states = new Map<string, WorkflowState>(), rows = new Map<string, number>(), columns = new Map<string, number>()
+          const pairs = new Map<string, { row: string; segment: string; count: number }>()
+          let issueCount = 0
+          for (const issue of list.toReversed()) {
+            if (!issue.priority && (slice === 'priority' && hideEmptySlice || segment === 'priority' && hideEmptySegment)) continue
+            issueCount++
+            if (slice !== 'priority') states.set(issue.state.id, byId.get(issue.state.id)!)
+            const row = slice === 'priority' ? String(issue.priority) : issue.state.id
+            const col = segment === 'none' ? 'all' : String(issue.priority)
+            const key = row + '/' + col
+            pairs.set(key, { row, segment: col, count: (pairs.get(key)?.count ?? 0) + 1 })
+            rows.set(row, (rows.get(row) ?? 0) + 1)
+            columns.set(col, (columns.get(col) ?? 0) + 1)
+          }
+          const margin = (counts: Map<string, number>) => [...counts].map(([key, count]) => ({ key, count }))
+          const result = buildInsightCounts({ kind: 'insightCountsV1', complete: true, slice, segment, issueCount,
+            states: [...states.values()], rows: margin(rows), segments: margin(columns), cells: [...pairs.values()] }, config, data)
+          expect(result?.samples).toEqual([])
+          expect(result?.issueCount).toBe(reference.samples.length)
+          expect(result?.segments).toEqual(reference.segments)
+          expect(result?.rows).toEqual(reference.rows.map(row => ({ ...row, values: [] })))
+        }
+      })
+    }
+  }
 })

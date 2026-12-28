@@ -1,3 +1,4 @@
+import { sameJsonValue } from '@/lib/same-json-value'
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
 import { abortableDelay, ApiError, currentReadSession } from '@/lib/api-client'
@@ -41,27 +42,57 @@ const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplo
 
 // An issue reply supersedes only the entries present when the request started.
 const beforeRequest = new WeakMap<object, object | undefined>()
-export function noteIssueReply(issue: Issue, data: BootstrapData) {
-  const { states, users, labels, projectsById } = explorerDataIndex(data)
+export function noteIssueReply(issue: Issue, data: BootstrapData, pendingChecks?: Set<Map<string, Issue>>) {
+  for (const check of pendingChecks ?? []) if (issue.version > (check.get(issue.id)?.version ?? Infinity)) check.delete(issue.id)
+  const { states, users, labels, projectsById, teams } = explorerDataIndex(data)
+  beforeRequest.set(issue.team, teams.get(issue.team.id))
   beforeRequest.set(issue.state, states.get(issue.state.id))
   if (issue.project) beforeRequest.set(issue.project, projectsById.get(issue.project.id))
   for (const person of [issue.creator, issue.assignee, issue.delegate]) if (person) beforeRequest.set(person, users.get(person.id))
   for (const label of issue.labels ?? []) beforeRequest.set(label, labels.get(label.id))
 }
-const displays = new WeakMap<Issue, Issue>()
-function displayEntry<T extends { id: string; name: string; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
-  const next = directory.get(item.id)
-  return !next || next === item || beforeRequest.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
+
+// The same reply can supersede a different directory entry after a rename.
+export function sameIssueReply(a: Issue, b: Issue) {
+  const sameOrigin = (left?: object, right?: object) => left === right || Boolean(left && right && beforeRequest.get(left) === beforeRequest.get(right))
+  return a.id === b.id && a.version === b.version && sameJsonValue(a, b)
+    && sameOrigin(a.team, b.team) && sameOrigin(a.state, b.state) && sameOrigin(a.project, b.project)
+    && sameOrigin(a.creator, b.creator) && sameOrigin(a.assignee, b.assignee) && sameOrigin(a.delegate, b.delegate)
+    && !a.labels?.some((label, index) => !sameOrigin(label, b.labels[index]))
 }
+
+const displays = new WeakMap<Issue, Issue>()
+function displayEntry<T extends { id: string; name: string; deleted?: boolean; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
+  const next = directory.get(item.id)
+  return !next?.name || next.deleted || next === item || beforeRequest.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
+}
+
+// Overrides can outlive the directory that supplied the optimistic edit or reply.
+export function displayRowOverrides(rows: Map<string, MyIssuesRowData>, labels: BootstrapData['labels'], states: BootstrapData['states']) {
+  if (!rows.size) return rows
+  const directory = new Map(labels?.map(label => [label.id, label]))
+  const workflow = new Map(states.map(state => [state.id, state]))
+  const result = new Map(rows)
+  for (const [id, row] of rows) {
+    const state = displayEntry(row.state, workflow)
+    const renamed = row.labels?.some(label => displayEntry(label, directory) !== label)
+    if (state !== row.state || renamed) {
+      result.set(id, { ...row, state, labels: renamed ? row.labels?.map(label => displayEntry(label, directory)) : row.labels })
+    }
+  }
+  return result
+}
+
 export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
-  const { labels, users, states } = explorerDataIndex(data)
+  const { labels, users, states, teams } = explorerDataIndex(data)
+  const team = displayEntry(issue.team, teams)
   const state = displayEntry(issue.state, states), creator = displayEntry(issue.creator, users)
   const assignee = issue.assignee && displayEntry(issue.assignee, users), delegate = issue.delegate && displayEntry(issue.delegate, users)
   const cached = displays.get(issue) ?? issue
   const sameLabels = (other: Issue) => !issue.labels?.some((item, i) => displayEntry(item, labels) !== other.labels[i])
-  const matches = (other: Issue) => state === other.state && creator === other.creator && assignee === other.assignee && delegate === other.delegate && sameLabels(other)
+  const matches = (other: Issue) => team === other.team && state === other.state && creator === other.creator && assignee === other.assignee && delegate === other.delegate && sameLabels(other)
   if (matches(cached)) return cached
-  const current = cached !== issue && matches(issue) ? issue : { ...issue, state, creator, assignee, delegate, labels: sameLabels(issue) ? issue.labels : issue.labels.map(item => displayEntry(item, labels)) }
+  const current = cached !== issue && matches(issue) ? issue : { ...issue, team, state, creator, assignee, delegate, labels: sameLabels(issue) ? issue.labels : issue.labels.map(item => displayEntry(item, labels)) }
   displays.set(issue, current)
   return current
 }
@@ -88,11 +119,12 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     priority: clampPriority(issue.priority),
     state: issue.state,
     labels: issue.labels??[],
-    project: fullProject && issue.project && beforeRequest.get(issue.project) !== fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
+    project: fullProject?.name && issue.project && beforeRequest.get(issue.project) !== fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
     assignee: issue.assignee ? { id: issue.assignee.id, name: issue.assignee.displayName, avatarUrl: issue.assignee.avatarUrl } : undefined,
     delegate: issue.delegate ? { id: issue.delegate.id, name: issue.delegate.displayName, avatarUrl: issue.delegate.avatarUrl } : undefined,
     creatorId: issue.creator.id,
     creatorName: issue.creator.displayName,
+    creatorAvatarUrl: issue.creator.avatarUrl,
     isAssignedToViewer:issue.assignee?.id===data?.viewer.id,
     cycleId: issue.cycleId,
     cycleName: issue.cycleId ? cycleChipName(index?.cyclesById.get(issue.cycleId)) : undefined,
@@ -153,7 +185,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     canceledAt: issue.canceledAt,
     archivedAt: issue.archivedAt,
     parentId: issue.parentId,
-    ...issueHierarchyFields(issue, issues, issuesById),
+    ...issueHierarchyFields(issue, issues, issuesById, data),
     sortOrder: issue.sortOrder,
   }
 }
@@ -174,7 +206,7 @@ function resolveExplorerPullRequestLifecycle(
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
 export function explorerRowDependencies(data: BootstrapData, perRow = false): unknown[] {
-  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
+  return [data.workspace?.urlKey, data.viewer?.id, perRow ? undefined : data.projects, perRow ? undefined : data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -191,11 +223,21 @@ function issueRowIsRelated(issue: Issue | undefined, parentIds: ReadonlySet<stri
 export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[], data: BootstrapData) => MyIssuesRowData =
   (issue, hierarchy, data) => issueToExplorerRow(issue, data.workspace.urlKey, hierarchy, data)) {
   type Entry = { source: Issue; display: Issue; row: MyIssuesRowData }
-  let previous: { users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
-  return (visible: Issue[], data: BootstrapData): MyIssuesRowData[] => {
+  let previous: { states: BootstrapData['states']; teams: BootstrapData['teams']; users: BootstrapData['users']; labels: BootstrapData['labels']; dependencies: unknown[]; byId: Map<string, Issue>; rows: Map<string, Entry> } | undefined
+  return (visible: Issue[], data: BootstrapData, trackStatusTime = true): MyIssuesRowData[] => {
     const dependencies = explorerRowDependencies(data)
     const byId = issueIndex(data.issues)
-    let reusable = Boolean(previous) && dependencies.every((value, index) => value === previous!.dependencies[index])
+    const changedProjects = new Set<string>(), changedCycles = new Set<string>()
+    let reusable = Boolean(previous) && dependencies.every((value, index) => {
+      const old = previous!.dependencies[index]
+      if (value === old) return true
+      // Localize identifiable directory edits. A replacement snapshot still invalidates the collection.
+      const changed = value === data.projects ? changedProjects : value === data.cycles ? changedCycles : undefined
+      if (!changed || !Array.isArray(old) || !Array.isArray(value) || old.length !== value.length) return false
+      const byId = new Map(old.map(item => [item.id, item]))
+      for (const item of value) if (item !== byId.get(item.id)) changed.add(item.id)
+      return changed.size > 0 && value.every(item => byId.has(item.id))
+    })
     const parentIds = new Set<string>()
     for (const collection of data.issueCollectionPaged ? [data.issues, visible] : [data.issues]) for (const issue of collection) {
       if (issue.parentId) parentIds.add(issue.parentId)
@@ -213,14 +255,15 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
       ? [...data.issues, ...visible.filter(issue => (byId.get(issue.id)?.version ?? -1) < issue.version || !byId.has(issue.id))] : data.issues
     const rows = new Map<string, Entry>()
     const result = visible.map(issue => {
-      const cached = reusable ? previous!.rows.get(issue.id) : undefined
-      const display = cached?.source === issue && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
-      const row = cached && cached.display === display && currentStatusTime(cached.row) ? cached.row : project(issue, hierarchy, data)
+      const cached = reusable && !changedProjects.has(issue.project?.id ?? '') && !changedCycles.has(issue.cycleId ?? '') ? previous!.rows.get(issue.id) : undefined
+      const sameStates = previous?.states === data.states
+      const display = cached?.source === issue && sameStates && previous!.teams === data.teams && previous!.labels === data.labels && previous!.users === data.users ? cached.display : currentIssueDisplay(issue, data)
+      const row = cached && cached.display === display && (!trackStatusTime || currentStatusTime(cached.row)) && (sameStates || currentWorkflow(cached.row, issue, hierarchy, data)) ? cached.row : project(issue, hierarchy, data)
       rows.set(issue.id, { source: issue, display, row })
       return row
     })
     // Rows are cached for the visible subset only; a filter change just rebuilds the rows it newly shows.
-    previous = { users: data.users, labels: data.labels, dependencies, byId, rows }
+    previous = { states: data.states, teams: data.teams, users: data.users, labels: data.labels, dependencies, byId, rows }
     return result
   }
 }
@@ -235,6 +278,7 @@ function buildExplorerDataIndex(data: BootstrapData) {
   const reviewsByIssueId = new Map<string, BootstrapData['reviews']>()
   for (const review of data.reviews ?? []) for (const issueId of review.issueIds ?? []) pushToArrayMap(reviewsByIssueId, issueId, review)
   return {
+    teams: new Map(data.teams?.filter(item => !item.archivedAt).map(item => [item.id, item])),
     labels: new Map(data.labels?.map(item => [item.id, item])), users: new Map(data.users?.map(item => [item.id, item])), states: new Map(data.states?.map(item => [item.id, item])),
     projectsById: new Map(data.projects.map(project => [project.id, project])),
     cyclesById: new Map(data.cycles.map(cycle => [cycle.id, cycle])),
@@ -292,14 +336,29 @@ function pushToArrayMap<T>(values: Map<string, T[]>, key: string, value: T) {
   values.set(key, current)
 }
 
+export function currentWorkflow(row: MyIssuesRowData, issue: Issue, hierarchy: Issue[], data: BootstrapData) {
+  if (data.activities?.[issue.id]?.length && JSON.stringify(issueStatusIntervals(issue, data)) !== JSON.stringify(row.statusIntervals)) return false
+  return !row.subIssues?.some(child => {
+    const source = issueIndex(hierarchy).get(child.id)
+    return !source || currentIssueDisplay(source, data).state !== child.state
+  })
+}
+
 export function currentStatusTime(row: MyIssuesRowData) {
   return row.timeInStatusMinutes === timeInStatusMinutes(row.statusIntervals ?? [])
 }
 
-function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>) {
+export function formatTimeInStatus(minutes: number) {
+  if (minutes < 60) return `${Math.max(0, minutes)}m`
+  const hours = minutes / 60
+  if (hours < 24) return `${Math.round(hours * 10) / 10}h`
+  const days = hours / 24
+  return `${Math.round(days * 10) / 10}d`
+}
+export function timeInStatusMinutes(intervals: NonNullable<MyIssuesRowData['statusIntervals']>, now = Date.now()) {
   const current = intervals.at(-1)
   if (!current?.enteredAt || current.exitedAt) return undefined
-  const elapsed = Math.floor((Date.now() - Date.parse(current.enteredAt)) / 60000)
+  const elapsed = Math.floor((now - Date.parse(current.enteredAt)) / 60000)
   return Number.isFinite(elapsed) && elapsed >= 0 ? elapsed : undefined
 }
 
@@ -320,7 +379,7 @@ function issueStatusIntervals(issue: Issue, data?: BootstrapData): NonNullable<M
   return intervals
 }
 
-export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issueIndex(issues)): Pick<MyIssuesRowData,'parent'|'ancestors'|'subIssueProgress'|'subIssues'> {
+export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issueIndex(issues), data?: BootstrapData): Pick<MyIssuesRowData,'parent'|'ancestors'|'subIssueProgress'|'subIssues'> {
   const ancestors: NonNullable<MyIssuesRowData['ancestors']> = []
   const seen = new Set<string>([issue.id])
   let parentId = issue.parentId
@@ -331,7 +390,8 @@ export function issueHierarchyFields(issue: Issue, issues: Issue[], byId = issue
     ancestors.push({id:parent.id,identifier:parent.identifier,title:parent.title})
     parentId = parent.parentId
   }
-  const children = (issue.subIssueIds??[]).map(id=>byId.get(id)).filter((item):item is Issue=>Boolean(item)&&!item!.archivedAt)
+  const children = (issue.subIssueIds ?? []).map(id => byId.get(id)).filter((item): item is Issue => !!item && !item.archivedAt)
+    .map(child => data ? currentIssueDisplay(child, data) : child)
   return {
     parent: ancestors[0],
     ancestors,
@@ -347,11 +407,40 @@ export function explorerOptionStates(data: BootstrapData, issues: Issue[]) {
   return teamStates.length ? teamStates : data.states
 }
 
-export function explorerPropertyOptions(data: BootstrapData, issues = data.issues) {
-  const issueLabels = labelsForResource(data.labels, 'issue', data.labelGroups)
-  const labelGroupNames = new Map(data.labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.name]))
-  const labelGroupColors = new Map(data.labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.color]))
-  const scopedStates = explorerOptionStates(data, issues)
+// Each directory or issue snapshot shares one result per requested field.
+export function once<T>(build: () => T) {
+  let value: T
+  return () => value ??= build()
+}
+function menuChoices<T>(build: { [K in keyof T]: () => T[K] }) {
+  const options = {} as T
+  for (const key in build) Object.defineProperty(options, key, { enumerable: true, get: once(build[key]) })
+  return options
+}
+
+export function explorerStatusOptions(scopedStates: BootstrapData['states']) {
+  return [...scopedStates].sort((a, b) => (a.position??0) - (b.position??0)).map(state => ({ id: state.id, teamId: state.teamId, label: state.name, color: state.color, kind: 'status' as const, stateType: state.type }))
+}
+
+export function explorerPickerOptions({ users, viewerRole, workspaceSettings, projects, cycles, labels, labelGroups }: BootstrapData, status: ReturnType<typeof explorerStatusOptions>) {
+  const options = menuChoices({
+    status: () => status, priority: () => PRIORITIES,
+    assignee: () => assigneeContextOptions(users.filter(user => user.active), { allowAgents: agentsAvailable({ viewerRole, workspaceSettings }) }),
+    dueDate: () => explorerDueDateOptions().map(option => ({ ...option, kind: 'dueDate' as const })),
+    labels: () => {
+      const issueLabels = labelsForResource(labels, 'issue', labelGroups)
+      const labelGroupNames = new Map(labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.name]))
+      const labelGroupColors = new Map(labelGroups.filter(group => group.resourceType === 'issue').map(group => [group.id, group.color]))
+      return issueLabels.map(label => ({ id: label.id, label: label.name, color: label.color, description: label.description, issueCount: label.issueCount, scope: label.scope, resourceType: label.resourceType, groupId: label.groupId, groupLabel: label.groupId ? labelGroupNames.get(label.groupId) : undefined, groupColor: label.groupId ? labelGroupColors.get(label.groupId) : undefined, kind: 'labels' as const }))
+    },
+    project: () => [{ id: '', label: 'No project', kind: 'project' as const }, ...projects.map(project => ({ id: project.id, label: project.name, color: project.color, kind: 'project' as const }))],
+    cycle: () => [{ id: '', label: 'No cycle', kind: 'cycle' as const }, ...cycles.map(cycle => ({ id: cycle.id, teamId: cycle.teamId, label: cycle.name, kind: 'cycle' as const }))],
+  })
+  // Keep availability separate from the enumerable lists of choices.
+  return Object.defineProperty(options, 'hasCycles', { get: () => cycles.some(cycle => cycle.id) })
+}
+
+function countExplorerIssues(data: BootstrapData, issues: Issue[]) {
   const projectsById = new Map(data.projects.map(project => [project.id, project]))
   const statusCounts = new Map<string, number>(), priorityCounts = new Map<string, number>(), estimateCounts = new Map<string, number>(), teamCounts = new Map<string, number>(), assigneeCounts = new Map<string, number>(), creatorCounts = new Map<string, number>(), agentCounts = new Map<string, number>(), labelCounts = new Map<string, number>(), projectCounts = new Map<string, number>(), initiativeCounts = new Map<string, number>(), cycleCounts = new Map<string, number>(), addedToCycleCounts = new Map<string, number>(), subscriberCounts = new Map<string, number>(), externalSourceCounts = new Map<string, number>(), templateCounts = new Map<string, number>(), suggestedLabelCounts = new Map<string, number>()
   const agentSessionStateCounts = new Map<string, number>(), triageCounts = emptyTriageCounts()
@@ -380,42 +469,49 @@ export function explorerPropertyOptions(data: BootstrapData, issues = data.issue
     if (issue.suggestedLabelIds?.length) for (const labelId of issue.suggestedLabelIds) incrementCount(suggestedLabelCounts, labelId); else noSuggestedLabel += 1
     if (issue.attachments?.length) withLinks += 1
   }
-  return {
-    status: [...scopedStates].sort((a, b) => (a.position??0) - (b.position??0)).map(state => ({ id: state.id, teamId: state.teamId, label: state.name, color: state.color, count: statusCounts.get(state.id) ?? 0, kind: 'status' as const, stateType: state.type })),
-    statusFilter: statusFilterOptions(data, scopedStates, statusCounts),
-    priority: PRIORITIES.map(priority => ({ ...priority, count: priorityCounts.get(priority.id) ?? 0 })),
-    team: teamHierarchy(data.teams, data.teamSettings, data.teamParents).rows(data.teams).map(({ team, depth }) => ({ id: team.id, label: team.name, teamIcon: team.icon, color: team.color, kind: 'team' as const, count: teamCounts.get(team.id) ?? 0, indent: depth || undefined })),
-    estimate: [{ id: '', label: 'No estimate', count: noEstimate }, ...[...estimateCounts.keys()].sort((a, b) => Number(a) - Number(b)).map(id => ({ id, label: id, count: estimateCounts.get(id) ?? 0 }))],
+  return { statusCounts, priorityCounts, estimateCounts, teamCounts, assigneeCounts, creatorCounts, agentCounts, labelCounts, projectCounts, initiativeCounts, cycleCounts, addedToCycleCounts, subscriberCounts, externalSourceCounts, templateCounts, suggestedLabelCounts, agentSessionStateCounts, triageCounts, noEstimate, noAssignee, noAgent, anyAgent, noProject, noInitiative, noCycle, noSubscribers, noExternalSource, autoClosed, notAutoClosed, noTemplate, noSuggestedLabel, withLinks }
+}
+
+export function explorerPropertyOptions(data: BootstrapData, issues = data.issues, picker = explorerPickerOptions(data, explorerStatusOptions(explorerOptionStates(data, issues)))) {
+  const counts = once(() => countExplorerIssues(data, issues))
+  const issueLabels = once(() => labelsForResource(data.labels, 'issue', data.labelGroups))
+  const labels = once(() => picker.labels.map(option => ({ ...option, count: counts().labelCounts.get(option.id) ?? 0 })))
+  return menuChoices({
+    status: () => picker.status.map(option => ({ ...option, count: counts().statusCounts.get(option.id) ?? 0 })),
+    statusFilter: () => statusFilterOptions(data, explorerOptionStates(data, issues), counts().statusCounts),
+    priority: () => picker.priority.map(option => ({ ...option, count: counts().priorityCounts.get(option.id) ?? 0 })),
+    team: () => teamHierarchy(data.teams, data.teamSettings, data.teamParents).rows(data.teams).map(({ team, depth }) => ({ id: team.id, label: team.name, teamIcon: team.icon, color: team.color, kind: 'team' as const, count: counts().teamCounts.get(team.id) ?? 0, indent: depth || undefined })),
+    estimate: () => [{ id: '', label: 'No estimate', count: counts().noEstimate }, ...[...counts().estimateCounts.keys()].sort((a, b) => Number(a) - Number(b)).map(id => ({ id, label: id, count: counts().estimateCounts.get(id) ?? 0 }))],
     // The Assignee filter lists people only; delegated agents are filtered under "Agent".
-    assigneeFilter: [{ id: '', label: 'No assignee', count: noAssignee, kind: 'assignee' as const }, ...data.users.filter(user => user.active && !user.app).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: assigneeCounts.get(user.id) ?? 0, kind: 'assignee' as const }))],
-    // What the assignee pickers and bulk "Assign to…" offer: people, then the agents that accept delegation.
-    assignee: assigneeContextOptions(data.users.filter(user => user.active), { allowAgents: agentsAvailable(data) }),
-    creator: data.users.filter(user => user.active).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: creatorCounts.get(user.id) ?? 0, kind: 'creator' as const })),
+    assigneeFilter: () => [{ id: '', label: 'No assignee', count: counts().noAssignee, kind: 'assignee' as const }, ...data.users.filter(user => user.active && !user.app).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: counts().assigneeCounts.get(user.id) ?? 0, kind: 'assignee' as const }))],
+    assignee: () => picker.assignee,
+    creator: () => data.users.filter(user => user.active).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: counts().creatorCounts.get(user.id) ?? 0, kind: 'creator' as const })),
     // Every agent that can take work, plus agents still delegated on loaded issues.
-    agent: [{ id: '', label: 'No agent', count: noAgent }, { id: '*', label: 'Any agent', count: anyAgent }, ...data.users.filter(user => user.app && (isAssignableAgent(user) || agentCounts.has(user.id))).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: agentCounts.get(user.id) ?? 0, kind: 'assignee', agent: true }))],
+    agent: () => [{ id: '', label: 'No agent', count: counts().noAgent }, { id: '*', label: 'Any agent', count: counts().anyAgent }, ...data.users.filter(user => user.app && (isAssignableAgent(user) || counts().agentCounts.has(user.id))).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: counts().agentCounts.get(user.id) ?? 0, kind: 'assignee', agent: true }))],
     // The reference app offers exactly the four session states (no "No/Any agent session" rows).
-    agentSession:AGENT_SESSION_STATE_FILTERS.map(option=>({id:option.id,label:option.label,count:option.states.reduce((sum,state)=>sum+(agentSessionStateCounts.get(state)??0),0)})),
-    triageIntelligence: triageIntelligenceFilterOptions(data, issueLabels, triageCounts),
-    dueDate: explorerDueDateOptions().map(option => ({ ...option, kind: 'dueDate' as const })),
-    dates: withDateFilterCounts(dateFilterMenu({ releasedDate: (data.releasePipelines?.length ?? 0) > 0 }), issues),
-    labels: issueLabels.map(label => ({ id: label.id, label: label.name, color: label.color, description: label.description, issueCount: label.issueCount, scope: label.scope, resourceType: label.resourceType, groupId: label.groupId, groupLabel: label.groupId ? labelGroupNames.get(label.groupId) : undefined, groupColor: label.groupId ? labelGroupColors.get(label.groupId) : undefined, count: labelCounts.get(label.id) ?? 0, kind: 'labels' as const })),
-    project: [{ id: '', label: 'No project', count: noProject, kind: 'project' as const }, ...data.projects.map(project => ({ id: project.id, label: project.name, color: project.color, count: projectCounts.get(project.id) ?? 0, kind: 'project' as const }))],
-    projectMilestone: projectMilestoneFilterOptions(data, issues),
-    projectProperties:projectPropertyFilterOptions(data,issues),
-    initiative:[{id:'',label:'No initiative',count:noInitiative},...data.initiatives.map(initiative=>({id:initiative.id,label:initiative.name,count:initiativeCounts.get(initiative.id) ?? 0}))],
-    cycle: [{ id: '', label: 'No cycle', count: noCycle, kind: 'cycle' as const }, ...data.cycles.map(cycle => ({ id: cycle.id, teamId: cycle.teamId, label: cycle.name, count: cycleCounts.get(cycle.id) ?? 0, kind: 'cycle' as const }))],
-    addedToCycle:[{id:'planned',label:'Planned',count:addedToCycleCounts.get('planned') ?? 0},{id:'during',label:'During cycle',count:addedToCycleCounts.get('during') ?? 0},{id:'after',label:'After cycle',count:addedToCycleCounts.get('after') ?? 0}],
-    releases: releaseFilterCategories(data,issues),
-    customers: data.workspaceSettings?.featureFlags?.['customer-requests'] === false ? [] : customerFilterOptions(data),
-    subscribers: [{ id: '', label: 'No subscribers', count: noSubscribers, kind: 'subscribers' as const }, ...data.users.filter(user => user.active).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: subscriberCounts.get(user.id) ?? 0, kind: 'subscribers' as const }))],
-    externalSource:[{id:'',label:'No external source',count:noExternalSource},...[...externalSourceCounts].map(([source,count])=>({id:source,label:source,count}))],
-    autoClosed:[{id:'true',label:'Auto-closed',count:autoClosed},{id:'false',label:'Not auto-closed',count:notAutoClosed}],
-    template:[{id:'',label:'No template',count:noTemplate},...data.issueTemplates.map(template=>({id:template.id,label:template.name,count:templateCounts.get(template.id) ?? 0}))],
-    suggestedLabel:[{id:'',label:'No suggested label',count:noSuggestedLabel},...issueLabels.map(label=>({id:label.id,label:label.name,color:label.color,count:suggestedLabelCounts.get(label.id) ?? 0}))],
-    relations: relationFilterOptions(issues),
-    links: [{ id: 'has-links', label: 'Has links', count: withLinks, kind: 'links' as const }, { id: 'no-links', label: 'No links', count: issues.length - withLinks, kind: 'links' as const }],
-    content: [{ id: 'content-prompt', label: 'Filter by content…' }],
-  }
+    agentSession: () => AGENT_SESSION_STATE_FILTERS.map(option=>({id:option.id,label:option.label,count:option.states.reduce((sum,state)=>sum+(counts().agentSessionStateCounts.get(state)??0),0)})),
+    triageIntelligence: () => triageIntelligenceFilterOptions(data, issueLabels(), counts().triageCounts),
+    dueDate: () => picker.dueDate,
+    dates: () => withDateFilterCounts(dateFilterMenu({ releasedDate: (data.releasePipelines?.length ?? 0) > 0 }), issues),
+    labels,
+    labelsFilter: () => [{ id: '', label: 'No labels', kind: 'labels' as const }, ...labels()],
+    project: () => picker.project.map(option => ({ ...option, count: option.id ? counts().projectCounts.get(option.id) ?? 0 : counts().noProject })),
+    projectMilestone: () => projectMilestoneFilterOptions(data, issues),
+    projectProperties: () => projectPropertyFilterOptions(data,issues),
+    initiative: () => [{id:'',label:'No initiative',count:counts().noInitiative},...data.initiatives.map(initiative=>({id:initiative.id,label:initiative.name,count:counts().initiativeCounts.get(initiative.id) ?? 0}))],
+    cycle: () => picker.cycle.map(option => ({ ...option, count: option.id ? counts().cycleCounts.get(option.id) ?? 0 : counts().noCycle })),
+    addedToCycle: () => [{id:'planned',label:'Planned',count:counts().addedToCycleCounts.get('planned') ?? 0},{id:'during',label:'During cycle',count:counts().addedToCycleCounts.get('during') ?? 0},{id:'after',label:'After cycle',count:counts().addedToCycleCounts.get('after') ?? 0}],
+    releases: () => releaseFilterCategories(data,issues),
+    customers: () => data.workspaceSettings?.featureFlags?.['customer-requests'] === false ? [] : customerFilterOptions(data),
+    subscribers: () => [{ id: '', label: 'No subscribers', count: counts().noSubscribers, kind: 'subscribers' as const }, ...data.users.filter(user => user.active).map(user => ({ id: user.id, label: user.displayName, avatarUrl: user.avatarUrl, count: counts().subscriberCounts.get(user.id) ?? 0, kind: 'subscribers' as const }))],
+    externalSource: () => [{id:'',label:'No external source',count:counts().noExternalSource},...[...counts().externalSourceCounts].map(([source,count])=>({id:source,label:source,count}))],
+    autoClosed: () => [{id:'true',label:'Auto-closed',count:counts().autoClosed},{id:'false',label:'Not auto-closed',count:counts().notAutoClosed}],
+    template: () => [{id:'',label:'No template',count:counts().noTemplate},...data.issueTemplates.map(template=>({id:template.id,label:template.name,count:counts().templateCounts.get(template.id) ?? 0}))],
+    suggestedLabel: () => [{id:'',label:'No suggested label',count:counts().noSuggestedLabel},...issueLabels().map(label=>({id:label.id,label:label.name,color:label.color,count:counts().suggestedLabelCounts.get(label.id) ?? 0}))],
+    relations: () => relationFilterOptions(issues),
+    links: () => [{ id: 'has-links', label: 'Has links', count: counts().withLinks, kind: 'links' as const }, { id: 'no-links', label: 'No links', count: issues.length - counts().withLinks, kind: 'links' as const }],
+    content: () => [{ id: 'content-prompt', label: 'Filter by content…' }],
+  })
 }
 
 /**
@@ -455,7 +551,7 @@ export type ExplorerPropertyOptions = ReturnType<typeof explorerPropertyOptions>
 export function explorerFilterOptions(field: MyIssuesFilterKey, source: ExplorerPropertyOptions | (() => ExplorerPropertyOptions)): MyIssuesFilterOption[] | undefined {
   const options = typeof source === 'function' ? source() : source
   if (field === 'ai') return [{id:'assigned-to-me',label:'assigned to me'},{id:'completed-last-month',label:'completed in the last month'},{id:'due-next-two-weeks',label:'due in the next 2 weeks'}]
-  if (field === 'labels') return [{ id: '', label: 'No labels', kind: 'labels' as const }, ...options.labels]
+  if (field === 'labels') return options.labelsFilter
   if (field === 'assignee') return options.assigneeFilter
   if (field === 'status') return options.statusFilter
   if (field==='team'||field==='estimate'||field==='agent'||field==='agentSession'||field==='creator'||field==='priority'||field==='relations'||field==='triageIntelligence'||field==='suggestedLabel'||field==='dates'||field==='projectMilestone'||field==='project'||field==='projectProperties'||field==='initiative'||field==='cycle'||field==='addedToCycle'||field==='releases'||field==='customers'||field==='subscribers'||field==='externalSource'||field==='autoClosed'||field==='content'||field==='links'||field==='template') return options[field]

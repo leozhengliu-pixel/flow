@@ -69,6 +69,7 @@ export class RealtimeEventQueue {
       const previous = this.items[last]
       // A worker announcement cannot replace a project edit that may notify the viewer.
       if (previous && (!event.payload?.progressHistory || previous.event.payload?.progressHistory) && !this.summary(previous.event) && !olderReplacement(event, previous.event) && !this.items.slice(last + 1).some(item => item.event.aggregateId === event.aggregateId)) {
+        if (entityKey.startsWith('project:') && (previous.event.actorId !== event.actorId || mixedIssueEdits.has(previous.event))) mixedIssueEdits.add(event)
         this.items.splice(last, 1)
         this.bytes -= previous.bytes
         completions.push(...previous.completions)

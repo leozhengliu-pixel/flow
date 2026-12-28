@@ -16,6 +16,11 @@ describe('inbox unread (paged workspaces)', () => {
     expect(inboxRealtimeRelevant({ type: 'presence.updated', actorId: 'other' }, 'me')).toBe(false)
   })
 
+  it('includes issue removals by the viewer', () => {
+    expect(inboxRealtimeRelevant({ type: 'issue.deleted', actorId: 'me' }, 'me')).toBe(true)
+    expect(inboxRealtimeRelevant({ type: 'issue.batch_updated', actorId: 'me', payload: { removedIssueIds: ['one'] } }, 'me')).toBe(true)
+  })
+
   it('knows the events that can take rows away or bring them back', () => {
     expect(inboxAccessChanged({ type: 'workspace_member.erased' }, 'me')).toBe(true)
     expect(inboxAccessChanged({ type: 'workspace_member.removed' }, 'me')).toBe(true)
@@ -95,6 +100,80 @@ describe('inbox unread (paged workspaces)', () => {
     } finally {
       inboxUnread.configure()
     }
+  })
+
+  it('keeps the five-second activity deadline when another tab marks a notice read', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(fetchInboxNotifications).mockClear().mockResolvedValue({ notifications: [], unreadCount: 0 })
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [] })
+      inboxUnread.set(1, 'acme')
+      for (let i = 0; i < 10; i++) {
+        inboxUnread.schedule('acme', 'activity')
+        await vi.advanceTimersByTimeAsync(490)
+      }
+      expect(read).not.toHaveBeenCalled()
+      inboxUnread.schedule('acme', 300)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(inboxUnread.state.count).toBe(0)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(read).toHaveBeenCalledOnce()
+    } finally { inboxUnread.configure() }
+  })
+
+  it('recovers a paged badge after a network error and silence within the same workspace', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(fetchInboxNotifications).mockClear().mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValue({ notifications: [], unreadCount: 7 })
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [] })
+      inboxUnread.schedule('acme', 'activity')
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(read).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(inboxUnread.state).toEqual({ count: 7, workspaceKey: 'acme' })
+      read.mockRejectedValueOnce(new TypeError('offline'))
+      await inboxUnread.refresh('acme')
+      inboxUnread.configure({ workspaceKey: 'other', viewerId: 'me', capabilities: [] })
+      await vi.advanceTimersByTimeAsync(30000)
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(inboxUnread.state).toEqual({ count: 0, workspaceKey: 'other' })
+    } finally { inboxUnread.configure() }
+  })
+
+  it('finishes a slow badge read and rechecks once after activity in the same visible workspace', async () => {
+    vi.useFakeTimers()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const read = vi.mocked(fetchInboxNotifications).mockClear()
+    let finish!: () => void
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ notifications: [], unreadCount: 1 }) }))
+      .mockResolvedValue({ notifications: [], unreadCount: 7 })
+    try {
+      inboxUnread.configure({ workspaceKey: 'acme', viewerId: 'me', capabilities: [] })
+      void inboxUnread.refresh('acme')
+      for (let i = 0; i < 20; i++) {
+        inboxUnread.schedule('acme', 'activity')
+        await vi.advanceTimersByTimeAsync(500)
+      }
+      expect(read).toHaveBeenCalledOnce()
+      visibility.mockReturnValue('hidden')
+      finish()
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(read).toHaveBeenCalledOnce()
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(inboxUnread.state.count).toBe(7)
+      visibility.mockReturnValue('hidden')
+      inboxUnread.schedule('acme', 'activity')
+      await vi.advanceTimersByTimeAsync(3000)
+      inboxUnread.configure()
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { inboxUnread.configure(); visibility.mockRestore() }
   })
 
   it('the last number is read after the last event', async () => {

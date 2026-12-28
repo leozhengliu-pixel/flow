@@ -79,7 +79,7 @@ export function routeInfo(
           item.identifier.toLowerCase() === route.identifier.toLowerCase() ||
           item.identifier.toLowerCase().endsWith(`-${route.identifier.toLowerCase()}`),
       );
-    if (issue) {
+    if (issue && !issue.needsTitleCheck) {
       return {
         title: `${issue.identifier} ${issue.title}`,
         pinnedTitle: issue.identifier,

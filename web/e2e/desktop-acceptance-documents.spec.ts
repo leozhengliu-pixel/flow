@@ -36,12 +36,12 @@ for (const profile of acceptanceProfiles) test.describe(profile.name, () => {
       await newDocument.evaluate((button, selector) => button.addEventListener('click', () => {
         performance.mark('document-create-click')
         const observer = new MutationObserver(() => {
-          if (document.querySelector(selector)) {
+          if (window.document.querySelector(selector)) {
             performance.measure('document-create-feedback', 'document-create-click')
             observer.disconnect()
           }
         })
-        observer.observe(document.body, { childList: true, subtree: true })
+        observer.observe(window.document.body, { childList: true, subtree: true })
       }, { capture: true, once: true }), canvasSelector)
       await newDocument.click()
       await expect(canvas).toBeVisible({ timeout: 2500 })

@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, renderHook, waitFor, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -10,6 +10,7 @@ import { makeBootstrap, project } from '@/test/fixtures'
 import type { ChatIntegrationSettings } from '@/types/chat-integrations'
 
 import { ProjectChatGroupDialog } from './project-chat-group-dialog'
+import { useChatIntegrationSettings, useChatProjectGroups } from '@/components/settings/chat-binding-support'
 
 vi.mock('@/lib/chat-integrations-api', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/chat-integrations-api')>(),
@@ -140,4 +141,39 @@ it('saves the project scope after the team is picked', async () => {
   await user.click(within(form).getByLabelText(/I approve sharing/))
   await user.click(within(form).getByRole('button', { name: 'Save group binding' }))
   expect(save).toHaveBeenCalledWith('feishu', expect.objectContaining({ chatId: 'oc_room', projectIds: [project.id] }))
+})
+
+it.each([
+  ['answer', 'provider change'], ['failure', 'provider change'],
+  ['answer', 'reload'], ['failure', 'reload'],
+])('ignores an older group and settings %s after a %s', async (result, change) => {
+  let finishGroups!: () => void, finishSettings!: () => void
+  vi.mocked(api.fetchChatProjectGroups).mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finishGroups = () => result === 'failure' ? reject(new Error('Old group error')) : resolve({ groups: [], canManage: true })
+  })).mockResolvedValueOnce({ groups: [{ id: 'new', provider: 'lark', chatName: 'Current' }], canManage: false })
+  vi.mocked(api.fetchChatIntegration).mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finishSettings = () => result === 'failure' ? reject(new Error('Old settings error')) : resolve(settings())
+  })).mockResolvedValueOnce({ ...settings(), canManage: false })
+  const hook = renderHook((provider: 'feishu' | 'lark') => ({
+    groups: useChatProjectGroups(provider, project.id), integration: useChatIntegrationSettings(provider),
+  }), { initialProps: 'feishu' as 'feishu' | 'lark', wrapper: I18nProvider })
+  await waitFor(() => expect(finishSettings).toBeDefined())
+  if (change === 'provider change') hook.rerender('lark')
+  else await act(async () => {
+    await Promise.all([hook.result.current.groups.reload(), hook.result.current.integration.reload()])
+  })
+  await waitFor(() => expect(hook.result.current.groups.groups?.[0].chatName).toBe('Current'))
+  await act(async () => { finishGroups(); finishSettings() })
+  expect.soft(hook.result.current.groups).toMatchObject({ canManage: false, groups: [{ chatName: 'Current' }] })
+  expect.soft(hook.result.current.integration).toMatchObject({ settings: { canManage: false }, error: '', loading: false })
+  await act(async () => {
+    await hook.result.current.groups.reload()
+    await hook.result.current.integration.reload()
+  })
+  expect(hook.result.current.groups.canManage).toBe(true)
+  expect(hook.result.current.integration.settings?.canManage).toBe(true)
+  hook.rerender(change === 'provider change' ? 'feishu' : 'lark')
+  expect(hook.result.current.groups.groups).toBeUndefined()
+  expect(hook.result.current.integration.settings).toBeNull()
+  await waitFor(() => expect(hook.result.current.groups.loading).toBe(false))
 })

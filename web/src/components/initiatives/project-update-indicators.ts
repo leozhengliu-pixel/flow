@@ -1,7 +1,9 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { ApiError, currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { entityUpdatesEventTarget, ProjectUpdateDates, requestEntityUpdates } from '@/lib/entity-updates'
+import { firstById } from '@/lib/first-by-id'
+import { syncClientFor } from '@/lib/sync-client'
 import { projectHasUpdates } from '@/lib/project-has-updates'
 import { readQueryWindow, type ProjectServerWindowPage } from '@/lib/query-window-api'
 import type { BootstrapData, RealtimeEvent } from '@/types/flow'
@@ -15,7 +17,7 @@ export function useProjectHasUpdates(rows?: ReadonlyMap<string, boolean>, comple
   const indicators = rows ?? shared
   return (project, updates) => {
     if (complete || updates?.[project.id]) return Boolean(updates?.[project.id]?.length)
-    if (dates?.has(project.id)) return Boolean(dates.get(project.id))
+    if (dates?.has(project.id)) return Boolean(dates.get(project.id)?.date)
     return indicators?.get(project.id) ?? projectHasUpdates(project, updates)
   }
 }
@@ -27,14 +29,20 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
   const histories = useLatestRef(data.projectUpdates)
   const workspace = data.workspace.urlKey
   const epoch = data.sync?.authzEpoch
-  const key = data.issueCollectionPaged && ids.length ? JSON.stringify({ workspace, viewer: data.viewer.id, epoch, ids }) : ''
+  const enabled = Boolean(data.issueCollectionPaged && ids.length)
+  const projects = useMemo(() => enabled ? firstById(data.projects) : undefined, [data.projects, enabled])
+  const client = syncClientFor(data)
+  // Directory snapshots carry updatedAt. A synced record can advance independently.
+  const key = enabled ? JSON.stringify({ workspace, viewer: data.viewer.id, epoch, rows: ids.map(id => [
+    id, `${projects?.get(id)?.updatedAt ?? ''}/${client?.get({ kind: 'project', id })?.version ?? ''}`,
+  ]) }) : ''
   const [state, setState] = useState<{ key: string; values: Map<string, boolean> }>()
   useEffect(() => {
     if (!key) return
-    const requested = new Set<string>(JSON.parse(key).ids)
+    const requested = new Map<string, string>(JSON.parse(key).rows)
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, currentReadSession()])
-    const pending = new Set(requested)
+    const pending = new Set(requested.keys())
     const failed = new Set<string>()
     const active = new Map<string, string[]>()
     async function load(values: string[]) {
@@ -51,7 +59,7 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
         const entries = page.items.filter(({ id }) => active.get(id) === values)
         for (const { id } of entries) {
           active.delete(id)
-          dates?.set(id, page.latestUpdates?.[id] ?? null)
+          dates?.set(id, { date: page.latestUpdates?.[id] ?? null, version: requested.get(id)! })
         }
         if (entries.length) setState(previous => {
           const next = new Map(previous?.key === key ? previous.values : undefined)
@@ -70,7 +78,9 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
         const values: string[] = []
         for (const id of pending) {
           pending.delete(id)
-          if (!histories.current?.[id]) values.push(id)
+          if (histories.current?.[id] || dates?.get(id)?.version === requested.get(id)) continue
+          dates?.delete(id)
+          values.push(id)
           if (values.length === 100) break
         }
         if (!values.length) continue
@@ -86,6 +96,7 @@ export function useProjectUpdateIndicators(data: BootstrapData, ids: string[]) {
     const onActivity = (event: Event) => {
       const target = entityUpdatesEventTarget((event as CustomEvent<RealtimeEvent>).detail ?? { type: '' })
       if (target?.kind !== 'project' || !requested.has(target.id)) return
+      dates?.delete(target.id)
       failed.delete(target.id)
       active.delete(target.id)
       pending.add(target.id)

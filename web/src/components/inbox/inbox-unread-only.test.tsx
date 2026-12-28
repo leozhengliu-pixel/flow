@@ -15,10 +15,15 @@ import type { CodeReview, Notification, NotificationList } from '@/types/flow'
 import { defaultPriorityInboxRuleState, writePriorityInboxRuleState, PRIORITY_INBOX_RULES_STORAGE_KEY, type PriorityInboxRuleId } from './hosts'
 import { InboxAppPage } from './inbox-app-page'
 
+import { UnreadFilterIcon } from './inbox-icons'
+
+vi.mock('./inbox-icons', { spy: true })
+const shownRows = vi.hoisted(() => vi.fn())
 const tabCounts = vi.hoisted(() => vi.fn())
 vi.mock('./inbox-page', async original => {
   const { InboxPage } = await original<typeof import('./inbox-page')>()
   return { InboxPage: (props: Parameters<typeof InboxPage>[0]) => {
+    shownRows(props.notifications)
     tabCounts(props.tabCounts)
     return <InboxPage {...props} />
   } }
@@ -61,9 +66,9 @@ function list(notifications: Notification[]): NotificationList {
 function renderInbox(reviews: CodeReview[] = [], onTabChange = vi.fn()) {
   const noop = vi.fn(async () => undefined)
   const data = makeBootstrap({ issueCollectionPaged: true, issues, notifications: [], reviews, comments: {}, userSettings: {} })
-  const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey) => (
+  const element = (activeTab: 'all' | 'priority' | 'other', urlKey = data.workspace.urlKey, loaded = issues) => (
     <I18nProvider><TooltipProvider>
-      <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
+      <InboxAppPage onTabChange={onTabChange} activeTab={activeTab} data={{ ...data, issues: loaded, workspace: { ...data.workspace, urlKey } }} onReload={noop} onOpenIssue={vi.fn()} onDeleteRelation={noop} onCreateSubIssue={noop} onReactIssue={noop} onCreateComment={noop} onEditComment={noop} onDeleteComment={noop} onReactComment={noop} onUploadAttachment={noop} onDeleteAttachment={noop} onLoadIssueContext={noop}/>
     </TooltipProvider></I18nProvider>
   )
   const view = render(element('all'))
@@ -99,6 +104,28 @@ afterEach(() => {
 })
 
 describe('inbox with unreads only', () => {
+  it('keeps the header idle across unrelated issue revisions', async () => {
+    const inbox = renderInbox()
+    await screen.findByText('Alpha')
+    expect(UnreadFilterIcon).toHaveBeenCalled()
+    vi.mocked(UnreadFilterIcon).mockClear()
+    for (let version = 1; version <= 5; version++) {
+      inbox.change('all', undefined, [...issues, makeIssue({ id: 'other', version })])
+    }
+    expect(UnreadFilterIcon).not.toHaveBeenCalled()
+  })
+
+  it('acts on the first row menu after a remote title edit and updates unreads', async () => {
+    const inbox = renderInbox()
+    await screen.findByText('Alpha')
+    inbox.change('all', undefined, [{ ...issues[0], title: 'Changed elsewhere', version: 2 }, ...issues.slice(1)])
+    await screen.findByText('Changed elsewhere')
+    fireEvent.contextMenu(row('Changed elsewhere'))
+    await userEvent.click(await screen.findByRole('menuitem', { name: /Mark as read/ }))
+    await waitFor(() => expect(updateInboxNotification).toHaveBeenCalledWith('n-1', { read: true }))
+    expect(await screen.findByText('2 unread notifications')).toBeVisible()
+  })
+
   it('keeps a clicked notification listed and selected once opening marks it read', async () => {
     renderInbox()
     await screen.findByText('Alpha')
@@ -1256,4 +1283,27 @@ describe.each(['project', 'initiative'] as const)('%s reminder drafts', kind => 
     act(() => clearSessionCaches())
     expect(await box()).toHaveTextContent(/^$/)
   })
+})
+
+it('ages visible notifications and preserves unchanged rows as snoozes expire', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  try {
+    const now = Date.now()
+    const items = unread.map((item, i) => ({ ...item, updatedAt: new Date(now - (i ? 7200000 : 300000)).toISOString(),
+      snoozedUntil: i === 2 ? new Date(now + 30000).toISOString() : undefined }))
+    vi.mocked(fetchInboxNotifications).mockResolvedValue(list(items))
+    renderInbox()
+    await screen.findByText('Alpha')
+    const older = () => shownRows.mock.lastCall![0].find((item: Notification) => item.id === 'n-2')
+    expect(row('Alpha')).toHaveTextContent('5m')
+    expect(queryRow('Charlie')).toBeUndefined()
+    const before = older()
+    expect(before).toBeDefined()
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(row('Alpha')).toHaveTextContent('6m')
+    expect(row('Alpha')).toHaveAccessibleName(/6m/)
+    expect(older()).toBe(before)
+    fireEvent.click(row('Charlie'))
+    expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Charlie')
+  } finally { vi.useRealTimers() }
 })

@@ -25,7 +25,7 @@ test.describe('phone document header buttons', () => {
           const document = await response.json() as { slugId: string }
           await page.goto(`/${workspaceKey}/document/${document.slugId}`)
           await expect(page.locator('.document-header')).toBeVisible()
-          await page.evaluate(() => document.fonts.ready)
+          await page.evaluate(() => window.document.fonts.ready)
           expect((await page.locator('.document-header-row').boundingBox())?.height).toBe(43.5)
           for (const [label, x] of reference[viewport.width]) {
             const box = (await page.locator(`.document-header [aria-label="${label}"]`).boundingBox())!

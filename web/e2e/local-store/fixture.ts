@@ -30,7 +30,7 @@ export async function interruptIssueWrites(
   // Simulate transport loss around the real fetch, including a committed write
   // whose response is lost or replaced with a timeout.
   await context.addInitScript(path => {
-    const fixture = window as Window & {
+    const fixture = window as typeof window & {
       fixtureIssueWrite(id: string): Promise<WriteDecision>
       fixtureIssueResponse(status: number): Promise<void>
     }

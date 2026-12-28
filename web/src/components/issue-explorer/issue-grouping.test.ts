@@ -81,6 +81,7 @@ describe('issue grouping engine', () => {
     // No stored group: the first option (Area) is the default.
     expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-none', { data })).toEqual({ removedLabelIds: ['web', 'api'] })
     expect(groups.map(group => [group.label, group.issues.map(issue => issue.id)])).toEqual([['API', ['1']], ['Web', ['1', '2']]])
+    expect(groupMoveUpdate(rows[0], 'labelGroup', 'labelgroup-api', { labelGroupId: 'area', data })).toBeUndefined()
     expect(groupMoveUpdate(rows[1], 'labelGroup', 'labelgroup-api', { labelGroupId: 'area', data })).toEqual({ addedLabelIds: ['api'] })
   })
 

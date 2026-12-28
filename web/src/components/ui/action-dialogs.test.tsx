@@ -1,7 +1,8 @@
 import { controlAnimationFrames } from '@/test/animation-frames'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import * as dialog from './dialog'
+import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest'
 import { ActionDialogHost } from './action-dialogs'
 import {
   completeActionDialog,
@@ -22,6 +23,17 @@ afterEach(() => {
 })
 
 describe('ActionDialogHost', () => {
+  it('skips idle dialog content and resolves the first request with its current title', async () => {
+    const content = vi.spyOn(dialog, 'DialogContent')
+    onTestFinished(() => content.mockRestore())
+    render(<ActionDialogHost/>)
+    expect.soft(content).not.toHaveBeenCalled()
+    const result = confirmAction('Archive renamed issue?', { confirmLabel: 'Archive' })
+    expect(await screen.findByRole('heading', { name: 'Archive renamed issue?' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Archive' }))
+    await expect(result).resolves.toBe(true)
+  })
+
   it('keeps a newer focus choice when opening a prompt', async () => {
     const nextFrame = controlAnimationFrames()
     render(<ActionDialogHost/>)

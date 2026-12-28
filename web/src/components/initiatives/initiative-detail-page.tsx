@@ -1,10 +1,14 @@
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
+import { useServerDraft } from '@/hooks/use-server-draft'
+import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
+import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ProjectUpdateIndicators, useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Check, ChevronDown, ChevronRight, Copy, Edit3, Link2, MoreHorizontal, Paperclip, PanelRightClose, PanelRightOpen, Plus, Send, Star, Trash2 } from 'lucide-react'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTimelineViewport } from '@/hooks/use-timeline-viewport'
 import type { Editor } from '@tiptap/react'
 import { EntityInlineComments, EntityResolvedCommentsPanel, type InlineCommentEntity } from '@/components/detail/entity-inline-comments'
@@ -47,7 +51,7 @@ import { initiativeProjectIds } from './initiative-hierarchy'
 import { labelsForResource } from '@/lib/labels'
 import { useI18n } from '@/i18n/i18n'
 import { useCurrentTime } from '@/hooks/use-current-time'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { ProjectsPageEmptyIcon } from '@/components/projects-page/projects-page-empty-icon'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import './initiatives.css'
@@ -153,6 +157,15 @@ export function InitiativeDetailPage(props: Props) {
     return ids
   }, [props.presence, props.viewer.active, props.viewer.id])
   const dependencyUsers = useMemo(() => firstById(props.users), [props.users])
+  const currentProjects = useMemo(() => {
+    const statuses = firstById(props.projectStatuses)
+    return props.projects.map(project => {
+      const { lead, status } = project
+      const person = lead && (dependencyUsers.get(lead.id) ?? lead)
+      const current = statuses.get(status.id) ?? status
+      return person === lead && current === status ? project : { ...project, lead: person, status: current }
+    })
+  }, [dependencyUsers, props.projects, props.projectStatuses])
   const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds, props.data.members), [onlineUserIds, props.data.members, props.invitations, props.users])
   const desktop = useDesktopSettings()
   const [detailsOpen, setDetailsOpen] = useStoredBoolean(`flow:initiative:${initiative.id}:details`, desktop)
@@ -173,13 +186,23 @@ export function InitiativeDetailPage(props: Props) {
   const [roadmapProperties, setRoadmapProperties] = useState({ health: true, priority: true, lead: true })
   const [activityDisplay, setActivityDisplay] = useState({ updates: true, comments: true, activity: true })
   const storedViews = useMemo(() => props.savedViews.filter(view => savedViewMatchesInitiative(view, initiative.id)).map(initiativeViewFromSavedView), [initiative.id, props.savedViews])
-  const [editingView, setEditingView] = useState<InitiativeStoredView>()
+  const [editingViewId, setEditingViewId] = useState<string>()
+  const editVisit = useRef(0)
+  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId])
+  const editingView = storedViews.find(view => view.id === editingViewId)
+  if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
   const activeView = tab === 'view' ? storedViews.find(view => view.slugId === props.viewId || view.id === props.viewId) : undefined
-  const update = (input: InitiativeMutationInput) => onUpdate(initiative.id, input)
+  const update = useStableCallback((input: InitiativeMutationInput) => onUpdate(initiative.id, input))
   // Explicit choices are not in this page's props; the menus ask the server when opened.
   const pulseSubscribed = useMemo(() => initiativePulseSubscribed(initiative, { viewerId: props.viewer.id, projects: props.projects, initiatives: props.initiatives }), [initiative, props.viewer.id, props.projects, props.initiatives])
   const initiativeLabels = useMemo(() => labelsForResource(props.labels, 'initiative', props.labelGroups), [props.labelGroups, props.labels])
+  const changeTab = useStableCallback(onTabChange)
+  const createLabel = useStableCallback(props.onCreateLabel)
+  const sidebar = useDepsSnapshot([initiative, props.initiatives, props.initiativeUpdates, props.users, props.teams,
+    initiativeLabels, props.labelGroups, currentProjects, props.projectUpdates, props.viewer, update, createLabel, changeTab],
+  () => <InitiativeSidebar {...props} projects={currentProjects} labels={initiativeLabels} update={update}
+    onTabChange={changeTab} onCreateLabel={createLabel}/>)
   const projectLabels = useMemo(() => labelsForResource(props.labels, 'project', props.labelGroups), [props.labelGroups, props.labels])
 
   // Opening a stored view (or a changed copy of it) loads its roadmap settings.
@@ -254,7 +277,7 @@ export function InitiativeDetailPage(props: Props) {
       <InitiativeNotificationMenu initiative={initiative} pulseSubscribed={pulseSubscribed} onUpdate={update}/>
       {tab !== 'activity' && <AddProjectMenu initiative={initiative} projects={props.projects} onCreateNew={() => setProjectCreateOpen(true)} onUpdate={update} hierarchy={tab === 'overview' ? { initiatives: props.initiatives, onCreateSubInitiative: () => setCreatingSubParentId(initiative.id), onUpdateInitiative: props.onUpdate } : undefined}/>} 
     </header>
-    <div className="li-detail-toolbar"><nav>{(['overview', 'activity', 'projects'] as InitiativeRouteTab[]).map(item => <a aria-current={tab === item ? 'page' : undefined} href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/${item}`)} key={item} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); onTabChange(item) }}><span>{titleCase(item)}</span></a>)}{storedViews.map(view => <ContextMenu.Root key={view.id}><ContextMenu.Trigger asChild><a aria-current={activeView?.id === view.id ? 'page' : undefined} aria-label={view.name} className="li-saved-view-tab" data-i18n-ignore href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); props.onOpenView(view.slugId) }}><ViewGlyph color={view.color} icon={view.icon}/><span>{view.name}</span></a></ContextMenu.Trigger><ContextMenu.Portal><ContextMenu.Content data-flow-motion="floating" className="li-menu li-saved-view-menu"><ContextMenu.Item onSelect={() => void navigator.clipboard.writeText(`${location.origin}${location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)}`)}><Copy size={14}/>Copy link</ContextMenu.Item><ContextMenu.Item onSelect={() => void updateStoredView({ ...view, favorite: !view.favorite })}><Star fill={view.favorite ? 'currentColor' : 'none'} size={14}/>{view.favorite ? 'Unfavorite' : 'Favorite'}</ContextMenu.Item><ContextMenu.Separator/><ContextMenu.Item onSelect={() => setEditingView(view)}><Edit3 size={14}/>Edit…</ContextMenu.Item><ContextMenu.Item onSelect={() => void duplicateStoredView(view)}><Copy size={14}/>Duplicate…</ContextMenu.Item><ContextMenu.Item className="danger" onSelect={() => setDeletingView(view)}><Trash2 size={14}/>Delete</ContextMenu.Item></ContextMenu.Content></ContextMenu.Portal></ContextMenu.Root>)}{tab === 'new' ? <a aria-current="page" className="li-new-view-tab" href={location.pathname}><ViewGlyph color="#8a8f98" icon="CustomView"/><span>New view</span><Edit3 size={11}/></a> : <button aria-label="Add new view" onClick={() => onTabChange('new')} type="button"><AddViewIcon className="li-detail-desktop-icon"/><AddViewIcon className="li-detail-phone-icon"/></button>}</nav><div>
+    <div className="li-detail-toolbar"><nav>{(['overview', 'activity', 'projects'] as InitiativeRouteTab[]).map(item => <a aria-current={tab === item ? 'page' : undefined} href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/${item}`)} key={item} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); onTabChange(item) }}><span>{titleCase(item)}</span></a>)}{storedViews.map(view => <ContextMenu.Root key={view.id}><ContextMenu.Trigger asChild><a aria-current={activeView?.id === view.id ? 'page' : undefined} aria-label={view.name} className="li-saved-view-tab" data-i18n-ignore href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); props.onOpenView(view.slugId) }}><ViewGlyph color={view.color} icon={view.icon}/><span>{view.name}</span></a></ContextMenu.Trigger><ContextMenu.Portal><ContextMenu.Content data-flow-motion="floating" className="li-menu li-saved-view-menu"><ContextMenu.Item onSelect={() => void navigator.clipboard.writeText(`${location.origin}${location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)}`)}><Copy size={14}/>Copy link</ContextMenu.Item><ContextMenu.Item onSelect={() => void updateStoredView({ ...view, favorite: !view.favorite })}><Star fill={view.favorite ? 'currentColor' : 'none'} size={14}/>{view.favorite ? 'Unfavorite' : 'Favorite'}</ContextMenu.Item><ContextMenu.Separator/><ContextMenu.Item onSelect={() => setEditingViewId(view.id)}><Edit3 size={14}/>Edit…</ContextMenu.Item><ContextMenu.Item onSelect={() => void duplicateStoredView(view)}><Copy size={14}/>Duplicate…</ContextMenu.Item><ContextMenu.Item className="danger" onSelect={() => setDeletingView(view)}><Trash2 size={14}/>Delete</ContextMenu.Item></ContextMenu.Content></ContextMenu.Portal></ContextMenu.Root>)}{tab === 'new' ? <a aria-current="page" className="li-new-view-tab" href={location.pathname}><ViewGlyph color="#8a8f98" icon="CustomView"/><span>New view</span><Edit3 size={11}/></a> : <button aria-label="Add new view" onClick={() => onTabChange('new')} type="button"><AddViewIcon className="li-detail-desktop-icon"/><AddViewIcon className="li-detail-phone-icon"/></button>}</nav><div>
       {tab === 'activity' && <ActivityDisplayMenu value={activityDisplay} onChange={setActivityDisplay}/>} 
       {(tab === 'projects' || tab === 'view') && <><RoadmapFilterMenu health={roadmapHealth} query={roadmapQuery} onHealth={changeRoadmapHealth} onQuery={changeRoadmapQuery}/><RoadmapDisplayMenu properties={roadmapProperties} onChange={changeRoadmapProperties}/></>}
       {tab === 'overview' && <ResolvedCommentsButton className="li-resolved-comments" count={resolvedThreadCount} label="Show resolved comments" open={resolvedCommentsOpen} onToggle={() => { setResolvedCommentsOpen(open => !open); setDetailsOpen(false) }}/>}
@@ -279,15 +302,21 @@ export function InitiativeDetailPage(props: Props) {
       onOpenActivity={() => onTabChange('activity')}
       onCreateUpdate={props.onCreateUpdate}
       onUpdate={update}
-      detailsSidebar={<InitiativeSidebar {...props} labels={initiativeLabels} update={update}/>}
+      detailsSidebar={sidebar}
     >
-      {tab === 'overview' && <InitiativeOverview {...props} update={update} creatingSubParentId={creatingSubParentId} onCreatingSubParentIdChange={setCreatingSubParentId} onCreateNewProject={() => setProjectCreateOpen(true)} sidePanelOpen={detailsOpen || updatesOpen} resolvedCommentsOpen={resolvedCommentsOpen && resolvedThreadCount > 0} onResolvedCommentsClose={closeResolvedComments}/>}
+      {tab === 'overview' && <InitiativeOverview {...props} projects={currentProjects} update={update} creatingSubParentId={creatingSubParentId} onCreatingSubParentIdChange={setCreatingSubParentId} onCreateNewProject={() => setProjectCreateOpen(true)} sidePanelOpen={detailsOpen || updatesOpen} resolvedCommentsOpen={resolvedCommentsOpen && resolvedThreadCount > 0} onResolvedCommentsClose={closeResolvedComments}/>}
       {tab === 'activity' && <InitiativeActivity {...props} display={activityDisplay}/>}
-      {(tab === 'projects' || tab === 'view') && <InitiativeRoadmap {...props} healthFilter={roadmapHealth} properties={roadmapProperties} query={roadmapQuery} zoom={roadmapZoom} onZoom={changeRoadmapZoom}/>}
-      {tab === 'new' && <InitiativeNewView {...props} onCancel={() => onTabChange('projects')} onSave={createStoredView}/>}
+      {(tab === 'projects' || tab === 'view') && <InitiativeRoadmap {...props} projects={currentProjects} healthFilter={roadmapHealth} properties={roadmapProperties} query={roadmapQuery} zoom={roadmapZoom} onZoom={changeRoadmapZoom}/>}
+      {tab === 'new' && <InitiativeNewView {...props} projects={currentProjects} onCancel={() => onTabChange('projects')} onSave={createStoredView}/>}
     </InitiativePageChrome>
     <DeleteInitiativeDialog initiative={initiative} open={deleteOpen} onOpenChange={setDeleteOpen} onDelete={async () => { await props.onDelete(initiative.id); props.onBack() }}/>
-    <StoredViewEditDialog open={Boolean(editingView)} view={editingView} onOpenChange={open => { if (!open) setEditingView(undefined) }} onSave={async view => { await updateStoredView(view); setEditingView(undefined); if (activeView?.id === view.id) props.onOpenView(view.slugId) }}/>
+    <StoredViewEditDialog key={editingView?.id} open={Boolean(editingView)} view={editingView} onOpenChange={open => { if (!open) setEditingViewId(undefined) }} onSave={async view => {
+      const visit = editVisit.current
+      await updateStoredView(view)
+      if (visit !== editVisit.current) return
+      setEditingViewId(undefined)
+      if (activeView?.id === view.id) props.onOpenView(view.slugId)
+    }}/>
     <StoredViewDeleteDialog open={Boolean(deletingView)} view={deletingView} onOpenChange={open => { if (!open) setDeletingView(undefined) }} onDelete={() => deletingView ? deleteStoredView(deletingView) : Promise.resolve()}/>
     <NewProjectDialog
       dependencies={props.projects.filter(project => !project.archivedAt).map(project => ({
@@ -324,10 +353,22 @@ export function InitiativeDetailPage(props: Props) {
   </main></ProjectUpdateIndicators.Provider>
 }
 
+const OverviewProjectRow = memo(function OverviewProjectRow({ project, inherited, hasUpdates, projectColumns, projectGrid, onOpenProject }: Pick<Props, 'onOpenProject'> & {
+  project: Project; inherited: boolean; hasUpdates?: boolean
+  projectColumns: string[]; projectGrid: React.CSSProperties
+}) {
+  return <button className="li-detail-project-row" onClick={() => onOpenProject(project)} style={projectGrid} type="button">
+    <span className="li-project-primary"><i><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/></i><strong data-i18n-ignore>{project.name}</strong>{inherited && <small title="Included through a sub-initiative">Inherited</small>}</span>
+    {projectColumns.map(property => property === 'health' ? <ProjectRowHealth key={property} project={project} known={hasUpdates}/>
+      : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span>
+      : property === 'lead' ? <span key={property}>{project.lead ? <Avatar avatarUrl={project.lead.avatarUrl} id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span>
+      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph color={project.status.color} name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}
+  </button>
+}, sameProjectRow)
+
 function InitiativeOverview(props: Props & { update: (input: InitiativeMutationInput) => Promise<Initiative>; creatingSubParentId?: string; onCreatingSubParentIdChange: (parentId?: string) => void; onCreateNewProject: () => void; /** A side panel takes the room right of the column (inline threads open as popovers). */ sidePanelOpen: boolean; resolvedCommentsOpen: boolean; onResolvedCommentsClose: () => void }) {
   const { initiative, projects, projectUpdates, users, update, onOpenProject, onTabChange } = props
   const { t } = useI18n()
-  const projectHasUpdates = useProjectHasUpdates(undefined, !props.data.issueCollectionPaged)
   // Inline comments on the description ("Comment" on its selection toolbar), shown beside it.
   const inlineComments = useEntityInlineComments(initiative.comments)
   const { attachShell: overviewShellRef } = inlineComments
@@ -347,10 +388,11 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
     if (projectSort === 'target') return (a.targetDate ?? '').localeCompare(b.targetDate ?? '')
     return a.status.name.localeCompare(b.status.name)
   })
-  const projectColumns = ['health', 'priority', 'lead', 'target', 'status'].filter(property => projectProperties.has(property))
-  const projectGrid = { gridTemplateColumns: `minmax(200px,1fr) ${projectColumns.map(property => `var(--li-project-${property}, ${property === 'health' ? '115px' : property === 'priority' ? '90px' : property === 'lead' ? '80px' : '105px'})`).join(' ')}` }
+  const projectColumns = useMemo(() => ['health', 'priority', 'lead', 'target', 'status'].filter(property => projectProperties.has(property)), [projectProperties])
+  const projectGrid = useMemo(() => ({ gridTemplateColumns: `minmax(200px,1fr) ${projectColumns.map(property => `var(--li-project-${property}, ${property === 'health' ? '115px' : property === 'priority' ? '90px' : property === 'lead' ? '80px' : '105px'})`).join(' ')}` }), [projectColumns])
+  const openProject = useStableCallback(onOpenProject)
   return <div className={`li-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={overviewShellRef}>
-    <div className="li-overview-title"><ViewIconPicker surface="page" color={initiative.color} icon={initiative.icon || 'Initiative'} onChange={update} triggerClassName="li-overview-icon"/><InitiativeEditableText className="li-title-input" label="Initiative name" value={initiative.name} onCommit={name => update({ name })}/><InitiativeEditableText className="li-summary-input" label="Initiative summary" placeholder="Add a short summary…" value={initiative.summary} onCommit={summary => update({ summary })}/></div>
+    <div className="li-overview-title"><ViewIconPicker surface="page" color={initiative.color} icon={initiative.icon || 'Initiative'} onChange={update} triggerClassName="li-overview-icon"/><InitiativeEditableText className="li-title-input" label="Initiative name" value={initiative.name} onCommit={name => update({ name })}/><InitiativeEditableText allowEmpty className="li-summary-input" label="Initiative summary" placeholder="Add a short summary…" value={initiative.summary} onCommit={summary => update({ summary })}/></div>
     <InitiativeContributesTo initiative={initiative} initiatives={props.initiatives} onOpen={props.onOpenInitiative} onUpdate={props.onUpdate}/>
     <section><h3>Properties</h3><div className="li-overview-properties"><InitiativeProperties initiative={initiative} teams={props.teams} users={users} onUpdate={update}/><DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="More properties" className="li-more-properties" type="button"><MoreHorizontal className="li-detail-desktop-icon" size={14}/><FlowOptionsIcon className="li-detail-phone-icon"/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="li-menu"><DropdownMenu.Item onSelect={() => document.querySelector<HTMLElement>('.li-detail-sidebar [aria-label="Add labels"]')?.click()}>Labels</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root></div></section>
     <InitiativeResources data={props.data} documents={props.documents} onReload={props.onReloadWorkspace} initiativeId={initiative.id} resources={initiative.resources} onCreate={props.onCreateResource} onUpdate={props.onUpdateResource} onDelete={props.onDeleteResource}/>
@@ -363,7 +405,7 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
         onCreateReminder={props.onCreateReminder} onDelete={props.onDelete} onUpdate={props.onUpdate}/>
       <section aria-labelledby="initiative-projects" className="li-overview-list li-initiative-projects">
         <header><h2 id="initiative-projects">{t('Projects')}</h2>{linked.length > 0 && <><OverviewProjectDisplayMenu properties={projectProperties} onChange={setProjectProperties}/><AddProjectMenu initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button aria-label={t('Add a project')} className="li-overview-add" type="button"><Plus size={14}/></button>}/></>}</header>
-        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><span>{group.name}</span><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <button className="li-detail-project-row" key={project.id} onClick={() => onOpenProject(project)} style={projectGrid} type="button"><span className="li-project-primary"><i><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/></i><strong data-i18n-ignore>{project.name}</strong>{!initiative.projectIds.includes(project.id) && <small title="Included through a sub-initiative">Inherited</small>}</span>{projectColumns.map(property => property === 'health' ? <span className={`li-health is-${project.health}`} key={property}><i/>{projectHasUpdates(project, projectUpdates) ? healthLabel(project.health) : 'No updates'}</span> : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span> : property === 'lead' ? <span key={property}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span> : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}</button>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
+        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><span>{group.name}</span><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <OverviewProjectRow key={project.id} project={project} inherited={!initiative.projectIds.includes(project.id)} hasUpdates={props.data.issueCollectionPaged && !projectUpdates[project.id] ? undefined : Boolean(projectUpdates[project.id]?.length)} projectColumns={projectColumns} projectGrid={projectGrid} onOpenProject={openProject}/>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
       </section>
     </div>
     <EntityInlineComments state={inlineComments} entity={commentEntity} data={props.data} railOpen={props.sidePanelOpen || props.resolvedCommentsOpen} onReload={reloadComments}/>
@@ -438,6 +480,33 @@ const ROADMAP_ROW_HEIGHT = 48
 const ROADMAP_PRIORITY_VALUES = ['none', 'urgent', 'high', 'medium', 'low']
 const ROADMAP_PRIORITIES: ProjectPropertyOption[] = ['No priority', 'Urgent', 'High', 'Medium', 'Low'].map((label, index) => ({ label, shortcut: String(index), value: ROADMAP_PRIORITY_VALUES[index] }))
 
+function ProjectRowHealth({ project, known, visible, onOpenUpdates }: {
+  project: Project; known?: boolean; visible?: boolean; onOpenUpdates?: (id: string) => void
+}) {
+  const check = useProjectHasUpdates()
+  const hasUpdates = known ?? check(project, undefined)
+  if (onOpenUpdates) return <button aria-label={hasUpdates ? `Open updates for ${project.name}` : 'There are no updates for this project'} className={`li-roadmap-property ${visible ? '' : 'is-hidden'}`} onClick={() => onOpenUpdates(project.id)} type="button"><i className={`li-update-health is-${hasUpdates ? project.health : 'noUpdate'}`}/></button>
+  return <span className={`li-health is-${project.health}`}><i/>{hasUpdates ? healthLabel(project.health) : 'No updates'}</span>
+}
+
+const RoadmapProjectCell = memo(function RoadmapProjectCell({ project, hasUpdates, properties, leadOptions, statusOptions, onOpenProject, onUpdateProject, onOpenUpdates, updateProperty }: Pick<Props, 'onOpenProject' | 'onUpdateProject'> & {
+  project: Project; hasUpdates?: boolean; properties: InitiativeStoredView['properties']
+  leadOptions: ProjectPropertyOption[]; statusOptions: ProjectPropertyOption[]
+  onOpenUpdates: (id: string) => void
+  updateProperty: (project: Project, property: 'status' | 'priority' | 'lead', value: string) => void
+}) {
+  return <div className="li-roadmap-project-cell">
+    <ViewIconPicker color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void onUpdateProject(project.id, visual)} triggerClassName="li-roadmap-project-icon"/>
+    <button aria-label={`Open ${project.name}`} className="li-roadmap-project-name" onClick={() => onOpenProject(project)} type="button"><strong data-i18n-ignore>{project.name}</strong></button>
+    <div className="li-roadmap-metadata">
+      <ProjectRowHealth project={project} known={hasUpdates} visible={properties.health} onOpenUpdates={onOpenUpdates}/>
+      <ProjectPropertyPicker buttonClassName="li-roadmap-property" label={`Change ${project.name} status`} onChange={value => void updateProperty(project, 'status', value)} options={statusOptions} property="status" value={project.status.id}><ProjectStatusGlyph color={project.status.color} name={project.status.name} progress={project.progress} type={project.status.type}/></ProjectPropertyPicker>
+      <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.priority ? '' : 'is-hidden'}`} label={`${project.priorityLabel} Priority`} onChange={value => void updateProperty(project, 'priority', value)} options={ROADMAP_PRIORITIES} property="priority" value={ROADMAP_PRIORITY_VALUES[project.priority] ?? 'none'}><PriorityIcon priority={project.priority} size={15}/></ProjectPropertyPicker>
+      <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.lead ? '' : 'is-hidden'}`} label={project.lead?.displayName || project.lead?.name || 'No lead'} onChange={value => void updateProperty(project, 'lead', value)} options={leadOptions} property="lead" value={project.lead?.id ?? ''}>{project.lead ? <Avatar avatarUrl={project.lead.avatarUrl} id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : <NoAssigneeIcon size={15}/>}</ProjectPropertyPicker>
+    </div>
+  </div>
+}, sameProjectRow)
+
 function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpdates, projectStatuses, users, viewer, onOpenProject, onUpdateProject, onCreateProjectUpdate, onUpdateProjectUpdate, onDeleteProjectUpdate, onCommentProjectUpdate, onReactProjectUpdate, healthFilter, properties, query, zoom, onZoom }: Props & { healthFilter?: Project['health']; properties: { health: boolean; priority: boolean; lead: boolean }; query: string; zoom: TimelineZoom; onZoom: (zoom: TimelineZoom) => void }) {
   const { locale, t } = useI18n()
   const root = useRef<HTMLDivElement>(null)
@@ -507,16 +576,18 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
   const rowIndicators = useProjectUpdateIndicators(data, !shared && data.issueCollectionPaged && properties.health
     ? linked.slice(Math.floor(first / 100) * 100, Math.ceil(end / 100) * 100).map(project => project.id) : [])
   const projectHasUpdates = useProjectHasUpdates(rowIndicators, !data.issueCollectionPaged)
-  const statusOptions = useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.name })), [projectStatuses])
-  const leadOptions = useMemo<ProjectPropertyOption[]>(() => [{ label: 'No lead', shortcut: '0', value: '' }, ...users.filter(user => user.active).map(user => ({ avatarUrl: user.avatarUrl, group: 'Users from the project team', keywords: `${user.name} ${user.email}`, label: user.displayName || user.name, value: user.id }))], [users])
+  const statusOptions = useRowInput(useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.id })), [projectStatuses]))
+  const leadOptions = useRowInput(useMemo<ProjectPropertyOption[]>(() => [{ label: 'No lead', shortcut: '0', value: '' }, ...users.filter(user => user.active).map(user => ({ avatarUrl: user.avatarUrl, group: 'Users from the project team', keywords: `${user.name} ${user.email}`, label: user.displayName || user.name, value: user.id }))], [users]))
   const todayOffset = (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - start.getMonth() + (today.getDate() - 1) / 31
   const centerToday = useCallback(() => { const element = root.current; if (element) element.scrollTo({ left: Math.max(0, 315 + todayOffset * monthWidth - element.clientWidth / 2), behavior: 'smooth' }) }, [monthWidth, todayOffset])
   useEffect(() => { const frame = requestAnimationFrame(centerToday); return () => cancelAnimationFrame(frame) }, [centerToday])
-  const updateProperty = (project: Project, property: 'status' | 'priority' | 'lead', value: string) => {
-    if (property === 'status') return onUpdateProject(project.id, { statusId: projectStatuses.find(status => status.name === value)?.id })
+  const openProject = useStableCallback(onOpenProject)
+  const updateProject = useStableCallback(onUpdateProject)
+  const updateProperty = useStableCallback((project: Project, property: 'status' | 'priority' | 'lead', value: string) => {
+    if (property === 'status') return onUpdateProject(project.id, { statusId: value })
     if (property === 'priority') return onUpdateProject(project.id, { priority: ({ none: 0, urgent: 1, high: 2, medium: 3, low: 4 } as Record<string, number>)[value] ?? 0 })
     return onUpdateProject(project.id, { leadId: value })
-  }
+  })
   const shiftDates = (id: string, dates: { start: Date; target: Date }, days: number) => {
     const nextStart = new Date(dates.start)
     const nextTarget = new Date(dates.target)
@@ -552,16 +623,8 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
             const hasUpdates = projectHasUpdates(project, projectUpdates)
             const pin = (event: React.SyntheticEvent) => { if (event.currentTarget.contains(event.target as Node)) setFocusedId(project.id) }
             return <div className="li-roadmap-row" key={project.id} onFocus={pin} onPointerDownCapture={pin} style={{ position: 'absolute', inset: `${12 + index * ROADMAP_ROW_HEIGHT}px 0 auto` }}>
-              <div className="li-roadmap-project-cell">
-                <ViewIconPicker color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void onUpdateProject(project.id, visual)} triggerClassName="li-roadmap-project-icon"/>
-                <button aria-label={`Open ${project.name}`} className="li-roadmap-project-name" onClick={() => onOpenProject(project)} type="button"><strong data-i18n-ignore>{project.name}</strong></button>
-                <div className="li-roadmap-metadata">
-                  <button aria-label={hasUpdates ? `Open updates for ${project.name}` : 'There are no updates for this project'} className={`li-roadmap-property ${properties.health ? '' : 'is-hidden'}`} onClick={() => setUpdatesProjectId(project.id)} type="button"><i className={`li-update-health is-${hasUpdates ? project.health : 'noUpdate'}`}/></button>
-                  <ProjectPropertyPicker buttonClassName="li-roadmap-property" label={`Change ${project.name} status`} onChange={value => void updateProperty(project, 'status', value)} options={statusOptions} property="status" value={project.status.name}><ProjectStatusGlyph color={project.status.color} name={project.status.name} progress={project.progress} type={project.status.type}/></ProjectPropertyPicker>
-                  <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.priority ? '' : 'is-hidden'}`} label={`${project.priorityLabel} Priority`} onChange={value => void updateProperty(project, 'priority', value)} options={ROADMAP_PRIORITIES} property="priority" value={ROADMAP_PRIORITY_VALUES[project.priority] ?? 'none'}><PriorityIcon priority={project.priority} size={15}/></ProjectPropertyPicker>
-                  <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.lead ? '' : 'is-hidden'}`} label={project.lead?.displayName || project.lead?.name || 'No lead'} onChange={value => void updateProperty(project, 'lead', value)} options={leadOptions} property="lead" value={project.lead?.id ?? ''}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : <NoAssigneeIcon size={15}/>}</ProjectPropertyPicker>
-                </div>
-              </div>
+              <RoadmapProjectCell project={project} hasUpdates={shared && !projectUpdates[project.id] ? undefined : hasUpdates} properties={properties} leadOptions={leadOptions} statusOptions={statusOptions}
+                onOpenProject={openProject} onUpdateProject={updateProject} onOpenUpdates={setUpdatesProjectId} updateProperty={updateProperty}/>
               <div aria-label={t('{name} timeline bar').replace('{name}', () => project.name)} className="li-roadmap-bar" data-dragging={draggedId === project.id || undefined}
                 onClick={() => { if (!roadmapDragged.current) onOpenProject(project); roadmapDragged.current = false }}
                 onKeyDown={event => {
@@ -703,19 +766,14 @@ function ZoomMenu({ zoom, onZoom }: { zoom: TimelineZoom; onZoom: (zoom: Timelin
 function DeleteInitiativeDialog({ initiative, open, onOpenChange, onDelete }: { initiative: Initiative; open: boolean; onOpenChange: (open: boolean) => void; onDelete: () => Promise<void> }) { const [deleting, setDeleting] = useState(false); return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-delete-description" className="li-delete-dialog"><Dialog.Title>Delete <span data-i18n-ignore>{initiative.name}</span>?</Dialog.Title><Dialog.Description id="initiative-delete-description">Projects will not be deleted or archived. Deleted initiatives can be restored from Recently deleted for 30 days.</Dialog.Description><footer><Dialog.Close asChild><button type="button">Cancel</button></Dialog.Close><button autoFocus disabled={deleting} onClick={() => { setDeleting(true); void onDelete().finally(() => setDeleting(false)) }} type="button">Delete</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root> }
 
 function StoredViewEditDialog({ view, open, onOpenChange, onSave }: { view?: InitiativeStoredView; open: boolean; onOpenChange: (open: boolean) => void; onSave: (view: InitiativeStoredView) => Promise<void> }) {
-  const [name, setName] = useState('')
-  const [description, setDescription] = useState('')
-  const [visual, setVisual] = useState({ icon: 'CustomView', color: '#8a8f98' })
+  const [name, setName] = useServerDraft(view?.name ?? '', 'until-close')
+  const [description, setDescription] = useServerDraft(view?.description ?? '', 'until-close')
+  const [icon, setIcon] = useServerDraft(view?.icon ?? 'CustomView')
+  const [color, setColor] = useServerDraft(view?.color ?? '#8a8f98')
   const [saving, setSaving] = useState(false)
-  // A view handed to the dialog fills the form.
-  const [loadedView, setLoadedView] = useState<InitiativeStoredView>()
-  if (view !== loadedView) {
-    setLoadedView(view)
-    if (view) { setName(view.name); setDescription(view.description); setVisual({ icon: view.icon, color: view.color }); setSaving(false) }
-  }
   if (!view) return null
-  const save = async () => { if (saving) return; const nextName = name.trim() || view.name; setSaving(true); try { await onSave({ ...view, ...visual, name: nextName, description: description.trim(), slugId: `${slugifyView(nextName)}-${view.id.replaceAll('-', '').slice(-12)}` }) } finally { setSaving(false) } }
-  return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-view-edit-description" className="li-link-dialog li-stored-view-dialog"><Dialog.Title>Edit view</Dialog.Title><Dialog.Description className="sr-only" id="initiative-view-edit-description">Change the view name, description, icon, or color.</Dialog.Description><div><ViewIconPicker color={visual.color} icon={visual.icon} onChange={setVisual}/><input aria-label="View name" autoFocus value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save() }}/></div><label><span>Description</span><input aria-label="View description" value={description} onChange={event => setDescription(event.target.value)}/></label><footer><Dialog.Close asChild><button disabled={saving} type="button">Cancel</button></Dialog.Close><button disabled={!name.trim() || saving} onClick={() => void save()} type="button">Save</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
+  const save = async () => { if (saving) return; const nextName = name.trim() || view.name; setSaving(true); try { await onSave({ ...view, icon, color, name: nextName, description: description.trim(), slugId: `${slugifyView(nextName)}-${view.id.replaceAll('-', '').slice(-12)}` }) } finally { setSaving(false) } }
+  return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-view-edit-description" className="li-link-dialog li-stored-view-dialog"><Dialog.Title>Edit view</Dialog.Title><Dialog.Description className="sr-only" id="initiative-view-edit-description">Change the view name, description, icon, or color.</Dialog.Description><div><ViewIconPicker color={color} icon={icon} onChange={next => { setIcon(next.icon); setColor(next.color) }}/><input aria-label="View name" autoFocus value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (!event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') void save() }}/></div><label><span>Description</span><input aria-label="View description" value={description} onChange={event => setDescription(event.target.value)}/></label><footer><Dialog.Close asChild><button disabled={saving} type="button">Cancel</button></Dialog.Close><button disabled={!name.trim() || saving} onClick={() => void save()} type="button">Save</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 
 function StoredViewDeleteDialog({ view, open, onOpenChange, onDelete }: { view?: InitiativeStoredView; open: boolean; onOpenChange: (open: boolean) => void; onDelete: () => Promise<void> }) {
@@ -724,10 +782,16 @@ function StoredViewDeleteDialog({ view, open, onOpenChange, onDelete }: { view?:
   return <Dialog.Root onOpenChange={next => { onOpenChange(next); if (!next) setDeleting(false) }} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-view-delete-description" className="li-delete-dialog"><Dialog.Title>Delete the view “<span data-i18n-ignore>{view.name}</span>”?</Dialog.Title><Dialog.Description className="sr-only" id="initiative-view-delete-description">This saved initiative view will be permanently deleted.</Dialog.Description><footer><Dialog.Close asChild><button disabled={deleting} type="button">Cancel</button></Dialog.Close><button autoFocus disabled={deleting} onClick={() => { setDeleting(true); void onDelete().finally(() => setDeleting(false)) }} type="button">Delete view</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 
-function InitiativeEditableText({ value, placeholder, label, className, onCommit }: { value: string; placeholder?: string; label: string; className: string; onCommit: (value: string) => void }) { const [draft, setDraft] = useState(value); const [draftSource, setDraftSource] = useState(value); if (draftSource !== value) { setDraftSource(value); setDraft(value) } return <input aria-label={label} className={className} placeholder={placeholder} value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => { if (draft.trim() !== value && draft.trim()) onCommit(draft.trim()) }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur() } }}/>}
-export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => void; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) { const [draft, setDraft] = useState(value); const [draftSource, setDraftSource] = useState(value); if (draftSource !== value) { setDraftSource(value); setDraft(value) } const latest = useLatestRef(draft); return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} value={draft} onChange={setDraft} onBlur={() => { if (latest.current !== value) onCommit(latest.current) }}/>}
+function InitiativeEditableText({ value, placeholder, label, className, onCommit, allowEmpty }: { allowEmpty?: boolean; value: string; placeholder?: string; label: string; className: string; onCommit: (value: string) => Promise<unknown> }) {
+  const input = useBlurText(value, onCommit, { allowEmpty, blurOnEnter: true, escape: 'save' })
+  return <input aria-label={label} className={className} placeholder={placeholder} {...input}/>
+}
+export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => Promise<unknown>; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) {
+  const draft = useBlurDraft(value, onCommit, text => text)
+  return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} {...draft}/>
+}
 /** The initiative description: selecting text offers "Ask agent" and "Create issue from selection", as in an issue description. */
-export function InitiativeDescriptionField({ initiative, workspace, data, onComment, ...field }: { initiative: Pick<Initiative, 'id' | 'name' | 'slugId'>; workspace: string; data?: BootstrapData; value: string; placeholder?: string; label: string; onCommit: (value: string) => void; editorRef?: (editor: Editor | null) => void; /** "Comment" on the selection toolbar: starts an inline comment thread. */ onComment?: DescriptionSelectionActions['onComment'] }) { const { actions, panels } = useEntityDescriptionSelectionActions({ entity: { kind: 'initiative', id: initiative.id, name: initiative.name, href: initiativePath(workspace, initiative) }, data, onComment }); return <><EditableArea {...field} selectionActions={actions}/>{panels}</>} 
+export function InitiativeDescriptionField({ initiative, workspace, data, onComment, ...field }: { initiative: Pick<Initiative, 'id' | 'name' | 'slugId'>; workspace: string; data?: BootstrapData; value: string; placeholder?: string; label: string; onCommit: (value: string) => Promise<unknown>; editorRef?: (editor: Editor | null) => void; /** "Comment" on the selection toolbar: starts an inline comment thread. */ onComment?: DescriptionSelectionActions['onComment'] }) { const { actions, panels } = useEntityDescriptionSelectionActions({ entity: { kind: 'initiative', id: initiative.id, name: initiative.name, href: initiativePath(workspace, initiative) }, data, onComment }); return <><EditableArea {...field} selectionActions={actions}/>{panels}</>}
 function healthLabel(value: Project['health']) { return ({ onTrack: 'On track', atRisk: 'At risk', offTrack: 'Off track', noUpdate: 'No updates' } as const)[value] }
 function roadmapDates(project: Project) {
   const start = project.startDate ? new Date(`${project.startDate}T00:00:00`) : new Date()

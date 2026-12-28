@@ -9,12 +9,45 @@ import { MyIssuesRow } from '@/components/my-issues/my-issues-list'
 import * as model from '@/components/issue-explorer/issue-explorer-model'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { ProjectDetailPage } from './project-detail-page'
 import { ProjectIssueFilterBar, ProjectIssueFilterMenu, ProjectIssues } from './project-issues'
 
 vi.mock('@/components/issue-explorer/paged-issue-list', () => ({ PagedIssueList: () => <div data-testid="paged-issue-list"/> }))
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
 Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver })
+
+it('keeps the chosen layout when labels change on a routed project view', async () => {
+  const data = makeBootstrap({ issues: [makeIssue({ project })] })
+  const view: NonNullable<ComponentProps<typeof ProjectDetailPage>['savedView']> = {
+    id: 'saved', name: 'Saved', description: '', view: 'all', createdAt: project.createdAt, updatedAt: project.updatedAt,
+    resource: 'issues', projectId: project.id, scope: 'personal', filters: [], display: { layout: 'list' },
+  }
+  const props = {
+    ...data, project: { ...project, createdAt: '2026-09-27T00:00:00Z' }, issueData: data, tab: 'issues',
+    projectUpdates: [], activities: [], integrationConnections: [], onTabChange: vi.fn(), onUpdate: vi.fn(),
+  } as unknown as ComponentProps<typeof ProjectDetailPage>
+  const page = (saved: typeof view, labels = data.labels) => <I18nProvider><TooltipProvider>
+    <ProjectDetailPage {...props} labels={labels} savedViews={[saved]} savedView={saved}/>
+  </TooltipProvider></I18nProvider>
+  const { rerender } = render(page(view))
+  await userEvent.click(screen.getByRole('button', { name: 'Display options' }))
+  const board = screen.getByRole('tab', { name: 'Board' })
+  expect(board).toHaveAttribute('aria-selected', 'false')
+  await userEvent.click(board)
+  expect(board).toHaveAttribute('aria-selected', 'true')
+  const labels = [...data.labels, { ...data.labels[0], id: 'another', name: 'Another' }]
+  rerender(page(view, labels))
+  expect(board).toHaveAttribute('aria-selected', 'true')
+  const changed = { ...view, display: { layout: 'list', grouping: 'priority' } }
+  rerender(page(changed, labels))
+  expect(board).toHaveAttribute('aria-selected', 'false')
+  await userEvent.click(board)
+  expect(board).toHaveAttribute('aria-selected', 'true')
+  rerender(page({ ...changed, id: 'another-view' }, labels))
+  expect(board).toHaveAttribute('aria-selected', 'false')
+})
 
 it('offers unused workflow states and persists cycle changes from a project card', async () => {
   const user = userEvent.setup()

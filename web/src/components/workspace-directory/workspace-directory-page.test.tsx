@@ -184,14 +184,41 @@ describe('workspace teams directory', () => {
       customers: [], customerRequests: [], favorites: [], invitations: [], members: [],
     } as unknown as Partial<BootstrapData>)
   }
-  const renderTeams = (data = teamsData()) => {
+  const teamsPage = (data: BootstrapData) => {
     const noop = vi.fn()
-    return render(<I18nProvider><MemoryRouter><WorkspaceDirectoryPage
+    return <I18nProvider><MemoryRouter><WorkspaceDirectoryPage
       kind="teams" data={data} onOpenSidebar={noop} onNavigateTeamMembers={noop} onNavigateMember={noop} onNavigateTeam={noop}
       onNavigateTeamProjects={noop} onNavigateTeamCycles={noop} onNavigateTeamsSettings={noop} onNewTeam={noop}
       onCreateCustomer={vi.fn()} onUpdateCustomer={vi.fn()} onDeleteCustomer={vi.fn()} onOpenCustomer={noop} onReload={vi.fn().mockResolvedValue(undefined)}
-    /></MemoryRouter></I18nProvider>)
+    /></MemoryRouter></I18nProvider>
   }
+  const renderTeams = (data = teamsData()) => render(teamsPage(data))
+
+  it('skips retained team glyphs during directory search and uses the refreshed first menu', async () => {
+    const user = userEvent.setup()
+    const data = teamsData()
+    const glyph = vi.spyOn(await import('@/components/views/view-icon-picker'), 'ViewGlyph')
+    const toggle = vi.spyOn(await import('@/lib/favorites'), 'toggleFavoriteFor').mockResolvedValue(undefined)
+    try {
+      const view = renderTeams(data)
+      expect(glyph).toHaveBeenCalled()
+      glyph.mockClear()
+      await user.type(screen.getByRole('searchbox', { name: 'Find teams' }), 'Eng')
+      expect(screen.queryByText('Design')).toBeNull()
+      expect(glyph).toHaveBeenCalledTimes(0)
+      const team = { ...data.teams[0], name: 'Engine', key: 'NEW', color: '#ff8800' }
+      const favorite = { id: 'fav', userId: viewer.id, resourceType: 'team', resourceId: team.id, position: 0, createdAt: '' }
+      const current = { ...data, teams: [team], teamMembers: [], projects: [], favorites: [favorite] }
+      view.rerender(teamsPage(current))
+      expect(screen.getByText('Engine')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Join' })).toBeEnabled()
+      expect(screen.getByLabelText('Open team projects page')).toHaveTextContent('0')
+      await user.click(screen.getByLabelText('Open menu'))
+      expect(await screen.findByText('Team settings')).toHaveAttribute('href', '/workspace/settings/teams/NEW')
+      await user.click(screen.getByText('Unfavorite'))
+      expect(toggle).toHaveBeenCalledWith(current, 'team', team.id, undefined, true)
+    } finally { glyph.mockRestore(); toggle.mockRestore() }
+  })
 
   it('uses the reference app\'s header, search and default columns', () => {
     renderTeams()

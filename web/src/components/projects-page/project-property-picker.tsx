@@ -41,9 +41,9 @@ export function ProjectPropertyPicker({ buttonClassName = '', children, label, o
   const copy = PICKER_COPY[property]
   const [open, setOpen] = useState(false)
   const present = useExitPresence(open)
-  if (property === 'lead') return <PersonPicker onOpenChange={setOpen} ariaLabel={label} label="Lead" emptyTriggerLabel="Lead" emptyOptionLabel="No lead" emptyOptionShortcut="0" selectedId={value} trigger={children} triggerClassName={`lp-project-property-trigger ${buttonClassName}`} surfaceClassName={styles.command} searchPlaceholder={copy.placeholder} searchShortcut="P, then A" onChange={onChange}
+  if (property === 'lead') return <PersonPicker deferMenu onOpenChange={setOpen} ariaLabel={label} label="Lead" emptyTriggerLabel="Lead" emptyOptionLabel="No lead" emptyOptionShortcut="0" selectedId={value} trigger={children} triggerClassName={`lp-project-property-trigger ${buttonClassName}`} surfaceClassName={styles.command} searchPlaceholder={copy.placeholder} searchShortcut="P, then A" onChange={onChange}
     people={orderProjectPropertyOptions(options, property, value, present).filter(option=>option.value).map(option=>({...directoryPerson(directory.users,option.value),id:option.value,label:option.label,avatarUrl:option.avatarUrl ?? directory.users.get(option.value)?.avatarUrl,groupLabel:option.group}))}/>
-  const menuOptions: PropertyOption[] = orderProjectPropertyOptions(options, property, value).map(option => ({
+  const menuOptions = (present: boolean): PropertyOption[] => !present ? [] : options.map(option => ({
     id: option.value,
     label: option.label,
     keywords: option.keywords,

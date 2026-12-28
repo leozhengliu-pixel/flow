@@ -1,10 +1,14 @@
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useLabelPreview } from '@/lib/issue-label-choices'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
+import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useStatusTime } from '@/components/issue-explorer/use-status-time'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
+import { useLatestRef, useOptionalAction } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { FlowTooltip, TooltipShortcut } from '@/components/ui/tooltip'
-import { memo, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useId, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { useI18n } from '@/i18n/i18n'
 import { Virtuoso, type Components } from 'react-virtuoso'
 import * as ContextMenu from '@radix-ui/react-context-menu'
@@ -17,20 +21,20 @@ import { IssueReleaseChip, type IssueReleaseEntry } from '@/components/issue/iss
 import type { MyIssuesProperty } from './my-issues-surface'
 import { CalendarIcon, CycleIcon, LabelIcon, NoAssigneeIcon, NoProjectIcon, PriorityIcon, ProjectIcon, StatusIcon, WorkflowStatusGlyph } from '@/components/issue/issue-icons'
 import { MilestoneProgressIcon } from '@/components/issue/milestone-progress-icon'
-import { isMilestoneDateOverdue } from '@/components/issue/milestone-progress'
+import { useMilestoneOverdue } from './use-milestone-overdue'
 import { PropertyMenu, type PropertyMenuKind, type PropertyOption } from '@/components/property/property-menu'
 import { LabelHoverPreview } from '@/components/property/label-hover-preview'
 import { DueDatePicker } from '@/components/issue/due-date-picker'
 import styles from './my-issues-list.module.css'
 import { ContextMenuIcon } from './context-menu-icon'
 import { IssueRowActionGroups, IssueRowEstimateItem, IssueRowMoreProperties } from './issue-row-actions'
-import { useRowLabels, useIssueRowActions, useIssueRowShortcuts, useTeamEstimateSettings } from './use-issue-row-actions'
+import { useRowDirectory, RowLabelsContext, useIssueRowActions, useIssueRowShortcuts, useTeamEstimateSettings } from './use-issue-row-actions'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { useListGroupCountMode } from '@/lib/list-group-count-mode'
 import { useTeamStatusOptions } from './use-team-status-options'
 import { useIdentifierColumnWidth } from './identifier-column'
-import { teamWorkflowStates } from '@/lib/team-workflow'
+import { teamHasWorkflowState, teamWorkflowStates } from '@/lib/team-workflow'
 import { AvatarImage, UserAvatar } from '@/components/ui/user-avatar'
 import { avatarColor } from '@/components/issue/avatar-color'
 import { usePeopleDirectory } from '@/components/property/people-context'
@@ -45,15 +49,15 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { SubIssueProgressRing } from '@/components/issue/sub-issue-progress-ring'
 import { CheckboxMark } from '@/components/ui/checkbox-mark'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
-import type { ActivityEvent, FeatureSettings, IssueSLA, TeamSettings } from '@/types/flow'
+import type { ActivityEvent, FeatureSettings, IssueListSLA, TeamSettings } from '@/types/flow'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { fetchIssueHistory } from '@/lib/api'
-import { ApplicationStoreContext } from '@/store/application-store-contexts'
+import { ApplicationStoreContext, StatusHistoryContext, WorkflowContext } from '@/store/application-store-contexts'
 import { StatusHoverPreview } from '@/components/property/issue-property-hover'
 import { labelChips, type LabelChip } from '@/lib/labels'
 import { PersonHover } from '@/components/property/person-info'
 import { isPeopleProperty } from '@/lib/people'
-import { usePropertyCommand } from '@/components/property/use-property-command'
+import { RowMenuContext, type RowMenuMoves, usePropertyCommand } from '@/components/property/use-property-command'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { EMPTY_LINES, nestedLinesByIssue } from '@/components/issue-explorer/issue-grouping'
 import { CODING_STATE_LABELS } from '@/components/coding-sessions/coding-session-model'
@@ -74,6 +78,7 @@ export interface MyIssuesRowPropertyOptions {
   dueDate: MyIssuesContextOption[]
   labels: MyIssuesContextOption[]
   project: MyIssuesContextOption[]
+  hasCycles?: boolean
   cycle?: MyIssuesContextOption[]
 }
 
@@ -110,11 +115,12 @@ export interface MyIssuesRowData {
   priority: 0 | 1 | 2 | 3 | 4
   state: { id: string; teamId?: string; name: string; type: MyIssuesStateType; color: string }
   labels?: { id: string; name: string; color: string; description?:string; issueCount?:number; scope?:string; groupId?: string }[]
-  project?: { id: string; name: string; color: string }
+  project?: { id: string; name: string; color: string; icon?: string }
   assignee?: { id: string; name: string; avatarUrl?: string; color?: string }
   delegate?: { id: string; name: string; avatarUrl?: string; color?: string }
   creatorId?: string
   creatorName?: string
+  creatorAvatarUrl?: string
   isAssignedToViewer?: boolean
   cycleId?: string
   cycleName?: string
@@ -187,7 +193,7 @@ export interface MyIssuesRowData {
   dueDate?: string
   /** The issue owns a recurring schedule (its due date cannot be removed). */
   recurrence?: string
-  sla?: IssueSLA & { ruleName?: string }
+  sla?: IssueListSLA & { ruleName?: string }
   createdAt: string
   updatedAt: string
   completedAt?: string
@@ -257,6 +263,8 @@ function MyIssuesVirtualFooter({ context }: { context: MyIssuesListContext }) {
 
 export function MyIssuesList({ groups, windowed = false, loading = false, error, selectedIds = EMPTY_SET, activeIssueId, collapsedGroupIds = EMPTY_SET, displayProperties = DEFAULT_PROPERTIES, nestedSubIssues=false, propertyOptions = EMPTY_OPTIONS, mutationErrors = EMPTY_ERRORS, onClearError, onContextAction, onCreateIssue, onGroupCollapsedChange, onHideGroup, onOpenIssue, onPropertyChange, onRetryMutation, onSelectIssue, onSelectIssues, createIssueLabel = 'Create new issue', loadingMore = false, onEndReached, emptyState, hideGroupHeaders = false }: MyIssuesListProps) {
   useIssueRowShortcuts()
+  const overdue = useMilestoneOverdue(displayProperties.has('milestone'))
+  const actions = useRowActions({ onOpen: onOpenIssue, onSelect: onSelectIssue, onPropertyChange, onContextAction, onRetryMutation })
   const entries = useMemo<MyIssuesListEntry[]>(() => groups.flatMap((group, index) => {
     const collapsed = collapsedGroupIds.has(group.id)
     const header: MyIssuesListEntry = { key: `group:${group.id}`, kind: 'group', group, collapsed }
@@ -267,13 +275,20 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     const nestedLines = nestedSubIssues ? nestedLinesByIssue(group.issues) : EMPTY_LINE_MAP
     return [...(hideGroupHeaders ? [] : [...parent, header]), ...group.issues.map((issue, index) => ({ key: `issue:${group.id}:${issue.id}`, kind: 'issue' as const, issue, nestedLines: nestedLines.get(issue.id) ?? EMPTY_LINES, groupEnd: index === group.issues.length - 1 }))]
   }), [collapsedGroupIds, groups, hideGroupHeaders, nestedSubIssues])
+  const [moves] = useState<RowMenuMoves>(() => new Map())
+  // Only transfer menus between unique appearances of an issue.
+  const menuMoves = useMemo(() => {
+    const rows = new Map<string, RowMenuMoves | undefined>()
+    for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : moves)
+    return rows
+  }, [groups, moves])
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
   const desktopList = useDesktopLayout()
   const listId = useId()
   const { windowed: virtual, focus } = useWindowedRows(entries.length > (windowed ? 24 : VIRTUALIZATION_THRESHOLD))
   const identifierTarget = windowed ? `${listId}-${virtual ? 'virtual' : 'static'}` : undefined
   const identifiers = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.identifier)), [groups])
-  const identifierColumn = useIdentifierColumnWidth(identifiers, identifierTarget)
+  const identifierColumn = useIdentifierColumnWidth(identifiers, windowed && (loading || error || !identifiers.length) ? '' : identifierTarget)
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const groupMenuActions = (group: MyIssuesGroupData): IssueGroupMenuActions => ({
     onCollapseAll: onGroupCollapsedChange ? () => groups.forEach(item => onGroupCollapsedChange(item.id, true)) : undefined,
@@ -288,7 +303,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
-    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow issue={entry.issue} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/></div>
+    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuMoves={menuMoves.get(entry.issue.id)} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
@@ -316,7 +331,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
         {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
         {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
-        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} issue={issue} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} onContextAction={onContextAction} onOpen={onOpenIssue} onPropertyChange={onPropertyChange} onRetryMutation={onRetryMutation} onSelect={onSelectIssue}/>)}</div>}
+        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuMoves={menuMoves.get(issue.id)} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
       </section>
     })}
   </div>
@@ -333,14 +348,20 @@ function parentGroupOf(groups: MyIssuesGroupData[], group: MyIssuesGroupData): M
 }
 
 /** `estimateSum`: the group's estimate total ("Todo 2 △ 8"), shown when the issues' team uses estimates. */
-export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estimateSum: suppliedEstimate, onCreateIssue, onGroupCollapsedChange, ...menuActions }: IssueGroupMenuActions & { collapsed: boolean; createIssueLabel: string; group: MyIssuesGroupData; estimateSum?: number; onCreateIssue?: (group: MyIssuesGroupData) => void; onGroupCollapsedChange?: (groupId: string, collapsed: boolean) => void }) {
+export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estimateSum: suppliedEstimate, onCreateIssue, onGroupCollapsedChange, ...actions }: IssueGroupMenuActions & { collapsed: boolean; createIssueLabel: string; group: MyIssuesGroupData; estimateSum?: number; onCreateIssue?: (group: MyIssuesGroupData) => void; onGroupCollapsedChange?: (groupId: string, collapsed: boolean) => void }) {
   const estimateSettingsFor = useTeamEstimateSettings()
   const estimateSum = useMemo(() => suppliedEstimate ?? sumEstimatePoints(group.issues, estimateSettingsFor), [suppliedEstimate, group.issues, estimateSettingsFor])
   const translate = useOptionalTranslate()
   const desktop = useDesktopLayout()
   const [hovered, setHovered] = useState(false)
   const [countChoice, setCountChoice] = useListGroupCountMode()
-  const toggle = onGroupCollapsedChange ? () => onGroupCollapsedChange(group.id, !collapsed) : undefined
+  const toggle = useOptionalAction(onGroupCollapsedChange && (() => onGroupCollapsedChange(group.id, !collapsed)))
+  const create = useOptionalAction(onCreateIssue && (() => onCreateIssue(group)))
+  const menuActions = {
+    onCollapseAll: useOptionalAction(actions.onCollapseAll),
+    onHideGroup: useOptionalAction(actions.onHideGroup),
+    onSelectAll: useOptionalAction(actions.onSelectAll),
+  }
   // The reference app's T: collapse or expand the group whose header the pointer is over.
   const latestToggle = useRef(toggle)
   useInsertionEffect(() => { latestToggle.current = toggle })
@@ -368,14 +389,20 @@ export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estima
   const countMode = estimateSum === undefined ? <span className={styles.groupCount}>{issueCount}</span> : countChoice === 'points'
     ? <FlowTooltip key="points" raised label={<span><span className="flow-tooltip-row">{translate('Estimate points')}</span><span className="flow-tooltip-row">{translate('Click to show issue counts')}</span></span>}><button type="button" className={`estimate-chip ${styles.groupEstimate}`} aria-label={`${estimateSum} estimate points`} data-my-issues-group-count="points" onClick={() => setCountChoice('issues')}><EstimateIcon size={14}/><span className="estimate-chip__value">{formatEstimatePoints(estimateSum)}</span></button></FlowTooltip>
     : <FlowTooltip key="issues" raised label={<span><span className="flow-tooltip-row">{translate('Issue count')}</span><span className="flow-tooltip-row">{translate('Click to show estimate points')}</span></span>}><button type="button" className={styles.groupCountButton} aria-label={`${issueCount} issues`} data-my-issues-group-count="issues" onClick={() => setCountChoice('points')}>{issueCount}</button></FlowTooltip>
-  return <IssueGroupContextMenu collapsed={collapsed} onCollapse={toggle} {...menuActions}><header className={styles.groupHeader} data-subgroup={group.parentGroupId ? true : undefined} data-label-color={group.color ? true : undefined} data-label-grouping={labelGrouping || undefined} style={group.color ? { '--group-label-color': labelColors.dot(group.color), '--group-label-tint': labelColors.tint(group.color) } as CSSProperties : undefined} data-my-issues-group-header onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
+  const icon = group.state ?? (desktop || labelGrouping ? undefined : group.issues[0]?.state)
+  const iconType = (desktop || labelGrouping) && !group.state && !group.id.startsWith('statustype-') ? undefined : group.stateType
+  const canCreate = Boolean(group.createContext || group.stateType)
+  return useDepsSnapshot([collapsed, toggle, create, canCreate, createIssueLabel, menuActions.onCollapseAll,
+    menuActions.onHideGroup, menuActions.onSelectAll, label, translate, translatable, labelColors, group.id,
+    group.labelPrefix, group.parentGroupId, group.color, icon, iconType, issueCount, estimateSum, countChoice], () =>
+    <IssueGroupContextMenu collapsed={collapsed} onCollapse={toggle} {...menuActions}><header className={styles.groupHeader} data-subgroup={group.parentGroupId ? true : undefined} data-label-color={group.color ? true : undefined} data-label-grouping={labelGrouping || undefined} style={group.color ? { '--group-label-color': labelColors.dot(group.color), '--group-label-tint': labelColors.tint(group.color) } as CSSProperties : undefined} data-my-issues-group-header onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     {toggle ? <FlowTooltip raised label={<span className="flow-tooltip-rows">
       <span className="flow-tooltip-row"><TooltipShortcut value="T"/>{translate(collapsed ? 'to expand group' : 'to collapse group')}</span>
       {menuActions.onCollapseAll && <span className="flow-tooltip-row"><TooltipShortcut value="⌥ Click"/>{translate('to collapse all')}</span>}
     </span>}><span className={styles.collapseTip}>{collapseButton}</span></FlowTooltip> : collapseButton}
-    <GroupStateIcon state={group.state ?? (desktop || labelGrouping ? undefined : group.issues[0]?.state)} type={(desktop || labelGrouping) && !group.state && !group.id.startsWith('statustype-') ? undefined : group.stateType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={translatable ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
-    {onCreateIssue && (group.createContext || group.stateType) && <FlowTooltip raised align="end" label={translate('Add issue…')}><button className={styles.createButton} aria-label={createIssueLabel} data-my-issues-group-add onClick={() => onCreateIssue(group)}><PlusIcon width={14} height={14}/></button></FlowTooltip>}
-  </header></IssueGroupContextMenu>
+    <GroupStateIcon state={icon} type={iconType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={translatable ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
+    {create && canCreate && <FlowTooltip raised align="end" label={translate('Add issue…')}><button className={styles.createButton} aria-label={createIssueLabel} data-my-issues-group-add onClick={create}><PlusIcon width={14} height={14}/></button></FlowTooltip>}
+  </header></IssueGroupContextMenu>)
 }
 
 /** The reference app's X: toggle selection of the row under the pointer (or the focused row); Shift+X extends a range. */
@@ -410,15 +437,23 @@ function PhoneNoPriorityIcon() {
   </svg>
 }
 type RowProps = {
+  menuMoves?: RowMenuMoves
+  milestoneOverdue?: boolean
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
   onContextAction?: (issue: MyIssuesRowData, action: MyIssuesContextAction) => void; onOpen?: (issue: MyIssuesRowData) => void
   onPropertyChange?: (issue: MyIssuesRowData, property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onRetryMutation?: (issue: MyIssuesRowData) => void
   onSelect?: (issueId: string, selected: boolean, range: boolean) => void
 }
 
+// Menus follow directory changes independently of the memoised row.
+const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
+const RowPickerOptions = createContext<MyIssuesRowPropertyOptions>(EMPTY_OPTIONS)
+
 // List callbacks capture the current page and selection. Keep their presence in the
 // render inputs and dispatch events to the latest committed handlers.
-export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
+type RowActions = Pick<RowProps, 'onOpen' | 'onSelect' | 'onPropertyChange' | 'onContextAction' | 'onRetryMutation'>
+
+function useRowActions(props: RowActions) {
   const latest = useLatestRef(props)
   const handlers = useMemo(() => ({
     onOpen: issue => latest.current.onOpen?.(issue),
@@ -426,30 +461,46 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
     onPropertyChange: (issue, property, value) => latest.current.onPropertyChange?.(issue, property, value),
     onContextAction: (issue, action) => latest.current.onContextAction?.(issue, action),
     onRetryMutation: issue => latest.current.onRetryMutation?.(issue),
-  } satisfies Partial<RowProps>), [latest])
+  } satisfies RowActions), [latest])
+  return {
+    onOpen: props.onOpen && handlers.onOpen,
+    onSelect: props.onSelect && handlers.onSelect,
+    onPropertyChange: props.onPropertyChange && handlers.onPropertyChange,
+    onContextAction: props.onContextAction && handlers.onContextAction,
+    onRetryMutation: props.onRetryMutation && handlers.onRetryMutation,
+  }
+}
+
+export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
+  const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
-  const hasEstimateContext = Boolean(useIssueRowActions())
-  const statusOptions = useTeamStatusOptions((props.propertyOptions ?? EMPTY_OPTIONS).status, props.issue.teamId)
-  return <MyIssuesRowView {...props} hasEstimateContext={hasEstimateContext} labelOptions={useRowLabels(props.propertyOptions ?? EMPTY_OPTIONS, props.issue.teamId)}
-    estimateSettings={estimateSettingsFor(props.issue.teamId)} statusOptions={statusOptions}
-    onOpen={props.onOpen && handlers.onOpen} onSelect={props.onSelect && handlers.onSelect}
-    onPropertyChange={props.onPropertyChange && handlers.onPropertyChange}
-    onContextAction={props.onContextAction && handlers.onContextAction}
-    onRetryMutation={props.onRetryMutation && handlers.onRetryMutation}/>
+  const index = useRowDirectory()
+  const { propertyOptions = EMPTY_OPTIONS, menuMoves, ...row } = props
+  const menu = useMemo(() => menuMoves && { id: row.issue.id, moves: menuMoves }, [menuMoves, row.issue.id])
+  const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
+  const project = index?.projectsById.get(row.issue.project?.id ?? '')
+  const selection = useDepsSnapshot([index?.viewerRole, index?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
+    index?.states.get(row.issue.state.id), project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''),
+    ...labels, ...labels.map(label => index?.labels.get(label.id))], () => ({ shownLabels: labels }))
+  const { users } = usePeopleDirectory()
+  const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
+  return <RowMenuContext.Provider value={menu}><RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={selection.shownLabels} creator={creator} selection={selection} hasEstimateContext={Boolean(index)}
+    estimateSettings={estimateSettingsFor(props.issue.teamId)}
+    {...handlers}/></RowPickerOptions.Provider></RowMenuContext.Provider>
 })
 
-const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, propertyOptions = EMPTY_OPTIONS, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings, statusOptions, labelOptions }: RowProps & {
-  hasEstimateContext: boolean; estimateSettings?: TeamSettings; statusOptions: MyIssuesContextOption[]; labelOptions: MyIssuesContextOption[]
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, milestoneOverdue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
-  const shownLabels = useLabelPreview(issue.id, displayProperties.has('labels'))(issue)
+  const menu = useContext(RowMenuContext)
+  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(issue.id)?.label === 'Labels')
+  const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()
   const t = useOptionalTranslate()
   const sessionLabel = phone && issue.delegate && issue.agentSessionState
     ? t(CODING_STATE_LABELS[issue.agentSessionState as keyof typeof CODING_STATE_LABELS] ?? issue.agentSessionState)
     : undefined
-  const { users: directoryUsers } = usePeopleDirectory()
-  const creator = displayProperties.has('creator') && issue.creatorId ? directoryPerson(directoryUsers, issue.creatorId) : undefined
   // The chip shows only for teams that use estimates (any estimate outside an issue page provider).
   const showEstimate = displayProperties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (hasEstimateContext ? teamUsesEstimates(estimateSettings) : true)
   const open = () => onOpen?.(issue)
@@ -460,13 +511,11 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
   }
   const columns = ['8px', 'var(--row-lead-column)', displayProperties.has('priority') && '16px', displayProperties.has('id') && 'var(--issue-identifier-width, 52px)', displayProperties.has('status') && 'var(--row-status-column,22px)', 'minmax(80px,1fr)', displayProperties.has('created') && '60px', displayProperties.has('updated') && '60px', displayProperties.has('myActivity') && '60px', displayProperties.has('timeInStatus') && '72px', displayProperties.has('links') && '52px', '18px'].filter(Boolean).join(' ')
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange?.(issue, property, value)
-  return <ContextMenu.Root>
-    <ContextMenu.Trigger asChild>
-      <div data-issue-row-container data-flow-menu-row>
+  const trigger = <div data-issue-row-container data-flow-menu-row>
       <a className={styles.row} style={{'--row-columns':columns,'--nested-depth':nestedDepth} as CSSProperties} data-issue-row-id={issue.id} data-selected={selected} data-active={active || undefined} aria-current={active || undefined} data-nested={nestedDepth>0} data-context={issue.viewMatch === false || undefined} href={issue.href} aria-label={rowAriaLabel(issue)} onClick={click} onKeyDown={keydown}>
         {nestedDepth>0&&<NestedIssueGuide lines={nestedLines}/>}
         <span aria-hidden="true"/><IssueCheckbox checked={selected} onChange={(checked, range) => onSelect?.(issue.id, checked, range)}/>
-        {displayProperties.has('priority') && <RowCommandPicker
+        {displayProperties.has('priority') && <RowPickerOptions.Consumer>{propertyOptions => <RowCommandPicker
           propertyLabel="Priority"
           label={`${priorityName(issue.priority)} Priority`}
           searchLabel="Change priority to..."
@@ -477,22 +526,9 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
           onSelect={value => change('priority', value)}
           triggerClassName={`${styles.propertyTrigger} ${styles.priorityTrigger}`}
           trigger={phone && issue.priority === 0 ? <PhoneNoPriorityIcon/> : <PriorityIcon priority={issue.priority} size={16}/>}
-        />}
+        />}</RowPickerOptions.Consumer>}
         {displayProperties.has('id') && <span className={styles.identifier}>{issue.identifier}</span>}
-        {displayProperties.has('status') && <RowCommandPicker
-          propertyLabel="Status"
-          label={`Change status. Current status is ${issue.state.name}`}
-          searchLabel="Change status..."
-          searchShortcut="S"
-          selectedIds={[issue.state.id]}
-          options={statusOptions}
-          hoverContent={<RowStatusHover issue={issue}/>}
-          hoverClassName="property-rich-hover"
-          hoverPlacement="below"
-          triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`}
-          onSelect={value => change('status', value)}
-          trigger={<StatusIcon state={{ id: issue.state.id, name: issue.state.name, type: issue.state.type, color: issue.state.color }} size={14}/>}
-        />}
+        {displayProperties.has('status') && <RowStatusPicker issue={issue} onSelect={value => change('status', value)}/>}
         <div className={styles.titleProperties}>
           <span className={styles.title} data-row-title data-i18n-ignore>{issue.title}</span>
           {!nestedDepth&&issue.parent&&<IssueParentTrail ancestors={issue.ancestors??[issue.parent]}/>}
@@ -502,11 +538,15 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
             onOpenSubIssue={onOpen}
           />:null}
           <span className={styles.badges}>
-            {displayProperties.has('labels') && shownLabels?.length ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi label={`Change labels. ${shownLabels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={shownLabels.map(label => label.id)} options={labelOptions} onSelect={value => change(shownLabels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={<span className={styles.badgeGroup}>{labelChips(shownLabels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={propertyOptions.labels}/>}</span>)}</span>}/> : null}
-        {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
-            {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
+            <RowPickerOptions.Consumer>{propertyOptions => <>
+            {displayProperties.has('labels') && (shownLabels.length || labelsOpen) ? <RowCommandPicker propertyLabel="Labels" kind="labels" multi onOpenChange={setLabelsOpen}
+              label={shownLabels.length ? `Change labels. ${shownLabels.map(label => label.name).join(', ')} selected` : 'Change labels'}
+              searchLabel="Change or add labels..." selectedIds={shownLabels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => change(shownLabels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={!shownLabels.length ? <LabelIcon size={14}/> : <span className={styles.badgeGroup}>{labelChips(shownLabels).map(chip => <span key={chip.key} className={styles.badgeSlot}>{chip.labels.length > 1 ? <MergedLabelBadge chip={chip} className={styles.badge} dotsClassName={styles.mergedDots}/> : <PropertyBadge label={chip.labels[0]} directory={() => propertyOptions.labels}/>}</span>)}</span>}/> : null}
+        {displayProperties.has('project') && issue.project ? <RowCommandPicker propertyLabel="Project" kind="project" label={`Change project. Current project is ${issue.project.name}`} searchLabel="Set project..." selectedIds={[issue.project.id]} options={() => propertyOptions.project} onSelect={value => change('project', value)} triggerClassName={`${styles.propertyTrigger} ${styles.projectTrigger}`} trigger={<PropertyBadge color={issue.project.color}>{issue.project.name}</PropertyBadge>}/> : null}
+            {displayProperties.has('cycle') && issue.cycleId ? <RowCommandPicker propertyLabel="Cycle" label={`Change cycle. Current cycle is ${issue.cycleName ?? issue.cycleId}`} searchLabel="Add to cycle..." selectedIds={[issue.cycleId]} options={() => propertyOptions.cycle ?? []} onSelect={value => change('cycle', value)} trigger={<span className={`${styles.dueDate} ${styles.cycleChip}`}><CycleIcon size={13}/><span data-i18n-ignore>{issue.cycleName ?? issue.cycleId}</span></span>}/> : null}
+            </>}</RowPickerOptions.Consumer>
             {displayProperties.has('release') && issue.releases?.length ? <IssueReleaseChip className={styles.dueDate} releases={issue.releases}/> : null}
-            {displayProperties.has('milestone') && issue.milestoneName ? <span className={styles.dueDate} aria-label={`Milestone ${issue.milestoneName}`}><MilestoneProgressIcon overdue={isMilestoneDateOverdue(issue.rawMilestoneDate)} progress={issue.milestoneProgress ?? 0} size={13} /><span data-i18n-ignore>{issue.milestoneName}</span></span> : null}
+            {displayProperties.has('milestone') && issue.milestoneName ? <span className={styles.dueDate} aria-label={`Milestone ${issue.milestoneName}`}><MilestoneProgressIcon overdue={milestoneOverdue} progress={issue.milestoneProgress ?? 0} size={13} /><span data-i18n-ignore>{issue.milestoneName}</span></span> : null}
             {displayProperties.has('customers') && (issue.customerCount ?? issue.customerIds?.length ?? 0) > 0 ? <CustomersRowChip customers={issue.customers ?? []} customerCount={issue.customerCount ?? issue.customerIds?.length ?? 0} importantCustomerIds={issue.importantCustomerIds ?? []} settings={issue.customerRevenueSettings}/> : null}
             {displayProperties.has('customerRevenue') && issue.customers?.length ? <CustomerRevenueRowChip customers={issue.customers} settings={issue.customerRevenueSettings}/> : null}
             {displayProperties.has('dueDate') && issue.dueDate ? <DueDatePicker value={issue.dueDate} allowRemove={!issue.recurrence} onChange={value => change('dueDate', value)} ariaLabel={`Change due date. Current due date is ${formatDueDate(issue.dueDate)}`} triggerClassName={styles.propertyTrigger} trigger={<time className={styles.dueDate} dateTime={issue.dueDate}><CalendarIcon size={13}/>{formatDueDate(issue.dueDate)}</time>}/> : null}
@@ -521,22 +561,25 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
             /> : null}
             {displayProperties.has('sla') && issue.sla && <IssueSLAIndicator compact sla={issue.sla} ruleName={issue.sla.ruleName}/>}
             {showEstimate && <EstimateChip className={styles.estimateChip} value={issue.estimate!} settings={estimateSettings} label={`Estimate ${issue.estimate}`}/>}
-            {displayProperties.has('creator') && issue.creatorId ? <span className={styles.creatorAvatar} data-row-creator aria-label={`Creator ${issue.creatorName ?? creator?.displayName ?? ''}`.trim()}><UserAvatar avatarUrl={creator?.avatarUrl} className={styles.avatar} color={avatarColor(issue.creatorId)} name={issue.creatorName ?? creator?.displayName ?? ''}/></span> : null}
-            {displayProperties.has('assignee') ? <IssueAssigneeSlot issue={issue} options={propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/> : null}
+            {displayProperties.has('creator') && issue.creatorId ? <span className={styles.creatorAvatar} data-row-creator aria-label={`Creator ${issue.creatorName ?? creator?.displayName ?? ''}`.trim()}><UserAvatar avatarUrl={'creatorAvatarUrl' in issue ? issue.creatorAvatarUrl : creator?.avatarUrl} className={styles.avatar} color={avatarColor(issue.creatorId)} name={issue.creatorName ?? creator?.displayName ?? ''}/></span> : null}
+            {displayProperties.has('assignee') ? <RowPickerOptions.Consumer>{propertyOptions => <IssueAssigneeSlot issue={issue} options={() => propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/>}</RowPickerOptions.Consumer> : null}
             {mutationError && <button type="button" className={styles.rowError} title={mutationError} onClick={() => onRetryMutation?.(issue)}>Retry</button>}
           </span>
         </div>
         {displayProperties.has('created') && <FlowTooltip align="end" label={`Created ${formatFullDate(issue.createdAt)}`}><time className={styles.rowDate} aria-label={`Created ${formatFullDate(issue.createdAt)}`} dateTime={issue.createdAt}>{formatRowDate(issue.createdAt)}</time></FlowTooltip>}
         {displayProperties.has('updated') && <FlowTooltip align="end" label={`Updated ${formatFullDate(issue.updatedAt)}`}><time className={styles.rowDate} aria-label={`Updated ${formatFullDate(issue.updatedAt)}`} dateTime={issue.updatedAt}>{formatRowDate(issue.updatedAt)}</time></FlowTooltip>}
         {displayProperties.has('myActivity') && <time className={styles.rowDate} aria-label={issue.myActivityAt ? `My activity ${formatFullDate(issue.myActivityAt)}` : 'No activity'} dateTime={issue.myActivityAt}>{issue.myActivityAt ? formatRowDate(issue.myActivityAt) : null}</time>}
-        {displayProperties.has('timeInStatus') && <time className={styles.rowDate} aria-label={issue.timeInStatusMinutes == null ? 'Time in status unavailable' : `${formatTimeInStatus(issue.timeInStatusMinutes)} in status`}>{issue.timeInStatusMinutes == null ? null : <><Clock3 size={12}/>{formatTimeInStatus(issue.timeInStatusMinutes)}</>}</time>}
+        {displayProperties.has('timeInStatus') && (issue.timeInStatusMinutes == null
+          ? <time className={styles.rowDate} aria-label="Time in status unavailable"/>
+          : <RowStatusTime issue={issue}/>)}
         {displayProperties.has('links') && <span className={styles.rowDate} aria-label={issue.linkCount ? `${issue.linkCount} links` : 'No links'}>{issue.linkCount ? <><Link2 size={12}/>{issue.linkCount}</> : null}</span>}
         <span aria-hidden="true"/>
       </a>
       </div>
-    </ContextMenu.Trigger>
-    <ContextMenu.Portal><IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/></ContextMenu.Portal>
-  </ContextMenu.Root>
+  return <DeferredMenu trigger={trigger}>{slot => <ContextMenu.Root>
+    <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
+    <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
+  </ContextMenu.Root>}</DeferredMenu>
 })
 
 const EMPTY_LINE_MAP=new Map<string,readonly boolean[]>()
@@ -544,47 +587,86 @@ function NestedIssueGuide({lines}:{lines:readonly boolean[]}){return <span aria-
 
 export function IssueParentTrail({ancestors,board=false}:{ancestors:NonNullable<MyIssuesRowData['ancestors']>;board?:boolean}){if(!ancestors.length)return null;/* `ancestors` runs nearest parent first; the board card reads outermost first: root › … › parent. */const shown=board?[...ancestors].reverse():ancestors.slice(0,1);return <span className={`${styles.parentTrail}${board?` ${styles.boardParentTrail}`:''}`} data-i18n-ignore>{shown.map(parent=><span key={parent.id}><b>›</b>{parent.title}</span>)}</span>}
 
+const statusClock = <Clock3 size={12}/>
+const RowStatusTime = memo(function RowStatusTime({ issue }: { issue: MyIssuesRowData }) {
+  const [ref, text] = useStatusTime<HTMLTimeElement>(issue)
+  return <time ref={ref} className={styles.rowDate} aria-label={`${text} in status`}>{statusClock}{text}</time>
+})
+
 export function SubIssueProgress({progress,subIssues,onOpenSubIssue,className}:{progress:NonNullable<MyIssuesRowData['subIssueProgress']>;subIssues:MyIssuesRowData[];onOpenSubIssue?:(issue:MyIssuesRowData)=>void;className?:string}){
   const [open,setOpen]=useState(false),closeTimer=useRef<number|undefined>(undefined)
   const enter=()=>{if(closeTimer.current)window.clearTimeout(closeTimer.current);setOpen(true)},leave=()=>{closeTimer.current=window.setTimeout(()=>setOpen(false),100)}
   return <Popover.Root open={open} onOpenChange={setOpen}><Popover.Trigger asChild><button type="button" className={`${styles.subIssueProgress}${className?` ${className}`:''}`} aria-label={`${progress.completed} of ${progress.total} sub-issues completed`} onPointerEnter={enter} onPointerLeave={leave} onFocus={enter} onBlur={leave} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(value=>!value)}}><SubIssueProgressRing completed={progress.completed} total={progress.total}/><span>{progress.completed}/{progress.total}</span></button></Popover.Trigger><Popover.Portal><Popover.Content data-flow-motion="floating" className={styles.subIssuePopover} side="top" align="start" sideOffset={4} collisionPadding={8} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onPointerEnter={enter} onPointerLeave={leave}>{subIssues.map(item=><button type="button" className={styles.subIssuePopoverRow} key={item.id} onClick={event=>{event.preventDefault();event.stopPropagation();setOpen(false);onOpenSubIssue?.(item)}}><StatusIcon state={{id:item.state.id,name:item.state.name,type:item.state.type,color:item.state.color}} size={16}/><span data-i18n-ignore>{item.title}</span></button>)}</Popover.Content></Popover.Portal></Popover.Root>
 }
 
-const statusHistoryCache = new Map<string, { stateId: string; activities: ActivityEvent[] }>()
-registerSessionCacheClearer(() => statusHistoryCache.clear())
-
-/** Status hover for list rows: the issue's history is loaded when the card first opens. */
-function RowStatusHover({ issue }: { issue: MyIssuesRowData }) {
-  const app = useContext(ApplicationStoreContext)
-  const cached = statusHistoryCache.get(issue.id)
-  const fresh = cached?.stateId === issue.state.id ? cached : undefined
-  const [activities, setActivities] = useState<ActivityEvent[] | undefined>(fresh?.activities)
-  useEffect(() => {
-    if (fresh) return
+function RowStatusPicker({ issue, onSelect }: { issue: MyIssuesRowData; onSelect: (id: string) => void }) {
+  const options = useTeamStatusOptions(useContext(RowPickerOptions).status, issue.teamId)
+  const workflow = useContext(WorkflowContext)
+  const scope = JSON.stringify([workflow?.scope, issue.teamId])
+  const choose = (id: string) => {
+    if (options.some(option => option.id === id) && (!workflow || !issue.teamId || teamHasWorkflowState(workflow, issue.teamId, id))) onSelect(id)
+  }
+  const revision = JSON.stringify([scope, issue.id, issue.state.id, issue.version ?? issue.updatedAt])
+  // Opening the menu hides the preview. Escape can restore it on the same row.
+  const pending = useRef<{ controller: AbortController; signal: AbortSignal; done: Promise<ActivityEvent[]> } | undefined>(undefined)
+  const read = useCallback((key: string, access?: AbortSignal) => {
+    if (pending.current && !pending.current.signal.aborted) return pending.current.done
     const controller = new AbortController()
-    void fetchIssueHistory(issue.id, controller.signal)
-      .then(page => { statusHistoryCache.set(issue.id, { stateId: issue.state.id, activities: page.activities }); setActivities(page.activities) })
-      .catch(() => { if (!controller.signal.aborted) setActivities([]) })
-    return () => controller.abort()
-  }, [fresh, issue.id, issue.state.id])
+    const signal = access ? AbortSignal.any([controller.signal, access]) : controller.signal
+    const done = fetchIssueHistory(issue.id, signal).then(page => {
+      if (!signal.aborted) statusHistoryCache.set(key, page.activities)
+      return page.activities
+    }).finally(() => { if (pending.current?.controller === controller) pending.current = undefined })
+    pending.current = { controller, signal, done }
+    return done
+  }, [issue.id])
+  const release = useCallback(() => {
+    pending.current?.controller.abort()
+    pending.current = undefined
+  }, [])
+  useEffect(() => release, [release, revision])
+  return <RowCommandPicker propertyLabel="Status" onPreviewEnd={release} label={`Change status. Current status is ${issue.state.name}`} searchLabel="Change status..." searchShortcut="S"
+    key={scope} options={options} selectedIds={[issue.state.id]} onSelect={choose} hoverContent={<RowStatusHover key={JSON.stringify([issue.id, issue.state.id])} revision={revision} issue={issue} read={read}/>} hoverClassName="property-rich-hover" hoverPlacement="below"
+    triggerClassName={`${styles.propertyTrigger} ${styles.statusTrigger}`} trigger={<StatusIcon state={issue.state} size={14}/>}/>
+}
+
+const statusHistoryCache = new LoaderResultCache<ActivityEvent[]>(undefined, 64)
+registerSessionCacheClearer(() => statusHistoryCache.expire())
+
+function RowStatusHover({ issue, revision, read }: { issue: MyIssuesRowData; revision: string; read: (key: string, access?: AbortSignal) => Promise<ActivityEvent[]> }) {
+  const app = useContext(ApplicationStoreContext)
+  const access = useContext(StatusHistoryContext)
+  const [opened] = useState(access)
+  const key = JSON.stringify([revision, access?.authority])
+  const cached = useMemo(() => statusHistoryCache.get(key), [key])
+  const [activities, setActivities] = useState(cached)
+  if (cached && activities !== cached) setActivities(cached)
+  useEffect(() => {
+    if (cached || opened !== access) return
+    let closed = false
+    void read(key, access?.controller.signal).then(rows => { if (!closed) setActivities(rows) }, () => { if (!closed) setActivities([]) })
+    return () => { closed = true }
+  }, [access, cached, key, opened, read])
+  if (opened !== access) return null
   const states = app?.data && issue.teamId ? teamWorkflowStates(app.data, issue.teamId) : app?.data?.states
   return <StatusHoverPreview state={issue.state} activities={activities ?? []} loading={!activities} issueCreatedAt={issue.createdAt} states={states} triagedAt={issue.triagedAt} inTriage={issue.state.id === 'triage'}/>
 }
 
 const ASSIGNEE_INVITE_OPTION: MyIssuesContextOption = { id: ASSIGNEE_INVITE_ID, label: 'Invite and assign…', groupLabel: 'New user', kind: 'assignee' }
 
-export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[]; searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
+export function RowCommandPicker({ propertyLabel, label, multi = false, onSelect, options: sourceOptions, searchLabel, searchShortcut, selectedIds, trigger, triggerClassName, kind = 'standard', hoverContent, onPreviewEnd, hoverClassName, hoverPlacement, tooltip, tooltipShortcut, open, onOpenChange }: { propertyLabel: string; label: string; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[] | (() => MyIssuesContextOption[]); searchLabel: string; searchShortcut?: string; selectedIds: string[]; trigger: ReactNode; triggerClassName?: string; kind?: PropertyMenuKind; hoverContent?: ReactNode; onPreviewEnd?: () => void; hoverClassName?: string; hoverPlacement?: 'left' | 'below'; /** A plain tooltip over the trigger (with its key), for pickers without a hover card. */ tooltip?: string; tooltipShortcut?: string; open?: boolean; onOpenChange?: (open: boolean) => void }) {
   const assignee = propertyLabel === 'Assignee'
   const commandOptions = (present: boolean) => {
-    const selected = !present && assignee ? sourceOptions.find(option => option.id === selectedIds[0]) : undefined
-    const options = present ? sourceOptions : selected ? [selected] : []
+    const source = typeof sourceOptions === 'function' ? (present ? sourceOptions() : []) : sourceOptions
+    const selected = !present && assignee ? source.find(option => option.id === selectedIds[0]) : undefined
+    const options = present ? source : selected ? [selected] : []
     // Assignee pickers: number keys on "No assignee" (0) and the rows after it, agents without a pill but with a hover card, and an invite action under "New user".
     const rows = assignee && viewerCanInvite() ? [...options, ASSIGNEE_INVITE_OPTION] : options
     return rows.map((option, index) => ({ ...option, ...(kind === 'labels' && option.kind === 'labels' && option.color && option.icon == null && !option.avatarUrl && option.id !== ASSIGNEE_INVITE_ID
       ? { dotClassName: styles.optionColor, dotColor: option.color }
       : { icon: option.icon ?? <MyIssuesOptionIcon option={option}/> }), ...(option.id === ASSIGNEE_INVITE_ID ? { action: true } : option.agent ? agentHoverProps({ id: option.id, name: option.handle ?? option.label, displayName: option.label, avatarUrl: option.avatarUrl }) : {}), shortcut: option.kind === 'priority' ? option.id : option.kind === 'status' ? String(index + 1) : assignee && option.id !== ASSIGNEE_INVITE_ID ? assigneeShortcut(index) : option.shortcut }))
   }
-  return <PropertyMenu label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
+  return <PropertyMenu label={propertyLabel} multiple={multi} selectedId={selectedIds[0]} selectedIds={selectedIds} options={commandOptions} kind={kind} searchPlaceholder={searchLabel} searchShortcut={searchShortcut ?? (assignee ? 'A' : undefined)} ariaLabel={label} triggerClassName={triggerClassName ?? styles.propertyTrigger} trigger={trigger} hoverContent={hoverContent} onPreviewEnd={onPreviewEnd} hoverClassName={hoverClassName} hoverPlacement={hoverPlacement} tooltip={tooltip} tooltipShortcut={tooltipShortcut} open={open} onOpenChange={onOpenChange} onChange={id => id === ASSIGNEE_INVITE_ID ? openMemberInvite() : onSelect(id)}/>
 }
 
 function IssueCheckbox({ checked, onChange }: { checked: boolean; onChange: (checked: boolean, range: boolean) => void }) {
@@ -595,20 +677,20 @@ function IssueCheckbox({ checked, onChange }: { checked: boolean; onChange: (che
 export function IssueContextMenu({ editable, issue, options, onPropertyChange, onAction }: { editable:boolean;issue:MyIssuesRowData;options: MyIssuesRowPropertyOptions; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onAction?: (action: MyIssuesContextAction) => void }) {
   const phone = usePhoneLayout()
   const shownLabels = useLabelPreview(issue.id)(issue)
-  const labelOptions = useRowLabels(options, issue.teamId)
+  const labelOptions = useContext(RowLabelsContext)
   const rowActions = useIssueRowActions()
   const statusOptions = useTeamStatusOptions(options.status, issue.teamId)
   return <ContextMenu.Content data-flow-motion="floating" data-phone-menu={phone ? '' : undefined} className={styles.contextMenu} collisionPadding={10}>
     {phone && <MenuFilter/>}
     <div className={styles.contextMenuList}>
-    {editable&&<><ContextPropertySub label="Status" icon={<FlowGlyph name="rowStatus"/>} shortcut="S" options={statusOptions} selectedIds={[issue.state.id]} onSelect={id => onPropertyChange('status', id)}/>
-    <ContextPropertySub label="Priority" shortcut="P" options={options.priority} selectedIds={[String(issue.priority)]} onSelect={id => onPropertyChange('priority', id)}/>
-    <ContextPropertySub label="Assignee" shortcut="A" options={options.assignee} selectedIds={[issue.assignee?.id ?? '']} onSelect={id => onPropertyChange('assignee', id)}/>
-    <ContextPropertySub label="Due date" shortcut="⇧ D" options={options.dueDate} selectedIds={[issue.dueDate ?? '']} onSelect={id => onPropertyChange('dueDate', id)}/>
-    <ContextLabelsSub options={labelOptions} selectedIds={shownLabels?.map(label => label.id) ?? []} onSelect={id => onPropertyChange(shownLabels.some(label => label.id === id) ? 'removeLabel' : 'labels', id)}/>
-    <ContextPropertySub label="Project" shortcut="⇧ P" options={options.project} selectedIds={[issue.project?.id ?? '']} onSelect={id => onPropertyChange('project', id)}/>
+    {editable&&<><ContextPropertySub label="Status" icon={<FlowGlyph name="rowStatus"/>} shortcut="S" options={() => statusOptions} selectedIds={[issue.state.id]} onSelect={id => onPropertyChange('status', id)}/>
+    <ContextPropertySub label="Priority" shortcut="P" options={() => options.priority} selectedIds={[String(issue.priority)]} onSelect={id => onPropertyChange('priority', id)}/>
+    <ContextPropertySub label="Assignee" shortcut="A" options={() => options.assignee} selectedIds={[issue.assignee?.id ?? '']} onSelect={id => onPropertyChange('assignee', id)}/>
+    <ContextPropertySub label="Due date" shortcut="⇧ D" options={() => options.dueDate} selectedIds={[issue.dueDate ?? '']} onSelect={id => onPropertyChange('dueDate', id)}/>
+    <ContextLabelsSub options={() => labelOptions(options, issue.teamId)} selectedIds={shownLabels.map(label => label.id)} onSelect={id => onPropertyChange(shownLabels.some(label => label.id === id) ? 'removeLabel' : 'labels', id)}/>
+    <ContextPropertySub label="Project" shortcut="⇧ P" options={() => options.project} selectedIds={[issue.project?.id ?? '']} onSelect={id => onPropertyChange('project', id)}/>
     {editable && <IssueRowEstimateItem row={issue}/>}
-    {(options.cycle ?? []).some(option => option.id) && <ContextPropertySub label="Cycle" shortcut="⇧ C" options={options.cycle??[]} selectedIds={[issue.cycleId ?? '']} onSelect={id => onPropertyChange('cycle', id)}/>}
+    {(options.hasCycles ?? options.cycle?.some(option => option.id)) && <ContextPropertySub label="Cycle" shortcut="⇧ C" options={() => options.cycle??[]} selectedIds={[issue.cycleId ?? '']} onSelect={id => onPropertyChange('cycle', id)}/>}
     <IssueRowMoreProperties row={issue}/></>}
     {editable && rowActions && <IssueRowActionGroups row={issue} onDelete={onAction ? () => onAction('delete') : undefined}/>}
     {onAction&&!(editable&&rowActions)&&<>{editable&&<ContextMenu.Separator className={styles.menuSeparator}/>}<MenuSubmenu label="Copy" triggerProps={{ className: styles.menuItem }} trigger={<><ContextMenuIcon label="Copy"/><span>Copy</span><span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: styles.contextSubmenu, sideOffset: 3, alignOffset: -5 }}><MyIssuesMenuItem action="copyUrl" label="Copy issue URL" shortcut="⌘ ⇧ ," onAction={onAction} submenu={false}/><MyIssuesMenuItem action="copyId" label="Copy issue ID" onAction={onAction} submenu={false}/><MyIssuesMenuItem action="copyTitle" label="Copy issue title" onAction={onAction} submenu={false}/></MenuSubmenu><ContextMenu.Separator className={styles.menuSeparator}/><MyIssuesMenuItem action="delete" label="Delete" shortcut="⌘ ⌫" danger onAction={onAction} submenu={false}/></>}
@@ -617,16 +699,18 @@ export function IssueContextMenu({ editable, issue, options, onPropertyChange, o
 }
 
 /** The row menu's Labels: the labels picker itself (search, team and workspace sections, a row per label group that opens its labels), as in the reference. */
-function ContextLabelsSub({ options, selectedIds, onSelect }: { options: MyIssuesContextOption[]; selectedIds: string[]; onSelect: (id: string) => void | Promise<void> }) {
+function ContextLabelsSub({ options: source, selectedIds, onSelect }: { options: () => MyIssuesContextOption[]; selectedIds: string[]; onSelect: (id: string) => void | Promise<void> }) {
   const [open, setOpen] = useState(false)
+  const options = open ? source() : EMPTY_OPTIONS.labels
   const labelOptions = useMemo<PropertyOption[]>(() => options.map(option => ({ id: option.id, label: option.label, color: option.color, description: option.description, issueCount: option.issueCount, scope: option.scope, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor, i18nIgnore: true })), [options])
   return <MenuSubmenu label="Labels" open={open} onOpenChange={setOpen} triggerProps={{ className: styles.menuItem }} trigger={<><ContextMenuIcon label="Labels"/><span>Labels</span><kbd>L</kbd><span className={styles.menuChevron} aria-hidden="true"><SubmenuChevron/></span></>} contentProps={{ 'data-flow-motion': 'floating', className: `${styles.contextSubmenu} ${styles.contextLabelsSubmenu} property-command-surface property-command-labels`, sideOffset: 3, alignOffset: -5 }}>
     <PropertyMenu embedded multiple kind="labels" label="Labels" options={labelOptions} selectedIds={selectedIds} onChange={onSelect} onOpenChange={next => { if (!next) setOpen(false) }}/>
   </MenuSubmenu>
 }
 
-function ContextPropertySub({ label, icon, multi = false, onSelect, options, selectedIds, shortcut }: { label: string; icon?: ReactNode; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: MyIssuesContextOption[]; selectedIds: string[]; shortcut?: string }) {
+function ContextPropertySub({ label, icon, multi = false, onSelect, options: source, selectedIds, shortcut }: { label: string; icon?: ReactNode; multi?: boolean; onSelect: (id: string) => void | Promise<void>; options: () => MyIssuesContextOption[]; selectedIds: string[]; shortcut?: string }) {
   const [open, setOpen] = useState(false)
+  const options = open ? source() : []
   const people = isPeopleProperty(label)
   const assignee = label === 'Assignee'
   // Assignee: number keys on "No assignee" (0) and the rows after it, no "Agent" pill, then "New user / Invite and assign…".
@@ -678,9 +762,15 @@ export function MergedLabelBadge({ chip, className, dotsClassName }: { chip: Lab
   const labelColors = useLabelColors()
   return <span className={className} aria-label={chip.ariaLabel}><span className={dotsClassName} aria-hidden="true">{chip.colors.map((color, index) => <i key={chip.labels[index].id} style={{ backgroundColor: labelColors.dot(color) }}/>)}</span><span data-i18n-ignore>{chip.name}</span></span>
 }
-function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[number];directory:MyIssuesContextOption[]}|{children:ReactNode;color:string}){
+function PropertyBadge(props:{label:NonNullable<MyIssuesRowData['labels']>[number];directory:() => MyIssuesContextOption[]}|{children:ReactNode;color:string}){
   const labelColors=useLabelColors()
-  if('label'in props){const{label}=props;return <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start"><span className={styles.badge}><i style={{backgroundColor:labelColors.dot(label.color)}}/><span data-i18n-ignore>{label.name}</span></span></LabelHoverPreview>}
+  if ('label' in props) {
+    const { label } = props
+    const badge = <span className={styles.badge}><i style={{ backgroundColor: labelColors.dot(label.color) }}/><span data-i18n-ignore>{label.name}</span></span>
+    return <DeferredMenu trigger={badge}>{slot =>
+      <LabelHoverPreview label={label} directory={props.directory} side="bottom" align="start">{slot}</LabelHoverPreview>
+    }</DeferredMenu>
+  }
   return <span className={styles.badge}><i style={{backgroundColor:props.color}}/><span data-i18n-ignore>{props.children}</span></span>
 }
 
@@ -693,7 +783,6 @@ export function MyIssuesListError({ message, onRetry }: { message: string; onRet
 const EMPTY_SET = new Set<string>()
 const EMPTY_ERRORS = new Map<string, string>()
 const DEFAULT_PROPERTIES = new Set<MyIssuesProperty>(['id', 'status', 'assignee', 'priority', 'project', 'estimate', 'labels', 'created'])
-const EMPTY_OPTIONS: MyIssuesRowPropertyOptions = { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [], cycle: [] }
 function priorityName(priority: number) { return ['No', 'Urgent', 'High', 'Medium', 'Low'][priority] }
 function rowAriaLabel(issue: MyIssuesRowData) { return `Select issue ${priorityName(issue.priority)} Priority ${issue.identifier} ${issue.title}` }
 // Intl.DateTimeFormat construction is expensive (~0.1ms): build each formatter once, not per row render.
@@ -702,10 +791,3 @@ const FULL_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day:
 function formatRowDate(value: string) { return ROW_DATE_FORMAT.format(new Date(value)) }
 function formatFullDate(value: string) { return FULL_DATE_FORMAT.format(new Date(value)) }
 function formatDueDate(value: string) { return ROW_DATE_FORMAT.format(new Date(`${value}T00:00:00`)) }
-function formatTimeInStatus(minutes: number) {
-  if (minutes < 60) return `${Math.max(0, minutes)}m`
-  const hours = minutes / 60
-  if (hours < 24) return `${Math.round(hours * 10) / 10}h`
-  const days = hours / 24
-  return `${Math.round(days * 10) / 10}d`
-}

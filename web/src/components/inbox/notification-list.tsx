@@ -1,11 +1,13 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
-import { useCallback, useEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useRef } from 'react'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { useInboxContinuation, type InboxFill } from './use-paged-inbox'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useOptionalAction, useStableCallback } from '@/hooks/use-latest-ref'
 import { Virtuoso, type Components, type VirtuosoHandle } from 'react-virtuoso'
 
 import { InboxNotificationRow, type InboxNotificationRowData, type InboxNotificationRowProps } from './notification-row'
+
+const MemoNotificationRow = memo(InboxNotificationRow)
 
 export interface InboxNotificationListProps extends Pick<InboxNotificationRowProps, 'onOpen' | 'onReadChange' | 'onDelete' | 'onSnooze' | 'onFavoriteChange' | 'onCopyLink' | 'onCopyIdentifier' | 'pulseFrequency' | 'onPulseFrequencyChange'> {
   notifications: InboxNotificationRowData[]
@@ -67,7 +69,25 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     focusRow(listRef.current, next.id)
   }, [notifications, selectedId, virtualized])
 
-  const moveFocus = (direction: -1 | 1, notification: InboxNotificationRowData) => {
+  const actions = {
+    onOpen: useStableCallback(rowActions.onOpen),
+    onReadChange: useStableCallback(rowActions.onReadChange),
+    onDelete: useStableCallback(rowActions.onDelete),
+    onSnooze: useStableCallback(rowActions.onSnooze),
+    onFavoriteChange: useOptionalAction(rowActions.onFavoriteChange),
+    onCopyLink: useOptionalAction(rowActions.onCopyLink),
+    onCopyIdentifier: useOptionalAction(rowActions.onCopyIdentifier),
+    onPulseFrequencyChange: useOptionalAction(rowActions.onPulseFrequencyChange),
+    pulseFrequency: rowActions.pulseFrequency,
+    onFocus: useStableCallback((focused: InboxNotificationRowData) => {
+      const index = notifications.findIndex(notification => notification.id === focused.id)
+      if (index >= 0) focusedRowRef.current = { id: focused.id, index }
+    }),
+    onBlur: useStableCallback((row: InboxNotificationRowData) => {
+      if (focusedRowRef.current?.id === row.id) focusedRowRef.current = null
+    }),
+  }
+  const moveFocus = useStableCallback((direction: -1 | 1, notification: InboxNotificationRowData) => {
     const current = notifications.findIndex(item => item.id === notification.id)
     if (current < 0) return
     const next = Math.max(0, Math.min(notifications.length - 1, current + direction))
@@ -78,7 +98,7 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     if (next !== current) rowActions.onOpen(target)
     focusRow(listRef.current, target.id)
     if (virtualized) virtuosoRef.current?.scrollToIndex({ index: next, align: 'center' })
-  }
+  })
 
   const focusMountedRow = useCallback((node: HTMLDivElement | null) => {
     if (node && focusedRowRef.current?.id === node.dataset.notificationId && document.activeElement === document.body) {
@@ -86,18 +106,13 @@ export function InboxNotificationList({ notifications, selectedId = null, pendin
     }
   }, [])
   const renderNotification = (notification: InboxNotificationRowData) => <div role="listitem" key={notification.id} data-notification-id={notification.id} ref={focusMountedRow}>
-    <InboxNotificationRow
-      {...rowActions}
-      notification={pending?.[notification.id] === 'open' ? { ...notification, read: true } : notification}
+    <MemoNotificationRow
+      {...actions}
+      notification={pending?.[notification.id] === 'open' && !notification.read ? { ...notification, read: true } : notification}
       active={selectedId === notification.id}
       disabled={Boolean(pending?.[notification.id] && pending[notification.id] !== 'open')}
       pending={Boolean(pending?.[notification.id])}
       onMoveFocus={moveFocus}
-      onFocus={(focused) => {
-        const index = notifications.findIndex(notification => notification.id === focused.id)
-        if (index >= 0) focusedRowRef.current = { id: focused.id, index }
-      }}
-      onBlur={() => { if (focusedRowRef.current?.id === notification.id) focusedRowRef.current = null }}
     />
   </div>
 

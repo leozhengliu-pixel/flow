@@ -1,4 +1,5 @@
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useBylineUsers } from '@/hooks/use-byline-users'
+import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Check, ChevronDown, Menu, Trash2 } from 'lucide-react'
@@ -25,6 +26,7 @@ import { PulseNewViewEditor, PulseSubscriptionMenu } from './pulse-menus'
 import { emptyCopy, orderPulseViews, PULSE_TABS, PULSE_VIEW_KEYS } from './pulse-page-model'
 import { effectivePulseSchedule, type PulseSchedule, type PulseViewDraft } from './pulse-schedule'
 import { newestPulseItemTime, pulseConfigFromView, pulseGroupLabels, pulseGroupStarts, pulseViewMutation, type PulseGroupKey, weekStartsOnFromSetting, type PulseViewConfig } from './pulse-model'
+import { PulseDirectory } from './pulse-directory'
 import { PulseUpdateCard, type PulseCardHandlers } from './pulse-update-card'
 import { pulseUnread, usePulseUnread, writePulseLastTab } from './pulse-unread'
 import { PulseWelcomeBanner } from './pulse-welcome-banner'
@@ -86,7 +88,7 @@ export function PulsePage(props: Props) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
   const workspaceKey = data.workspace.urlKey
-  const navigate = useCallback((path: string) => props.onNavigate ? props.onNavigate(path) : window.history.pushState(null, '', path), [props])
+  const navigate = useStableCallback((path: string) => props.onNavigate ? props.onNavigate(path) : window.history.pushState(null, '', path))
   const pulseViews = useMemo(() => data.savedViews.filter(saved => saved.resource === 'pulse' && saved.scope === 'personal' && saved.ownerId === data.viewer.id), [data.savedViews, data.viewer.id])
   const [viewOrder, setViewOrder] = useState(() => readViewOrder(workspaceKey))
   const orderedViews = useMemo(() => orderPulseViews(pulseViews, viewOrder), [pulseViews, viewOrder])
@@ -276,29 +278,29 @@ function usePulseCardHandlers(props: Props, feed: PulseFeedState, navigate: (pat
     try { return await work() } catch (cause) { toast.error(cause instanceof Error ? cause.message : t(fallback)); throw cause }
   }
   return {
-    onComment: async (item, body, bodyData) => {
+    onComment: useStableCallback(async (item, body, bodyData) => {
       const update = await (item.kind === 'project' ? props.onCommentProject(projectId(item), item.update.id, body, bodyData) : props.onCommentInitiative(initiativeId(item), item.update.id, body, bodyData))
       feed.patchUpdate(item.id, update)
-    },
-    onUploadCommentAttachment: async (item, file) => {
+    }),
+    onUploadCommentAttachment: useStableCallback(async (item, file) => {
       const attachment = await run(() => item.kind === 'project' ? uploadProjectCommentAttachment(projectId(item), file) : uploadInitiativeCommentAttachment(initiativeId(item), file), 'Could not upload the attachment')
       return attachment.url
-    },
-    onReact: async (item, emoji) => {
+    }),
+    onReact: useStableCallback(async (item, emoji) => {
       const update = await (item.kind === 'project' ? props.onReactProject(projectId(item), item.update.id, emoji) : props.onReactInitiative(initiativeId(item), item.update.id, emoji))
       feed.patchUpdate(item.id, update)
-    },
-    onToggleSubscription: async (item, subscribe) => {
+    }),
+    onToggleSubscription: useStableCallback(async (item, subscribe) => {
       const subscribed = await run(() => changePulseSubscription(item.kind, item.source.id, subscribe), 'Could not update subscription')
       feed.setSubscribed(item.source.id, subscribed)
       pulseUnread.schedule(props.data.workspace.urlKey)
-    },
-    onToggleTeam: async (teamId, subscribed) => {
+    }),
+    onToggleTeam: useStableCallback(async (teamId, subscribed) => {
       await run(() => changePulseSubscription('team', teamId, subscribed), 'Could not update subscription')
       const team = props.data.teams.find(entry => entry.id === teamId)
       toast(subscribed ? t('Subscribed to team project updates') : t('Unsubscribed from team project updates'), { description: (subscribed ? t('You will now receive all project updates for {name}') : t('You will no longer receive all project updates for {name}')).replace('{name}', () => team?.name ?? t('this team')) })
       pulseUnread.schedule(props.data.workspace.urlKey)
-    },
+    }),
     onNavigate: navigate,
   }
 }
@@ -323,6 +325,7 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
   // Groups are positional over the (bounded, ≤100) loaded list — computed once per list.
   const now = useCurrentTime()
   const groups = useMemo(() => tab === 'popular' ? new Map<number, PulseGroupKey>() : pulseGroupStarts(feed.items, now, weekStartsOn), [feed.items, now, tab, weekStartsOn])
+  const author = useBylineUsers(feed.items, data.users, item => item.update.user)
   const visible = feed.items.slice(0, renderLimit)
   const canGrow = renderLimit < feed.items.length || feed.hasMore
   const { hasMore, loadMore, loadingMore } = feed
@@ -342,20 +345,20 @@ function PulseFeedList({ activeReply, containerRef, data, feed, handlers, onActi
     return () => observer.disconnect()
   }, [canGrow, containerRef, hasMore, itemCount, loadMore, loadingMore])
 
-  return <ol aria-label={t('Pulse feed')} className="pulse-feed">
+  return <PulseDirectory value={data}><ol aria-label={t('Pulse feed')} className="pulse-feed">
     {visible.map((item, index) => {
       const group = groups.get(index)
       return <Fragment key={item.id}>
         {item.id === feed.lastSeenFeedItemId && <PulseLastSeenSeparator containerRef={containerRef} firstOfGroup={Boolean(group)} onReached={onCaughtUp}/>}
         {group && <li className="pulse-group-header" role="presentation"><span>{t(pulseGroupLabels[group])}</span><i/></li>}
         <li className="pulse-feed-item">
-          <PulseUpdateCard {...handlers} setHeld={feed.setHeld} data={data} item={item} onActivate={onActivate} onHoverChange={onHoverChange} replyRequest={activeReply?.itemId === item.id ? activeReply.nonce : undefined} unsubscribed={tab === 'following' && item.unsubscribedHere} users={data.users} view={tab} viewer={data.viewer}/>
+          <PulseUpdateCard {...handlers} author={author(item)} setHeld={feed.setHeld} clock={now} item={item} onActivate={onActivate} onHoverChange={onHoverChange} replyRequest={activeReply?.itemId === item.id ? activeReply.nonce : undefined} unsubscribed={tab === 'following' && item.unsubscribedHere} view={tab} viewerId={data.viewer.id}/>
         </li>
       </Fragment>
     })}
     {!!feed.stopped && <li><button disabled={loadingMore} onClick={() => void loadMore()} type="button">{t('Retry')}</button></li>}
     {canGrow && <li aria-hidden="true" className="pulse-feed-sentinel" role="presentation"><div ref={sentinelRef}/>{loadingMore && <PulseCardSkeleton/>}</li>}
-  </ol>
+  </ol></PulseDirectory>
 }
 
 /**

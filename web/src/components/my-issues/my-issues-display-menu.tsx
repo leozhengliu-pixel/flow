@@ -5,6 +5,7 @@ import { CompactSelectChevron, DisplayIcon } from './my-issues-icons'
 import { useI18n } from '@/i18n/i18n'
 import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { Toggle } from '@/components/ui/toggle'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import type { MyIssuesDisplayOptions, MyIssuesGrouping, MyIssuesOrdering, MyIssuesProperty } from './my-issues-surface'
@@ -146,14 +147,13 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
   const direction = options.orderDirection ?? defaultOrderDirection(options.ordering)
   const issueNesting = (desktopIssueMenu || phoneIssueMenu) && !myIssuesPhoneMenu
 
-  return <Popover.Root open={open} onOpenChange={onOpenChange}>
+  const trigger = <button type="button" data-issue-display-trigger={phoneIssueMenu ? 'true' : undefined} className={`${styles.trigger} ui-pill`} aria-label={t('Display options')} aria-haspopup="dialog" aria-expanded={open} aria-pressed={open}>
+    <DisplayIcon />
+    {modified && <span className={styles.triggerDot} aria-hidden="true"/>}
+  </button>
+  return <DeferredMenu open={open} trigger={trigger}>{slot => <Popover.Root open={open} onOpenChange={onOpenChange}>
     <FlowTooltip label={t('Show display options')} shortcut="⇧ V" align="end" disabled={open}>
-      <Popover.Trigger asChild>
-        <button type="button" data-issue-display-trigger={phoneIssueMenu ? 'true' : undefined} className={`${styles.trigger} ui-pill`} aria-label={t('Display options')} aria-pressed={open}>
-          <DisplayIcon />
-          {modified && <span className={styles.triggerDot} aria-hidden="true"/>}
-        </button>
-      </Popover.Trigger>
+      <Popover.Trigger asChild>{slot}</Popover.Trigger>
     </FlowTooltip>
     <Popover.Portal>
       <Popover.Content ref={popoverRef} data-flow-motion="floating" data-popper-device-pixels="" data-phone-popover data-issue-display-menu={phoneIssueMenu ? 'true' : undefined} data-my-issues-display-menu={myIssuesPhoneMenu ? 'true' : undefined} data-layout={phoneIssueMenu ? options.layout : undefined} className={styles.popover} side="bottom" align="end" sideOffset={phone ? 3 : 4} collisionPadding={11} avoidCollisions={phone ? false : undefined} aria-label={t('Display options')}>
@@ -265,7 +265,7 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
         </footer>}
       </Popover.Content>
     </Popover.Portal>
-  </Popover.Root>
+  </Popover.Root>}</DeferredMenu>
 }
 
 function PhoneModeIcon({ kind }: { kind: 'list' | 'board' }) {

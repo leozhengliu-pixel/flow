@@ -79,7 +79,7 @@ export function labelRulesVisible(data: BootstrapData, resourceType: LabelResour
   return sla.enabled === true || Object.values(data.teamSettings ?? {}).some(settings => settings?.triageEnabled)
 }
 
-export interface LabelRuleUsage { sla: number; triage: Map<string, number>; total: number }
+export interface LabelRuleUsage { sla: number; triage: [string, number][]; total: number }
 
 /** SLA rules filtering on the label and team triage rules matching or applying it. */
 function ruleUsage(label: IssueLabel, data: Pick<BootstrapData, 'slaRules'>, triage = new Map<string, number>()): LabelRuleUsage {
@@ -87,7 +87,7 @@ function ruleUsage(label: IssueLabel, data: Pick<BootstrapData, 'slaRules'>, tri
     const value = rule.filters?.label
     return value === label.id || (typeof value === 'string' && value.toLowerCase() === label.name.toLowerCase())
   }).length
-  return { sla, triage, total: sla + [...triage.values()].reduce((sum, count) => sum + count, 0) }
+  return { sla, triage: [...triage], total: sla + [...triage.values()].reduce((sum, count) => sum + count, 0) }
 }
 
 export function labelRuleUsage(data: Pick<BootstrapData, 'labels'|'slaRules'|'triageRoutingRules'>) {
@@ -112,7 +112,7 @@ export function labelUsage({ issues, projects, initiatives }: Pick<BootstrapData
 }
 
 /** Issue counts per team for the label, from the issues loaded on this client. */
-export function labelTeamUsage(label: IssueLabel, data: BootstrapData) {
+export function labelTeamUsage(label: IssueLabel, data: Pick<BootstrapData, 'issues'>) {
   const usage = new Map<string, number>()
   for (const issue of data.issues) {
     if (issue.archivedAt || !issue.labels.some(item => item.id === label.id)) continue

@@ -1,9 +1,10 @@
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import { loadResourcePeople, resourceRefreshPending } from '@/lib/resource-window-adapters'
 import { syncClientFor, SyncResetRequired } from '@/lib/sync-client'
 import { markSuspendedMembersInactive } from '@/lib/people'
 import { listProjectRecords, searchDocuments, type ProjectQueryPage } from '@/lib/api'
+import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
 import type { BootstrapData, FlowDocument, Project, User } from '@/types/flow'
 
@@ -12,39 +13,61 @@ const noDocuments: FlowDocument[] = []
 const noProjects: Project[] = []
 const accessDenied = (error: unknown) => error instanceof ApiError && [401, 403].includes(error.status)
 
-/** Loaded reference identities stay available even when they are no longer eligible for a new selection. */
 export function useResourcePeople(users: User[], active = true): User[] {
+  const { people, retry } = useResourcePeoplePicker(users, active)
+  useEffect(() => {
+    if (retry) toast.error('Could not load people', { action: { label: 'Retry', onClick: retry } })
+  }, [retry])
+  return people
+}
+
+/** Loaded reference identities stay available even when they are no longer eligible for a new selection. */
+export function useResourcePeoplePicker(users: User[], active = true) {
   const data = useContext(ApplicationStoreContext)?.data
-  // Some controls pass an intentionally restricted set, such as eligible assignees.
   const workspacePool = users === data?.users
   const client = syncClientFor(data)
   const workspace = data?.workspace.urlKey
   const viewer = data?.viewer.id
   const epoch = data?.sync?.authzEpoch
-  const [loaded, setLoaded] = useState<{ workspace: string; viewer: string; epoch?: string; users?: User[] }>()
+  const members = data?.members
+  // Workspace bootstraps carry the viewer's directory. Sync can also hold just referenced users,
+  // and the project-list projection leaves out who is suspended.
+  const complete = data?.sync
+    ? data.sync.collections.user?.complete || client?.windows.get({ kind: 'user' })?.completeness === 'complete'
+    : Boolean(members?.length)
+  const scope = useMemo(() => active && workspacePool && !complete && workspace && viewer
+    ? { workspace, viewer, epoch, client, users, members } : undefined,
+  [active, client, complete, epoch, members, users, viewer, workspace, workspacePool])
+  const [loaded, setLoaded] = useState<{ scope: typeof scope; users?: User[]; failed?: boolean }>()
+  const [attempt, setAttempt] = useState(0)
+  const retry = useCallback(() => { setLoaded(undefined); setAttempt(value => value + 1) }, [])
   useEffect(() => {
-    if (!active || !workspace || !viewer || !workspacePool || resourceRefreshPending(client)) return
+    if (!scope || client?.disposed || resourceRefreshPending(client)) return
     const controller = new AbortController()
     const signal = client?.requestSignal(controller.signal) ?? controller.signal
-    void loadResourcePeople(workspace, signal, client).then(people => {
-      if (!signal.aborted) setLoaded({ workspace, viewer, epoch, users: people })
+    void loadResourcePeople(scope.workspace, signal, client).then(people => {
+      if (!signal.aborted) setLoaded({ scope, users: people })
     }).catch(error => {
       if (signal.aborted) return
       const revoked = error instanceof SyncResetRequired || accessDenied(error)
-      if (revoked) setLoaded({ workspace, viewer, epoch })
-      if (client && !client.disposed && !resourceRefreshPending(client)) client.requestReset(!revoked)
+      setLoaded({ scope, failed: !revoked })
+      if (revoked && client && !client.disposed && !resourceRefreshPending(client)) client.requestReset()
     })
     return () => controller.abort()
-  }, [active, client, epoch, viewer, workspace, workspacePool])
-  return useMemo(() => {
+  }, [attempt, client, scope])
+  const current = scope && loaded?.scope === scope ? loaded : undefined
+  const people = useMemo(() => {
     if (client?.disposed) return noPeople
-    if (!workspacePool) return users
-    if (!loaded || loaded.workspace !== workspace || loaded.viewer !== viewer || loaded.epoch !== epoch) return users
-    if (!loaded.users) return noPeople
-    const eligible = new Map(loaded.users.map(user => [user.id, user]))
+    // Some controls pass an intentionally restricted set, such as eligible assignees.
+    if (!workspacePool || !active) return users
+    if (complete) return markSuspendedMembersInactive(users, members)
+    if (!current || current.failed) return users
+    if (!current.users) return noPeople
+    const eligible = new Map(current.users.map(user => [user.id, user]))
     const references = users.map(user => ({ ...user, active: eligible.has(user.id) && user.active !== false && eligible.get(user.id)?.active !== false }))
-    return markSuspendedMembersInactive([...new Map([...loaded.users, ...references].map(user => [user.id, user])).values()], data?.members)
-  }, [client?.disposed, data?.members, epoch, loaded, users, viewer, workspace, workspacePool])
+    return markSuspendedMembersInactive([...new Map([...current.users, ...references].map(user => [user.id, user])).values()], members)
+  }, [active, client?.disposed, complete, current, members, users, workspacePool])
+  return { people, retry: current?.failed ? retry : undefined }
 }
 
 export function useResourceMentionDocuments(data: BootstrapData | undefined, active: boolean, query: string): FlowDocument[] {

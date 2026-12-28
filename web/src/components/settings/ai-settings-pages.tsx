@@ -1,6 +1,6 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { useServerDraft } from '@/hooks/use-server-draft'
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, ArrowUpRight, Box, ChevronRight, Copy, Eye, EyeOff, Check, Link2, MessageSquare, SquareUser, Tag, TrendingUp, Users } from "lucide-react";
 
@@ -171,8 +171,7 @@ function GuidanceEdited({ data, settings }: { data: BootstrapData; settings: Wor
 /** A borderless-looking multi-line field that saves when it loses focus (no button, no debounce, no toast). */
 function GuidanceField({ label, value, disabled, placeholder = "Optional agent guidance...", onSave }: { label: string; value: string; disabled?: boolean; placeholder?: string; onSave: (value: string) => Promise<void> | void }) {
   const { t } = useI18n();
-  const [draft, setDraft] = useState(value);
-  useResetOnChange([value], () => setDraft(value))
+  const [draft, setDraft] = useServerDraft(value);
   return (
     <textarea
       className="feature-guidance-field"
@@ -184,6 +183,7 @@ function GuidanceField({ label, value, disabled, placeholder = "Optional agent g
       onChange={(event) => setDraft(event.target.value)}
       onBlur={() => {
         const next = draft.trim();
+        setDraft(next);
         if (next !== value.trim()) void onSave(next);
       }}
     />

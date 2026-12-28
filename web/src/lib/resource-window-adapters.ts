@@ -305,6 +305,8 @@ export async function loadResourceTrash(workspaceKey: string, signal: AbortSigna
 
 export async function loadResourceMembers(data: BootstrapData, signal: AbortSignal): Promise<WorkspaceMember[]> {
   const client = syncClientFor(data)
+  // The project-list projection omits memberships. A full workspace already has them.
+  if (!data.sync && data.members?.length) return data.members
   if (client?.manifest.capabilities.includes('resource-windows') || client && Array.isArray(client.manifest.core.members)) return data.members
   try { return await readResourceCollection<WorkspaceMember>(data.workspace.urlKey, 'members', signal, '', data.sync?.authzEpoch) }
   catch (error) { if (!resourceEndpointUnavailable(error)) throw error; return (await fetchBootstrap(data.workspace.urlKey, undefined, signal)).members }

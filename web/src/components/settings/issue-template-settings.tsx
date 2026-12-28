@@ -3,10 +3,12 @@
  * "Choose issue template type" dialog and the full-page template editor shared by workspace and
  * team templates (standard and form templates, default properties, sub-issues).
  */
+import { useCurrentTimeMs } from "@/hooks/use-current-time";
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { toast } from "@/lib/toast";
 import {
@@ -81,7 +83,7 @@ export function IssueTemplateSettings({
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const items = workspaceIssueTemplates(data.issueTemplates);
+  const items = useMemo(() => workspaceIssueTemplates(data.issueTemplates), [data.issueTemplates]);
   if (mode === "new" || mode === "new-form")
     return (
       <IssueTemplateEditor
@@ -230,7 +232,7 @@ export function TemplateActionsMenu({ items, ariaLabel = "Open menu", className 
   );
 }
 
-function IssueTemplateListCard({
+const IssueTemplateListCard = memo(function IssueTemplateListCard({
   data,
   items,
   teamId,
@@ -249,6 +251,7 @@ function IssueTemplateListCard({
   onDeleted: () => Promise<void>;
 }) {
   const { t } = useI18n();
+  useCurrentTimeMs(); // Keep relative creation dates current while the list stays open.
   const [chooser, setChooser] = useState(false);
   const copyUrl = async (template: IssueTemplate) => {
     await navigator.clipboard.writeText(issueTemplateCreateUrl(data, template));
@@ -317,7 +320,7 @@ function IssueTemplateListCard({
       />
     </>
   );
-}
+});
 
 /** A team's issue templates (team Settings › Templates): the list card plus the type chooser. */
 export function TeamIssueTemplateList(props: {
@@ -486,10 +489,10 @@ export function IssueTemplateEditor({
   const isTeamTemplate = Boolean(scopeTeamId) || Boolean(template && template.scope !== "workspace");
   const ownerTeamId = scopeTeamId ?? (isTeamTemplate ? template?.teamId : undefined);
 
-  const close = async () => {
-    if (dirty && !(await confirmTemplateAction({ title: t("Discard changes?"), description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), cancelLabel: t("Cancel") }))) return;
-    onClose();
-  };
+  const confirmDiscard = () => confirmTemplateAction({ title: t("Discard changes?"), description: t("Confirm that you want to discard your changes."), confirmLabel: t("Discard"), cancelLabel: t("Cancel") });
+  const allowNavigation = useUnsavedNavigation(dirty, confirmDiscard);
+  const finish = () => { allowNavigation(); onClose(); };
+  const close = async () => { if (!dirty || await confirmDiscard()) finish(); };
   const nameRef = useRef<HTMLInputElement>(null);
   const save = async () => {
     if (saving) return;
@@ -523,7 +526,7 @@ export function IssueTemplateEditor({
       } else if (ownerTeamId) await createIssueTemplate(ownerTeamId, input);
       else await createWorkspaceIssueTemplate(input);
       refreshAfterConfirmedWrite(onReload);
-      onClose();
+      finish();
     } catch (error) {
       toast.error(errorMessage(error));
     } finally {
@@ -536,7 +539,7 @@ export function IssueTemplateEditor({
       if (isTeamTemplate && ownerTeamId) await deleteIssueTemplate(ownerTeamId, template.id);
       else await deleteWorkspaceIssueTemplate(template.id);
       refreshAfterConfirmedWrite(onReload);
-      onClose();
+      finish();
     } catch (error) {
       toast.error(errorMessage(error));
     }
@@ -550,6 +553,7 @@ export function IssueTemplateEditor({
   useEffect(() => {
     if (state.type !== "standard") return;
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('[role="dialog"]'))) return;
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         setComposerOpen(true);

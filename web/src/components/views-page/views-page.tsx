@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { PeopleMenuItems } from '@/components/property/people-menu-items'
 import { VirtualColumnList } from '@/components/ui/virtual-column-list';
@@ -207,27 +208,6 @@ export function ViewsPage({
       return next;
     });
   };
-  const moveView = (view: SavedView, destination: SavedViewMutationInput) =>
-    onUpdate(view.id, {
-      ...destination,
-      teamId: destination.scope === "team" ? destination.teamId : "",
-    });
-  const copyLink = async (view: SavedView) => {
-    await navigator.clipboard.writeText(
-      `${window.location.origin}${viewHref(view)}`,
-    );
-    toast.success(t("View link copied"));
-  };
-  const deleteView = async (view: SavedView) => {
-    if (
-      !(await confirmAction(`${t("Delete view")} “${view.name}”?`, {
-        description: t("This cannot be undone."),
-        confirmLabel: t("Delete view"),
-      }))
-    )
-      return;
-    await onDelete(view);
-  };
   const renderGroupHeader = (group: Extract<ViewListEntry, { kind: "group" }>['group']) => <div className={styles.groupHeader} data-testid="views-group-header">
     <div className={styles.groupIdentity}>
     <ScopeAvatar color={group.kind === "workspace" ? workspaceAvatarColor(data.workspace) : undefined} kind={group.kind} label={group.label} team={data.teams.find((team) => team.id === group.id)} />
@@ -249,22 +229,14 @@ export function ViewsPage({
       data={data}
       favorite={view.favorite || favoriteViewIds.has(view.id)}
       href={viewHref(view)}
-      onCopy={() => { void copyLink(view); }}
-      onDelete={() => { void deleteView(view); }}
-      onDuplicate={() => onDuplicate(view)}
-      onEdit={() => onEdit(view)}
-      onMove={(destination) => { void moveView(view, destination); }}
-      onOpen={() => onOpen(view)}
-      onSetSubscriptionEvents={(events) => { void onSetSubscriptionEvents(view, events); }}
-      onShare={onShare ? async () => {
-        const sharedURL = await onShare(view);
-        if (sharedURL) {
-          await navigator.clipboard.writeText(`${window.location.origin}${sharedURL}`);
-          toast.success(t("Shared view link copied"));
-        }
-      } : undefined}
-      onToggleFavorite={() => { void onToggleFavorite(view); }}
-      onUpdate={(input) => { void onUpdate(view.id, input); }}
+      onDelete={onDelete}
+      onDuplicate={onDuplicate}
+      onEdit={onEdit}
+      onOpen={onOpen}
+      onSetSubscriptionEvents={onSetSubscriptionEvents}
+      onShare={onShare}
+      onToggleFavorite={onToggleFavorite}
+      onUpdate={onUpdate}
       properties={properties}
       resource={resource}
       subscribed={view.subscribed || Boolean(subscription)}
@@ -389,6 +361,8 @@ export function ViewsPage({
         ariaLabel={t("Views")}
         data={listEntries}
         computeItemKey={(_index, entry) => entry.key}
+        // Estimate from .row, since the first item can be a shorter group heading.
+        defaultItemHeight={60}
         increaseViewportBy={{ top: 180, bottom: 480 }}
         itemContent={(_index, entry) => entry.kind === "group" ? renderGroupHeader(entry.group) : renderView(entry.view)}
       /> : <section
@@ -400,15 +374,13 @@ export function ViewsPage({
   );
 }
 
-function ViewRow({
+const ViewRow = memo(function ViewRow({
   data,
   favorite,
   href,
-  onCopy,
   onDelete,
   onDuplicate,
   onEdit,
-  onMove,
   onOpen,
   onSetSubscriptionEvents,
   onShare,
@@ -420,28 +392,45 @@ function ViewRow({
   subscription,
   usersById,
   view,
-}: {
-  data: BootstrapData;
+}: Pick<ViewsPageProps, "data" | "resource" | "onDelete" | "onDuplicate" | "onEdit" | "onOpen" |
+  "onSetSubscriptionEvents" | "onShare" | "onToggleFavorite" | "onUpdate"> & {
   favorite: boolean;
   href: string;
-  onCopy: () => void;
-  onDelete: () => void;
-  onDuplicate: () => void;
-  onEdit: () => void;
-  onMove: (input: SavedViewMutationInput) => void;
-  onOpen: () => void;
-  onSetSubscriptionEvents: (events: string[]) => void;
-  onShare?: () => Promise<void>;
-  onToggleFavorite: () => void;
-  onUpdate: (input: SavedViewMutationInput) => void;
   properties: Set<DisplayProperty>;
-  resource: ViewsResource;
   subscribed: boolean;
   subscription?: Subscription;
   usersById: Map<string, User>;
   view: SavedView;
 }) {
   const { t } = useI18n();
+  const onMove = (destination: SavedViewMutationInput) =>
+    onUpdate(view.id, {
+      ...destination,
+      teamId: destination.scope === "team" ? destination.teamId : "",
+    });
+  const onCopy = async () => {
+    await navigator.clipboard.writeText(
+      `${window.location.origin}${href}`,
+    );
+    toast.success(t("View link copied"));
+  };
+  const deleteView = async () => {
+    if (
+      !(await confirmAction(`${t("Delete view")} “${view.name}”?`, {
+        description: t("This cannot be undone."),
+        confirmLabel: t("Delete view"),
+      }))
+    )
+      return;
+    await onDelete(view);
+  };
+  const share = async () => {
+    const sharedURL = await onShare?.(view);
+    if (sharedURL) {
+      await navigator.clipboard.writeText(`${window.location.origin}${sharedURL}`);
+      toast.success(t("Shared view link copied"));
+    }
+  };
   const owner = usersById.get(view.ownerId ?? "") ?? data.viewer;
   const subscriptionEvents = new Set(
     subscription?.events?.length
@@ -454,7 +443,7 @@ function ViewRow({
     const next = new Set(subscriptionEvents);
     if (next.has(event)) next.delete(event);
     else next.add(event);
-    onSetSubscriptionEvents([...next]);
+    void onSetSubscriptionEvents(view, [...next]);
   };
   const row = (
     <a
@@ -463,17 +452,18 @@ function ViewRow({
       data-testid="views-row"
       href={href}
       onClick={(event) => {
+        if (!event.currentTarget.contains(event.target as Node)) return;
         event.preventDefault();
-        onOpen();
+        onOpen(view);
       }}
       onKeyDown={(event) => {
-        if (event.key === " " || event.key === "Enter") {
+        if (event.target === event.currentTarget && (event.key === " " || event.key === "Enter")) {
           event.preventDefault();
-          onOpen();
+          onOpen(view);
         }
       }}
       style={
-        { "--views-columns": columnTemplate(properties) } as React.CSSProperties
+        { "--views-columns": columnTemplate(properties), WebkitTouchCallout: "none" } as React.CSSProperties
       }
       tabIndex={0}
     >
@@ -502,7 +492,7 @@ function ViewRow({
         <OwnerMenu
           owner={owner}
           users={data.users}
-          onChange={(ownerId) => onUpdate({ ownerId })}
+          onChange={(ownerId) => onUpdate(view.id, { ownerId })}
         />
       )}
       <button
@@ -527,27 +517,27 @@ function ViewRow({
     </a>
   );
   return (
-    <ContextMenu.Root>
-      <ContextMenu.Trigger asChild>{row}</ContextMenu.Trigger>
+    <DeferredMenu trigger={row}>{slot => <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
       <ContextMenu.Portal>
         <ContextMenu.Content data-flow-motion="floating"
           className={styles.contextMenu}
           onKeyDown={(event) => {
             if (event.altKey && event.key.toLowerCase() === "f") {
               event.preventDefault();
-              onToggleFavorite();
+              void onToggleFavorite(view);
             }
           }}
         >
           <ViewMenuItem
             icon={<Pencil />}
             label={t("Edit…")}
-            onSelect={onEdit}
+            onSelect={() => onEdit(view)}
           />
           <ViewMenuItem
             icon={<Copy />}
             label={t("Duplicate…")}
-            onSelect={onDuplicate}
+            onSelect={() => onDuplicate(view)}
           />
           <ContextMenu.Sub>
             <ContextMenu.SubTrigger className={styles.menuItem}>
@@ -560,7 +550,7 @@ function ViewRow({
                 className={styles.contextMenu}
                 sideOffset={-3}
               >
-                <PeopleMenuItems contextMenu users={data.users} selectedId={owner.id} onSelect={id => onUpdate({ ownerId: id })} itemClassName={styles.menuItem}/>
+                <PeopleMenuItems contextMenu users={data.users} selectedId={owner.id} onSelect={id => onUpdate(view.id, { ownerId: id })} itemClassName={styles.menuItem}/>
               </ContextMenu.SubContent>
             </ContextMenu.Portal>
           </ContextMenu.Sub>
@@ -603,7 +593,7 @@ function ViewRow({
           <ViewMenuItem
             icon={<Star fill={favorite ? "currentColor" : "none"} />}
             label={t(favorite ? "Unfavorite" : "Favorite")}
-            onSelect={onToggleFavorite}
+            onSelect={() => onToggleFavorite(view)}
             shortcut="⌥ F"
           />
           <ContextMenu.Sub>
@@ -644,7 +634,7 @@ function ViewRow({
               icon={view.shareToken ? <LockKeyhole /> : <Copy />}
               label={t(view.shareToken ? "Disable public link" : "Share view")}
               onSelect={() => {
-                void onShare();
+                void share();
               }}
             />
           )}
@@ -653,13 +643,13 @@ function ViewRow({
             danger
             icon={<Trash2 />}
             label={t("Delete")}
-            onSelect={onDelete}
+            onSelect={deleteView}
           />
         </ContextMenu.Content>
       </ContextMenu.Portal>
-    </ContextMenu.Root>
+    </ContextMenu.Root>}</DeferredMenu>
   );
-}
+});
 
 function ViewsDisplayMenu({
   direction,
@@ -791,22 +781,24 @@ function OwnerMenu({
   onChange: (ownerId: string) => void;
 }) {
   const { t } = useI18n();
+  const trigger = (
+    <button
+      aria-haspopup="menu"
+      aria-label={`${t("Owner")}: ${owner.displayName}`}
+      className={styles.owner}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      type="button"
+    >
+      <ViewOwnerAvatar user={owner} />
+      <span data-i18n-ignore>{owner.displayName}</span>
+    </button>
+  );
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger asChild>
-        <button
-          aria-label={`${t("Owner")}: ${owner.displayName}`}
-          className={styles.owner}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          type="button"
-        >
-          <ViewOwnerAvatar user={owner} />
-          <span data-i18n-ignore>{owner.displayName}</span>
-        </button>
-      </DropdownMenu.Trigger>
+    <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content data-flow-motion="floating"
           align="end"
@@ -816,7 +808,7 @@ function OwnerMenu({
           <PeopleMenuItems users={users} selectedId={owner.id} onSelect={onChange} itemClassName={styles.menuItem}/>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
-    </DropdownMenu.Root>
+    </DropdownMenu.Root>}</DeferredMenu>
   );
 }
 

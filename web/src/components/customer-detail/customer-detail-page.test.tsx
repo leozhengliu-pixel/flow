@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { BrowserRouter, Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -122,6 +122,38 @@ describe('customer page model (the reference app CustomerNeedListProvider, custo
     expect(customerRequestIssueTeam(routed)?.id).toBe('team-2')
     expect(customerRequestIssueState(routed, 'team-2')?.id).toBe('state-two-backlog')
   })
+})
+
+it('reveals a linked customer request once per navigation and waits for a late request', async () => {
+  const before = location.href
+  const linked = need({ id: 'target', issueId: 'issue-1', body: 'Linked request' })
+  const other = need({ id: 'other', issueId: 'issue-2', body: 'Added request' })
+  const path = '/workspace/customer/acme#customerRequest-target'
+  const page = (customerRequests: CustomerRequest[]) => {
+    const data = fixture({ customerRequests })
+    return <BrowserRouter><I18nProvider><TooltipProvider><WorkspaceStoreProvider account={null} data={data} session={null}>
+      <Link to={path}>Go to request</Link>
+      <CustomerDetailPage data={data} customer={customer} onBack={vi.fn()} onReload={vi.fn()}/>
+    </WorkspaceStoreProvider></TooltipProvider></I18nProvider></BrowserRouter>
+  }
+  const row = () => document.querySelector('[data-customer-need="issue:issue-1"] [aria-expanded]')!
+  try {
+    history.replaceState(null, '', path)
+    const { rerender } = render(page([linked]))
+    expect(row()).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(row())
+    expect(row()).toHaveAttribute('aria-expanded', 'false')
+    rerender(page([linked, other]))
+    expect(row()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByText('Go to request'))
+    await waitFor(() => expect(row()).toHaveAttribute('aria-expanded', 'true'))
+    fireEvent.click(row())
+    rerender(page([{ ...linked, id: 'replacement' }, other]))
+    fireEvent.click(screen.getByText('Go to request'))
+    expect(row()).toHaveAttribute('aria-expanded', 'false')
+    rerender(page([linked, other]))
+    expect(row()).toHaveAttribute('aria-expanded', 'true')
+  } finally { history.replaceState(null, '', before) }
 })
 
 describe('CustomerDetailPage (the reference app customer page)', () => {

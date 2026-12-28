@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import * as hints from '@/components/ui/tooltip'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -11,6 +13,19 @@ vi.mock('@/hooks/use-phone-layout',()=>({usePhoneLayout:()=>layout.phone}))
 
 describe('display options: nested sub-issues', () => {
   beforeEach(()=>{layout.desktop=false;layout.phone=false})
+  it('waits for the first Display interaction and shows the updated layout', async () => {
+    const hint = vi.spyOn(hints, 'FlowTooltip')
+    function View({ board }: { board: boolean }) {
+      const [open, setOpen] = useState(false)
+      return <I18nProvider><MyIssuesDisplayMenu open={open} onOpenChange={setOpen} options={createIssueDisplayOptions({ layout: board ? 'board' : 'list' })} onChange={vi.fn()}/></I18nProvider>
+    }
+    const view = render(<View board={false}/>)
+    view.rerender(<View board/>)
+    expect(hint).toHaveBeenCalledTimes(0)
+    hint.mockRestore()
+    await userEvent.click(screen.getByRole('button', { name: 'Display options' }))
+    expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
+  })
   it('compares saved defaults independently of property insertion order and absent optional values', () => {
     const left = createIssueDisplayOptions({ properties: ['id', 'status'] })
     expect(issueDisplayEqual(left, createIssueDisplayOptions({ properties: ['status', 'id'], showArchived: undefined }))).toBe(true)

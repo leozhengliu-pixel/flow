@@ -21,6 +21,12 @@ export function keepTitleRecovery(key: string, title?: string) {
   else if (!ClientStorage.setString(key, text)) fallback.set(key, text)
   window.dispatchEvent(new StorageEvent('storage', { key }))
 }
+export function titleRecoveryOnSave(key: string, title: string, previous = readTitleRecovery(key)) {
+  return () => {
+    const current = readTitleRecovery(key)
+    if (current === previous || current === title) keepTitleRecovery(key)
+  }
+}
 export function watchTitleRecovery(refresh: () => void) {
   window.addEventListener('storage', refresh)
   return () => window.removeEventListener('storage', refresh)
