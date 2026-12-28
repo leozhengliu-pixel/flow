@@ -49,6 +49,22 @@ describe('ViewIconPicker', () => {
   })
 })
 
+it('restores the original color when a HEX preview ends at the starting value', async () => {
+  const user = userEvent.setup(), onChange = vi.fn()
+  render(<I18nProvider><ViewIconPicker color="#112233" icon="Page" onChange={onChange}/></I18nProvider>)
+  await user.click(screen.getByRole('button', { name: 'Choose icon' }))
+  await waitFor(() => expect(screen.getByLabelText('Search icons…')).toHaveFocus())
+  const hex = screen.getByLabelText('HEX color')
+  await user.clear(hex)
+  await user.keyboard('#abcdef')
+  await user.clear(hex)
+  await user.keyboard('#123{Enter}')
+  await user.tab()
+  expect(onChange).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Rocket' }))
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({ icon: 'Rocket', color: '#112233' })
+})
+
 it.each([true, false])('keeps typed HEX digits through incoming colors, complete %s', async complete => {
   const user = userEvent.setup(), onChange = vi.fn()
   const page = (color: string) => <I18nProvider><ViewIconPicker color={color} icon="Page" onChange={onChange}/></I18nProvider>

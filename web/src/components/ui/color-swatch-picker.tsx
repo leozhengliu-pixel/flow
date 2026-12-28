@@ -94,6 +94,7 @@ function CustomColorPanel({ color, note, onChange, onPreview }: { color: string;
   }
   const commit = (hex: string, lch: Lch) => {
     const before = baseline.current ?? color
+    if (baseline.current && hex === before) onPreview?.(before)
     baseline.current = null
     setLive(null)
     setHue(lch.h)

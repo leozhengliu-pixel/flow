@@ -15,7 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - View icons, colors, filters, the clear filters shortcut and display options stay locked during a save and reopen for editing if it fails.
 - Saved breakdown counts can refresh while estimates retry after repeated failures.
 - Saved breakdowns refresh after combined teammate edits and batch updates.
-- Cancelling a color drag restores the previous color. Leaving HEX untouched no longer commits a preview.
+- Cancelling a color drag restores the previous color. Returning to the starting HEX color also clears the preview without saving.
 - After Undo, formatted cycle descriptions use the latest saved text on blur and Save.
 - Saving an unchanged view or cycle closes the editor without sending an update, including after a teammate edits it.
 - Label dots in issue row menus use the same theme-adjusted colors as other label pickers.
