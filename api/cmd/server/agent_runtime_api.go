@@ -358,7 +358,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		agentRunElicitationLogs.Delete(run.ID)
 		if isChat && run.Status == store.AgentRunAwaiting {
 			// Decisions given before the run suspended resume it now.
-			s.checkAwaitingChat(r.Context(), &run, chat)
+			s.checkAwaitingChat(r.Context(), &run, chat, false)
 		}
 	}
 	if err == nil && (run.Status == "done" || run.Status == "failed") {

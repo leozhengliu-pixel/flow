@@ -25,6 +25,7 @@ type workerReplyObjects struct {
 	short       atomic.Bool
 	unknown     atomic.Bool
 	failedReads atomic.Int32
+	shortOn     atomic.Int32
 }
 
 func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadCloser, string, int64, error) {
@@ -32,7 +33,7 @@ func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadClose
 		o.failedReads.Add(1)
 		return nil, "", 0, io.ErrUnexpectedEOF
 	}
-	if o.short.Load() {
+	if o.short.Load() || o.shortOn.Load() > 0 && o.shortOn.Add(-1) == 0 {
 		o.failedReads.Add(1)
 		return io.NopCloser(strings.NewReader("part")), "", 8, nil
 	}

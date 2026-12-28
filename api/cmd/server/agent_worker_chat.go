@@ -577,12 +577,15 @@ func (s *server) workerChatReplyForResult(ctx context.Context, run store.AgentRu
 	if err != nil {
 		return nil, err
 	}
-	if streaming && result != nil && result.Status == store.AgentRunDone {
+	if streaming && result != nil && (result.Status == store.AgentRunDone || result.Status == store.AgentRunAwaiting) {
 		// A final post normally closes the reply. Check any pending posts before
 		// accepting an older worker's completion of a still-open reply.
 		draft, err := reply.draft(owned, message, true)
 		if err != nil {
 			return nil, err
+		}
+		if result.Status == store.AgentRunAwaiting {
+			return reply, nil
 		}
 		if _, err := draft.applyStored(ctx, true); err != nil {
 			return nil, err
@@ -1839,10 +1842,10 @@ func (reply *workerChatReply) settle(ctx context.Context, status, failure string
 
 // resumeWorkerChat queues the run that continues an awaiting reply once the person answered every call it holds.
 func (s *server) resumeWorkerChat(ctx context.Context, run store.AgentRun, info workerChatRunInfo) bool {
-	return s.checkAwaitingChat(ctx, &run, info)
+	return s.checkAwaitingChat(ctx, &run, info, false)
 }
 
-func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, info workerChatRunInfo) (queued bool) {
+func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, info workerChatRunInfo, retrySettlement bool) (queued bool) {
 	current, err := s.store.AgentRun(ctx, run.ID)
 	if err != nil || current.Status != store.AgentRunAwaiting {
 		return
@@ -1880,6 +1883,10 @@ func (s *server) checkAwaitingChat(ctx context.Context, run *store.AgentRun, inf
 		}
 	}
 	if len(decisions) == 0 {
+		// A sweep can recover a settlement that stopped after the lease was released.
+		if retrySettlement && s.settleWorkerChatRun(ctx, current, info, current.Status, "") {
+			return s.checkAwaitingChat(ctx, run, info, false) || run.Status == store.AgentRunFailed
+		}
 		return
 	}
 	next := info
@@ -2260,7 +2267,7 @@ func (s *server) sweepWorkerChatWorkspace(ctx context.Context, key string, now t
 				resume := run.Status == store.AgentRunAwaiting && !slices.ContainsFunc(message.Parts, func(part domain.AgentMessagePart) bool {
 					return info.ownsApproval(run.ID, part.ToolCall) && part.ToolCall.Status == "pending"
 				})
-				if resume && s.resumeWorkerChat(ctx, run, info) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
+				if resume && s.checkAwaitingChat(ctx, &run, info, true) || run.ID != "" && s.expireWorkerChatRun(ctx, run, info, now) {
 					swept++
 				}
 				continue

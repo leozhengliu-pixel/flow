@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -226,6 +227,90 @@ func TestWorkerCompletionUnreadableLastAttempt(t *testing.T) {
 		current, err := repo.AgentRun(t.Context(), run.ID)
 		if w.Code != 200 || err != nil || current.Status != status {
 			t.Fatalf("end as %s: HTTP %d, status %s, %v", status, w.Code, current.Status, err)
+		}
+	}
+}
+
+func TestWorkerAwaitingRetriesShortReply(t *testing.T) {
+	for _, stage := range []string{"preflight", "settlement"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx := t.Context()
+			repo, objects := workerReplyBodyStore(t)
+			h, data := workerRunFixture(t, repo)
+			key, owner := data.Workspace.URLKey, data.Viewer.ID
+			s, run, info := boundedWorkerReply(t, h, key, owner)
+			complete := func() *httptest.ResponseRecorder {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest("POST", "/complete", strings.NewReader(`{"status":"awaiting"}`))
+				s.completeAgentRun(w, r, agentRuntimeCaller{worker: run.LeaseOwner}, run)
+				return w
+			}
+			before := loadErrorsEventCount(t, repo, "agent.message_completed")
+			objects.shortOn.Store(1)
+			if stage == "settlement" {
+				objects.shortOn.Store(2)
+			}
+			w := complete()
+			if objects.failedReads.Load() != 1 {
+				t.Fatal("expected one short object read")
+			}
+			current, err := repo.AgentRun(ctx, run.ID)
+			personalCheck(t, err)
+			if !s.workerChatStoredReplyStreaming(ctx, key, run.SessionID, owner, info.MessageID) {
+				t.Fatal("expected an open reply until recovery")
+			}
+			wantSweep := 1
+			if stage == "preflight" {
+				if w.Code != 503 || w.Header().Get("Retry-After") == "" || current.Status != run.Status || current.LeaseOwner != run.LeaseOwner || current.LeaseUntil != run.LeaseUntil {
+					t.Fatalf("expected a retry on the same claim, HTTP %d, status %s", w.Code, current.Status)
+				}
+				w = complete()
+				wantSweep = 0
+			} else if current.Status != store.AgentRunAwaiting {
+				t.Fatalf("expected a suspended run, got %s", current.Status)
+			}
+			if w.Code != 200 {
+				t.Fatalf("completion HTTP %d", w.Code)
+			}
+			now := time.Now().Add(agentApprovalTimeout + time.Minute)
+			if n := s.sweepWorkerChatWorkspace(ctx, key, now); n != wantSweep {
+				t.Fatalf("swept %d, want %d", n, wantSweep)
+			}
+			current, err = repo.AgentRun(ctx, run.ID)
+			if err != nil || current.Status != store.AgentRunFailed {
+				t.Fatalf("expected missing approval to end the run, got %s, %v", current.Status, err)
+			}
+			if n := s.sweepWorkerChatWorkspace(ctx, key, now); n != 0 || loadErrorsEventCount(t, repo, "agent.message_completed")-before != 1 {
+				t.Fatal("expected one settlement")
+			}
+		})
+	}
+}
+
+func TestWorkerCompletionMissingOwnerExpires(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		ctx := t.Context()
+		for _, status := range []string{store.AgentRunDone, store.AgentRunAwaiting} {
+			run := claimedWorkerChat(t, h, data.Workspace.URLKey, "missing-"+newWorkerChatRunID())
+			run = reclaimWorkerLoop(t, repo, run)
+			current, err := repo.AgentRun(ctx, run.ID)
+			personalCheck(t, err)
+			info, ok := workerChatInfo(current)
+			if !ok || current.Attempts != agentRuntimeMaxAttempts {
+				t.Fatal("expected a final chat attempt")
+			}
+			if _, err := h.s.workerChatReplyFor(ctx, current, info); err != sql.ErrNoRows {
+				t.Fatal("expected an absent owner", err)
+			}
+			h.call(t, run, "/complete", map[string]string{"status": status}, 500)
+			if _, interrupted := h.s.reconcileAgentRuns(ctx, time.UnixMilli(current.LeaseUntil+1)); interrupted != 1 {
+				t.Fatalf("%s: expected final lease expiry", status)
+			}
+			ended, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || ended.Status != store.AgentRunInterrupted {
+				t.Fatalf("%s: status %s, %v", status, ended.Status, err)
+			}
 		}
 	}
 }
