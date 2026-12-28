@@ -124,7 +124,8 @@ type Probe = {
   switched?: boolean
   versionReadStatus?: number
   refreshSignal?: AbortSignal | null
-  preview?: boolean
+  preview?: boolean | 'split'
+  initialComments?: Comment[]
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failHistory?: boolean; failVisibility?: boolean; failGraph?: boolean }
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
@@ -167,6 +168,8 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     : list ? teamIssuesPath(workspaceKey, team, 'active') : issuePath(workspaceKey, issue)
   localStorage.setItem(`${workspaceKey}:cycle-view:${cycle.teamId}:display`, '{"layout":"board"}')
   if (probe.preview) localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:details`, 'true')
+  if (probe.preview === 'split') localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:active:display`,
+    '{"layout":"split","grouping":"none","nestedSubIssues":false}')
   if (page === 'board') localStorage.setItem(`${workspaceKey}:issue-explorer:team:${cycle.teamId}:active:display`,
     '{"layout":"board","ordering":"importance","nestedSubIssues":false}')
 
@@ -189,7 +192,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     return () => {}
   })
   let unreadCount = 0
-  const comments: Comment[] = []
+  const comments: Comment[] = probe.initialComments ?? []
   const activities: ActivityEvent[] = []
   const records = '/api/issue-records'
   const changes = '/api/sync/changes'
@@ -1034,6 +1037,16 @@ it('offers retry after a failed comment refresh', async () => {
   expect(document.body.textContent).not.toContain('Could not load issue history')
 })
 
+
+const firstComment = { id: 'existing', version: 1, body: 'Before opening the issue', createdAt: '2026-08-02T18:00:00Z', reactions: {}, user: teammate }
+
+it('shows existing comments on a first visit to a paged split list', async () => {
+  await openPage({ page: 'list', local: false, inbox: 'none' },
+    { preview: 'split', recordLabels: [label], initialComments: [firstComment] })
+  const pane = document.querySelector('.issue-view')
+  expect(pane).toHaveTextContent('Task 1')
+  expect(pane).toHaveTextContent(firstComment.body)
+})
 
 async function startSelectionDelete(probe: Probe, page: 'assigned' | 'list' = 'list', local = false) {
   const error = vi.spyOn(toast, 'error').mockReturnValue(0)
