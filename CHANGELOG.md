@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.

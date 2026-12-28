@@ -406,7 +406,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     issue = { ...issue, version: issue.version + 1, statusChangedAt: new Date().toISOString() }
     send('issue.updated', { entity: issue })
   }
-  return { data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
+  return { counts: () => counts, data, confirmStatus, comments, retainedView: () => stream.localStore?.issueView, probe, estimation, changeDates, send, measure, shared, refresh, graph, actions, detail, v2, journal, retainedList, disk,
     unread: () => unreadCount, cursor: () => stream.cursor?.(), head: () => String(seq),
     workspace: () => stream.workspaceKey, edit, editSecond, changeStatus: () => edit(teammate.id, todo), revoke, after,
     unshare: () => send('issue.unshared', {}), reads: (path: string) => counts[path] ?? 0, groups: groups + '?groupBy=status', history }
@@ -1167,4 +1167,33 @@ it.each(['before', 'after'])('keeps continued typing on blur %s the first title 
   expect(titleSave.mock.calls.slice(1).map(([body]) => body.title)).toEqual(order === 'before' ? ['Second'] : ['Second', 'Second'])
   expect(field).toHaveTextContent('Second')
   expect(screen.getByText('Saved')).toBeVisible()
+})
+
+it.each(['list', 'assigned', 'board'] as const)('drops a live batch removal from the mounted %s', async page => {
+  const { send, probe, counts } = await openPage({ page, local: false, inbox: 'none' })
+  const selected = () => document.querySelector(page === 'board' ? '[data-board-card][aria-label="TST-2 Task 2"]' : '[data-issue-row-id="issue-2"]')!
+  if (page === 'board') fireEvent.click(selected(), { shiftKey: true })
+  else fireEvent.click(selected().querySelector('[role="checkbox"]')!)
+  expect(selected()).toHaveAttribute('data-selected', 'true')
+  probe.deletedId = 'issue-1'
+  send('issue.batch_updated', { issueIds: ['issue-1'], removedIssueIds: ['issue-1'] })
+  await advance(80)
+  expect.soft(document.body.textContent?.includes('Task 1')).toBe(false)
+  await advance(3000)
+  expect(selected()).toHaveAttribute('data-selected', 'true')
+  expect(Object.values(counts()).reduce((sum, n) => sum + n, 0)).toBe({ list: 6, assigned: 7, board: 5 }[page])
+  expect(document.body.textContent).not.toContain('Task 1')
+  expect(document.body.textContent).toContain('Task 2')
+})
+
+it('counts twenty foreign edits outside My issues', async () => {
+  const { counts, edit } = await openPage({ page: 'unaffected', local: false, inbox: 'none' })
+  for (let i = 0; i < 20; i++) {
+    edit()
+    await advance(80)
+    await advance(120)
+  }
+  await advance(3500)
+  expect(counts()).toEqual({ '/api/sync/changes?surface=local-store': 6, '/api/notifications?limit=1': 2 })
+  expect(document.body.textContent).not.toContain('Task 1')
 })

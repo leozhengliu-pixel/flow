@@ -328,7 +328,6 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     for (const id of selectedIds) if (!known.has(id)) pruneIssue(id)
   })
   const forcedEventId = useRef<string>(undefined), selectionVersions = useRef(new Map<string, number>())
-  const removedPreviews = useRef(new WeakSet<Issue>())
   const collectionRevision = useRef(data.issueCollectionRevision)
   useEffect(() => {
     if (collectionRevision.current === data.issueCollectionRevision) return
@@ -341,12 +340,18 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.workspaceKey !== dataRef.current.workspace.urlKey) return
       detail.selectionVersions?.forEach((version, id) => selectionVersions.current.set(id, version))
-      if (detail.removedIssueIds?.length) for (const row of cache.records()) if (detail.removedIssueIds.includes(row.id)) removedPreviews.current.add(row)
       // A removal applies to every outstanding page, including a group being selected.
       for (const id of detail.removedIssueIds ?? []) {
         active.current?.removals.forEach(removed => removed.add(id))
         groupSelection.current.records.delete(id)
         invalidateSelection.current(id, true)
+      }
+      const wasCached = detail.issue && cache.contains(detail.issue.id)
+      const removed = detail.removedIssueIds && cache.remove(detail.removedIssueIds)
+      if (removed?.size) {
+        recordsRef.current?.(cache.records())
+        updateGroups(current => current.map(group => ({ ...group, loaded: Math.max(0, group.loaded - (removed.get(group.value) ?? 0)) })))
+        setRevision(value => value + 1)
       }
       if (detail.force) edits.current.cancel()
       else if (detail.issueIds) detail.issueIds.forEach(id => { if (!detail.removedIssueIds?.includes(id)) invalidateSelection.current(id) })
@@ -378,7 +383,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       // A forced (permission) invalidation must not keep showing rows the viewer may have lost.
       if (detail.force) { groupSelection.current.records.clear(); cache.clear(); setLastContentEpoch(value => value + 1); recordsRef.current?.([]); updateGroups([]); setLoading(true) }
       if (detail.force) { clearTimeout(refreshTimer.current); setRetry(value => value + 1) }
-      else if (!detail.issue || cache.contains(detail.issue.id) || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
+      else if (!detail.issue || wasCached || issueMayMatchQuery(detail.issue, queryRef.current, dataRef.current)) {
         // This refresh covers all groups and marks every cached page in this list for revalidation.
         if (detail.issueId && edits.current.pending()) edits.current.cancel()
         requestRefresh()
@@ -640,7 +645,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     if (firstGroup && firstIssue) openIssue(firstIssue, firstGroup, previewGroups)
   })
   useEffect(() => {
-    if (!keyboardPreview || loading || !firstIssue || removedPreviews.current.has(firstIssue)) return
+    if (!keyboardPreview || loading || !firstIssue) return
     if (previewCursor.current?.signature !== signature || !rowProps.activeIssueId) initialPreview.current()
   }, [keyboardPreview, loading, signature, firstIssue, rowProps.activeIssueId, initialPreview])
   useEffect(() => {

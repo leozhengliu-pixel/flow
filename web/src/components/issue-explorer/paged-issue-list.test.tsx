@@ -894,6 +894,30 @@ describe('server-backed issue groups', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'issue-100' }), expect.arrayContaining(['issue-100', 'issue-101']), expect.objectContaining({ index: 0 }))
   })
 
+  it('keeps the second viewport when rows leave both pages before group counts return', async () => {
+    const rows = Array.from({ length: 110 }, (_, i) => makeIssue({ id: String(i), title: `Row ${i}`, state: backlog }))
+    vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [{ value: backlog.id, count: rows.length }] })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    vi.mocked(listIssueRecords).mockResolvedValueOnce({ items: rows.slice(0, 100), hasMore: true, nextCursor: 'next', total: -1 })
+      .mockResolvedValueOnce({ items: rows.slice(100), hasMore: false, total: -1 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    const loaded = vi.fn()
+    render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()} onLoadedIssuesChange={loaded}/></I18nProvider>)
+    await screen.findByText('Row 0')
+    fireEvent.click(screen.getByText('Next page viewport'))
+    await screen.findByText('Row 100')
+    const list = screen.getByTestId('paged-list')
+    list.scrollTop = 4400
+    const detail = { workspaceKey: data.workspace.urlKey, removedIssueIds: ['0', '103'] }
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail })) })
+    await waitFor(() => expect(listIssueRecordGroups).toHaveBeenCalledTimes(2))
+    expect(screen.queryByText('Row 103')).toBeNull()
+    expect(screen.getByText('Row 101')).toBeVisible()
+    expect(screen.getByTestId('paged-list').scrollTop).toBe(4400)
+    expect(loaded.mock.lastCall?.[0]).toHaveLength(108)
+    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+  })
+
   it('sizes the identifier column to the longest loaded identifier', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) { return { width: (this.textContent?.length ?? 0) * 8.4 } as DOMRect })
     vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'state-backlog', count: 2 }] })
