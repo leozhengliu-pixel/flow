@@ -1174,6 +1174,7 @@ dialect	./cmd/server	TestMCPLongCall
 dialect	./cmd/server	TestMCPProjectLookupRechecksAccessAfterProjection
 dialect	./cmd/server	TestMCPProjectReadReauthorizesAfterMetadataWrite
 dialect	./cmd/server	TestMCPRunProjectRetryWarning
+dialect	./cmd/server	TestMCPSaveDocumentHistory
 dialect	./cmd/server	TestMCPToolsColdPerOperation
 dialect	./cmd/server	TestMCPWorkspaceDataHotBoundaries
 dialect	./cmd/server	TestMailRoundFollowsAccessChanges
