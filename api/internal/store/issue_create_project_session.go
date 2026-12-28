@@ -149,10 +149,19 @@ func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader met
 }
 
 // Full rollover checks existing targets exclusively and owns the periods it appends.
-func lockReplacedIssueCycle(ctx context.Context, tx *sqlTx, workspace string, before, after *string) error {
-	if id := optionalString(after); tx.dialect != "sqlite" && id != "" && id != optionalString(before) &&
+// A replacement can flush many batches. Each transaction attempt starts with an empty set.
+func lockReplacedIssueCycle(ctx context.Context, tx *sqlTx, workspace string, before, after *string, checked map[string]bool, owner *ResourceRead) error {
+	if id := optionalString(after); tx.dialect != "sqlite" && id != "" && id != optionalString(before) && !checked[id] &&
 		!slices.ContainsFunc(tx.rolloverAdded, func(c domain.Cycle) bool { return c.ID == id }) {
-		return lockWorkflowTarget(ctx, tx, workspace, "cycles", id)
+		if owner != nil {
+			if err := owner.reserve(ctx, uint64(len(id))+128); err != nil {
+				return err
+			}
+		}
+		if err := lockWorkflowTarget(ctx, tx, workspace, "cycles", id); err != nil {
+			return err
+		}
+		checked[id] = true
 	}
 	return nil
 }

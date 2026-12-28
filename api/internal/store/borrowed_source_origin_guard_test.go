@@ -204,7 +204,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Workflow key checks retain only an occupied number across attempts.
 		"workflow_run_read.go":  "b63e4ca5450f948cd425b7b4b4580d6e697b8acb93e868874427f7be786012e6",
 		"workflow_run_write.go": "ab98b8f5f9143465d5af5edc4692a15329546711ff0191bdd4ac161a3e1ec990",
-		"issue_records.go":      "271064899fa52e032852728b499991b7c2e4757bdd9cdf79bec76075e7412583",
+		"issue_records.go":      "58a95c4f0904e2b9bcff148f6bf824b7f5b37fc0438cea57f323ee88c5ccb827",
 		// Conflict policy uses the writer transaction only while the row locks are held.
 		"issue_field_history.go": "08cd07f3957a7e8010380e195120614066ee4c0d614d1174fe3649b5eed12879",
 		// Release membership comes from the bound transaction at its original

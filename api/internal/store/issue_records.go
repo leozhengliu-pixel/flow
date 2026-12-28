@@ -87,6 +87,7 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 	}
 	rows.Close()
 	order := issueCollectionOrder(issues, positions)
+	checkedCycles := map[string]bool{}
 	deltas := map[issueStatsKey]int64{}
 	for start := 0; start < len(issues); start += 64 {
 		batch := issues[start:min(start+64, len(issues))]
@@ -143,7 +144,7 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 					addIssueStats(deltas, issueStatsOf(previousIssue), -1)
 				}
 				if snapshot != nil && snapshot.checkCycles {
-					if err := lockReplacedIssueCycle(ctx, tx, workspace, previousIssue.CycleID, issue.CycleID); err != nil {
+					if err := lockReplacedIssueCycle(ctx, tx, workspace, previousIssue.CycleID, issue.CycleID, checkedCycles, nil); err != nil {
 						return err
 					}
 				}

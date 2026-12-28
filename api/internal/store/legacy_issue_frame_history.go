@@ -7,7 +7,7 @@ import (
 
 // This entry receives the canonical preimage captured for the current original
 // 64-occurrence target batch. Never re-read the issue after an early flush.
-func (h *legacyRecordIssueHistory) appendFrame(ctx context.Context, tx *sqlTx, workspace string, frames *metadataLogicalBuilder, next, previous metadataLogicalNode) (err error) {
+func (h *legacyRecordIssueHistory) appendFrame(ctx context.Context, tx *sqlTx, workspace string, frames *metadataLogicalBuilder, next, previous metadataLogicalNode, checkedCycles map[string]bool) (err error) {
 	scratch := &ResourceRead{store: h.store}
 	defer scratch.Close()
 	issue, err := legacyIssueFrameCASInputs(ctx, scratch, frames, next)
@@ -20,7 +20,7 @@ func (h *legacyRecordIssueHistory) appendFrame(ctx context.Context, tx *sqlTx, w
 	}
 	_, scoped := mutationScopeFromContext(ctx)
 	if scoped || issueAttachmentMutation(ctx) {
-		if err := lockReplacedIssueCycle(ctx, tx, workspace, before.CycleID, issue.CycleID); err != nil {
+		if err := lockReplacedIssueCycle(ctx, tx, workspace, before.CycleID, issue.CycleID, checkedCycles, h.base.owner); err != nil {
 			return err
 		}
 	}
