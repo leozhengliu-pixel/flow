@@ -45,6 +45,11 @@ it.each(['Project name', 'Project summary', 'Milestone name', 'Initiative name',
   expect([input.selectionStart, input.selectionEnd]).toEqual([1, 4])
   fireEvent.change(input, { target: { value: input.value + ' more' } })
   fireEvent.keyDown(input, { key: 'Enter' })
+  if (label === 'Project summary') {
+    expect(input).toHaveFocus()
+    expect(save).not.toHaveBeenCalled()
+    act(() => input.blur())
+  }
   expect(input).not.toHaveFocus()
   expect(patch()).toEqual({ [label.split(' ')[1]]: 'Typing more' })
   expect(save).toHaveBeenCalledOnce()
@@ -54,17 +59,47 @@ it.each(['Project name', 'Project summary', 'Milestone name', 'Initiative name',
   expect(screen.getByLabelText(label)).toHaveValue('Latest')
 })
 
-it.each(['Project name', 'Project summary', 'Milestone name', 'Initiative name', 'Initiative summary'])('cancels %s to the latest saved value', label => {
-  const { refresh, save } = overview(label)
+it.each(['Project name', 'Project summary'])('keeps %s focused on Escape and saves on the next blur', label => {
+  const { refresh, patch, save } = overview(label)
   const input = screen.getByLabelText(label)
+  input.focus()
+  fireEvent.change(input, { target: { value: 'Typing' } })
+  refresh('Remote')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Typing')
+  expect(save).not.toHaveBeenCalled()
+  act(() => input.blur())
+  expect(patch()).toEqual({ [label.split(' ')[1]]: 'Typing' })
+  expect(save).toHaveBeenCalledOnce()
+})
+
+it.each(['Initiative name', 'Initiative summary'])('saves %s when Escape blurs the field', label => {
+  const { refresh, patch, save } = overview(label)
+  const input = screen.getByLabelText(label)
+  input.focus()
+  fireEvent.change(input, { target: { value: 'Typing' } })
+  refresh('Remote')
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input).not.toHaveFocus()
+  expect(patch()).toEqual({ [label.split(' ')[1]]: 'Typing' })
+  expect(save).toHaveBeenCalledOnce()
+  expect(input).toHaveValue('Remote')
+  refresh('Typing')
+  expect(input).toHaveValue('Typing')
+})
+
+it('cancels a milestone rename to the latest saved value on Escape', () => {
+  const { refresh, save } = overview('Milestone name')
+  const input = screen.getByLabelText('Milestone name')
   input.focus()
   fireEvent.change(input, { target: { value: 'Typing' } })
   refresh('Remote')
   fireEvent.change(input, { target: { value: 'More' } })
   fireEvent.keyDown(input, { key: 'Escape' })
   expect(input).not.toHaveFocus()
-  if (label === 'Milestone name') fireEvent.click(screen.getByLabelText('Rename Remote'))
-  expect(screen.getByLabelText(label)).toHaveValue('Remote')
+  fireEvent.click(screen.getByLabelText('Rename Remote'))
+  expect(screen.getByLabelText('Milestone name')).toHaveValue('Remote')
   expect(save).not.toHaveBeenCalled()
 })
 

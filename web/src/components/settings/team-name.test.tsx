@@ -7,7 +7,7 @@ import { TeamWorkflowSettings } from './team-workflow-settings'
 
 vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), updateTeam: vi.fn().mockResolvedValue(undefined) }))
 
-it('saves the team name on blur and cancels a later edit to the latest name', ({ onTestFinished }) => {
+it('keeps team name edits on Enter and Escape until blur or a team switch', ({ onTestFinished }) => {
   stubEditorEnvironment()
   onTestFinished(() => { vi.unstubAllGlobals() })
   const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
@@ -28,13 +28,18 @@ it('saves the team name on blur and cancels a later edit to the latest name', ({
   input.focus()
   fireEvent.change(input, { target: { value: 'Next' } })
   rerender(page('Latest'))
-  fireEvent.keyDown(input, { key: 'Escape' })
-  expect(input).toHaveValue('Latest')
-  expect(input).not.toHaveFocus()
-  expect(updateTeam).toHaveBeenCalledOnce()
+  for (const key of ['Escape', 'Enter']) {
+    fireEvent.keyDown(input, { key })
+    expect(input).toHaveValue('Next')
+    expect(input).toHaveFocus()
+    expect(updateTeam).toHaveBeenCalledOnce()
+  }
+  act(() => input.blur())
+  expect(updateTeam).toHaveBeenLastCalledWith(data.workspace.urlKey, team.id, { name: 'Next' })
+  rerender(page('Next'))
   input.focus()
   fireEvent.change(input, { target: { value: 'Pending' } })
   rerender(<MentionShell data={data}><TeamWorkflowSettings data={data} team={{ ...team, id: 'another', name: 'Other' }} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>)
   expect(screen.getByLabelText('Name')).toHaveValue('Other')
-  expect(updateTeam).toHaveBeenCalledOnce()
+  expect(updateTeam).toHaveBeenCalledTimes(2)
 })

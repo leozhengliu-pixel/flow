@@ -284,7 +284,9 @@ function DateProperty({ label, max, min, onChange, onOpenChange, open, placehold
 }
 
 function ProjectEditableText({ ariaLabel, autoFocus, className, multiline, onCommit, onDone, placeholder, value, wrap }: { ariaLabel: string; autoFocus?: boolean; className: string; multiline?: boolean; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
-  const input = useBlurText(value, onCommit, !onDone, onDone)
+  const input = useBlurText(value, onCommit, onDone
+    ? { blurOnEnter: true, escape: 'cancel', done: onDone }
+    : { allowEmpty: true, blurOnEnter: wrap })
   const draft = useRef<string | undefined>(undefined)
   if (multiline) return <MentionTextField ariaLabel={ariaLabel} autoFocus={autoFocus} className={className} blurDraft={draft} onBlur={() => { const next = draft.current?.trim(); if (next !== undefined && next !== value) void onCommit(next) }} onChange={text => { draft.current = text === value ? undefined : text }} placeholder={placeholder} value={value}/>
   const props = { 'aria-label': ariaLabel, autoFocus, className, placeholder, ...input }
