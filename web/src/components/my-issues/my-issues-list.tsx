@@ -393,14 +393,14 @@ export function MyIssuesGroupHeader({ collapsed, createIssueLabel, group, estima
   const iconType = (desktop || labelGrouping) && !group.state && !group.id.startsWith('statustype-') ? undefined : group.stateType
   const canCreate = Boolean(group.createContext || group.stateType)
   return useDepsSnapshot([collapsed, toggle, create, canCreate, createIssueLabel, menuActions.onCollapseAll,
-    menuActions.onHideGroup, menuActions.onSelectAll, label, translate, labelColors, group.id,
+    menuActions.onHideGroup, menuActions.onSelectAll, label, translate, group.translatableLabel, labelColors, group.id,
     group.labelPrefix, group.parentGroupId, group.color, icon, iconType, issueCount, estimateSum, countChoice], () =>
     <IssueGroupContextMenu collapsed={collapsed} onCollapse={toggle} {...menuActions}><header className={styles.groupHeader} data-subgroup={group.parentGroupId ? true : undefined} data-label-color={group.color ? true : undefined} data-label-grouping={labelGrouping || undefined} style={group.color ? { '--group-label-color': labelColors.dot(group.color), '--group-label-tint': labelColors.tint(group.color) } as CSSProperties : undefined} data-my-issues-group-header onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}>
     {toggle ? <FlowTooltip raised label={<span className="flow-tooltip-rows">
       <span className="flow-tooltip-row"><TooltipShortcut value="T"/>{translate(collapsed ? 'to expand group' : 'to collapse group')}</span>
       {menuActions.onCollapseAll && <span className="flow-tooltip-row"><TooltipShortcut value="⌥ Click"/>{translate('to collapse all')}</span>}
     </span>}><span className={styles.collapseTip}>{collapseButton}</span></FlowTooltip> : collapseButton}
-    <GroupStateIcon state={icon} type={iconType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
+    <GroupStateIcon state={icon} type={iconType}/>{group.color && <span className={styles.groupDot} aria-hidden="true"/>}<span data-i18n-ignore={group.translatableLabel ? undefined : true} id={`my-issues-group-${group.id}`} className={styles.groupName} data-my-issues-group-title>{group.labelPrefix && <><span data-i18n-ignore className={styles.groupPrefix}>{group.labelPrefix}</span><GroupPathChevron/></>}<span className={styles.groupText}>{label}</span></span>{countMode}
     {create && canCreate && <FlowTooltip raised align="end" label={translate('Add issue…')}><button className={styles.createButton} aria-label={createIssueLabel} data-my-issues-group-add onClick={create}><PlusIcon width={14} height={14}/></button></FlowTooltip>}
   </header></IssueGroupContextMenu>)
 }

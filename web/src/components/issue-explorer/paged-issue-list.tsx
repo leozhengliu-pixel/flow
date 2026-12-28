@@ -1032,7 +1032,7 @@ function VisibleIssueColumn({ label, titleId, generated, children }: { label: st
     observer.observe(column)
     return () => observer.disconnect()
   }, [])
-  return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={generated ? label : undefined} aria-labelledby={titleId} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>
+  return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={generated ? label : undefined} aria-labelledby={titleId} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong id={titleId} data-i18n-ignore>{label}</strong></header>}</section>
 }
 
 function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, mode: 'rows' | 'points' | 'filter' = 'rows') {
