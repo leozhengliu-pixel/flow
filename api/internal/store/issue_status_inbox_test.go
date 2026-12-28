@@ -121,15 +121,20 @@ func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, ob
 	}
 }
 
-func TestIssueStatusInboxDifferential(t *testing.T) {
-	t.Run("default", func(t *testing.T) { checkIssueStatusInbox(t, 5, false) })
+func statusInboxCaptureModes(t *testing.T, check func(*testing.T)) {
+	t.Helper()
+	t.Run("default", check)
 	if cfg := journalScaleDatabaseConfig(t); cfg.Driver == "mysql" {
 		t.Run("application", func(t *testing.T) {
 			repo := openApplicationFixture(t, cfg)
 			defer repo.Close()
-			checkIssueStatusInbox(t, 5, false)
+			check(t)
 		})
 	}
+}
+
+func TestIssueStatusInboxDifferential(t *testing.T) {
+	statusInboxCaptureModes(t, func(t *testing.T) { checkIssueStatusInbox(t, 5, false) })
 }
 
 func TestIssueStatusInboxBudget(t *testing.T) {
@@ -537,9 +542,45 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 	}
 }
 
+// Measure a single stored change on the writer itself. Application capture
+// can run while the database still has its journal triggers.
+func statusInboxVersionStep(t *testing.T, f issueRowFixture, n domain.Notification) int {
+	t.Helper()
+	tx := beginFenceTx(t, f.view)
+	defer tx.Rollback()
+	key, err := json.Marshal([]string{n.IssueID, n.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := func() int {
+		t.Helper()
+		var v int
+		if err := tx.QueryRowContext(t.Context(), "SELECT version FROM record_versions WHERE workspace_key=? AND field='notifications' AND record_key=? AND deleted=0", f.workspace, string(key)).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := version()
+	n.OccurrenceCount++
+	if err := writeContentRecord(t.Context(), tx, f.workspace, "notification", n.IssueID, n); err != nil {
+		t.Fatal(err)
+	}
+	step := version() - before
+	if step <= 0 {
+		t.Fatalf("single notification version advanced by %d", step)
+	}
+	t.Logf("driver=%s capture=%s single-row delta=%d", f.view.dialect, f.view.RecordJournalCapture(), step)
+	return step
+}
+
 // A bad delivery after a full page rolls the entire edit back. A missing
 // COMMIT reply leaves exactly one edit in SQL and publishes no signals.
 func TestIssueStatusInboxCommit(t *testing.T) {
+	statusInboxCaptureModes(t, checkIssueStatusInboxCommit)
+}
+
+func checkIssueStatusInboxCommit(t *testing.T) {
+	t.Helper()
 	useProductionAggregateLookups(t)
 	f := newIssueRowFixture(t)
 	limit := contentRecordWriteBatchSize
@@ -570,6 +611,7 @@ func TestIssueStatusInboxCommit(t *testing.T) {
 	if err := seed.Commit(); err != nil {
 		t.Fatal(err)
 	}
+	step := statusInboxVersionStep(t, f, n)
 	snapshot := func() issueBatchSnapshot {
 		tx := beginFenceTx(t, f.view)
 		defer tx.Rollback()
@@ -646,8 +688,8 @@ func TestIssueStatusInboxCommit(t *testing.T) {
 	advanced := 0
 	for _, row := range after.versions {
 		if v, ok := versions[RecordKey{row[0], row[1]}]; ok && row[2] != strconv.Itoa(v) {
-			if row[2] != strconv.Itoa(v+1) {
-				t.Fatalf("version %s moved from %d to %s", row[1], v, row[2])
+			if row[2] != strconv.Itoa(v+step) || row[3] != "0" {
+				t.Fatalf("version %s moved from %d to %s, deleted=%s, want a live row with delta %d", row[1], v, row[2], row[3], step)
 			}
 			advanced++
 		}
