@@ -143,7 +143,14 @@ func TestIssueLabelIntentHistory(t *testing.T) {
 			checkIntentIssue(t, patch(map[string]any{"removedLabelIds": []string{"former", "frozen"}, "addedLabelIds": []string{"red"}}), 4, "a", "b", "red")
 			checkIntentIssue(t, patch(map[string]any{"clearLabels": true}), 5)
 			checkIntentIssue(t, patch(map[string]any{"labelIds": []string{"a"}}), 6, "a")
+			checkIntentIssue(t, patch(map[string]any{"title": "Another title"}), 7, "a")
+			repeat := map[string]any{"expectedVersion": 6, "addedLabelIds": []string{"a"}}
+			checkIntentIssue(t, patch(repeat), 7, "a")
 			f.exec(t, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' AND id=?", f.data.Workspace.URLKey, id)
+			repairFixtureJournal(t, f.repository)
+			if w := patch(repeat); w.Code != 409 {
+				t.Fatalf("repeat without field history status=%d", w.Code)
+			}
 			if w := patch(map[string]any{"expectedVersion": 5, "clearLabels": true}); w.Code != 409 {
 				t.Fatalf("missing history status=%d", w.Code)
 			}
