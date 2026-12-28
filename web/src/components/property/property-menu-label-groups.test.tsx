@@ -1,6 +1,6 @@
 import { simulateMenuExit } from '@/test/menu-exit'
 import { controlAnimationFrames } from '@/test/animation-frames'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -307,4 +307,28 @@ it('returns from the group search to the parent search on keyboard Escape', asyn
   expect(dialog).toBeInTheDocument()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(dialog).not.toBeInTheDocument())
+})
+
+const area = [
+  { id: 'red', label: 'Red', groupId: 'area', groupLabel: 'Area' },
+  { id: 'blue', label: 'Blue', groupId: 'area', groupLabel: 'Area' },
+]
+
+it.each(['another group', 'another control'])('keeps focus on %s after a group Escape', async target => {
+  render(<I18nProvider><button>Other</button><PropertyMenu label="Labels" multiple options={[
+    ...area, { id: 'high', label: 'High', groupId: 'kind', groupLabel: 'Kind' },
+  ]}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  const old = screen.getByRole('textbox', { name: 'Area' })
+  act(() => old.focus())
+  fireEvent.keyDown(old, { key: 'Escape' })
+  const group = target === 'another group'
+  if (group) fireEvent.click(screen.getByText('Kind'))
+  const next = group ? screen.getByRole('textbox', { name: 'Kind' }) : screen.getByText('Other')
+  act(() => next.focus())
+  if (group) fireEvent.change(next, { target: { value: 'hi' } })
+  await act(() => new Promise<void>(resolve => setTimeout(resolve, 40)))
+  expect(next).toHaveFocus()
+  if (group) expect(next).toHaveValue('hi')
 })
