@@ -45,6 +45,10 @@ func (s *server) localStoreIssueManifest(w http.ResponseWriter, r *http.Request)
 		err = s.validateLocalStoreIssueRead(r, access)
 		// Startup can discard a count from a superseded source just like a stale issue page.
 		if errors.Is(err, store.ErrMetadataCursor) && count != nil && r.URL.Query().Get("onStale") == "reset" {
+			if err := s.validateReadCredential(r); err != nil {
+				writeSyncError(w, err)
+				return
+			}
 			s.writeLocalStoreIssuePageReset(w, r)
 			return
 		}
