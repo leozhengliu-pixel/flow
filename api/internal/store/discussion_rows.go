@@ -105,7 +105,7 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		// Compare each parent as a scalar under the column's collation.
 		// Preserve repeated queue positions and project only lengths for bodies.
 		counts, headers := make([]string, len(parents)), make([]string, len(parents))
-		values := make([]any, 0, len(parents)*(len(args)+1))
+		var values []any
 		for i, parent := range parents {
 			fields := "SELECT id,resource_id,created_at," + strconv.Itoa(i) + " AS queue_pos"
 			counts[i] = fields + from + " AND parent_id=?"
