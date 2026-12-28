@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,33 @@ func TestProjectDirectoryPagesAndStripsDetailPayloads(t *testing.T) {
 	denied, err := repo.QueryProjectDirectory(ctx, ProjectRecordQuery{Workspace: data.Workspace.URLKey, AllowedTeamIDs: []string{}, IncludeTotal: true})
 	if err != nil || denied.Total != 0 {
 		t.Fatalf("permission scope=%#v err=%v", denied, err)
+	}
+}
+
+func TestProjectListBootstrapMemberActivity(t *testing.T) {
+	users := []domain.User{{ID: "one", DisplayName: "One", Active: true}, {ID: "two", Active: false}}
+	members := []domain.WorkspaceMember{{User: users[1], Status: "active"}, {User: users[0], Status: "active"}}
+	project := func() domain.Bootstrap {
+		data := domain.Bootstrap{Users: users, Members: members}
+		ProjectListBootstrapProjection(&data)
+		return data
+	}
+	// The ordinary projection keeps the original directory byte for byte.
+	want := domain.Bootstrap{}
+	ProjectListBootstrapProjection(&want)
+	want.Users = slices.Clone(users)
+	ordinary := scaleDirectoryJSON(t, want)
+	if scaleDirectoryJSON(t, project()) != ordinary {
+		t.Fatal("ordinary list changed")
+	}
+	members[1].Status = "suspended"
+	want.Users[0].Active = false
+	if scaleDirectoryJSON(t, project()) != scaleDirectoryJSON(t, want) || !users[0].Active || !members[1].User.Active {
+		t.Fatal("suspension should change only the copied directory user's activity")
+	}
+	members[1].Status = "active"
+	if scaleDirectoryJSON(t, project()) != ordinary {
+		t.Fatal("resumed list differs from the original")
 	}
 }
 

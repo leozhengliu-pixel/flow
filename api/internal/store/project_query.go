@@ -246,6 +246,7 @@ func ProjectListBootstrapProjection(data *domain.Bootstrap) {
 		}
 	}
 	data.TeamSettings = teamSettings
+	MarkSuspendedMembersInactive(data)
 	data.Members = []domain.WorkspaceMember{}
 	data.Invitations = []domain.Invitation{}
 	data.Labels = slices.DeleteFunc(data.Labels, func(label domain.IssueLabel) bool {
@@ -254,6 +255,19 @@ func ProjectListBootstrapProjection(data *domain.Bootstrap) {
 	data.LabelGroups = slices.DeleteFunc(data.LabelGroups, func(group domain.LabelGroup) bool { return group.ResourceType != "project" })
 	data.SavedViews = slices.DeleteFunc(data.SavedViews, func(view domain.SavedView) bool { return view.Resource != "projects" && !favoriteIDs["view"][view.ID] })
 	data.IssueCollectionPaged = true
+}
+
+// MarkSuspendedMembersInactive sets account activity in a copy of the directory
+// for answers that leave out the memberships.
+func MarkSuspendedMembersInactive(data *domain.Bootstrap) {
+	suspended := make(map[string]bool, len(data.Members))
+	for _, member := range data.Members {
+		suspended[member.User.ID] = member.Status == "suspended"
+	}
+	data.Users = slices.Clone(data.Users)
+	for i, user := range data.Users {
+		data.Users[i].Active = user.Active && !suspended[user.ID]
+	}
 }
 
 func (s *SQLiteStore) QueryProjectDirectory(ctx context.Context, query ProjectRecordQuery) (ProjectRecordPage, error) {
