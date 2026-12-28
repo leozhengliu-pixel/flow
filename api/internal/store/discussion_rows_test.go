@@ -221,6 +221,29 @@ func TestDiscussionRows(t *testing.T) {
 			}
 			return "chain-00"
 		}
+		if variant == "frontier-cap" || variant == "frontier-order" || variant == "frontier-error" {
+			put(t, tx, workspace, "comment", issue, "root", "", "", at, comment("root", nil))
+			for i, id := range []string{"z", "a", "b"} {
+				put(t, tx, workspace, "comment", issue, id, "root", "", at.Add(time.Duration(i)*time.Second), comment(id, new("root")))
+			}
+			n := 2
+			if variant == "frontier-cap" {
+				n = 995
+			}
+			for i := range n {
+				id := fmt.Sprintf("leaf-%04d", i)
+				put(t, tx, workspace, "comment", issue, id, "z", "", at, comment(id, new("z")))
+			}
+			for _, id := range []string{"second", "first"} {
+				put(t, tx, workspace, "comment", issue, id, "a", "", at, comment(id, new("a")))
+			}
+			var last any = comment("last", new("b"))
+			if variant != "frontier-order" {
+				last = []byte(`{"id":[]}`)
+			}
+			put(t, tx, workspace, "comment", issue, "last", "b", "", at, last)
+			return "root"
+		}
 		if variant == "bfs-cap" {
 			put(t, tx, workspace, "comment", issue, "root", "", "", at, comment("root", nil))
 			for index := range 1002 {
@@ -382,6 +405,7 @@ func TestDiscussionRows(t *testing.T) {
 		kind, variant string
 		count         int
 	}{
+		{"comments", "frontier-cap", 1001}, {"comments", "frontier-order", 9}, {"comments", "frontier-error", -1},
 		{"comments", "thread", 5}, {"comments", "root", 5}, {"comments", "missing-parent", 1},
 		{"comments", "empty-id", 0}, {"comments", "missing", 0}, {"comments", "foreign-id", 0},
 		{"comments", "physical-json-ids", 5}, {"comments", "duplicate-json-ids", 5},

@@ -36,7 +36,12 @@ func newDiscussionWriteFixture(t *testing.T) *discussionWriteFixture {
 
 func newDiscussionThreadFixture(t *testing.T, subscribed bool) *discussionWriteFixture {
 	t.Helper()
-	f := &discussionWriteFixture{scaleFixture: journalScaleDatabase(t)}
+	return seedDiscussionThread(t, journalScaleDatabase(t), subscribed)
+}
+
+func seedDiscussionThread(t *testing.T, database scaleFixture, subscribed bool) *discussionWriteFixture {
+	t.Helper()
+	f := &discussionWriteFixture{scaleFixture: database}
 	f.ws, f.actor = f.data.Workspace.URLKey, f.data.Viewer
 	f.at = time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	_, session, err := f.createSession(t.Context(), f.actor)

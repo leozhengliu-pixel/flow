@@ -1,0 +1,318 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+)
+
+// Compare the exact predicate used by the point writer with the writer's
+// current locking read, including the last row of a second page.
+func TestDiscussionNoticeLocks(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	const issue = "issue_lock_plan"
+	data := &domain.Bootstrap{}
+	var raw [][]byte
+	var values []any
+	for i := 200; i >= 0; i-- {
+		id := fmt.Sprintf("key_%04d", 2*i)
+		n := domain.Notification{ID: id, IssueID: issue, OccurrenceCount: i + 1}
+		body, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data.Notifications = append(data.Notifications, n)
+		raw = append(raw, body)
+		values = append(values, ws, "notification", issue, id, body)
+		values = append(values, ws, "notification", issue, fmt.Sprintf("key_%04d", 2*i+1), body)
+	}
+	for i := range 2 {
+		id := fmt.Sprintf("channel_%d", i)
+		d := domain.NotificationDelivery{ID: id, NotificationID: "key_0000", Status: "pending"}
+		body, err := json.Marshal(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data.NotificationDeliveries = append(data.NotificationDeliveries, d)
+		raw = append(raw, body)
+		values = append(values, ws, "delivery", "", id, body)
+	}
+	// A row with the same ID in another issue cannot satisfy the comparison.
+	values = append(values, ws, "notification", "other", "key_0400", raw[0])
+	const tuple = "(?,?,?,?,'',?)"
+	if _, err := f.db.ExecContext(ctx, `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data) VALUES `+strings.Repeat(tuple+",", len(values)/5-1)+tuple, values...); err != nil {
+		t.Fatal(err)
+	}
+	if f.dialect == "postgres" {
+		if _, err := f.db.ExecContext(ctx, "ANALYZE workspace_content_records"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, change := range []string{"unchanged", "changed", "deleted", "read", "archived", "delivery", "cancel"} {
+		t.Run(change, func(t *testing.T) {
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			owner := &ResourceRead{store: f.SQLiteStore}
+			defer owner.Close()
+			r := discussionWriteInputs{boundedDiscussionAttempt: &boundedDiscussionAttempt{owner: owner, data: data},
+				small: newSmallRecordAttempt(f.SQLiteStore, tx, owner, ws, copyStamp{}, nil), write: &DiscussionWrite{IssueID: issue},
+				notificationRows: raw, notifications: 201, deliveries: 2}
+			kind, resource, id, body := "notification", issue, "key_0400", raw[0]
+			if change == "delivery" {
+				kind, resource, id, body = "delivery", "", "channel_1", raw[202]
+			}
+			where := " WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?"
+			key := []any{ws, kind, resource, id}
+			switch change {
+			case "deleted":
+				_, err = tx.ExecContext(ctx, "DELETE FROM workspace_content_records"+where, key...)
+			case "changed", "read", "archived", "delivery":
+				n := data.Notifications[0]
+				at := time.Now().UTC()
+				n.OccurrenceCount++
+				if change == "read" {
+					n.ReadAt = &at
+				}
+				if change == "archived" {
+					n.ArchivedAt = &at
+				}
+				next, e := json.Marshal(n)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if change == "delivery" {
+					next = raw[201]
+				}
+				_, err = tx.ExecContext(ctx, "UPDATE workspace_content_records SET data=?,status=?"+where, append([]any{next, change}, key...)...)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe, cancel := context.WithCancel(ctx)
+			defer cancel()
+			if change == "cancel" {
+				cancel()
+			}
+			var one int
+			want := tx.QueryRowContext(probe, "SELECT 1 FROM workspace_content_records"+where+" AND data=?"+r.small.lock, append(key, body)...).Scan(&one)
+			if errors.Is(want, sql.ErrNoRows) {
+				want = ErrConcurrentWrite
+			}
+			var statement string
+			var args []any
+			got := r.lockNotifications(WithSQLStatementArgsObserverForTesting(probe, func(q string, a []any) {
+				if strings.Contains(q, "CASE id WHEN") && len(a) > len(args) {
+					statement, args = q, slices.Clone(a)
+				}
+			}))
+			if !errors.Is(got, want) || (got == nil) != (change == "unchanged") {
+				t.Fatalf("point=%v grouped=%v", want, got)
+			}
+			if change != "unchanged" || statement == "" {
+				return
+			}
+			if len(args) != 603 {
+				t.Fatalf("expected a 200-key page, got %d parameters", len(args))
+			}
+			switch f.dialect {
+			case "mysql":
+				checkNativeCommentPlan(t, ctx, tx, statement, args, "PRIMARY", "resource_id", 1)
+				var plan string
+				if err := tx.QueryRowContext(ctx, "EXPLAIN FORMAT=JSON "+statement, args...).Scan(&plan); err != nil {
+					t.Fatal(err)
+				}
+				compact := strings.Join(strings.Fields(plan), "")
+				if !strings.Contains(compact, `"used_key_parts":["workspace_key","kind","resource_id","id"]`) || !strings.Contains(compact, `"access_type":"range"`) {
+					t.Fatal("expected a complete primary-key range")
+				}
+				t.Log("EXPLAIN range on PRIMARY(workspace_key,kind,resource_id,id), no filesort")
+			case "postgres":
+				var plan string
+				if err := tx.QueryRowContext(ctx, "EXPLAIN (FORMAT JSON) "+statement, args...).Scan(&plan); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(plan, `"Node Type": "LockRows"`) || !strings.Contains(statement, `ORDER BY id COLLATE "C" FOR UPDATE`) {
+					t.Fatal("expected ordered row locks")
+				}
+				for line := range strings.SplitSeq(plan, "\n") {
+					if strings.Contains(line, "Node Type") || strings.Contains(line, "Sort Key") || strings.Contains(line, "Index Name") {
+						t.Log(strings.TrimSpace(line))
+					}
+				}
+			}
+			if f.dialect != "sqlite" {
+				var other string
+				if err := f.db.QueryRowContext(ctx, "SELECT id FROM workspace_content_records"+where+" FOR UPDATE NOWAIT", ws, "notification", issue, "key_0001").Scan(&other); err != nil || other != "key_0001" {
+					t.Fatalf("unselected neighbor: %v", err)
+				}
+			}
+		})
+	}
+}
+
+// The ordinary writer sees the peer's committed edit before it starts.
+// On locking engines the admitted writer sees it after loading its inputs.
+// SQLite grants one writer turn, so both observe the serial ordering there.
+func TestDiscussionNoticeDifferential(t *testing.T) {
+	useProductionAggregateLookups(t)
+	for _, scenario := range []string{"changed", "deleted", "read", "archived", "cancel", "rollback", "thread-delete"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg := journalScaleDatabaseConfig(t)
+			f := seedDiscussionThread(t, openJournalScaleDatabase(t, cfg), true)
+			ctx := t.Context()
+			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			for _, issue := range f.issues {
+				root := issue.ID + "-root"
+				for i := range 3 {
+					id := fmt.Sprintf("%s-child-%d", issue.ID, i)
+					if err := writeContentRecord(ctx, tx, f.ws, "comment", issue.ID, domain.Comment{ID: id, ParentID: &root, Body: id, Version: 1, User: f.actor, CreatedAt: f.at}); err != nil {
+						t.Fatal(err)
+					}
+					n := domain.Notification{ID: id + "-notice", IssueID: issue.ID, RecipientID: f.watcher, Actor: f.actor, GroupKey: id, Type: "comment", Category: "comments", OccurrenceCount: 1, CreatedAt: f.at, UpdatedAt: f.at}
+					if i == 1 {
+						n.GroupKey = f.watcher + ":" + issue.ID + ":comments"
+					}
+					if err := writeContentRecord(ctx, tx, f.ws, "notification", issue.ID, n); err != nil {
+						t.Fatal(err)
+					}
+					d := domain.NotificationDelivery{ID: id + "-delivery", NotificationID: n.ID, RecipientID: f.watcher, Channel: "chat", Status: "pending", CreatedAt: f.at, UpdatedAt: f.at}
+					if err := writeContentRecord(ctx, tx, f.ws, "delivery", "", d); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if p, err := f.PrepareBoundedMetadata(ctx); err != nil || !p.Ready {
+				t.Fatalf("prepare ready=%t: %v", p.Ready, err)
+			}
+			if err := f.view.RefreshInstalledMetadataSource(ctx, f.ws); err != nil {
+				t.Fatal(err)
+			}
+			peer, err := OpenDatabaseContext(ctx, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			failure := errors.New("discussion rollback")
+			if scenario == "rollback" {
+				f.view.SetWriteCommitForTesting(t, false, func() error { return failure }, nil, false)
+			}
+			var results [2]string
+			for index, issue := range f.issues {
+				admitted := index == 1
+				seen, head := eventIDs(t, f.view, f.ws), scaleHead(t, f.scaleFixture)
+				before := businessRows(t, f.view, f.ws, issue.ID)
+				notice := issue.ID + "-child-1-notice"
+				editPeer := func() error {
+					if scenario == "deleted" {
+						_, err := peer.db.ExecContext(ctx, "DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?", f.ws, issue.ID, notice)
+						return err
+					}
+					_, err := peer.UpdateNotificationRecord(ctx, f.ws, f.watcher, notice, "notification.updated", nil, func(n *domain.Notification) {
+						switch scenario {
+						case "changed":
+							n.Favorite = true
+						case "read":
+							n.ReadAt = &f.at
+						case "archived":
+							n.ArchivedAt = &f.at
+						}
+					})
+					return err
+				}
+				modified := scenario == "changed" || scenario == "deleted" || scenario == "read" || scenario == "archived"
+				during := modified && admitted && f.dialect != "sqlite"
+				if modified && !during {
+					if err := editPeer(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				op := f.operations(issue)[2]
+				if scenario == "thread-delete" {
+					op = f.operations(issue)[7]
+				}
+				request, cancel := context.WithCancel(scaleResourceOutputContext(t))
+				edit, calls := op.edit, 0
+				var answer domain.Comment
+				op.edit = func(d *domain.Bootstrap, target domain.Issue) error {
+					calls++
+					if err := edit(d, target); err != nil {
+						return err
+					}
+					if scenario != "thread-delete" {
+						answer = d.Comments[issue.ID][0]
+					}
+					if scenario == "cancel" {
+						cancel()
+					}
+					if during && calls == 1 {
+						return editPeer()
+					}
+					return nil
+				}
+				err := f.run(t, request, issue, op, admitted)
+				cancel()
+				var want error
+				if scenario == "cancel" {
+					want = context.Canceled
+				}
+				if scenario == "rollback" {
+					want = failure
+				}
+				if !errors.Is(err, want) || calls != 1 && !during || during && calls != 2 {
+					t.Fatalf("admitted=%t callbacks=%d: %v", admitted, calls, err)
+				}
+				rows := businessRows(t, f.view, f.ws, issue.ID)
+				events := newEvents(t, f.view, f.ws, seen)
+				page, e := f.view.ReadCommittedChanges(ctx, f.data.Workspace.ID, head, 100, 0)
+				if e != nil || page.HasMore || page.ResyncRequired {
+					t.Fatalf("journal: %v", e)
+				}
+				if want != nil && (!reflect.DeepEqual(before, rows) || len(events) != 0 || len(page.Transactions) != 0) {
+					t.Fatal("refused operation changed committed state")
+				}
+				if want == nil && (len(events) == 0 || len(page.Transactions) == 0) {
+					t.Fatal("missing event or journal entry")
+				}
+				for i := range page.Transactions {
+					page.Transactions[i].TxID, page.Transactions[i].Seq = "", ""
+				}
+				rows.Content = slices.DeleteFunc(rows.Content, func(row any) bool {
+					raw, _ := json.Marshal(row)
+					return !strings.Contains(string(raw), issue.ID)
+				})
+				threads, e := f.view.subscriptionsOf(ctx, f.ws, issue.ID)
+				if e != nil {
+					t.Fatal(e)
+				}
+				raw, e := json.Marshal([]any{answer, rows.IssueVersion, rows.Issue, rows.Content, threads, events, page.Transactions})
+				if e != nil {
+					t.Fatal(e)
+				}
+				results[index] = strings.NewReplacer(issue.ID, "issue", issue.Identifier, "identifier", fmt.Sprintf(`"number":%d`, issue.Number), `"number":0`).Replace(string(raw))
+			}
+			if results[0] != results[1] {
+				t.Errorf("ordinary and admitted answers, rows, events or journal differ: %s / %s", results[0], results[1])
+			}
+		})
+	}
+}
