@@ -510,17 +510,45 @@ it('shows upload details with Create more', async () => {
   } finally { realComposer = false; error.mockRestore() }
 })
 
-async function openIssueWorkspace() {
+async function openIssueWorkspace(record?: Promise<Issue>) {
   stubEditorDom()
   const data = makeBootstrap({ userSettings: {}, comments: {}, teamMembers: [], teamSettings: {}, cycleSettings: {}, drafts: [] })
+  if (record) data.issues = []
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (record && url === '/api/issue-records/TST-1') return Response.json(await record)
     return Response.json([])
   })
-  await act(async () => { render(<MemoryRouter initialEntries={['/workspace/my-issues']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+  const path = record ? '/workspace/issue/TST-1' : '/workspace/my-issues'
+  await act(async () => { render(<MemoryRouter initialEntries={[path]}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
 }
+
+it('keeps commands above the issue draft when the issue title arrives and updates the URL', async () => {
+  let finish!: (issue: Issue) => void
+  const record = new Promise<Issue>(resolve => { finish = resolve })
+  const original = location.href
+  realComposer = true
+  try {
+    history.replaceState(null, '', '/workspace/issue/TST-1')
+    await openIssueWorkspace(record)
+    await act(async () => { window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Keep my text', teamId: 'team-1' } })) })
+    const title = screen.getByRole('textbox', { name: 'Issue title' })
+    await waitFor(() => expect(title).toHaveFocus())
+    const priority = screen.getByRole('combobox', { name: /^Change priority/ })
+    act(() => priority.focus())
+    fireEvent.keyDown(priority, { key: 'k', metaKey: true })
+    const menu = screen.getByLabelText('Command menu', { selector: 'input' })
+    expect(menu).toHaveFocus()
+    await act(async () => { finish(makeIssue()) })
+    expect(screen.getByText(/^\/workspace\/issue\/TST-1\/test-issue /)).toBeInTheDocument()
+    expect(menu).toHaveFocus()
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(priority).toHaveFocus())
+    expect(title).toHaveTextContent('Keep my text')
+  } finally { realComposer = false; history.replaceState(null, '', original) }
+})
 
 it('focuses an issue opened over a customer and returns to each draft in order', async () => {
   realComposer = true
