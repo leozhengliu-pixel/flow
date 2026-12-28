@@ -525,7 +525,7 @@ export function ProjectIssues({
     editReads.current = controller;
     return () => controller.abort();
   }, []);
-  const bulkChoices = useBulkChoices();
+  const bulkChoices = useBulkChoices(), latestBulk = useRef(0);
   const [editingLists, setEditingLists] = useState(false);
   const [nestedRoots, setNestedRoots] = useState(new Map<string, Issue>());
   const [selectionRows] = useState(createExplorerRowCache);
@@ -686,7 +686,8 @@ export function ProjectIssues({
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
           onAction={async (action, deleteRows, value) => {
-            const finish = (keep: Set<string>) => setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id))));
+            const submission = ++latestBulk.current;
+            const finish = (keep: Set<string>) => submission === latestBulk.current && setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id))));
             if (action === "labels" && bulkChoices(action, deleteRows, value, finish)) return;
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
@@ -731,7 +732,7 @@ export function ProjectIssues({
                 if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return null; }
                 return onDeleteIssues(targets, versions);
               },
-            }).then(result => { if (result !== null && !session.aborted) clearActed(); }, () => {});
+            }).then(result => { if (result !== null && !session.aborted && submission === latestBulk.current) clearActed(); }, () => {});
           }}
           onClear={() => setSelected(new Set())}
         />

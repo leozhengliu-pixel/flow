@@ -323,14 +323,15 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const listGroups = useMemo(() => groups.filter(group => !display.hiddenGroupIds.includes(group.id) && !display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [groups, display.hiddenGroupIds])
   const selection = useMyIssuesSelection(listGroups, !usesPagedList)
   const bulkRows = drillRows ? selection.selectedIssues.filter((row): row is MyIssuesRowData & { version: number } => row.version !== undefined) : issueRecords
-  const estimateDrillSelection = async (value: number) => {
+  const latestBulk = useRef(0)
+  const estimateDrillSelection = async (value: number, finish: typeof selection.finishBulk) => {
     const generation = refreshGeneration.current
     const selected = new Map(selection.selectedIssues.map(row => [row.id, row]))
     const changes = teamEstimateChanges(data, [...selected.values()], value)
     const results = await Promise.allSettled(changes.map(({ ids, estimate }) => onUpdateIssues(ids, { estimate }, bulkRows)))
     if (generation !== refreshGeneration.current) return
     for (const result of results) if (result.status === 'fulfilled') for (const issue of result.value) selected.delete(issue.id)
-    selection.finishBulk(selected.keys())
+    finish(selected.keys())
     if (selected.size) toast.error(t('Could not update estimates ({count} failed)').replace('{count}', () => String(selected.size)))
   }
   useActionGroupsForSelection(['Issues', 'Projects'])
@@ -981,9 +982,11 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       />}</>}
     </IssueExplorerSurface>
     {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions(), { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value) => {
-      if (bulkChoices(action, deleteRows, value, selection.finishBulk)) return
-      if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
-      void executeExplorerBulkAction({ action, deleteRows, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
+      const submission = ++latestBulk.current
+      const finish = (failed?: Iterable<string>) => { if (submission === latestBulk.current) selection.finishBulk(failed) }
+      if (bulkChoices(action, deleteRows, value, finish)) return
+      if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value), finish)
+      void executeExplorerBulkAction({ action, deleteRows, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) finish() }, () => {})
     }} onClear={selection.clearSelection}/>}
   </IssueRowActionsProvider>
 }

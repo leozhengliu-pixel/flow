@@ -169,7 +169,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     controller.addFilter({ id: `${field}-${option.id}-${Date.now()}`, field, fieldLabel, operator: 'is', value: option.id, valueLabel: option.label, color: option.color })
   }
   const savedRow = useStableCallback((issue: Issue) => toRow(issue, workspaceSlug, data, issueMatchesView(issue, data, projectedView)))
-  const bulkChoices = useBulkChoices()
+  const bulkChoices = useBulkChoices(), latestBulk = useRef(0)
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
     if (isIssueChoice(input)) return onUpdateIssue(row.id, input)
     const sequence = (mutationSequence.current.get(row.id) ?? 0) + 1
@@ -491,7 +491,10 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         }}
       />}
     </MyIssuesSurface>
-    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'labels' ? explorerBulkOptions(action, rowOptions(), { data, teamIds: controller.selectedIssues.map(row => row.teamId) }) : action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => { if (bulkChoices(action, rows, value, controller.finishBulk)) return; void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
+    <MyIssuesBulkActionBar selectedIssues={controller.selectedIssues} destructiveActions={['archive', 'delete']} loading={controller.bulkLoading} error={controller.bulkError} actionOptions={action => action === 'labels' ? explorerBulkOptions(action, rowOptions(), { data, teamIds: controller.selectedIssues.map(row => row.teamId) }) : action === 'status' ? workflowStatusOptions(data, controller.selectedIssues.map(issue => issue.teamId), rowOptions().status) : action === 'estimate' ? explorerEstimateBulkOptions(data, controller.selectedIssues.map(issue => issue.teamId)) : bulkOptions(action, rowOptions())} onAction={(action, rows, value) => {
+      const submission = ++latestBulk.current
+      if (bulkChoices(action, rows, value, failed => { if (submission === latestBulk.current) controller.finishBulk(failed) })) return
+      void controller.executeBulk(action, value, action === 'delete' ? () => deleteIssueSelection(rows, onDeleteIssues) : undefined) }} onClear={controller.clearSelection}/>
   </IssueRowActionsProvider>
 }
 

@@ -606,6 +606,26 @@ describe('complete issue grouping', () => {
     expect(clear).not.toBeInTheDocument()
   })
 
+  it('keeps the same selection for retry when a second bulk edit is refused', async () => {
+    const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
+    onTestFinished(() => bar.mockRestore())
+    const data = { ...dataWithGroups(0, 2), teamSettings: {} }
+    let succeed!: () => void, refuse!: () => void
+    const onUpdateIssues = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { succeed = () => resolve(data.issues) }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+    render(page(data, { onUpdateIssues }))
+    for (const box of screen.getAllByRole('checkbox', { name: 'Select issue' })) fireEvent.click(box)
+    const props = () => bar.mock.lastCall![0]
+    const selected = props().selectedIssues
+    expect(selected).toHaveLength(2)
+    for (const priority of ['1', '3']) act(() => props().onAction('priority', selected, priority))
+    expect(onUpdateIssues).toHaveBeenCalledTimes(2)
+    await act(async () => succeed())
+    await act(async () => refuse())
+    expect(props().selectedIssues).toEqual(selected)
+  })
+
   it.each(['priority', 'estimate'] as const)('keeps the second selection while two bulk %s edits overlap', async action => {
     const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
     const bar = vi.spyOn(bulk, 'MyIssuesBulkActionBar')
