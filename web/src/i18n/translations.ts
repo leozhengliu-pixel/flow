@@ -958,6 +958,7 @@ export const zhCN: Record<string, string> = {
   "Diff view": "差异视图",
   Split: "分栏",
   Unified: "统一",
+  "File no longer in this diff": "此文件已不在当前差异中",
   "No files changed": "没有文件变更",
   "No diff available": "没有可用的差异内容",
   "Comment on line": "评论行",

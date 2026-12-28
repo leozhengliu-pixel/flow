@@ -154,6 +154,15 @@ export function InitiativeDetailPage(props: Props) {
     return ids
   }, [props.presence, props.viewer.active, props.viewer.id])
   const dependencyUsers = useMemo(() => firstById(props.users), [props.users])
+  const currentProjects = useMemo(() => {
+    const statuses = firstById(props.projectStatuses)
+    return props.projects.map(project => {
+      const { lead, status } = project
+      const person = lead && (dependencyUsers.get(lead.id) ?? lead)
+      const current = statuses.get(status.id) ?? status
+      return person === lead && current === status ? project : { ...project, lead: person, status: current }
+    })
+  }, [dependencyUsers, props.projects, props.projectStatuses])
   const peopleChoices = useMemo(() => projectPeopleChoices(props.users, props.invitations, onlineUserIds, props.data.members), [onlineUserIds, props.data.members, props.invitations, props.users])
   const desktop = useDesktopSettings()
   const [detailsOpen, setDetailsOpen] = useStoredBoolean(`flow:initiative:${initiative.id}:details`, desktop)
@@ -280,12 +289,12 @@ export function InitiativeDetailPage(props: Props) {
       onOpenActivity={() => onTabChange('activity')}
       onCreateUpdate={props.onCreateUpdate}
       onUpdate={update}
-      detailsSidebar={<InitiativeSidebar {...props} labels={initiativeLabels} update={update}/>}
+      detailsSidebar={<InitiativeSidebar {...props} projects={currentProjects} labels={initiativeLabels} update={update}/>}
     >
-      {tab === 'overview' && <InitiativeOverview {...props} update={update} creatingSubParentId={creatingSubParentId} onCreatingSubParentIdChange={setCreatingSubParentId} onCreateNewProject={() => setProjectCreateOpen(true)} sidePanelOpen={detailsOpen || updatesOpen} resolvedCommentsOpen={resolvedCommentsOpen && resolvedThreadCount > 0} onResolvedCommentsClose={closeResolvedComments}/>}
+      {tab === 'overview' && <InitiativeOverview {...props} projects={currentProjects} update={update} creatingSubParentId={creatingSubParentId} onCreatingSubParentIdChange={setCreatingSubParentId} onCreateNewProject={() => setProjectCreateOpen(true)} sidePanelOpen={detailsOpen || updatesOpen} resolvedCommentsOpen={resolvedCommentsOpen && resolvedThreadCount > 0} onResolvedCommentsClose={closeResolvedComments}/>}
       {tab === 'activity' && <InitiativeActivity {...props} display={activityDisplay}/>}
-      {(tab === 'projects' || tab === 'view') && <InitiativeRoadmap {...props} healthFilter={roadmapHealth} properties={roadmapProperties} query={roadmapQuery} zoom={roadmapZoom} onZoom={changeRoadmapZoom}/>}
-      {tab === 'new' && <InitiativeNewView {...props} onCancel={() => onTabChange('projects')} onSave={createStoredView}/>}
+      {(tab === 'projects' || tab === 'view') && <InitiativeRoadmap {...props} projects={currentProjects} healthFilter={roadmapHealth} properties={roadmapProperties} query={roadmapQuery} zoom={roadmapZoom} onZoom={changeRoadmapZoom}/>}
+      {tab === 'new' && <InitiativeNewView {...props} projects={currentProjects} onCancel={() => onTabChange('projects')} onSave={createStoredView}/>}
     </InitiativePageChrome>
     <DeleteInitiativeDialog initiative={initiative} open={deleteOpen} onOpenChange={setDeleteOpen} onDelete={async () => { await props.onDelete(initiative.id); props.onBack() }}/>
     <StoredViewEditDialog open={Boolean(editingView)} view={editingView} onOpenChange={open => { if (!open) setEditingView(undefined) }} onSave={async view => { await updateStoredView(view); setEditingView(undefined); if (activeView?.id === view.id) props.onOpenView(view.slugId) }}/>
@@ -333,8 +342,8 @@ const OverviewProjectRow = memo(function OverviewProjectRow({ project, inherited
     <span className="li-project-primary"><i><ViewGlyph color={project.color} icon={normalizeProjectIcon(project.icon)}/></i><strong data-i18n-ignore>{project.name}</strong>{inherited && <small title="Included through a sub-initiative">Inherited</small>}</span>
     {projectColumns.map(property => property === 'health' ? <ProjectRowHealth key={property} project={project} known={hasUpdates}/>
       : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span>
-      : property === 'lead' ? <span key={property}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span>
-      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}
+      : property === 'lead' ? <span key={property}>{project.lead ? <Avatar avatarUrl={project.lead.avatarUrl} id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span>
+      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph color={project.status.color} name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}
   </button>
 }, sameProjectRow)
 
@@ -472,9 +481,9 @@ const RoadmapProjectCell = memo(function RoadmapProjectCell({ project, hasUpdate
     <button aria-label={`Open ${project.name}`} className="li-roadmap-project-name" onClick={() => onOpenProject(project)} type="button"><strong data-i18n-ignore>{project.name}</strong></button>
     <div className="li-roadmap-metadata">
       <ProjectRowHealth project={project} known={hasUpdates} visible={properties.health} onOpenUpdates={onOpenUpdates}/>
-      <ProjectPropertyPicker buttonClassName="li-roadmap-property" label={`Change ${project.name} status`} onChange={value => void updateProperty(project, 'status', value)} options={statusOptions} property="status" value={project.status.name}><ProjectStatusGlyph color={project.status.color} name={project.status.name} progress={project.progress} type={project.status.type}/></ProjectPropertyPicker>
+      <ProjectPropertyPicker buttonClassName="li-roadmap-property" label={`Change ${project.name} status`} onChange={value => void updateProperty(project, 'status', value)} options={statusOptions} property="status" value={project.status.id}><ProjectStatusGlyph color={project.status.color} name={project.status.name} progress={project.progress} type={project.status.type}/></ProjectPropertyPicker>
       <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.priority ? '' : 'is-hidden'}`} label={`${project.priorityLabel} Priority`} onChange={value => void updateProperty(project, 'priority', value)} options={ROADMAP_PRIORITIES} property="priority" value={ROADMAP_PRIORITY_VALUES[project.priority] ?? 'none'}><PriorityIcon priority={project.priority} size={15}/></ProjectPropertyPicker>
-      <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.lead ? '' : 'is-hidden'}`} label={project.lead?.displayName || project.lead?.name || 'No lead'} onChange={value => void updateProperty(project, 'lead', value)} options={leadOptions} property="lead" value={project.lead?.id ?? ''}>{project.lead ? <Avatar id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : <NoAssigneeIcon size={15}/>}</ProjectPropertyPicker>
+      <ProjectPropertyPicker buttonClassName={`li-roadmap-property ${properties.lead ? '' : 'is-hidden'}`} label={project.lead?.displayName || project.lead?.name || 'No lead'} onChange={value => void updateProperty(project, 'lead', value)} options={leadOptions} property="lead" value={project.lead?.id ?? ''}>{project.lead ? <Avatar avatarUrl={project.lead.avatarUrl} id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : <NoAssigneeIcon size={15}/>}</ProjectPropertyPicker>
     </div>
   </div>
 }, sameProjectRow)
@@ -548,7 +557,7 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
   const rowIndicators = useProjectUpdateIndicators(data, !shared && data.issueCollectionPaged && properties.health
     ? linked.slice(Math.floor(first / 100) * 100, Math.ceil(end / 100) * 100).map(project => project.id) : [])
   const projectHasUpdates = useProjectHasUpdates(rowIndicators, !data.issueCollectionPaged)
-  const statusOptions = useRowInput(useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.name })), [projectStatuses]))
+  const statusOptions = useRowInput(useMemo(() => projectStatuses.map<ProjectPropertyOption>((status, index) => ({ color: status.color, label: status.name, shortcut: String(index + 1), statusType: status.type, value: status.id })), [projectStatuses]))
   const leadOptions = useRowInput(useMemo<ProjectPropertyOption[]>(() => [{ label: 'No lead', shortcut: '0', value: '' }, ...users.filter(user => user.active).map(user => ({ avatarUrl: user.avatarUrl, group: 'Users from the project team', keywords: `${user.name} ${user.email}`, label: user.displayName || user.name, value: user.id }))], [users]))
   const todayOffset = (today.getFullYear() - start.getFullYear()) * 12 + today.getMonth() - start.getMonth() + (today.getDate() - 1) / 31
   const centerToday = useCallback(() => { const element = root.current; if (element) element.scrollTo({ left: Math.max(0, 315 + todayOffset * monthWidth - element.clientWidth / 2), behavior: 'smooth' }) }, [monthWidth, todayOffset])
@@ -556,7 +565,7 @@ function InitiativeRoadmap({ data, initiatives, initiative, projects, projectUpd
   const openProject = useStableCallback(onOpenProject)
   const updateProject = useStableCallback(onUpdateProject)
   const updateProperty = useStableCallback((project: Project, property: 'status' | 'priority' | 'lead', value: string) => {
-    if (property === 'status') return onUpdateProject(project.id, { statusId: projectStatuses.find(status => status.name === value)?.id })
+    if (property === 'status') return onUpdateProject(project.id, { statusId: value })
     if (property === 'priority') return onUpdateProject(project.id, { priority: ({ none: 0, urgent: 1, high: 2, medium: 3, low: 4 } as Record<string, number>)[value] ?? 0 })
     return onUpdateProject(project.id, { leadId: value })
   })

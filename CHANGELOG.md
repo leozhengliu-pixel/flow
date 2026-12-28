@@ -14,6 +14,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Lists and boards combine repeated checks during teammates’ edits and recheck totals when issues leave a partially loaded view.
 - Issue lists and boards show teammates’ changes to loaded rows and menus while group counts refresh.
 - Issue activity skips unchanged threads and history rows when a comment or reaction arrives.
+- Initiative rows show current owners, project leads and statuses. ArrowDown opens a focused roadmap status menu.
+- Rating an earlier chat reply keeps newer turns visible.
+- Chat replies beginning with lettered or Roman numeral list markers display as ordered lists.
+- Opening the agent panel on the same diff keeps your comment without a discard prompt.
+- If a file leaves a review, you can copy or discard your unsent comment beside its original path.
+- Chat time headers switch from Today to the date at local midnight without redrawing message bodies.
+- Inbox keeps unsent line comments with their reviews across tabs and notifications, and asks before leaving with drafts.
 - Long chats display ordinary sentences without loading a rich text editor for each message.
 - Chat messages load action tooltips when you hover over or focus a button.
 - Settings → Members skips unchanged rows as you search and scroll.

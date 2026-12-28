@@ -1,7 +1,7 @@
 import { Editor } from '@tiptap/core'
 import { render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
-import { AgentRichText } from './agent-rich-text'
+import { AgentRichText, MessageEditor } from './agent-rich-text'
 
 it('renders ordinary sentences without mounting an editor and keeps numbered lists and links rich', async () => {
   const mounts = vi.spyOn(Editor.prototype, 'mount')
@@ -39,4 +39,25 @@ it('renders literal text without an editor and switches to rich content as the m
     expect((await screen.findByText('more')).tagName).toBe('STRONG')
     expect(mounts).toHaveBeenCalledTimes(1)
   } finally { mounts.mockRestore() }
+})
+
+it('matches full Markdown list structure and selectable text across ordered markers', async () => {
+  const markers = ['A', 'a', 'IV', 'ii', 'aa', 'OK', 'XII', 'Dr', 'Done', 'iV', 'xlIX', 'MMXXVI', '999', '١',
+    ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => letter + 'z')]
+  const inputs = [...markers.map(marker => marker + '. Step'), 'A. Next', 'a. Test', '1. step', 'text\n', 'XII. Plan', 'Dr. Smith', 'A.', '1.', '2) step',
+    'Done.  ', 'Done.\u00a0Now', 'שלום עולם!', 'مرحبا بك.', 'www.example.com', 'example.org', '@Ada', 'Ada', 'OK 👍',
+    'What next?', 'Next, please.', 'Smith -- Jones', '(c) ...', '"quoted"', '1,234.56', 'ＴＥＳＴ！', 'A? B!', 'Thanks.']
+  const view = render(<>{inputs.map(text => <section key={text}>
+    <AgentRichText content={text}/><MessageEditor content={text} autoLinkEmails className="reference" ariaLabel="Reference"/>
+  </section>)}</>)
+  await waitFor(() => expect(view.container.querySelectorAll('.ProseMirror')).toHaveLength(2 * inputs.length))
+  function structure(element: Element) {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    return [element.textContent, range.toString(), [...element.querySelectorAll('p,ul,ol,li,a,strong,em,code,br')].map(node => [node.tagName, node.getAttribute('href')])]
+  }
+  view.container.querySelectorAll('section').forEach((section, index) => {
+    const [actual, reference] = section.querySelectorAll('[role=document]')
+    expect.soft(structure(actual), inputs[index]).toEqual(structure(reference))
+  })
 })

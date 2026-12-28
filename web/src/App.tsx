@@ -7341,7 +7341,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             onNavigate={navigateTo}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
             onSessionChange={(id, session) =>
-              setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id ? withAgentSession(current, id, session) : current)
+              setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
+                ? withAgentSession(current, id, session && mergeAgentSession(current.agentSessions?.find(item => item.id === id), session))
+                : current)
             }
           />
         )}
