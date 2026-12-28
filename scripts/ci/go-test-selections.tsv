@@ -1327,8 +1327,10 @@ dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMovedDocumentsCost
 dialect	./cmd/server	TestMovedDocumentsEditorSave
 dialect	./cmd/server	TestMovedDocumentsStatements
+dialect	./cmd/server	TestMySQLFamilyCloseSmallPacket
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMySQLMixedCollationWrites
+dialect	./cmd/server	TestMySQLTemplateCreateSmallPacket
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
 dialect	./cmd/server	TestNativeCommentJournalStatements
 dialect	./cmd/server	TestNativeDiscussionWriteGolden

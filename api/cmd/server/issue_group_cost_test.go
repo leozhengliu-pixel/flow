@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func issueGroupSQL(q string, args []any) string {
@@ -79,9 +80,14 @@ func (s *issueGroupTrace) observe(q string, args []any) {
 
 func issueGroupFixture(t *testing.T, action string, n, size int) referenceFixture {
 	t.Helper()
+	return seedIssueGroup(t, action, n, size, "", nil)
+}
+
+func seedIssueGroup(t *testing.T, action string, n, size int, childDescription string, beforeServe func(*store.SQLiteStore)) referenceFixture {
+	t.Helper()
 	var open domain.WorkflowState
 	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
-	return seedReferenceRows(t, size, 2500, 800, referenceSeedOptions{config: &cfg,
+	return seedReferenceRows(t, size, 2500, 800, referenceSeedOptions{config: &cfg, beforeServe: beforeServe,
 		seedWorkspace: func(d *domain.Bootstrap, viewer domain.User, _ []string) {
 			team := d.Teams[0].ID
 			open = *firstStateOfType(d, team, "unstarted")
@@ -96,7 +102,7 @@ func issueGroupFixture(t *testing.T, action string, n, size int) referenceFixtur
 			case "template":
 				template := domain.IssueTemplate{ID: "checklist", Title: "Checklist", Name: "Checklist", TeamID: team, Creator: viewer, CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
 				for i := 1; i < n; i++ {
-					template.SubIssues = append(template.SubIssues, domain.TemplateSubIssue{ID: fmt.Sprintf("step-%d", i), Title: "Step", TeamID: team})
+					template.SubIssues = append(template.SubIssues, domain.TemplateSubIssue{ID: fmt.Sprintf("step-%d", i), Title: "Step", TeamID: team, Description: childDescription})
 				}
 				d.IssueTemplates = append(d.IssueTemplates, template)
 			}
@@ -112,6 +118,7 @@ func issueGroupFixture(t *testing.T, action string, n, size int) referenceFixtur
 				} else {
 					parent := referenceIssue(root)
 					issue.ParentID = &parent
+					issue.Description = childDescription
 				}
 			}
 		},
@@ -139,7 +146,7 @@ func issueGroupRequest(t *testing.T, f referenceFixture, action string, n, start
 	return f.request(t, http.MethodPost, "/api/issues/batch", input), input.IssueIDs
 }
 
-func checkIssueGroup(t *testing.T, f referenceFixture, action string, n int, ids []string, w *httptest.ResponseRecorder) {
+func checkIssueGroup(t *testing.T, f referenceFixture, action string, n int, ids []string, w *httptest.ResponseRecorder) map[string]domain.Issue {
 	t.Helper()
 	if w.Code < 200 || w.Code >= 300 {
 		t.Fatalf("%s HTTP %d", action, w.Code)
@@ -205,4 +212,5 @@ func checkIssueGroup(t *testing.T, f referenceFixture, action string, n int, ids
 			t.Fatalf("wrong parent for %s", id)
 		}
 	}
+	return stored
 }

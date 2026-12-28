@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -130,6 +131,12 @@ func (c *candidateConn) QueryContext(ctx context.Context, q string, args []drive
 	query, ok := c.Conn.(driver.QueryerContext)
 	if !ok {
 		return nil, driver.ErrSkip
+	}
+	// Limit just this request's session lookup without changing the shared server.
+	if strings.HasSuffix(q, "@@SESSION.max_allowed_packet") {
+		if limit, ok := ctx.Value(issueGroupPacketKey{}).(int); ok {
+			q = "SELECT LEAST(@@SESSION.max_allowed_packet," + strconv.Itoa(limit) + ")"
+		}
 	}
 	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
 	if trace == nil {
