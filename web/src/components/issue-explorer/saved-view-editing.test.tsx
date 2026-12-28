@@ -2,9 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
+import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
 import { makeBootstrap, makeIssue, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
@@ -279,6 +280,46 @@ describe('editing a saved view', () => {
     expect(update).toHaveBeenCalledOnce()
     expect({ ...remote, ...update.mock.calls[0][1] }).toMatchObject(choice === 'icon'
       ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
+  })
+
+  it.each(['bucket', 'bucket wide', 'clear', 'F', 'Shift+V'])('locks %s outside the draft until a refused save releases it', async action => {
+    const media = window.matchMedia.bind(window)
+    const desktop = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY || (action === 'bucket wide' && query === '(min-width: 801px)') }))
+    onTestFinished(() => { desktop.mockRestore() })
+    const { data, savedView } = setup({ filters: [urgent] })
+    if (action === 'clear') data.issues = data.issues.filter(issue => issue.priority !== 1)
+    let refuse!: () => void
+    const update = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockRejectedValue(new Error('Refused'))
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'Renamed' } })
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const button = () => action.startsWith('bucket') ? within(screen.getByRole('tabpanel', { name: 'Assignees' })).getByRole('button')
+      : screen.getByRole('button', { name: 'Clear Filters' })
+    const key = () => fireEvent.keyDown(document.body, action === 'F' ? { key: 'f' } : { key: 'V', shiftKey: true })
+    const shortcut = action === 'F' || action === 'Shift+V'
+    save()
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+    if (shortcut) expect(key()).toBe(true)
+    else {
+      const control = button()
+      fireEvent.click(control)
+      expect.soft(control).toBeDisabled()
+    }
+    await act(async () => refuse())
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+    if (shortcut) {
+      expect(key()).toBe(false)
+      if (action === 'F') expect(await screen.findByRole('option', { name: 'Priority' })).toBeVisible()
+      else expect(await screen.findByRole('combobox', { name: 'Grouping' })).toBeVisible()
+    } else {
+      expect(button()).toBeEnabled()
+      fireEvent.click(button())
+      if (action.startsWith('bucket')) expect(screen.getByRole('button', { name: 'Assignee values' })).toBeVisible()
+      else expect(screen.getByText('High one')).toBeVisible()
+    }
   })
 
   it('locks the clear filters shortcut until a refused save releases the draft', async () => {
