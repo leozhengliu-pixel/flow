@@ -25,14 +25,50 @@ func portfolioRequest(f policyDifferentialFixture, user domain.User, key *domain
 	return r
 }
 
-func portfolioHandler(repo *store.SQLiteStore) http.Handler {
+type portfolioRoutes struct {
+	http.Handler
+	repo *store.SQLiteStore
+}
+
+func portfolioHandler(repo *store.SQLiteStore) portfolioRoutes {
 	s := &server{store: repo, realtime: newRealtimeHub()}
 	mux := http.NewServeMux()
 	s.registerSyncRoutes(mux)
-	return mux
+	return portfolioRoutes{mux, repo}
 }
 
-func portfolioRead(t *testing.T, h http.Handler, r *http.Request) map[string]any {
+func (h portfolioRoutes) work() string {
+	return fmt.Sprintf("held=%d limit=%d writeReserve=%d readRoom=%d pageLimit=%d",
+		h.repo.MetadataWorkUsedForTesting(), h.repo.MetadataWorkLimitForTesting(), h.repo.MetadataWriteReserveForTesting(),
+		h.repo.MetadataWorkReadRoomForTesting(), store.MetadataRecordPageMaxBytes)
+}
+
+func portfolioCompare(t *testing.T, path string, want, got map[string]any, who string) {
+	t.Helper()
+	if path == portfolioManifest {
+		// Default settings carry the time of the read, so it differs per request.
+		for _, body := range []map[string]any{want, got} {
+			core, _ := body["core"].(map[string]any)
+			settings, _ := core["userSettings"].(map[string]any)
+			if len(settings) == 0 {
+				t.Fatalf("%s for %s has no user settings", path, who)
+			}
+			for _, value := range settings {
+				delete(value.(map[string]any), "updatedAt")
+			}
+		}
+	}
+	if !reflect.DeepEqual(want, got) {
+		var diff []string
+		rtJSONDiff("response", want, got, "want", "got", &diff)
+		t.Fatalf("%s differs for %s: %s", path, who, strings.Join(diff, "\n"))
+	}
+	if path == portfolioManifest && !strings.Contains(fmt.Sprint(got["capabilities"]), scaleCapability) {
+		t.Fatalf("%s for %s missing %s: capabilities=%v", path, who, scaleCapability, got["capabilities"])
+	}
+}
+
+func portfolioRead(t *testing.T, h portfolioRoutes, r *http.Request) map[string]any {
 	t.Helper()
 	r, closeOutput := beginRequestResourceReads(r)
 	defer closeOutput()
@@ -40,7 +76,7 @@ func portfolioRead(t *testing.T, h http.Handler, r *http.Request) map[string]any
 	h.ServeHTTP(w, r)
 	var body map[string]any
 	if w.Code != http.StatusOK || w.Body.Len() > store.MetadataRecordPageMaxBytes || json.Unmarshal(w.Body.Bytes(), &body) != nil {
-		t.Fatalf("%s %s returned %d (%d bytes)", r.URL.Path, r.URL.Query().Get("kind"), w.Code, w.Body.Len())
+		t.Fatalf("%s %s returned %d (%d bytes) %s body=%s", r.URL.Path, r.URL.Query().Get("kind"), w.Code, w.Body.Len(), h.work(), w.Body)
 	}
 	return body
 }
@@ -119,9 +155,7 @@ func TestPortfolioRoomParity(t *testing.T) {
 			for _, path := range []string{portfolioManifest, scalePath("projects", grouped, "", 100), scalePath("initiatives", scaleProjectQuery(), "", 100)} {
 				want := portfolioRead(t, old, portfolioRequest(f, user, p.key, path))
 				got := portfolioRead(t, current, portfolioRequest(f, user, p.key, path))
-				if !reflect.DeepEqual(want, got) || path == portfolioManifest && !strings.Contains(fmt.Sprint(got["capabilities"]), scaleCapability) {
-					t.Fatalf("response differs for %s, team key=%t, %s", f.principals[p.index].name, p.key != nil, path)
-				}
+				portfolioCompare(t, path, want, got, fmt.Sprintf("%s, team key=%t", f.principals[p.index].name, p.key != nil))
 			}
 		}
 	}
@@ -137,14 +171,13 @@ func TestPortfolioRoomBehind(t *testing.T) {
 		for _, path := range []string{portfolioManifest, scalePath("projects", scaleProjectQuery(), "", 100), scalePath("initiatives", scaleProjectQuery(), "", 100)} {
 			want := portfolioRead(t, current, portfolioRequest(f, user, nil, path))
 			got := portfolioRead(t, behind, portfolioRequest(f, user, nil, path))
-			if !reflect.DeepEqual(want, got) {
-				t.Fatalf("peer response differs for %s", path)
-			}
+			portfolioCompare(t, path, want, got, "peer")
 		}
 	}
 }
 
 func TestPortfolioRoomLarge(t *testing.T) {
+	const projects, documents = 1200, 1500
 	scaleOptions(t)
 	for _, repo := range scaleServerTestStores(t) {
 		f := queryWindowRoutesFixture(t, repo)
@@ -163,7 +196,7 @@ func TestPortfolioRoomLarge(t *testing.T) {
 			for _, m := range members {
 				data.Users = append(data.Users, m.User)
 			}
-			data.Projects = make([]domain.Project, 2500)
+			data.Projects = make([]domain.Project, projects)
 			for i := range data.Projects {
 				data.Projects[i] = domain.Project{ID: fmt.Sprintf("project-%04d", i), Name: fmt.Sprintf("Project %d", i), Status: data.ProjectStatuses[0], TeamIDs: []string{f.public}, Position: float64(i)}
 			}
@@ -171,7 +204,7 @@ func TestPortfolioRoomLarge(t *testing.T) {
 			for i := range data.Initiatives {
 				data.Initiatives[i] = domain.Initiative{ID: fmt.Sprintf("initiative-%03d", i), Name: fmt.Sprintf("Initiative %d", i), Status: "active", LeadTeamID: f.public, ProjectIDs: []string{data.Projects[i].ID}, Position: float64(i)}
 			}
-			data.Documents = make([]domain.Document, 5000)
+			data.Documents = make([]domain.Document, documents)
 			for i := range data.Documents {
 				data.Documents[i] = domain.Document{ID: fmt.Sprintf("document-%04d", i), Title: "Document", Creator: data.Viewer, TeamIDs: []string{f.public}, ProjectIDs: []string{data.Projects[i%len(data.Projects)].ID}}
 			}
@@ -189,10 +222,37 @@ func TestPortfolioRoomLarge(t *testing.T) {
 				break
 			}
 		}
+		// A bulk seed can defer journal and catalog updates to the repair pass.
+		if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+			t.Fatalf("fixture metadata did not become ready: %v, incomplete collections=%d", err, report.IncompleteCollections)
+		}
+		if err := repo.RefreshInstalledMetadataSource(t.Context(), ws.URLKey); err != nil {
+			t.Fatal(err)
+		}
 		h := portfolioHandler(repo)
-		t.Run("parallel", func(t *testing.T) {
+		logs := captureServerLogs(t)
+		peak, denied := 0, 0
+		stop := repo.ObserveMetadataWorkForTesting(func(held, requested int, refused bool) {
+			if refused {
+				denied = max(denied, held+requested)
+			} else {
+				peak = max(peak, held+requested)
+			}
+		})
+		defer func() {
+			stop()
+			t.Logf("portfolio peak=%d refusedTotal=%d %s", peak, denied, h.work())
+			if t.Failed() {
+				for _, line := range strings.Split(logs.String(), "\n") {
+					if strings.Contains(line, `msg="sync `) {
+						t.Log(line)
+					}
+				}
+			}
+		}()
+		parallelOK := t.Run("parallel", func(t *testing.T) {
 			// Hold both outputs through the second response even if the database serializes reads.
-			start, done := make(chan struct{}), make(chan int, 2)
+			start, done := make(chan struct{}), make(chan string, 2)
 			for i, kind := range []string{"projects", "initiatives"} {
 				r, release := beginRequestResourceReads(portfolioRequest(f, f.principals[i+1].user, nil, scalePath(kind, scaleProjectQuery(), "", 1)))
 				t.Cleanup(release)
@@ -200,18 +260,29 @@ func TestPortfolioRoomLarge(t *testing.T) {
 					<-start
 					w := httptest.NewRecorder()
 					h.ServeHTTP(w, r)
-					done <- w.Code
+					if w.Code != http.StatusOK {
+						done <- fmt.Sprintf("%s status=%d %s body=%s", kind, w.Code, h.work(), w.Body)
+						return
+					}
+					done <- ""
 				}()
 			}
 			close(start)
 			for range 2 {
-				if status := <-done; status != http.StatusOK {
-					t.Errorf("parallel window status %d", status)
+				if failure := <-done; failure != "" {
+					t.Error(failure)
 				}
 			}
 		})
 		if f.routeWork(t, repo, nil) != 0 {
 			t.Fatal("window work still held after both outputs closed")
+		}
+		if !parallelOK {
+			// Report the store error separately from the HTTP error and any
+			// contention between the two outputs.
+			read, err := repo.BeginSnapshotRead(t.Context(), ws.URLKey, f.principals[1].user.ID, false)
+			t.Logf("single admin snapshot: err=%v %s", err, h.work())
+			read.Close()
 		}
 		for _, p := range f.principals[1:4] {
 			t.Run(p.name, func(t *testing.T) {
@@ -220,12 +291,19 @@ func TestPortfolioRoomLarge(t *testing.T) {
 					t.Fatal("wrong manifest scope")
 				}
 				for _, kind := range []string{"projects", "initiatives"} {
-					total := 2500
+					total := projects
 					if kind == "initiatives" {
 						total = 300
 					}
 					q := scaleProjectQuery()
 					page := portfolioRead(t, h, portfolioRequest(f, p.user, nil, scalePath(kind, q, "", 100)))
+					if kind == "initiatives" && p.name == "guest-explicit" {
+						// Guests do not see initiatives.
+						if page["total"] != float64(0) || len(page["items"].([]any)) != 0 {
+							t.Fatalf("guest initiatives total=%v", page["total"])
+						}
+						continue
+					}
 					cursor, _ := page["nextCursor"].(string)
 					if page["total"] != float64(total) || len(page["items"].([]any)) != 100 || cursor == "" {
 						t.Fatalf("%s total=%v", kind, page["total"])

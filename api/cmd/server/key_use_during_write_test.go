@@ -198,14 +198,19 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 				t.Fatal(err)
 			}
 			if blocked {
+				// A test view mirrors key use with an unknown revision. Install
+				// the first commit so the next point read sees a known stale copy.
+				if err := view.ReloadWorkspace(ctx, ws); err != nil {
+					t.Fatal(err)
+				}
 				if err := repo.RecordAPIKeyUse(ctx, ws, second, ""); err != nil {
 					t.Fatal(err)
 				}
 				if err := repo.DrainCredentialActivity(ctx); err != nil {
 					t.Fatal(err)
 				}
-				if next, err := view.WorkspacePeerState(ctx, ws); err != nil || next.Current || next.MetadataRevision != lag.MetadataRevision+1 {
-					t.Fatalf("second key publication: %v", err)
+				if next, err := view.WorkspacePeerState(ctx, ws); err != nil || next.Current || next.InstalledRevision != lag.MetadataRevision || next.MetadataRevision != lag.MetadataRevision+1 {
+					t.Fatalf("second key publication installed=%d SQL=%d want=%d/%d: %v", next.InstalledRevision, next.MetadataRevision, lag.MetadataRevision, lag.MetadataRevision+1, err)
 				}
 				started := make(chan struct{})
 				leader := heldKeyUseRefresh{ctx, sync.OnceFunc(func() {
@@ -250,10 +255,10 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 		elapsed := time.Since(waitStart)
 		if wantStatus == http.StatusServiceUnavailable {
 			if elapsed > 2500*time.Millisecond || client.Err() != nil || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "authorization_busy") {
-				t.Fatalf("refresh deadline after %s: %d", elapsed, w.Code)
+				t.Fatalf("refresh deadline after %s: status=%d attempts=%d waits=%d body=%s", elapsed, w.Code, attempts, waits, w.Body)
 			}
 		} else if client.Err() != context.Canceled || elapsed >= 2*time.Second {
-			t.Fatalf("client cancellation after %s: %d", elapsed, w.Code)
+			t.Fatalf("client cancellation after %s: status=%d attempts=%d waits=%d body=%s", elapsed, w.Code, attempts, waits, w.Body)
 		}
 	}
 	release()
@@ -261,7 +266,7 @@ func checkKeyUseDuringWrite(t *testing.T, wantStatus, wantAttempts int) {
 		t.Fatal(err)
 	}
 	if w.Code != wantStatus || attempts != wantAttempts || waits != wantAttempts-1 {
-		t.Fatalf("status=%d attempts=%d waits=%d", w.Code, attempts, waits)
+		t.Fatalf("status=%d attempts=%d waits=%d body=%s", w.Code, attempts, waits, w.Body)
 	}
 	if wantAttempts == 6 && (!policyRead || !strings.Contains(w.Body.String(), "authorization_busy")) {
 		t.Fatal("expected authorization retry exhaustion")
