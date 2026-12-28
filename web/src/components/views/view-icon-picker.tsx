@@ -28,7 +28,7 @@ export function ViewGlyph({ className, color = DEFAULT_VIEW_COLOR, icon = DEFAUL
   return <svg aria-hidden="true" className={`${styles.glyph} ${className ?? ''}`} fill="currentColor" style={{ color, ...style }} viewBox="0 0 16 16"><use href={`#${assetIcon}`}/></svg>
 }
 
-export function ViewIconPicker({ disabled = false, align = 'start', ariaLabel, color = DEFAULT_VIEW_COLOR, icon = DEFAULT_VIEW_ICON, onChange, prependIcons = [], prependTeam = false, surface = 'card', triggerClassName, triggerContent }: { disabled?: boolean; align?: 'start' | 'center' | 'end'; ariaLabel?: string; color?: string; icon?: string; onChange: (visual: ViewVisual) => void; prependIcons?: string[]; prependTeam?: boolean; /** The reference app tints the picker by elevation: `page` over a page (project, initiative, document), `card` over a settings card or dialog. */ surface?: 'page' | 'card'; triggerClassName?: string; /** Replaces the glyph inside the trigger (e.g. a loop template's icon). */ triggerContent?: ReactNode }) {
+export function ViewIconPicker({ disabled = false, align = 'start', ariaLabel, color = DEFAULT_VIEW_COLOR, icon = DEFAULT_VIEW_ICON, onChange, onIconSelect, prependIcons = [], prependTeam = false, surface = 'card', triggerClassName, triggerContent }: { disabled?: boolean; align?: 'start' | 'center' | 'end'; ariaLabel?: string; color?: string; icon?: string; onChange: (visual: ViewVisual) => void; onIconSelect?: (icon: string) => void; prependIcons?: string[]; prependTeam?: boolean; /** The reference app tints the picker by elevation: `page` over a page (project, initiative, document), `card` over a settings card or dialog. */ surface?: 'page' | 'card'; triggerClassName?: string; /** Replaces the glyph inside the trigger (e.g. a loop template's icon). */ triggerContent?: ReactNode }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<'icons' | 'emojis'>('icons')
@@ -63,7 +63,12 @@ export function ViewIconPicker({ disabled = false, align = 'start', ariaLabel, c
     setDraftColor(normalized)
     onChange({ icon, color: normalized })
   }
-  const chooseIcon = (nextIcon: string) => { if (disabled) return; onChange({ icon: nextIcon, color: draftColor }); setOpen(false) }
+  const chooseIcon = (nextIcon: string) => {
+    if (disabled) return
+    onIconSelect?.(nextIcon)
+    onChange({ icon: nextIcon, color: draftColor })
+    setOpen(false)
+  }
   const focusGridItem = (index: number) => {
     const items = gridRef.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])')
     if (!items?.length) return

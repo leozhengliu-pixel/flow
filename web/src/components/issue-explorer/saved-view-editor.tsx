@@ -92,10 +92,9 @@ export function SavedViewEditor({ actions, settingsChanged, ariaLabel = 'New vie
   const targetLabel = (option: SavedViewTarget) => option.scope === 'team' || option.labelIsEntityName || !['Personal', 'Workspace'].includes(option.label) ? option.label : t(option.label)
   return <div className={styles.card}><section className={styles.editor} data-mode={mode} aria-label={t(ariaLabel)}>
     <div className={styles.header}>
-      <ViewIconPicker disabled={saving} ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} triggerClassName={styles.icon} onChange={next => {
-        if (next.icon !== shownIcon) { setIconTouched(true); setIcon(next.icon) }
-        if (next.color.toLowerCase() !== color.toLowerCase()) setColor(next.color)
-      }}/>
+      <ViewIconPicker disabled={saving} ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} triggerClassName={styles.icon}
+        onIconSelect={next => { setIconTouched(true); setIcon(next) }}
+        onChange={next => { if (next.color.toLowerCase() !== color.toLowerCase()) setColor(next.color) }}/>
       <div className={styles.fields}>
         <input readOnly={saving} className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
         <input readOnly={saving} className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>

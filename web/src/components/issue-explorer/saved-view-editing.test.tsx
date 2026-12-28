@@ -232,6 +232,27 @@ describe('editing a saved view', () => {
     expect(update.mock.calls[0][1].display).toMatchObject({ layout: 'board', showEmptyGroups: true })
   })
 
+  it.each(['icon', 'color'])('saves only the chosen %s when the picker shows a suggested icon', async choice => {
+    const user = userEvent.setup()
+    const { data, savedView } = setup({ icon: 'CustomView' })
+    const update = vi.fn().mockResolvedValue(savedView)
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    await addPriorityFilter(user, /Urgent/)
+    await user.click(screen.getByLabelText('Choose icon'))
+    const alert = screen.getByRole('button', { name: 'Alert' })
+    expect(alert).toHaveAttribute('data-selected', 'true')
+    if (choice === 'icon') await user.click(alert)
+    else {
+      await user.click(screen.getByRole('radio', { name: 'Yellow' }))
+      await user.keyboard('{Escape}')
+    }
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, {
+      filters: [expect.objectContaining({ field: 'priority' })],
+      ...(choice === 'icon' ? { icon: 'Alert' } : { color: '#f2c94c' }),
+    })
+  })
+
   it('saves an edit to just the filters', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup()
