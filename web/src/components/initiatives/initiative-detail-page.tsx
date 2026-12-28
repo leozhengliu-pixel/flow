@@ -201,6 +201,22 @@ export function InitiativeDetailPage(props: Props) {
   const initiativeLabels = useMemo(() => labelsForResource(props.labels, 'initiative', props.labelGroups), [props.labelGroups, props.labels])
   const changeTab = useStableCallback(onTabChange)
   const createLabel = useStableCallback(props.onCreateLabel)
+  const createInitiative = useStableCallback(props.onCreateInitiative)
+  const updateInitiative = useStableCallback(onUpdate)
+  const remind = useStableCallback((remindAt: string) => props.onCreateReminder(initiative.id, remindAt))
+  const createChild = useStableCallback(() => {
+    if (tab !== 'overview') onTabChange('overview')
+    setCreatingSubParentId(initiative.id)
+  })
+  // The copy submenu also reads the current page URL.
+  const actionsMenu = useDepsSnapshot([initiative, props.initiatives, props.users, props.teams, props.labels, props.viewer,
+    pulseSubscribed, location.href, createInitiative, createLabel, updateInitiative, remind, createChild, changeTab, update],
+  () => <InitiativeActionsMenu initiative={initiative} initiatives={props.initiatives} users={props.users} teams={props.teams}
+    labels={props.labels} viewer={props.viewer} pulseSubscribed={pulseSubscribed} onCreateInitiative={createInitiative}
+    onCreateLabel={createLabel} onUpdateInitiative={updateInitiative} onCreateReminder={remind} onCreateSubInitiative={createChild}
+    onDelete={() => setDeleteOpen(true)} onNewUpdate={() => setUpdatesOpen(true)} onShowActivity={() => changeTab('activity')} onUpdate={update}/>)
+  const notificationMenu = useMemo(() => <InitiativeNotificationMenu initiative={initiative} pulseSubscribed={pulseSubscribed}
+    onUpdate={update}/>, [initiative, pulseSubscribed, update])
   const sidebar = useDepsSnapshot([initiative, props.initiatives, props.initiativeUpdates, props.users, props.teams,
     initiativeLabels, props.labelGroups, currentProjects, props.projectUpdates, props.viewer, update, createLabel, changeTab],
   () => <InitiativeSidebar {...props} projects={currentProjects} labels={initiativeLabels} update={update}
@@ -275,10 +291,10 @@ export function InitiativeDetailPage(props: Props) {
       <button className="li-detail-all" onClick={props.onBack} type="button">Initiatives</button><ChevronRight className="li-detail-separator" size={12}/>
       <button className="li-detail-crumb" data-i18n-ignore onClick={() => onTabChange('overview')} type="button"><ViewGlyph color={initiative.color} icon={initiative.icon || 'Initiative'}/><strong>{initiative.name}</strong></button>
       <button aria-checked={initiative.favorite} aria-label={t(initiative.favorite ? 'Remove from favorites' : 'Add to favorites')} title={initiative.favorite ? t('Remove from favorites') : undefined} className={initiative.favorite ? 'is-active' : ''} onClick={() => update({ favorite: !initiative.favorite })} role="switch" type="button"><Star className="li-detail-desktop-icon" fill={initiative.favorite ? 'currentColor' : 'none'} size={14}/>{initiative.favorite ? <FlowFavoriteFilledIcon className="li-detail-phone-icon"/> : <FlowFavoriteIcon className="li-detail-phone-icon"/>}</button>
-      <InitiativeActionsMenu initiative={initiative} initiatives={props.initiatives} users={props.users} teams={props.teams} labels={props.labels} viewer={props.viewer} onCreateInitiative={props.onCreateInitiative} onCreateLabel={props.onCreateLabel} onUpdateInitiative={props.onUpdate} pulseSubscribed={pulseSubscribed} onCreateReminder={remindAt => props.onCreateReminder(initiative.id, remindAt)} onCreateSubInitiative={() => { if (tab !== 'overview') onTabChange('overview'); setCreatingSubParentId(initiative.id) }} onDelete={() => setDeleteOpen(true)} onNewUpdate={() => setUpdatesOpen(true)} onShowActivity={() => onTabChange('activity')} onUpdate={update}/>
+      {actionsMenu}
       <span/>
       <button aria-label="Copy page URL" className="li-detail-copy" onClick={() => void navigator.clipboard.writeText(window.location.href).then(() => toast.success('Initiative URL copied'))} type="button"><Link2 className="li-detail-desktop-icon" size={14}/><FlowUrlIcon className="li-detail-phone-icon"/></button>
-      <InitiativeNotificationMenu initiative={initiative} pulseSubscribed={pulseSubscribed} onUpdate={update}/>
+      {notificationMenu}
       {tab !== 'activity' && <AddProjectMenu initiative={initiative} projects={props.projects} onCreateNew={() => setProjectCreateOpen(true)} onUpdate={update} hierarchy={tab === 'overview' ? { initiatives: props.initiatives, onCreateSubInitiative: () => setCreatingSubParentId(initiative.id), onUpdateInitiative: props.onUpdate } : undefined}/>} 
     </header>
     <div className="li-detail-toolbar"><nav>{(['overview', 'activity', 'projects'] as InitiativeRouteTab[]).map(item => <a aria-current={tab === item ? 'page' : undefined} href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/${item}`)} key={item} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); onTabChange(item) }}><span>{titleCase(item)}</span></a>)}{storedViews.map(view => <ContextMenu.Root key={view.id}><ContextMenu.Trigger asChild><a aria-current={activeView?.id === view.id ? 'page' : undefined} aria-label={view.name} className="li-saved-view-tab" data-i18n-ignore href={location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)} onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey) return; event.preventDefault(); props.onOpenView(view.slugId) }}><ViewGlyph color={view.color} icon={view.icon}/><span>{view.name}</span></a></ContextMenu.Trigger><ContextMenu.Portal><ContextMenu.Content data-flow-motion="floating" className="li-menu li-saved-view-menu"><ContextMenu.Item onSelect={() => void navigator.clipboard.writeText(`${location.origin}${location.pathname.replace(/\/(overview|activity|projects|view\/[^/]+)$/, `/view/${view.slugId}`)}`)}><Copy size={14}/>Copy link</ContextMenu.Item><ContextMenu.Item onSelect={() => void updateStoredView({ ...view, favorite: !view.favorite })}><Star fill={view.favorite ? 'currentColor' : 'none'} size={14}/>{view.favorite ? 'Unfavorite' : 'Favorite'}</ContextMenu.Item><ContextMenu.Separator/><ContextMenu.Item onSelect={() => setEditingViewId(view.id)}><Edit3 size={14}/>Edit…</ContextMenu.Item><ContextMenu.Item onSelect={() => void duplicateStoredView(view)}><Copy size={14}/>Duplicate…</ContextMenu.Item><ContextMenu.Item className="danger" onSelect={() => setDeletingView(view)}><Trash2 size={14}/>Delete</ContextMenu.Item></ContextMenu.Content></ContextMenu.Portal></ContextMenu.Root>)}{tab === 'new' ? <a aria-current="page" className="li-new-view-tab" href={location.pathname}><ViewGlyph color="#8a8f98" icon="CustomView"/><span>New view</span><Edit3 size={11}/></a> : <button data-add-view="" aria-label="Add new view" onClick={() => onTabChange('new')} type="button"><AddViewIcon className="li-detail-desktop-icon"/><AddViewIcon className="li-detail-phone-icon"/></button>}</nav><div>

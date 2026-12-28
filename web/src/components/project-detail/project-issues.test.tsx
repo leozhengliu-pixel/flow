@@ -1,3 +1,4 @@
+import * as filterMenus from '@/components/my-issues/my-issues-filter-menu'
 import { ProjectLeadPicker } from '@/components/projects-page/project-lead-picker'
 import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -260,4 +261,33 @@ testLocalizedStyle('project lead icon', t => {
   loadStyleRules('components/project-detail/project-detail-page', '.project-overview__properties .mini-property-trigger')
   const lead = screen.getByLabelText(t('Change Lead. Current value is none'))
   expect(getComputedStyle(lead.querySelector('svg')!).color).toBe('var(--phone-icon-fg)')
+})
+
+it('reuses the closed project filter and opens with the current scope, choices and filter count', async () => {
+  const draws = vi.spyOn(filterMenus, 'MyIssuesFilterMenu')
+  onTestFinished(() => draws.mockRestore())
+  const user = userEvent.setup()
+  const change = vi.fn()
+  const filter = { id: 'priority', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' } as const
+  const page = (name: string, active = false) => {
+    const data = makeBootstrap()
+    data.users = [{ ...data.viewer, displayName: name }]
+    return <I18nProvider><ProjectIssueFilterMenu issueData={data} issues={data.issues} projectId={name}
+      filters={active ? [filter] : []} onChange={name === 'Current' ? change : vi.fn()}/></I18nProvider>
+  }
+  const view = render(page('First'))
+  const trigger = screen.getByLabelText('Add filter')
+  expect(draws).toHaveBeenCalled()
+  draws.mockClear()
+  view.rerender(page('Next'))
+  expect.soft(draws.mock.calls.length).toBe(0)
+  view.rerender(page('Next', true))
+  expect(trigger).toHaveAttribute('data-active', 'true')
+  expect(trigger).toHaveTextContent('1')
+  view.rerender(page('Current', true))
+  await user.pointer({ keys: '[TouchA]', target: trigger })
+  expect(draws.mock.lastCall?.[0].issueCountScope?.query.projectId).toBe('Current')
+  fireEvent.mouseMove(screen.getByRole('option', { name: 'Creator' }))
+  await user.click(await screen.findByRole('option', { name: /^Current/ }))
+  expect(change).toHaveBeenCalledWith([filter, expect.objectContaining({ field: 'creator', value: 'user-1' })])
 })
