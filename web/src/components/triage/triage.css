@@ -12,6 +12,9 @@
   color: var(--text);
 }
 
+.flow-triage-refresh { flex: none; text-align: center; font-size: 13px; line-height: 44px; }
+.flow-triage-refresh button { min-height: 44px; padding: 0 12px; color: var(--accent-primary); text-decoration: underline; }
+
 .flow-triage-list {
   min-height: 0;
   height: 100%;

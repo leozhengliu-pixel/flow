@@ -1,6 +1,6 @@
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useBylineUsers } from '@/hooks/use-byline-users'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { useStableCallback } from '@/hooks/use-latest-ref'
 import { DeferredMenu } from '@/components/ui/deferred-menu'
@@ -222,7 +222,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   if (!enabled) return <TriageDisabledPage team={team} onOpenSettings={onNavigate ? () => onNavigate(settingsPath(data.workspace.urlKey, 'team', team.key, 'triage')) : undefined}/>
 
-  const rows = error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
+  const rows = shown && pending ? null : error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
     key={issue.id}
     id={issue.id}
     href={issuePath(data.workspace.urlKey, issue)}
@@ -249,17 +249,14 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
       onBlurCapture={() => { focusedRow.current = undefined }}>{rows}</div>
   </div>
 
-  // Portalled menu actions also pass through the detail's React capture handlers.
-  const block = pending ? (event: React.SyntheticEvent) => { event.preventDefault(); event.stopPropagation() } : undefined
-  const content = shown ? (controlled ? detail : renderIssue?.(shown)) : undefined
-  const selection = content == null ? undefined : <div key={JSON.stringify([scope, shown?.id])} style={{ display: 'contents' }}
-    inert={pending} onBlurCapture={block} onClickCapture={block} onPointerDownCapture={block} onSubmitCapture={block}
-    onKeyDownCapture={event => { if (event.key !== 'Escape') block?.(event) }}>{content}</div>
+  const selection = shown && <Fragment key={JSON.stringify([scope, shown.id])}>{controlled ? detail : renderIssue?.(shown)}</Fragment>
   const rightPane = selection ?? ((loading || error) && !issues.length
     ? <div className="flow-triage-not-selected" aria-busy={loading || undefined}/>
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)
 
-  return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(shown && !error)}>
+  return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(shown)}>
+    {shown && <div className="flow-triage-refresh" role="status" tabIndex={loading ? 0 : undefined}>{loading && t('Loading triage')}</div>}
+    {shown && error && <div className="flow-triage-refresh" role="alert">{t(error)} <button type="button" onClick={retry}>{t('Try again')}</button></div>}
     <IssuesSplitViewPage surface="triage" list={list} detail={rightPane} aria-label={t('Triage split view')}/>
     {menuAction ? <TriageActionDialogs issue={menuAction.issue} data={data} open={menuAction.kind} onOpenChange={kind => setMenuAction(kind ? { ...menuAction, kind } : undefined)} onDone={settle}/> : null}
     {responsibilityOpen ? <TriageResponsibilityDialog data={data} team={team} open onOpenChange={setResponsibilityOpen} onSaved={() => onReload?.()}/> : null}
