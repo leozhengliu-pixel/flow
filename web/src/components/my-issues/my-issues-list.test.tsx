@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { labelChoice } from '@/lib/labels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
 import { readFileSync } from 'node:fs'
@@ -657,4 +658,23 @@ it.each(['kept', 'removed', 'disabled', 'renamed'])('transfers the highlighted l
     await userEvent.keyboard('{Home}{Enter}')
     expect(change).toHaveBeenCalledExactlyOnceWith(row, 'removeLabel', 'a')
   }
+})
+
+it('closes the status picker before its own choice moves the row', async () => {
+  const change = vi.fn()
+  const options = explorerPropertyOptions(makeBootstrap())
+  function List() {
+    const [moved, setMoved] = useState(false)
+    const state = moved ? backlog : started
+    const row = issueToExplorerRow(makeIssue({ state }), 'flow')
+    return <MyIssuesList propertyOptions={options} groups={[{ id: state.id, label: state.name, issues: [row] }]}
+      displayProperties={new Set(['status'])} onPropertyChange={(_, property, id) => { change(property, id); setMoved(true) }}/>
+  }
+  render(<I18nProvider><List/></I18nProvider>)
+  await userEvent.click(screen.getByRole('combobox', { name: /Change status/ }))
+  await userEvent.type(await screen.findByRole('textbox'), 'Backlog{Enter}')
+  const trigger = await screen.findByRole('combobox', { name: /Current status is Backlog/ })
+  expect.soft(trigger).toHaveAttribute('aria-expanded', 'false')
+  await userEvent.keyboard('{Enter}')
+  expect(change).toHaveBeenCalledExactlyOnceWith('status', backlog.id)
 })

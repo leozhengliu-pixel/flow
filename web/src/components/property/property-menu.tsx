@@ -177,7 +177,11 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     const person = optionPerson(option, label, directory.users)
     return person ? { ...option, label: displayUserName({displayName:person.displayName || option.label,name:person.name && person.name!==person.id ? person.name : option.label}), person } : option
   }) : [], [present, options, directory.users, label, labelPicker, labelColors])
-  const setOpen = (next: boolean) => { setLocalOpen(next); onOpenChange?.(next) }
+  const setOpen = (next: boolean) => {
+    if (!next && row?.moves.get(row.id)?.label === label) row.moves.delete(row.id)
+    setLocalOpen(next)
+    onOpenChange?.(next)
+  }
   const [activeTrigger, setActiveTrigger] = useState<string>()
   const [hoverOpen, setHoverOpen] = useState(false)
   // A press hides the tooltip before click opens the menu. Escape returns focus
