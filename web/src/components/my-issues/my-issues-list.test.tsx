@@ -12,7 +12,7 @@ import { loadChineseDictionary } from '@/i18n/translate'
 import { PeopleProvider } from '@/components/property/people-provider'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
-import { label, makeBootstrap, makeIssue, project, teammate, viewer } from '@/test/fixtures'
+import { backlog, label, makeBootstrap, makeIssue, project, started, teammate, viewer } from '@/test/fixtures'
 import { WorkspaceStoreProvider } from '@/store/application-store-context'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
@@ -355,6 +355,73 @@ describe('MyIssuesList label preview', () => {
 })
 
 describe('MyIssuesList virtualization', () => {
+  it.each([false, true])('keeps a selected row’s Priority search when its group changes (virtual=%s)', async virtual => {
+    const data = makeBootstrap()
+    const row = issueToExplorerRow(makeIssue({ state: started }), 'flow')
+    const change = vi.fn()
+    const others = virtual ? Array.from({ length: 80 }, (_, i) => ({ ...row, id: 'other-' + i })) : []
+    const list = (moved: boolean) => <I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+      <MyIssuesList selectedIds={new Set([row.id])} onPropertyChange={change}
+        displayProperties={new Set(['priority', 'status'])} propertyOptions={explorerPropertyOptions(data)}
+        groups={[{ id: started.id, label: started.name, issues: moved ? [] : [row] },
+          { id: backlog.id, label: backlog.name, issues: moved ? [{ ...row, state: backlog }] : [] },
+          { id: 'other', label: 'Other', issues: others }]}/>
+    </VirtuosoMockContext.Provider></I18nProvider>
+    const view = render(list(false))
+    await userEvent.click(view.container.querySelector('[data-property="priority"]')!)
+    const search = await screen.findByRole('textbox')
+    await userEvent.type(search, 'Hi')
+    expect(search).toHaveValue('Hi')
+    expect(search).toHaveFocus()
+    view.rerender(list(true))
+    expect(view.container.querySelector('[data-issue-row-id]')).toHaveAttribute('data-selected', 'true')
+    expect(view.container.querySelector('[data-property="status"]')).toHaveAttribute('aria-label', expect.stringContaining('Backlog'))
+    const movedSearch = await screen.findByRole('textbox')
+    await waitFor(() => expect(movedSearch).toHaveFocus())
+    expect(movedSearch).toHaveValue('Hi')
+    expect(screen.getByRole('option', { name: /High/ })).toBeVisible()
+    if (virtual) {
+      await userEvent.keyboard('{Enter}')
+      expect(change).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: row.id, state: backlog }), 'priority', '2')
+    } else {
+      await userEvent.keyboard('{Escape}')
+      await waitFor(() => expect(view.container.querySelector('[data-property="priority"]')).toHaveFocus())
+      view.rerender(list(false))
+      expect(screen.queryByRole('textbox')).toBeNull()
+    }
+  })
+
+  it('keeps the labels menu when the row moves to No label without its last chip', async () => {
+    const row = issueToExplorerRow(makeIssue({ labels: [label] }), 'flow')
+    const options = explorerPropertyOptions(makeBootstrap({ labels: [label] }))
+    const list = (removed: boolean) => <I18nProvider><MyIssuesList propertyOptions={options}
+      displayProperties={new Set(['labels'])} groups={removed
+        ? [{ id: 'none', label: 'No label', issues: [{ ...row, labels: [] }] }]
+        : [{ id: label.id, label: label.name, issues: [row] }]}/></I18nProvider>
+    const view = render(list(false))
+    await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+    await userEvent.type(await screen.findByRole('textbox'), label.name)
+    view.rerender(list(true))
+    expect(screen.getByRole('textbox')).toHaveValue(label.name)
+    expect(screen.getByRole('combobox', { name: 'Change labels' })).toHaveAttribute('aria-expanded', 'true')
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('combobox')).toBeNull())
+  })
+
+  it('does not transfer a search to multiple appearances or a later return', async () => {
+    const row = issueToExplorerRow(makeIssue(), 'flow')
+    const list = (...ids: string[]) => <I18nProvider><MyIssuesList propertyOptions={explorerPropertyOptions(makeBootstrap())}
+      displayProperties={new Set(['priority'])} groups={ids.map(id => ({ id, label: id, issues: [row] }))}/></I18nProvider>
+    const view = render(list('first'))
+    await userEvent.click(screen.getByRole('combobox'))
+    await userEvent.type(await screen.findByRole('textbox'), 'Hi')
+    view.rerender(list('second', 'third'))
+    expect(screen.getAllByRole('combobox')).toHaveLength(2)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    view.rerender(list('first'))
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
   it('keeps repeated issues in separate groups independently keyed', async () => {
     const row: MyIssuesGroupData['issues'][number] = { id: 'shared', identifier: 'FLOW-1', title: 'Shared issue', href: '#shared', priority: 0, state: { id: 'started', name: 'In progress', type: 'started', color: '#f2c94c' }, createdAt: '', updatedAt: '' }
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})

@@ -1,9 +1,12 @@
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
+import { createContext, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { directoryPerson, isPeopleProperty, personMatchesQuery, type PersonIdentity } from '@/lib/people'
 import { matchesSearch } from '@/lib/search-match'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePeopleDirectory } from './people-context'
+
+export type RowMenuMoves = Map<string, { label: string; query: string }>
+export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 
 export interface PropertyCommandOption {
   id: string
@@ -16,7 +19,8 @@ export interface PropertyCommandOption {
   searchOnly?: boolean
 }
 
-export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus = true, highlightOnOpen = true, closeOnSelect = true, keepSelectedVisible = false, pinnedIds, intercept, onOpenChange, onSelect, open, options, resetKey, selectedIds = [], personOptions = false }: {
+export function usePropertyCommand<T extends PropertyCommandOption>({ initialQuery, autoFocus = true, highlightOnOpen = true, closeOnSelect = true, keepSelectedVisible = false, pinnedIds, intercept, onOpenChange, onSelect, open, options, resetKey, selectedIds = [], personOptions = false }: {
+  initialQuery?: string
   autoFocus?: boolean
   highlightOnOpen?: boolean
   closeOnSelect?: boolean
@@ -60,7 +64,8 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   const openingChanged = !seenOpening || seenOpening.autoFocus !== autoFocus || seenOpening.highlightOnOpen !== highlightOnOpen || seenOpening.open !== open || seenOpening.resetKey !== resetKey
   if (openingChanged) {
     setSeenOpening({ autoFocus, highlightOnOpen, open, resetKey })
-    if (open) {
+    if (open && !seenOpening && initialQuery) onQueryChange(initialQuery)
+    else if (open) {
       setQuery('')
       setActiveId(highlightOnOpen ? options.find(option => selectedIds.includes(option.id) && !option.disabled)?.id ?? options.find(option => !option.disabled && !option.searchOnly)?.id : undefined)
     }
@@ -134,7 +139,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
       if (option) { event.preventDefault(); choose(option) }
     }
   }
-  const onQueryChange = (value: string) => {
+  function onQueryChange(value: string) {
     setQuery(value)
     const normalized = value.trim().toLocaleLowerCase()
     const matched = options.find(option => !option.disabled && (!option.searchOnly || normalized.length > 1 || selectedSet.has(option.id)) && matchesOption(option, normalized))
