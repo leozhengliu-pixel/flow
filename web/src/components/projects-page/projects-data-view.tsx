@@ -547,7 +547,6 @@ function ProjectListRow({ project, selected, manualOrdering, onOpen, onOpenIssue
       aria-selected={selected}
       className={`lp-project-row ${selected ? 'is-selected' : ''}`}
       data-flow-menu-row=""
-      data-place-id={project.id}
       data-show-milestones={visible.has('Milestones')}
       data-show-summary={visible.has('Summary')}
       href={project.href}
