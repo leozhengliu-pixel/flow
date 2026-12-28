@@ -113,7 +113,7 @@ describe('filter menus', () => {
     expect(due.querySelector('[role=checkbox]')).toBeNull()
     expect(due.firstElementChild?.querySelector('svg[data-flow-glyph="dates"]')).not.toBeNull()
     expect(due.lastElementChild?.textContent).toBe('▶')
-    fireEvent.mouseMove(due)
+    fireEvent.pointerMove(due, { pointerType: 'mouse' })
     const presets = await screen.findByRole('listbox', { name: 'Due date' })
     const presetsMenu = presets.closest('[data-level="2"]') as HTMLElement
     expect(presetsMenu).toHaveStyle({ zIndex: '602' })
@@ -122,7 +122,7 @@ describe('filter menus', () => {
     expect(overdue).toHaveAttribute('data-row-kind', 'plain')
     expect(overdue.querySelector('svg, [role=checkbox]')).toBeNull()
     // Hovering a sibling row closes the open nested submenu (one submenu per level).
-    fireEvent.mouseMove(within(dates).getByRole('option', { name: /Created date/ }))
+    fireEvent.pointerMove(within(dates).getByRole('option', { name: /Created date/ }), { pointerType: 'mouse' })
     expect(await screen.findByRole('listbox', { name: 'Created date' })).toBeInTheDocument()
     expect(screen.queryByRole('listbox', { name: 'Due date' })).not.toBeInTheDocument()
   })

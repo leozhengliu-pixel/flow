@@ -99,7 +99,7 @@ it('uses a teammate’s latest name, avatar, count and action on the first pick'
 it('searches nested choices and uses a refreshed child on the first click', async () => {
   const category = { id: 'leads', label: 'Leads', children: choices }
   const { list, update, toggle } = await open('projectProperties', 'Project properties', [category])
-  fireEvent.mouseMove(within(list).getByText('Leads'))
+  fireEvent.pointerMove(within(list).getByText('Leads'), { pointerType: 'mouse' })
   const nested = await screen.findByRole('listbox', { name: 'Leads' })
   expect(nested.querySelectorAll('[role=option]').length).toBeLessThan(40)
   const changed = { ...choices[138], label: 'New lead', count: 72 }
@@ -125,7 +125,7 @@ it('keeps a renamed and recolored label current in a full window', async () => {
 it('checks and chooses the active child without also choosing its parent', async () => {
   const category = { id: 'leads', label: 'Leads', children: choices }
   const { list, toggle } = await open('projectProperties', 'Project properties', [category])
-  fireEvent.mouseMove(within(list).getByText('Leads'))
+  fireEvent.pointerMove(within(list).getByText('Leads'), { pointerType: 'mouse' })
   const input = await screen.findByRole('searchbox', { name: 'Filter Leads' })
   fireEvent.keyDown(input, { key: 'End' })
   fireEvent.keyDown(input, { key: 'ArrowUp' })
@@ -167,7 +167,7 @@ it.each([79, 81])('holds the nested filter search from %i across the window boun
   const values = (length: number) => [category, ...choices.slice(1, length)]
   const { list, update } = await open('projectProperties', 'Project properties', values(count))
   fireEvent.scroll(list, { target: { scrollTop: 16 } })
-  fireEvent.mouseMove(within(list).getByText('Leads'))
+  fireEvent.pointerMove(within(list).getByText('Leads'), { pointerType: 'mouse' })
   const input = await screen.findByRole('searchbox', { name: 'Filter Leads' })
   act(() => input.focus())
   fireEvent.change(input, { target: { value: 'Choice 177' } })
@@ -207,7 +207,7 @@ it.each([true, false])('keeps the filter draft across an empty update, nested %s
   }
   const { list, update } = nested ? await open('projectProperties', 'Project properties', values(1))
     : await open('assignee', 'Assignee', values(1))
-  if (nested) fireEvent.mouseMove(within(list).getByText('Leads'))
+  if (nested) fireEvent.pointerMove(within(list).getByText('Leads'), { pointerType: 'mouse' })
   const input = nested ? await screen.findByRole('searchbox', { name: 'Filter Leads' }) : screen.getByRole('searchbox')
   act(() => input.focus())
   fireEvent.change(input, { target: { value: 'Choice' } })
