@@ -1293,7 +1293,24 @@ func (s *SQLiteStore) countIssueRecordsSQL(ctx context.Context, query IssueRecor
 
 func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecordQuery) (IssueRecordPage, error) {
 	page := IssueRecordPage{Items: []domain.Issue{}, Total: -1}
-	prefix, prefixArgs, from, where, args, err := s.issueRecordSelection(ctx, query)
+	// Only the MySQL page source sees through the browser's extra AND.
+	// Keep the original filter for cursor scope, totals and later pages.
+	source := query
+	if s.dialect == "mysql" && !query.Reverse && query.Cursor == "" && !query.Nested &&
+		(query.GroupBy == "" || query.GroupBy == "none") && (query.GroupValue == nil || query.GroupBy == "none" && *query.GroupValue == "all") &&
+		len(query.GroupValues)+len(query.GroupCases)+len(query.GroupLabelIDs) == 0 &&
+		len(query.TeamIDs)+len(query.ProjectIDs)+len(query.StateIDs)+len(query.ReleaseIDs)+len(query.IssueIDs) == 0 &&
+		!query.RestrictToIssueIDs && query.Text == "" && query.SearchText == "" {
+		singleAnd := func(f IssueFilter) bool {
+			return len(f.And) == 1 && len(f.Or) == 0 && f.Not == nil && f.Field == "" && f.Operator == "" && len(f.Values) == 0
+		}
+		if f := query.Filter; singleAnd(f) && singleAnd(f.And[0]) {
+			if _, ok := labelLeafIDs(f.And[0].And[0]); ok {
+				source.Filter = f.And[0]
+			}
+		}
+	}
+	prefix, prefixArgs, from, where, args, err := s.issueRecordSelection(ctx, source)
 	if err != nil {
 		return page, err
 	}

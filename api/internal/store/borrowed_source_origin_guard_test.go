@@ -213,7 +213,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "9c7deb5ccc1609dc7168522911368ed282b70143824a4bfce3a32f0bfc9b4295",
+		"issue_query.go": "f54a4fdd0bdf8c8a81ad6611ceca07e7c2b1eb5fb416fddd58075306fc203942",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",

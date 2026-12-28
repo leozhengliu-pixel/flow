@@ -3943,6 +3943,7 @@ dialect	./internal/store	TestNativeIssueStatsMigration
 dialect	./internal/store	TestNativeOAuthDifferential
 dialect	./internal/store	TestNativeSCIMTeamRead
 dialect	./internal/store	TestNativeSearchRepairOutcomes
+dialect	./internal/store	TestNestedLabelWorkspacePage
 dialect	./internal/store	TestNormalizerActualLargeUserDependency
 dialect	./internal/store	TestNormalizerDenseDependenciesRejectBeforeDecode
 dialect	./internal/store	TestNormalizerDependencyMissingAndCanceled

@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- MySQL can use the label index for the first page of an ungrouped workspace list filtered by one label.
 - Replies respect thread mutes saved before the reply locks the issue.
 - Posting a comment retries when the set of unread notifications changes during the write.
 - Status changes release saved family rows when the update needs the memory.
