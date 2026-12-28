@@ -19,7 +19,7 @@ export function historyComments(before: Comment[] = [], current: Comment[] = [],
   return posted.length ? [...page, ...posted] : page
 }
 
-export function useIssueHistory({ data, issue, setData, enabled, accessPending, checkpoint, visit, onAccessLost }: {
+export function useIssueHistory({ data, issue, setData, enabled, accessPending, checkpoint, visit, access, onAccessLost }: {
   data: BootstrapData | null
   issue?: Issue | null
   setData: Dispatch<SetStateAction<BootstrapData | null>>
@@ -27,6 +27,7 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
   accessPending?: boolean
   checkpoint?: boolean
   visit?: RefObject<IssueVisit | undefined>
+  access?: RefObject<AbortController | undefined>
   onAccessLost?: () => void
 }) {
   const location = useLocation()
@@ -68,7 +69,8 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
     const request = first ? initial : active
     request.current?.abort()
     const controller = request.current = new AbortController()
-    const signal = client?.requestSignal(controller.signal) ?? controller.signal
+    const local = access?.current ? AbortSignal.any([controller.signal, access.current.signal]) : controller.signal
+    const signal = client?.requestSignal(local) ?? local
     const sequence = ++historyRefreshSequence.current
     const currentRead = () => !signal.aborted && sequence === historyRefreshSequence.current
     const scope = localSliceScope(data)
@@ -77,8 +79,8 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
     try {
       if (verify) {
         const visible = await fetchVisibleIssueIds(workspace, [id], signal)
+        if (!signal.aborted && !visible.ids.includes(id)) { onAccessLost?.(); return }
         if (!currentRead()) return
-        if (!visible.ids.includes(id)) { onAccessLost?.(); return }
       }
       const page: IssueHistoryPage = await (warm ?? (scope
         ? loadLocalIssueHistory(id, scope, signal, undefined, !first)
@@ -97,8 +99,9 @@ export function useIssueHistory({ data, issue, setData, enabled, accessPending, 
       if (scope) setVerifiedHistory({ location, key: navigationKey })
       setIssueHistoryState({ key, loading: false, error: false })
     } catch (error) {
+      // A newer page supersedes content, but a refusal applies to the entire visit.
+      if (!signal.aborted && onAccessLost && error instanceof ApiError && [403, 404].includes(error.status)) return onAccessLost()
       if (!currentRead()) return
-      if (onAccessLost && error instanceof ApiError && [403, 404].includes(error.status)) return onAccessLost()
       setIssueHistoryState({ key, loading: false, error: true })
     }
   })

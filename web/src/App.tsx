@@ -2822,11 +2822,14 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   });
   // The viewer lost access to an open issue: drop it, like a 403/404 issue record read does.
   const dropInaccessibleIssue = (issueId: string) =>
-    setData((current) =>
-      current && current.workspace.id===data?.workspace.id && current.viewer.id===data?.viewer.id
-        ? deriveResourceCounts({ ...current, issues: current.issues.filter((issue) => issue.id !== issueId) })
-        : current,
-    );
+    setData(current => {
+      if (!current || current.workspace.id !== data?.workspace.id || current.viewer.id !== data.viewer.id) return current;
+      const comments = { ...current.comments }, activities = { ...current.activities }, issueHistoryCursors = { ...current.issueHistoryCursors };
+      delete comments[issueId];
+      delete activities[issueId];
+      delete issueHistoryCursors[issueId];
+      return deriveResourceCounts({ ...current, comments, activities, issueHistoryCursors, issues: current.issues.filter(issue => issue.id !== issueId) });
+    });
   const updateIssueComments = (
     issueId: string,
     updater: (comments: Comment[]) => Comment[],
@@ -9009,25 +9012,30 @@ function IssuePreview({ openPreviewId, setData, enabled, checkpoint, ...props }:
   const { id: issueId, isSummary, needsDetailRefresh } = issue;
   const workspaceKey = data.workspace.urlKey;
   const [ready, setReady] = useState(false);
+  const access = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
+    const visit = access.current = new AbortController();
     const release = retainOpenIssueDetail(issueId);
     // Key repeats change the selection faster than a reader can use the detail.
     const timer = setTimeout(() => { openPreviewId.current = issueId; setReady(true); }, 120);
-    return () => { clearTimeout(timer); release(); if (openPreviewId.current === issueId) openPreviewId.current = undefined; };
+    return () => { visit.abort(); clearTimeout(timer); release(); if (openPreviewId.current === issueId) openPreviewId.current = undefined; };
   }, [issueId, openPreviewId]);
   const lost = useStableCallback(() => {
+    if (!access.current || access.current.signal.aborted) return;
+    access.current.abort();
     onIssueAccessLost?.(issueId);
     window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey, removedIssueIds: [issueId] } }));
   });
-  const history = useIssueHistory({ data, issue, setData, enabled: enabled && ready, checkpoint, onAccessLost: lost });
+  const history = useIssueHistory({ data, issue, setData, enabled: enabled && ready, checkpoint, access, onAccessLost: lost });
   const updated = useLatestRef(onIssueUpdated);
   useEffect(() => {
-    if (!ready || !enabled || !(isSummary || needsDetailRefresh)) return;
+    if (!ready || !enabled || !access.current || !(isSummary || needsDetailRefresh)) return;
     const controller = new AbortController();
-    void fetchIssueRecord(issueId, controller.signal, workspaceKey).then(loaded => {
-      if (!controller.signal.aborted) updated.current?.(loaded);
+    const signal = AbortSignal.any([controller.signal, access.current.signal]);
+    void fetchIssueRecord(issueId, signal, workspaceKey).then(loaded => {
+      if (!signal.aborted) updated.current?.(loaded);
     }).catch(error => {
-      if (!controller.signal.aborted && error instanceof ApiError && [403, 404].includes(error.status)) lost();
+      if (!signal.aborted && error instanceof ApiError && [403, 404].includes(error.status)) lost();
     });
     return () => controller.abort();
   }, [updated, lost, enabled, ready, isSummary, issueId, needsDetailRefresh, workspaceKey]);
