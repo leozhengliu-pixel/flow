@@ -12,6 +12,7 @@ import * as menu from '@/components/property/property-menu'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { completed, label, makeIssue } from '@/test/fixtures'
 import { visibilitySelectors } from '@/test/visibility-selectors'
 import type { BootstrapData } from '@/types/flow'
@@ -160,14 +161,14 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
   expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
 })
 
-function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false) {
+function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false, store?: ReturnType<typeof createIssueChoices>) {
   const update = vi.fn()
-  render(<><button>Elsewhere</button>{cycle ? <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{cyclePage(data, undefined, update)}</VirtuosoMockContext.Provider> : <MemoryRouter><I18nProvider><TooltipProvider>
+  render(<IssueChoices.Provider value={store && { store, directory: data, write: vi.fn() }}><button>Elsewhere</button>{cycle ? <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{cyclePage(data, undefined, update)}</VirtuosoMockContext.Provider> : <MemoryRouter><I18nProvider><TooltipProvider>
     <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
       <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
         view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
     </VirtuosoMockContext.Provider>
-  </TooltipProvider></I18nProvider></MemoryRouter>}</>)
+  </TooltipProvider></I18nProvider></MemoryRouter>}</IssueChoices.Provider>)
   return update
 }
 
@@ -303,4 +304,56 @@ it.each([
   expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
   expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
   expect(update).not.toHaveBeenCalled()
+})
+
+it.each(['paged chip', 'cycle last label', 'cycle overflow', 'cycle click'])('keeps the restored Labels search open after removing its trigger (%s)', async mode => {
+  const cycle = mode !== 'paged chip'
+  const names = mode === 'cycle overflow' ? ['A', 'B', 'C', 'D', 'Bug'] : cycle ? ['Bug'] : ['Bug', 'B']
+  const labels = names.map(name => ({ ...label, groupId: undefined, name, id: 'label-' + name }))
+  const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ labels, cycleId: data.cycles[0].id })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
+  const display = { layout: 'board', grouping: cycle ? 'status' : 'label', properties: ['labels'] }
+  if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const store = createIssueChoices()
+  const update = renderReloadView(data, display, cycle, store)
+  update.mockImplementation(async (_, input) => { store.begin([item.id], input); return item })
+  const trigger = () => within(document.querySelector<HTMLElement>(cycle ? '[data-board-card]' : '[data-board-column][aria-label="B"]')!).getByText(mode === 'cycle overflow' ? '+1 labels' : 'Bug')
+  const user = userEvent.setup()
+  await user.click(await waitFor(trigger))
+  const placeholder = 'Change or add labels...'
+  await user.type(await screen.findByPlaceholderText(placeholder), 'Bug')
+  let finish!: () => void
+  reads.mockClear().mockImplementation(async query => cycle || query?.groupValue === 'label-B'
+    ? new Promise<typeof result>(resolve => { finish = () => resolve(result) }) : result)
+  groups.mockClear()
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await waitFor(() => expect(finish).toBeDefined())
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  await act(async () => finish())
+  const restored = await screen.findByPlaceholderText(placeholder)
+  await waitFor(() => expect(restored).toHaveFocus())
+  expect(groups.mock.calls.map(([query]) => query?.groupBy)).toEqual(cycle ? [] : ['labels', 'none'])
+  groups.mockClear()
+  const option = () => screen.getByRole('option', { name: /Bug/ })
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  const target = cycle ? expect.objectContaining({ id: item.id }) : item.id
+  if (mode === 'cycle click') await user.click(option())
+  else await user.keyboard('{Enter}')
+  expect(update).toHaveBeenCalledExactlyOnceWith(target, { removedLabelIds: ['label-Bug'] })
+  expect(restored).toBeInTheDocument()
+  expect(mode === 'cycle click' ? option() : restored).toHaveFocus()
+  expect(restored).toHaveValue('Bug')
+  expect(option()).toHaveAttribute('aria-checked', 'false')
+  await user.click(option())
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(update).toHaveBeenLastCalledWith(target, { addedLabelIds: ['label-Bug'] })
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger().closest('button')).toHaveFocus())
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
+  expect(groups).not.toHaveBeenCalled()
 })

@@ -465,10 +465,16 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   const preview = useLabelPreview(issue.id, properties.has('labels'))
   const labelOptions = useContext(RowLabelsContext)
   const labels = properties.has('labels') ? preview(issue) : []
-  const [openChip, setOpenChip] = useState<string>()
   const chips = labelChips(labels)
   const shownLabels = chips.slice(0, 4)
   const hiddenLabelCount = chips.length - shownLabels.length
+  const row = useContext(RowMenuContext)
+  const [openChip, setOpenChip] = useState<string | undefined>(() => {
+    const saved = row?.moves.get(row.id)
+    if (saved?.label !== 'Labels') return
+    const key = saved.triggerId
+    if (key === 'more' ? hiddenLabelCount > 0 : shownLabels.some(chip => `chip:${chip.key}` === key)) return key
+  })
   const estimateSettingsFor = useContext(IssueEstimateContext)
   const estimateSettings = estimateSettingsFor?.(issue.teamId)
   const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!estimateSettingsFor || teamUsesEstimates(estimateSettings))
