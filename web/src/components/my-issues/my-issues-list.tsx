@@ -44,7 +44,7 @@ import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { SubIssueProgressRing } from '@/components/issue/sub-issue-progress-ring'
 import { CheckboxMark } from '@/components/ui/checkbox-mark'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
-import type { ActivityEvent, FeatureSettings, IssueSLA, TeamSettings } from '@/types/flow'
+import type { ActivityEvent, FeatureSettings, IssueListSLA, TeamSettings } from '@/types/flow'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
 import { fetchIssueHistory } from '@/lib/api'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
@@ -186,7 +186,7 @@ export interface MyIssuesRowData {
   dueDate?: string
   /** The issue owns a recurring schedule (its due date cannot be removed). */
   recurrence?: string
-  sla?: IssueSLA & { ruleName?: string }
+  sla?: IssueListSLA & { ruleName?: string }
   createdAt: string
   updatedAt: string
   completedAt?: string

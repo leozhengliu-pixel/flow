@@ -20,7 +20,7 @@ const DAY = 86_400_000
 
 export interface IssueGroupingContext {
   /** Workspace data when available; grouping degrades to row-only information without it. */
-  data?: Pick<BootstrapData, 'states' | 'cycles' | 'projects' | 'users' | 'teams' | 'releases'> & Partial<Pick<BootstrapData, 'customers' | 'labels' | 'labelGroups' | 'teamSettings'>>
+  data?: Pick<BootstrapData, 'states' | 'cycles' | 'projects' | 'users' | 'teams' | 'releases'> & Partial<Pick<BootstrapData, 'customers' | 'labels' | 'labelGroups' | 'teamSettings' | 'issueSlasUnavailable'>>
   /** The label group the `labelGroup` grouping buckets by. */
   labelGroupId?: string
   /** "No label" leads instead of trailing (board columns). */
@@ -438,6 +438,10 @@ export interface IssueGroupingOptions extends IssueGroupingContext {
  * board swimlanes can render them.
  */
 export function buildIssueGroups(rows: MyIssuesRowData[], display: MyIssuesDisplayOptions, options: IssueGroupingOptions = {}): MyIssuesGroupData[] {
+  if (options.data?.issueSlasUnavailable) {
+    const available = (key: MyIssuesGrouping) => key === 'sla' || key === 'focus' ? 'none' : key
+    display = { ...display, grouping: available(display.grouping), subGrouping: available(display.subGrouping) }
+  }
   let projected = rows.filter(row =>
     (display.showSubIssues || !row.parentId)
     && (display.showArchived || !row.archivedAt)
