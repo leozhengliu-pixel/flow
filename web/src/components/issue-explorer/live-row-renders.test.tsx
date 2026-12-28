@@ -148,7 +148,7 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
   expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
 })
 
-it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'moved'] as const)('checks the open picker after a forced reload (%s)', async mode => {
+it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'blurred', 'moved'] as const)('checks the open picker after a forced reload (%s)', async mode => {
   const data = mentionFixture({ teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
   const item = makeIssue({ cycleId: data.cycles[0].id, priority: 2 })
   const result = { items: [item], total: 1, hasMore: false }
@@ -173,11 +173,15 @@ it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'moved'] as const)(
   await waitFor(() => expect(finish).toBeDefined())
   expect(screen.queryByText(item.title)).toBeNull()
   expect(search).not.toBeInTheDocument()
-  if (mode === 'moved') screen.getByText('Elsewhere').focus()
+  if (mode === 'moved' || mode === 'blurred') {
+    act(() => screen.getByText('Elsewhere').focus())
+    expect(screen.getByText('Elsewhere')).toHaveFocus()
+    if (mode === 'blurred') screen.getByText('Elsewhere').blur()
+  }
   await act(async () => finish())
   await screen.findByText('Confirmed')
   const restored = screen.queryByPlaceholderText('Change priority to...')
-  if (mode === 'missing' || mode === 'moved') expect(restored).toBeNull()
+  if (mode === 'missing' || mode === 'moved' || mode === 'blurred') expect(restored).toBeNull()
   else {
     expect(restored).toHaveValue('urg')
     expect(document.getElementById(restored!.getAttribute('aria-activedescendant')!)).toHaveTextContent('Urgent')

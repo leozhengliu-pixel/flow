@@ -1,4 +1,4 @@
-import { focusNextFrame } from "@/components/ui/focus-next-frame";
+import { focusNextFrame, watchReloadFocus } from "@/components/ui/focus-next-frame";
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -78,14 +78,17 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey);
   const scope = JSON.stringify([generation, data.workspace.urlKey, data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
   const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
+  const cancelFocus = useRef<() => void>(undefined);
   const focused = useRef<{ key: string; actions: boolean }>(undefined);
+  useEffect(() => watchReloadFocus(() => { focused.current = undefined; cancelFocus.current?.(); }), []);
   useEffect(() => {
     if (state.scope !== scope || !state.loaded || !focused.current) return;
     const { key, actions } = focused.current;
     focused.current = undefined;
     if (state.error || document.activeElement !== document.body) return;
     const button = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-schedule-focus]")).find(node => node.dataset.scheduleFocus === key);
-    return focusNextFrame(() => document.activeElement !== document.body ? null : actions ? button : button?.closest<HTMLElement>(".recurring-issue-row"));
+    cancelFocus.current = focusNextFrame(() => document.activeElement !== document.body ? null : actions ? button : button?.closest<HTMLElement>(".recurring-issue-row"));
+    return cancelFocus.current;
   }, [scope, state]);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => {
