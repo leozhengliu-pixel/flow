@@ -46,12 +46,13 @@ func TestDocumentSaveStatements(t *testing.T) {
 	session, _ := target.session(f.admin)
 	secret := scaleKey(t, f, []string{"read", "write"}, []string{team})
 	// Three empty discussion selections need only their counts (expected, not run).
+	// MySQL and PostgreSQL read a browser session with its account.
 	sessionTitle, sessionText, keyTitle, keyText := 36, 41, 31, 36
 	switch config.Driver {
 	case "mysql":
-		sessionTitle, sessionText, keyTitle, keyText = 63, 68, 58, 63
+		sessionTitle, sessionText, keyTitle, keyText = 62, 67, 58, 63
 	case "postgres", "postgresql":
-		sessionTitle, sessionText, keyTitle, keyText = 53, 58, 48, 53
+		sessionTitle, sessionText, keyTitle, keyText = 52, 57, 48, 53
 	}
 	captureDelta := documentCaptureStatementDelta(t, repo)
 	memberDirectories.Delete(directoryCacheKey(f.repository, f.data.Workspace.ID))
