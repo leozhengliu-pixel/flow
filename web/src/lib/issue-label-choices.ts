@@ -57,7 +57,7 @@ export function createIssueChoices() {
     preview(row: Row, data: Directory) {
       const saved = confirmed.get(row.id)
       const labels = saved && saved.version > (row.version ?? 0)
-        ? saved.labels.filter(item => data.labels.some(label => label.id === item.id)) : row.labels ?? []
+        ? saved.labels.map(item => data.labels.find(label => label.id === item.id)).filter(label => label !== undefined) : row.labels ?? []
       return projectChoices(row.id, labels, (labels, input) => project(labels, input, data))
     },
     subscribers(row: Pick<Issue, 'id' | 'subscriberIds'>) {

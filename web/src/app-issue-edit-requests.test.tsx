@@ -1993,6 +1993,22 @@ async function checkingAlpha(bulk = false) {
   return { edit, read, next, saved, batches, choose, select, chip, readback, rows, probe, send, data }
 }
 
+it('shows the directory name on a retained label after the retries finish', async () => {
+  const { data, send, chip, read, readback } = await checkingAlpha()
+  const fresh = { ...data.labels[0], name: 'Fresh' }
+  data.labels = [fresh, data.labels[1]]
+  send('label.updated', { label: fresh }, fresh.id)
+  await advance(1000)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Fresh'))
+  readback.mockRejectedValue(new TypeError('Failed to fetch'))
+  read.reject(new TypeError('Failed to fetch'))
+  await advance(11_000)
+  expect(readback).toHaveBeenCalledTimes(3)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Fresh'))
+  fireEvent.click(chip())
+  expect(screen.getByRole('option', { name: /Fresh/ })).toHaveAttribute('aria-checked', 'true')
+})
+
 it.each(['single', 'mixed', 'checked'])('sends the visible %s label choice during a recheck', async mode => {
   const { edit, read, next, saved, batches, choose, select, chip, rows, data } = await checkingAlpha(mode === 'checked')
   if (mode === 'mixed') select()
