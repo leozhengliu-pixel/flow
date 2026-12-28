@@ -1,3 +1,4 @@
+import type { WorkflowData } from '@/lib/team-workflow'
 import { createContext } from 'react'
 import type { AccountBootstrap, AuthSession, BootstrapData, UserSettings, WorkspaceSettings } from '@/types/flow'
 import type { WorkspaceStore } from './workspace-store'
@@ -20,3 +21,4 @@ export const ApplicationStoreContext = createContext<ApplicationStoreValue | nul
 
 /** @deprecated Alias kept for the reference app naming parity (LS-0063). Prefer EntityStoreContext. */
 export const WorkspaceStoreContext = EntityStoreContext
+export const WorkflowContext = createContext<WorkflowData | undefined>(undefined)

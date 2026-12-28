@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue status pickers follow team workflows without redrawing for unrelated issue edits.
 - The sidebar refreshes triage counts without redrawing unchanged navigation.
 - Team Documents skips redrawing the list when a teammate edits an unrelated issue.
 - A focused issue title follows teammates’ renames until you start typing.
