@@ -94,3 +94,15 @@ describe('inbox header', () => {
     expect(menu.querySelector('.flow-inbox-menu__priority-row + .flow-inbox-menu__separator')).not.toBeNull()
   })
 })
+
+it.each([false, true])('opens notification actions from a first click without pointer events (phone %s)', phone => {
+  const media = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({ ...media.call(window, query), matches: phone && query === '(max-width: 767px)' }))
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  renderHeader()
+  const button = screen.getByRole('button', { name: 'Notification actions' })
+  expect(button).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(button, { detail: 0 })
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole(phone ? 'dialog' : 'menu')).toBeVisible()
+})

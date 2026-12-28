@@ -183,3 +183,26 @@ it('keeps view options idle and uses the new permissions and latest action on fi
     expect(current).toHaveBeenCalledOnce()
   } finally { root.mockRestore() }
 })
+
+it.each(['click', 'Enter', ' ', 'ArrowDown', 'touch', 'pen'])('opens saved view options on first %s and uses the current copy action', async input => {
+  const old = vi.fn(), current = vi.fn()
+  const menu = (copy: () => void) => <I18nProvider><SavedViewMenu view={view}
+    onCopy={copy} onEdit={vi.fn()} onDelete={vi.fn()}/></I18nProvider>
+  const page = render(menu(old), { reactStrictMode: true })
+  const trigger = screen.getByRole('button', { name: 'Issue view options' })
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  page.rerender(menu(current))
+  if (input === 'click') fireEvent.click(trigger, { detail: 0 })
+  else if (input === 'touch' || input === 'pen') {
+    fireEvent.pointerDown(trigger, { pointerType: input, button: 0 })
+    fireEvent.pointerUp(trigger, { pointerType: input, button: 0 })
+    fireEvent.click(trigger)
+  } else {
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: input })
+  }
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(screen.getByRole('menuitem', { name: /Copy link/ }))
+  expect(current).toHaveBeenCalledOnce()
+  expect(old).not.toHaveBeenCalled()
+})
