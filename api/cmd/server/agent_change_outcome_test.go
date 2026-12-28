@@ -628,6 +628,12 @@ func TestAgentChangeLabelDeleted(t *testing.T) {
 	id := e.edit(t, []string{gone}, []string{added}, true)
 	e.save()
 	authRequest[any](t, e.admin, http.MethodDelete, e.host.URL+"/api/labels/"+gone, nil, e.actor.WorkspaceKey, http.StatusNoContent)
+	var event atomic.Pointer[domain.DomainEvent]
+	e.repository.SetWebhookSink(func(_ string, update domain.DomainEvent) {
+		if update.Type == "issue.updated" && update.AggregateID == id {
+			event.Store(&update)
+		}
+	})
 	for _, step := range []struct {
 		action, title string
 		labels        []string
@@ -639,6 +645,11 @@ func TestAgentChangeLabelDeleted(t *testing.T) {
 		if issue := e.check(t, id, step.labels...); issue.Title != step.title {
 			t.Fatal(issue.Title)
 		}
+		var input domain.IssueUpdateInput
+		if update := event.Swap(nil); update == nil || json.Unmarshal(update.Payload, &input) != nil || derefString(input.Title) != step.title ||
+			input.EditsLabels() || input.LabelIDs == nil || !sameStringSet(*input.LabelIDs, step.labels) {
+			t.Fatalf("%s event must include the title and saved labels", step.action)
+		}
 	}
 }
 
@@ -649,10 +660,17 @@ func TestAgentChangeLabelGroup(t *testing.T) {
 	a, b, c := e.label(t, "Early", group.ID), e.label(t, "Middle", group.ID), e.label(t, "Late", group.ID)
 	other := e.label(t, "Unrelated", "")
 	id := e.edit(t, []string{a}, []string{b, other}, false)
+	only := e.edit(t, []string{a}, []string{b}, false)
 	e.save()
 	e.add(t, id, c)
-	if got := e.replay(t, "undo")[id]; !strings.Contains(got, "group") || !strings.Contains(got, "differs") {
+	e.add(t, only, c)
+	version := e.check(t, only, c).Version
+	answer := authRequest[changeAnswer](t, e.admin, http.MethodPost, e.path+"undo", map[string]any{}, e.actor.WorkspaceKey, http.StatusOK)
+	if got := answer.Outcomes[id]; !strings.Contains(got, "group") || !strings.Contains(got, "differs") {
 		t.Fatal(got)
+	}
+	if answer.Outcomes[only] != "Conflict" || !strings.Contains(answer.ConflictReasons[only], "differs") || e.check(t, only, c).Version != version {
+		t.Fatalf("group-only outcome %v, reasons %v", answer.Outcomes, answer.ConflictReasons)
 	}
 	e.check(t, id, c)
 	e.add(t, id, a)
