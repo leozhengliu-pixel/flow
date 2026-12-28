@@ -140,8 +140,9 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
   const ctx = useMemo<DocumentActionContext>(() => ({ data: actionData, reload, navigate, t }), [actionData, navigate, reload, t])
   // Closed rows use the workspace link and owner directory. Both menus need the full current workspace.
   const users = useRowInput(data.users)
+  const members = useRowInput(data.members)
   const rowTeam = useRowInput(team)
-  const rowCtx = useDepsSnapshot([data.workspace.id, data.workspace.urlKey, users, navigate, reload, t], () => ctx)
+  const rowCtx = useDepsSnapshot([data.workspace.id, data.workspace.urlKey, users, members, navigate, reload, t], () => ctx)
   useCurrentTimeMs(properties.has('created') || properties.has('updated') ? 60_000 : 0)
 
   const query = search.trim().toLocaleLowerCase()

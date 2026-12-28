@@ -87,6 +87,24 @@ describe('team documents list', () => {
     } finally { picker.mockRestore() }
   })
 
+  it.each(['open', 'closed'])('updates owner choices on membership changes alone (picker %s)', async mode => {
+    const members: BootstrapData['members'] = [viewer, teammate].map(user => ({ user, status: 'active', role: 'member', joinedAt: '' }))
+    const { refresh } = setup([makeDocument()], { members })
+    const user = userEvent.setup()
+    const open = () => user.click(screen.getByRole('button', { name: 'Change owner: Viewer' }))
+    if (mode === 'open') await open()
+    refresh({ members: [members[0], { ...members[1], status: 'suspended' }] })
+    if (mode === 'closed') await open()
+    expect(await screen.findByRole('option', { name: 'Viewer' })).toBeVisible()
+    expect(screen.queryByRole('option', { name: 'Teammate' })).toBeNull()
+    expect(api.replaceDocumentPermissions).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    refresh({ members })
+    await open()
+    await user.click(await screen.findByRole('option', { name: 'Teammate' }))
+    expect(api.replaceDocumentPermissions).toHaveBeenCalledTimes(1)
+  })
+
   it('shows a teammate’s new ownership and date and removes their latest pin on first menu use', async () => {
     const doc = makeDocument()
     const { data, refresh, container } = setup([doc])
