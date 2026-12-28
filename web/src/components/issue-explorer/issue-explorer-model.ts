@@ -40,7 +40,13 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
 
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
+export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
+  const { labels, users, states } = explorerDataIndex(data)
+  return { ...issue, state: states.get(issue.state.id) ?? issue.state, labels: (issue.labels ?? []).map(label => labels.get(label.id) ?? label),
+    assignee: issue.assignee && (users.get(issue.assignee.id) ?? issue.assignee), delegate: issue.delegate && (users.get(issue.delegate.id) ?? issue.delegate), creator: users.get(issue.creator.id) ?? issue.creator }
+}
 export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: Issue[] = [], data?: BootstrapData): MyIssuesRowData {
+  if (data) issue = currentIssueDisplay(issue, data)
   const issuesById = issueIndex(issues)
   const index = data ? explorerDataIndex(data) : undefined
   const fullProject = index?.projectsById.get(issue.project?.id ?? '')
@@ -62,7 +68,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     priority: clampPriority(issue.priority),
     state: issue.state,
     labels: issue.labels??[],
-    project: issue.project,
+    project: fullProject ? { id: fullProject.id, name: fullProject.name, icon: fullProject.icon, color: fullProject.color } : issue.project,
     assignee: issue.assignee ? { id: issue.assignee.id, name: issue.assignee.displayName, avatarUrl: issue.assignee.avatarUrl } : undefined,
     delegate: issue.delegate ? { id: issue.delegate.id, name: issue.delegate.displayName, avatarUrl: issue.delegate.avatarUrl } : undefined,
     creatorId: issue.creator.id,
@@ -147,8 +153,10 @@ function resolveExplorerPullRequestLifecycle(
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
-export function explorerRowDependencies(data: BootstrapData): unknown[] {
-  return [data.workspace?.urlKey, data.viewer?.id, data.projects, data.cycles, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged]
+export function explorerRowDependencies(data: BootstrapData, issue?: Issue): unknown[] {
+  const index = issue && explorerDataIndex(data)
+  const directory = index ? [index.projectsById.get(issue.project?.id ?? ''), index.cyclesById.get(issue.cycleId ?? ''), index.users.get(issue.creator.id), index.users.get(issue.assignee?.id ?? ''), index.users.get(issue.delegate?.id ?? ''), ...(issue.labels ?? []).map(label => index.labels.get(label.id))] : [data.projects, data.cycles, data.labels, data.users]
+  return [data.workspace?.urlKey, data.viewer?.id, ...directory, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, issue && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -212,6 +220,7 @@ function buildExplorerDataIndex(data: BootstrapData) {
   const reviewsByIssueId = new Map<string, BootstrapData['reviews']>()
   for (const review of data.reviews ?? []) for (const issueId of review.issueIds ?? []) pushToArrayMap(reviewsByIssueId, issueId, review)
   return {
+    labels: new Map(data.labels?.map(item => [item.id, item])), users: new Map(data.users?.map(item => [item.id, item])), states: new Map(data.states?.map(item => [item.id, item])),
     projectsById: new Map(data.projects.map(project => [project.id, project])),
     cyclesById: new Map(data.cycles.map(cycle => [cycle.id, cycle])),
     releasesByIssueId,

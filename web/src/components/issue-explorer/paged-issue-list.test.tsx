@@ -1,3 +1,4 @@
+import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import * as board from './issue-board'
 import { foreignIssueUpdates } from '@/store/apply-realtime-patch'
 import { ApiError, cancelPendingReads } from '@/lib/api-client'
@@ -22,12 +23,13 @@ import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
+const viewport = vi.hoisted(() => ({ cards: 10 }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
     Virtuoso: ({ totalCount, itemContent }: { totalCount: number; itemContent: (index: number) => React.ReactNode }) => {
       const [, refresh] = React.useReducer(n => n + 1, 0)
-      return <><button onClick={refresh}>Refresh board viewport</button>{Array.from({ length: Math.min(totalCount, 10) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>
+      return <><button onClick={refresh}>Refresh board viewport</button>{Array.from({ length: Math.min(totalCount, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>
     },
     GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
     const [start, setStart] = React.useState(0)
@@ -47,6 +49,68 @@ afterEach(() => clearPagedIssueListCache())
 
 describe('server-backed issue groups', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('redraws only the five cards using a renamed label across 300 mounted cards', async () => {
+    const card = vi.spyOn(board, 'IssueBoardCard'), projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const original = { ...label, groupId: undefined }, other = { ...original, id: 'other', name: 'Other' }
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, labels: [original, other] })
+    const pages = data.states.map(state => Array.from({ length: 100 }, (_, i) => makeIssue({
+      state, id: state.id + i, title: state.name + i, labels: state === backlog && i < 5 ? [original] : [other],
+    })))
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: data.states.map(state => ({ value: state.id, count: 100 })) })
+    vi.mocked(listIssueRecords).mockImplementation(async query => ({
+      items: pages[data.states.findIndex(state => state.id === query?.groupValue)], hasMore: false, total: 100,
+    }))
+    const open = vi.fn()
+    const view = (snapshot: BootstrapData, onOpen = vi.fn()) => <I18nProvider>
+      <ApplicationStoreContext.Provider value={{ data: snapshot, account: null, session: null, userSettings: undefined, workspaceSettings: snapshot.workspaceSettings }}>
+        <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" displayProperties={new Set(['labels'])}
+          propertyOptions={explorer.explorerPropertyOptions(snapshot)} onOpenIssueRecord={onOpen}/>
+      </ApplicationStoreContext.Provider>
+    </I18nProvider>
+    viewport.cards = 100
+    try {
+      const { container, rerender } = render(view(data))
+      await waitFor(() => expect(container.querySelectorAll('[data-board-card]')).toHaveLength(300))
+      expect(screen.getAllByText(label.name)).toHaveLength(5)
+      card.mockClear()
+      projectRow.mockClear()
+      rerender(view({ ...data, labels: [{ ...original, name: 'Cerulean', color: '#007ba7' }, other] }, open))
+      expect.soft(card.mock.calls.map(([props]) => props.issue.id)).toEqual(pages[0].slice(0, 5).map(issue => issue.id))
+      expect.soft(projectRow.mock.calls.length).toBe(5)
+      expect(screen.queryAllByText('Cerulean')).toHaveLength(5)
+      fireEvent.click(screen.getByText(pages[0][6].title))
+      expect(open.mock.calls[0][0].id).toBe(pages[0][6].id)
+      fireEvent.click(screen.getAllByText('Other')[0])
+      expect(await screen.findByRole('option', { name: /Cerulean/ })).toBeVisible()
+    } finally {
+      viewport.cards = 10
+      card.mockRestore()
+      projectRow.mockRestore()
+    }
+  })
+
+  it('refreshes the mounted list from directory changes and keeps the embedded fallback', async () => {
+    const record = makeIssue({ project, cycleId: 'c', assignee: teammate, delegate: teammate })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'all', count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [record], hasMore: false, total: 1 })
+    const view = (snapshot: BootstrapData) => <I18nProvider><PagedIssueList data={snapshot} query={{ groupBy: 'none' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
+    const projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    try {
+      const { rerender } = render(view(data))
+      await screen.findByText(record.title)
+      const renamed = { ...data, users: [{ ...teammate, displayName: 'Ari' }] }
+      rerender(view(renamed))
+      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ assignee: { name: 'Ari' }, delegate: { name: 'Ari' }, creatorName: 'Ari' })
+      rerender(view({ ...renamed, projects: [{ ...project, name: 'Winter', icon: 'Moon' }], states: [{ ...started, name: 'Active' }],
+        labels: [{ ...label, name: 'Blueberry', color: '#334455' }], cycles: [{ id: 'c', name: 'Autumn' }] as never }))
+      expect.soft(projectRow.mock.results.at(-1)?.value).toMatchObject({ project: { name: 'Winter', icon: 'Moon' }, state: { name: 'Active' },
+        labels: [{ name: 'Blueberry', color: '#334455' }], cycleName: 'Autumn' })
+      rerender(view({ ...data, projects: [], labels: [], users: [], states: [] }))
+      expect(projectRow.mock.results.at(-1)?.value).toMatchObject({ project, labels: [label], assignee: { name: teammate.displayName }, state: started })
+    } finally { projectRow.mockRestore() }
+  })
 
   it('does not redraw retained board cards on viewport updates and still handles new selections', async () => {
     const card = vi.spyOn(board, 'IssueBoardCard')

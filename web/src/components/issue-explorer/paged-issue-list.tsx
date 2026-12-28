@@ -23,12 +23,13 @@ import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssu
 import { ISSUE_QUERY_INVALIDATED, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
 import styles from '@/components/my-issues/my-issues-list.module.css'
 import boardStyles from './issue-board.module.css'
-import { BoardPlusIcon, HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
+import { BoardPickerProvider, BoardPlusIcon, HiddenBoardColumns, IssueBoardCard, IssueBoardGroupHeader } from './issue-board'
 import { LoadingContainer, LoadingListFooter } from '@/components/ui/loading-caret'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { useBoardEstimateTotals } from './use-board-estimate-totals'
 import { openPagedIssueNavigation } from './paged-issue-navigation'
 import { issueNavigationPage, stepIssueNavigation, type IssueNavigationCursor } from '@/lib/paged-issue-navigation'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { toast } from '@/lib/toast'
 /** The server's customer group for requests whose customer no longer exists. */
@@ -177,10 +178,9 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   // Cached pages that predate the latest refresh: shown as they are until their rows are on screen, then re-fetched in place.
   const staleKeys = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
-  const dependencies = explorerRowDependencies(data)
-  if (!data.issueCollectionPaged) dependencies.push(data.issues)
   const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
+    const dependencies = explorerRowDependencies(data, issue)
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
     if (cached && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
@@ -837,9 +837,13 @@ const PagedCard = memo(function PagedCard({ issue, row, page, renderCard }: {
   issue: Issue
   row: MyIssuesRowData
   page: IssuePageBlock
-  renderCard: (issue: Issue, row: MyIssuesRowData, page: IssuePageBlock) => ReactNode
+  renderCard: (issue: Issue, row: MyIssuesRowData, page: IssuePageBlock) => React.ReactElement<React.ComponentProps<typeof IssueBoardCard>>
 }) {
-  return renderCard(issue, row, page)
+  const { props } = renderCard(issue, row, page)
+  const latest = useLatestRef(props)
+  const card = useDepsSnapshot([row, page, props.selected, props.dragging, ...props.properties], () => <IssueBoardCard {...props} onOpen={() => latest.current.onOpen()} onOpenSubIssue={child => latest.current.onOpenSubIssue(child)}
+    onDrop={event => latest.current.onDrop(event)} onSelect={(selected, range) => latest.current.onSelect(selected, range)} onPropertyChange={(key, value) => latest.current.onPropertyChange(key, value)}/>)
+  return <BoardPickerProvider value={props.propertyOptions}>{card}</BoardPickerProvider>
 })
 
 /** Keeps the previous list during a reload until the result or authority changes. */
