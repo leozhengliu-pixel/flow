@@ -2043,6 +2043,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			base = newRecordBase()
 		}
 		if current.Issues == nil && !metadataOnly {
+			base.checkReferences = eventType == "import.committed"
 			issues, err := s.readIssueRecordsWithBase(ctx, workspaceKey, base)
 			if err != nil {
 				return err
@@ -2072,7 +2073,7 @@ func (s *SQLiteStore) mutateFull(ctx context.Context, workspaceKey, eventType st
 			}
 		}
 		refreshDisplayReferences(&next)
-		refreshIssueReferences(&next)
+		refreshIssueReferencesWithBase(&next, base)
 		var takeViewer bool
 		originalViewerRole := next.ViewerRole
 		if actor, ok := actorFromContext(ctx); ok {
