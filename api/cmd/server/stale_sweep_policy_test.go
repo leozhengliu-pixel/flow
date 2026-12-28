@@ -165,6 +165,7 @@ func TestStaleSweepFamilyOrder(t *testing.T) {
 	now := time.Date(2026, 5, 10, 12, 0, 0, 0, time.UTC)
 	var want string
 	for _, matches := range []int{200, 201} {
+		var fillerTime time.Time
 		f.editBaseline = func(d *domain.Bootstrap) {
 			resetSweepSchedule(d, now)
 			d.States = append(d.States,
@@ -185,6 +186,9 @@ func TestStaleSweepFamilyOrder(t *testing.T) {
 				}
 				if i < matches {
 					row.UpdatedAt = now.AddDate(0, -3, 0).Add(time.Duration(i) * time.Second)
+				}
+				if id == ids[200] {
+					fillerTime = row.UpdatedAt
 				}
 				if id == child {
 					row.Team = *teamByID(d, f.private)
@@ -216,7 +220,37 @@ func TestStaleSweepFamilyOrder(t *testing.T) {
 		checkSweepIssue(t, got, sweepCandidate{parent, f.public, "parent-cancel", f.principals[2].user.ID}, false, false)
 		// Only the last filler has a different input timestamp.
 		checkSweepIssue(t, got, sweepCandidate{id: ids[200]}, false, true)
-		got.State.Issues = slices.DeleteFunc(got.State.Issues, func(row []any) bool { return row[0] == ids[200] })
+		// Seeding also dates the version-one field history from UpdatedAt.
+		// Check both timestamps before comparing every other field.
+		normalize := func(row []any, field string) {
+			t.Helper()
+			prefix := `"` + field + `":"`
+			left, right, ok := strings.Cut(row[3].(string), prefix+fillerTime.Format(time.RFC3339Nano)+`"`)
+			if !ok {
+				t.Fatalf("%d matches: unexpected filler %s", matches, field)
+			}
+			row[3] = left + prefix + now.Format(time.RFC3339Nano) + `"` + right
+		}
+		for _, row := range got.State.Issues {
+			if row[0] == ids[200] {
+				normalize(row, "updatedAt")
+			}
+		}
+		histories := 0
+		for _, row := range got.State.Content {
+			if row[0] == "issue_field_history" && row[1] == ids[200] {
+				histories++
+				const layout = "2006-01-02T15:04:05.000000000Z"
+				if row[2] != fillerTime.Format(layout) {
+					t.Fatalf("%d matches: unexpected filler history time %v", matches, row[2])
+				}
+				row[2] = now.Format(layout)
+				normalize(row, "createdAt")
+			}
+		}
+		if histories != 1 {
+			t.Fatalf("%d matches: got %d filler histories", matches, histories)
+		}
 		normalized := normalizeStaleSweep(t, f, got, started)
 		if matches == 200 {
 			want = normalized
