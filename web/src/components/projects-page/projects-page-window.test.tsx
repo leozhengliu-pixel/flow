@@ -13,7 +13,7 @@ import { classifyRealtimeEvent } from '@/lib/realtime-dispatch'
 import { mergeWorkspaceDirectory } from '@/lib/issue-detail-cache'
 import { projectWindowsFellBack } from '@/lib/project-window-fallback'
 import type { ProjectQueryPage } from '@/lib/api'
-import type { BootstrapData, Project, SyncManifest } from '@/types/flow'
+import type { BootstrapData, Project, SavedView, SyncManifest } from '@/types/flow'
 import type { ProjectsDataViewProps } from './projects-data-view'
 import type { ProjectsPageSurface } from './projects-page-surface'
 import { DEFAULT_PROJECTS_DISPLAY } from './projects-display-model'
@@ -75,7 +75,10 @@ describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
   for (const { ordering, ...expected } of orderCases.cases) {
     for (const orderingDirection of ['asc', 'desc'] as const) {
       const display = { ...DEFAULT_PROJECTS_DISPLAY, ordering, orderingDirection }
-      const savedView = { id: 'date-order', name: ordering, filters: [], display } as NonNullable<ComponentProps<typeof ProjectsPage>['savedView']>
+      const savedView: SavedView = {
+        id: 'date-order', name: ordering, description: '', scope: 'personal', view: 'all', resource: 'projects',
+        filters: [], display, createdAt: '2026-02-01T00:00:00Z', updatedAt: '2026-02-01T00:00:00Z',
+      }
       const want = expected[orderingDirection]
       it(`keeps the saved ${ordering} order ${orderingDirection}`, () => {
         const data = makeBootstrap({ projects })
@@ -85,6 +88,8 @@ describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
         const mounted = render(page(data, projects, { projectUpdates, savedView }))
         expect(captured.surface!.displaySettings).toMatchObject({ ordering, orderingDirection })
         expect(ids()).toEqual(want)
+        const column = ordering === 'Health updated' ? 'healthUpdated' : ordering === 'Start date' ? 'startDate' : 'targetDate'
+        expect(captured.data!.sort).toEqual({ column, direction: orderingDirection })
         mounted.unmount()
         if (ordering !== 'Health updated') {
           const grouped = { ...savedView, display: { ...display, grouping: ordering, groupOrder: orderingDirection } }
@@ -107,6 +112,9 @@ describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
           if (offset) await act(async () => { screen.getByRole('button', { name: /^(Next page|下一页)$/ }).click() })
           await waitFor(() => expect(ids()).toEqual(want.slice(offset, offset + 4)))
           expect(api.readQueryWindow.mock.calls.at(-1)![2].display).toMatchObject({ ordering, orderingDirection })
+          if (ordering === 'Health updated') {
+            for (const row of captured.data!.groups[0].projects) expect(row.healthUpdatedAt).toBe(orderCases.latestUpdates[row.id])
+          }
         }
         expect(screen.getByRole('button', { name: /^(Next page|下一页)$/ })).toBeDisabled()
       })

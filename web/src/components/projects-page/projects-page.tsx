@@ -645,8 +645,9 @@ export function ProjectsPage({
   }, [teams, projects, scopeIds, directoryKey, directoryRetry, customerData?.issueCollectionPaged, projectWindow.enabled, activeFilters, itemIndexes, milestoneProgress, dateFormats])
   const dates = useContext(ProjectUpdateDates)
   const items = useMemo(() => scopedProjects.map(project => ({
-    ...toPageItem(project, projectHref?.(project), itemIndexes, projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)?.date, milestoneProgress, dateFormats),
-    ...(projectWindow.enabled && projectWindow.metadata?.latestUpdates?.[project.id] ? { updatedAt: projectWindow.metadata.latestUpdates[project.id] } : {}),
+    ...toPageItem(project, projectHref?.(project), itemIndexes, projectWindow.enabled
+      ? projectWindow.metadata?.latestUpdates?.[project.id]
+      : projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)?.date, milestoneProgress, dateFormats),
     ...(customerSource ? projectCustomerFields(projectDirectoryCustomers.summaries[project.id] ? summaryRowData(projectDirectoryCustomers.summaries[project.id], customerSource) : projectCustomerRowData(project.id, issueIdsByProject.get(project.id) ?? new Set(), customerSource)) : {}),
     milestones: (project.milestones ?? []).map(milestone => ({ id: milestone.id, name: milestone.name, targetDate: milestone.targetDate, progress: milestoneProgress(project.id, milestone.id) })),
     blockedByIds: blockedByIds.get(project.id),
@@ -1184,6 +1185,7 @@ function toPageItem(project: Project, href: string | undefined, indexes: Project
     targetDate: formatProjectRowDate(project.targetDate, dates.month),
     createdAt: project.createdAt,
     updatedAt: latestUpdate ?? project.updatedAt,
+    healthUpdatedAt: latestUpdate ?? undefined,
   }
 }
 

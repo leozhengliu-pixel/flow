@@ -72,6 +72,7 @@ export type ProjectPageItem = {
   startDate?: string
   createdAt?: string
   updatedAt?: string
+  healthUpdatedAt?: string
   /** Requesting customers (project requests and requests on its issues). */
   customers?: Array<{ id: string; name: string; logoUrl?: string; annualRevenue?: number }>
   customerCount?: number
@@ -146,7 +147,7 @@ export type ProjectMenuIntegration = {
 }
 
 export type ProjectProperty = 'health' | 'priority' | 'lead' | 'members' | 'labels' | 'startDate' | 'targetDate' | 'status'
-export type ProjectSortColumn = 'name' | 'health' | 'priority' | 'targetDate' | 'status'
+export type ProjectSortColumn = 'name' | 'health' | 'healthUpdated' | 'priority' | 'startDate' | 'targetDate' | 'status'
 export type ProjectAction = 'copy' | 'move' | 'moveTop' | 'moveUp' | 'moveDown' | 'moveBottom' | 'favorite' | 'subscribe' | 'comment' | 'delete' | 'rename' | 'initiatives' | 'dependencies' | 'schedule' | 'customerRequest'
 export type ProjectPropertyOptions = Partial<Record<ProjectProperty, ProjectPropertyOption[]>>
 
