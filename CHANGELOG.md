@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Editing a cycle keeps the name you type when a teammate updates the cycle.
 - View names follow teammates’ renames until you start typing and keep your edits until you save or cancel.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
 - Hovering over an issue’s status shows the time in each status on the first try in development builds.
