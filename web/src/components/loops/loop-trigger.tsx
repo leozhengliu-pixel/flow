@@ -1,3 +1,4 @@
+import { isBuiltInWorkflowState } from "@/lib/team-workflow";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { CalendarClock, ChevronDown, CircleDot, FileText, MessageSquare, Plus, Tag, UserRound, UsersRound, X } from "lucide-react";
 import {
@@ -72,7 +73,7 @@ function stateOptions(data: TriggerData): ValueOption[] {
     });
   const options: ValueOption[] = [
     { id: "triage", label: "Triage", icon: <TriageGlyph /> },
-    ...states.map((state) => ({ id: state.name, label: state.name, icon: <StatusIcon state={state} size={14} />, entity: true })),
+    ...states.map((state) => ({ id: state.name, label: state.name, icon: <StatusIcon state={state} size={14} />, entity: !isBuiltInWorkflowState(state) })),
   ];
   if (!seen.has("duplicate"))
     options.push({ id: "duplicate", label: "Duplicate", icon: <StatusIcon state={{ id: "duplicate", name: "Duplicate", color: "var(--theme-text-tertiary)", type: "canceled" }} size={14} /> });

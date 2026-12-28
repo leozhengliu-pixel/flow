@@ -196,3 +196,11 @@ it('uses the Chinese schedule date and calendar headings', async ({ onTestFinish
   await userEvent.click(button)
   expect(document.querySelector('.date-time-weekdays')).toHaveTextContent(/^[日一二三四五六]{7}$/)
 })
+
+it('localizes built-in workflow names in loop sentences', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const data = makeBootstrap({ states: [{ id: 'todo', name: 'Todo', type: 'unstarted', position: 0, color: '#888' }] })
+  const { view } = renderTrigger({ data, readOnly: true, config: { event: 'status', value: 'Todo' } })
+  expect(view.container.querySelector('.loops-trigger-sentence')).toHaveTextContent('待办')
+})
