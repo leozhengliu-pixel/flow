@@ -58,3 +58,19 @@ it('opens the lead picker with a remote rename and keeps its query and latest ac
   await user.click(screen.getByRole('option', { name: /Renamed colleague/ }))
   expect(onUpdate).toHaveBeenCalledWith(project.id, { leadId: teammate.id })
 })
+
+it('shows directory status and lead names and saves the next status', async () => {
+  const view = issuesPage()
+  const { rerender } = render(view(1))
+  const status = { ...project.status, name: 'Renamed status', color: '#135790' }
+  const users = [{ ...viewer, displayName: 'Renamed lead' }, teammate]
+  const onUpdate = vi.fn().mockResolvedValue(undefined)
+  const changes = { users, projectStatuses: [status, { ...status, id: 'next', name: 'Next status' }], onUpdate }
+  rerender(view(2, changes))
+  expect.soft(screen.queryByRole('combobox', { name: /Change Status.*Renamed status/ })).toBeVisible()
+  expect.soft(screen.queryByRole('combobox', { name: /Change Lead.*Renamed lead/ })).toBeVisible()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('combobox', { name: /Change Status/ }))
+  await user.click(await screen.findByRole('option', { name: /Next status/ }))
+  expect(onUpdate).toHaveBeenCalledWith(project.id, { statusId: 'next' })
+})

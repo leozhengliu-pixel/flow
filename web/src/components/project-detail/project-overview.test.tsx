@@ -29,6 +29,18 @@ describe('project overview workflow', () => {
       issueData={{ ...data, issues: [] }} projects={[project, { ...project, id: 'other' }]} {...changes}/></I18nProvider>
   }
 
+  it('updates the status trigger from its directory and selects the next option', async () => {
+    const view = overview()
+    const { rerender } = render(view())
+    const status = { ...project.status, name: 'Renamed status' }
+    const save = vi.fn()
+    rerender(view({ projectStatuses: [status, { ...status, id: 'other' }], save }))
+    const button = screen.getByRole('button', { name: 'Change Status' })
+    expect(button).toHaveTextContent(status.name)
+    await userEvent.click(button)
+    expect(save).toHaveBeenCalledWith({ statusId: 'other' })
+  })
+
   it('keeps the overview status picker idle during unrelated edits', () => {
     const view = overview()
     const { rerender } = render(view())
