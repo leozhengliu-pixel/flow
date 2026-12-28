@@ -42,17 +42,18 @@ func TestTeamJoinStatements(t *testing.T) {
 func (f directoryFixture) effects(t *testing.T, run func()) []any {
 	t.Helper()
 	ws := f.data.Workspace
-	before := f.syncState(t).([]any)
+	before := f.syncState(t)
 	known := map[string]bool{}
 	for _, entry := range auditLogOf(t, f.repository, ws.URLKey) {
 		known[entry.ID] = true
 	}
 	run()
-	after := f.syncState(t).([]any)
-	if !reflect.DeepEqual(before[:4], after[:4]) {
+	after := f.syncState(t)
+	old, events := before.Events, after.Events
+	before.Events, after.Events = nil, nil
+	if !reflect.DeepEqual(before, after) {
 		t.Fatal("issue rows, versions, history or counts changed")
 	}
-	old, events := before[4].([][]any), after[4].([][]any)
 	if len(events) < len(old) || !reflect.DeepEqual(old, events[:len(old)]) && len(old) > 0 {
 		t.Fatal("prior events changed")
 	}
