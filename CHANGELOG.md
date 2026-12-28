@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bulk label changes wait for earlier edits to the selected issues and keep the selection if they cannot start.
 - Reordering cards within a board column updates only their order.
 - Issue label pickers show pending choices and apply a shared change to selected issues together.
 - Issue edits can add or remove individual labels while keeping concurrent choices, or explicitly clear all labels.

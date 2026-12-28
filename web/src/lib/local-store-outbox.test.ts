@@ -2,6 +2,7 @@ import { completeActionDialog, currentActionDialog } from '@/components/ui/actio
 import { act, renderHook } from '@testing-library/react'
 import { useIssueAutosave } from '@/components/issue/editor/use-issue-autosave'
 import { queueIssueWrite } from './issue-mutation-queue'
+import { sendLabelChoices, uncertainLabelWrite } from './issue-label-choices'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { viewer } from '@/test/fixtures'
 import { confirmAuthSession } from './api-startup'
@@ -84,6 +85,10 @@ function fixture() {
   }))
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     if (url === '/api/auth/session') return Response.json({ user: { id: scope.viewerId } })
+    if (url === '/api/issue-records/batch') {
+      events.push('batch')
+      return Response.json(JSON.parse(String(init.body)).issueIds.map((id: string) => ({ id })))
+    }
     if (url.startsWith('/api/sync/manifest')) return manifest(new URL(url, location.origin).searchParams.get('workspaceId')!)
     if (init.method === 'PATCH') {
       const headers = new Headers(init.headers)
@@ -699,6 +704,37 @@ it('drains an overlapping retained issue edit before a batch', async () => {
     await expect(queued.acknowledged).resolves.toHaveProperty('issue')
     expect(patch).toHaveBeenCalledOnce()
     expect(pending).toEqual([])
+  } finally { tab.close() }
+})
+
+it.each(['retry', 'offline'])('orders an overlapping label batch after the durable receipt (%s)', async mode => {
+  const { tab, patch, events } = fixture()
+  try {
+    if (mode === 'retry') patch.mockResolvedValueOnce(Response.json({ error: 'Unsupported field "clearLabels"' }, { status: 400 }))
+    else patch.mockRejectedValue(new TypeError('Failed to fetch'))
+    tab.owner(true)
+    const queued = await queueDurableIssueEdit(scope, 'issue', { clearLabels: true })
+    void queued!.acknowledged.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(500)
+    const saved = vi.fn(), failed = vi.fn()
+    const batch = sendLabelChoices(['issue', 'second'], { addedLabelIds: ['a'] }, scope.workspaceKey, scope,
+      new AbortController().signal, saved, failed).catch(error => failed(['issue', 'second'], error))
+    await vi.advanceTimersByTimeAsync(500)
+    expect(events).toEqual(['patch team'])
+    expect(saved).not.toHaveBeenCalled()
+    expect(failed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(mode === 'retry' ? 2000 : 30000)
+    await batch
+    if (mode === 'retry') {
+      expect(events).toEqual(['patch team', 'patch team', 'batch'])
+      expect(saved).toHaveBeenCalledExactlyOnceWith([{ id: 'issue' }, { id: 'second' }])
+      expect(failed).not.toHaveBeenCalled()
+    } else {
+      expect(events).not.toContain('batch')
+      expect(saved).not.toHaveBeenCalled()
+      expect(failed).toHaveBeenCalledOnce()
+      expect(uncertainLabelWrite(failed.mock.calls[0][1])).toBe(false)
+    }
   } finally { tab.close() }
 })
 

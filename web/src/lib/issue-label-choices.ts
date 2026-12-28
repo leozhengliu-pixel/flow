@@ -97,7 +97,17 @@ export function sendLabelChoices(ids: string[], input: IssueUpdateInput, workspa
   return queueIssuesWrite(ids, input, async () => {
     signal.throwIfAborted()
     if (ids.length > 1) {
-      if (scope) await drainIssueEdits(scope, new Set(ids), signal)
+      if (scope) {
+        const timeout = new AbortController()
+        const waiting = AbortSignal.any([signal, timeout.signal])
+        try {
+          const deadline = abortableDelay(30_000, waiting).then(() => { throw new Error('Could not update issue') })
+          await Promise.race([drainIssueEdits(scope, new Set(ids), waiting), deadline])
+        } catch {
+          // No batch was sent. Keep the selection and report a definite failure.
+          throw new Error('Could not update issue')
+        } finally { timeout.abort() }
+      }
       try {
         const issues = await send<Issue[]>('/api/issues/batch', jsonRequest('POST', { issueIds: ids, update: input }))
         signal.throwIfAborted()

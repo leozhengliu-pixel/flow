@@ -95,7 +95,7 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
   let appended: (() => void) | undefined
   const staging = new Map<Promise<unknown>, string>()
   let waitUntil = 0
-  const waits = new Map<string, { issueId: string; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
+  const waits = new Map<string, { issueId: string; acknowledged: Promise<EditConfirmation>; resolve(result: EditConfirmation): void; reject(error: unknown): void }>()
   const acknowledging = new Set<string>()
   const valid = () => !signedOut && !session.signal.aborted && initial?.token === retainedLocalAuthority(viewerId, workspaceId, workspaceKey)?.token && !!initial
   const open = () => valid() ? LocalStoreDB.openRetained(viewerId, workspaceId, workspaceKey, localStoreGeneration(), true) : undefined
@@ -290,6 +290,9 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
     hasPending: (ids: Set<string>) => [...staging.values()].some(id => ids.has(id)) || [...waits.values()].some(edit => ids.has(edit.issueId)),
     async drain(ids: Set<string>, signal: AbortSignal) {
       await Promise.allSettled([...staging].filter(([, id]) => ids.has(id)).map(([work]) => work))
+      // Let the active writer finish overlapping edits, including any scheduled retry.
+      if (owner) await Promise.allSettled([...waits.values()].filter(edit => ids.has(edit.issueId)).map(edit => edit.acknowledged))
+      signal.throwIfAborted()
       const db = await open()
       if (!db) return
       const overlaps = async () => (await db.pendingEdits())?.some(edit => ids.has(edit.issueId))
@@ -346,9 +349,9 @@ function createLocalOutbox(scope: LocalStoreScope, listeners?: {
         }
       } finally { db.close() }
       if (!valid()) throw new ApiError('Sync authorization changed', 403)
-      const acknowledged = new Promise<EditConfirmation>((resolve, reject) => {
-        waits.set(edit.id, { issueId, resolve, reject })
-      })
+      let resolve!: (result: EditConfirmation) => void, reject!: (error: unknown) => void
+      const acknowledged = new Promise<EditConfirmation>((ok, fail) => { resolve = ok; reject = fail })
+      waits.set(edit.id, { issueId, acknowledged, resolve, reject })
       readPending()
       bus?.post({ type: 'outbox' })
       appended?.()
