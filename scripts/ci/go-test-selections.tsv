@@ -678,6 +678,7 @@ dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionCreateRetriesUnreadSelection
 dialect	./cmd/server	TestDiscussionCreateStatements
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
+dialect	./cmd/server	TestDiscussionFreshInboxStatements
 dialect	./cmd/server	TestDiscussionFrontierCost
 dialect	./cmd/server	TestDiscussionFrontierStatements
 dialect	./cmd/server	TestDiscussionHTTPOnReplicaBehind
@@ -1137,6 +1138,9 @@ dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
 dialect	./cmd/server	TestIssueStatusHistoryMemberStateTypes
 dialect	./cmd/server	TestIssueStatusHistorySharedIssue
+dialect	./cmd/server	TestIssueStatusInboxBudget
+dialect	./cmd/server	TestIssueStatusInboxCost
+dialect	./cmd/server	TestIssueStatusInboxStatements
 dialect	./cmd/server	TestIssueSubscriberIntentAccess
 dialect	./cmd/server	TestIssueSubscriberIntentAdmissionRace
 dialect	./cmd/server	TestIssueSubscriberIntentArchived
@@ -3046,6 +3050,7 @@ dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
 dialect	./internal/store	TestDiscussionDeletionFindsTheFirstSubscription
 dialect	./internal/store	TestDiscussionFirstSubscriptionLocksRootBeforeIssue
+dialect	./internal/store	TestDiscussionFreshInboxDifferential
 dialect	./internal/store	TestDiscussionFrontierMySQLCollations
 dialect	./internal/store	TestDiscussionInlinePostimage
 dialect	./internal/store	TestDiscussionInputsDirectoryBound
@@ -3613,6 +3618,9 @@ dialect	./internal/store	TestIssueSettingsPublication
 dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention
+dialect	./internal/store	TestIssueStatusInboxBudget
+dialect	./internal/store	TestIssueStatusInboxDifferential
+dialect	./internal/store	TestIssueStatusInboxStoredVersion
 dialect	./internal/store	TestIssueTeamMoveLocksDocumentBeforeIssue
 dialect	./internal/store	TestIssueTitlePriorityPoint
 dialect	./internal/store	TestIssueUncertainCommitKeepsUnknownSentinel

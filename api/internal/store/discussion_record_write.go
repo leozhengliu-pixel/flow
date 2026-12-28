@@ -354,10 +354,11 @@ func (r *discussionWriteInputs) persist(ctx context.Context, before domain.Boots
 	}
 	tx.commentCreateJournal = r.creation != nil
 	var verified [][]byte
-	if r.reuseInbox && issueRecordWriteAdmission(ctx) == r.owner.store && tx.database == r.owner.store.db {
+	group := r.reuseInbox && issueRecordWriteAdmission(ctx) == r.owner.store && tx.database == r.owner.store.db
+	if group {
 		verified = r.notificationRows
 	}
-	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries, verified)
+	return r.persistNativeNotifications(ctx, tx, workspace, issue, r.notifications, r.deliveries, verified, group)
 }
 
 // lockNotifications checks that the rows are still the ones the callback

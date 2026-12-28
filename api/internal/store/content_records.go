@@ -730,8 +730,12 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 		return nil
 	}
 	if b.commentInbox {
-		// Each comma replaces the suffix and prefix of two point writes.
-		extra := (len(b.rows) - 1) * (len(contentRecordUpsertPrefix) + len(contentRecordUpsertSuffix) - 1)
+		// Charge the same SQL text as the individual writes.
+		saved := len(contentRecordUpsertPrefix) - 1
+		if !b.rows[0].insertOnly {
+			saved += len(contentRecordUpsertSuffix)
+		}
+		extra := (len(b.rows) - 1) * saved
 		if err := tx.admitStatementWriteBytes(extra); err != nil {
 			return err
 		}
@@ -759,6 +763,11 @@ func (b *issueContentBatch) flush(ctx context.Context, tx *sqlTx) error {
 		}
 	}
 	err := writeContentRecordRows(ctx, tx, b.rows)
+	if err == nil && b.commentInbox && b.rows[0].insertOnly {
+		for _, row := range b.rows {
+			tx.noteNotificationRow(row, nil, false)
+		}
+	}
 	*b = issueContentBatch{limit: b.limit, commentInbox: b.commentInbox}
 	return err
 }

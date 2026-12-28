@@ -12,6 +12,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Replies respect thread mutes saved before the reply locks the issue.
 - Posting a comment retries when the set of unread notifications changes during the write.
 - Status changes release saved family rows when the update needs the memory.
+- Posting a comment that starts new notification groups and changing an issue status with unread notifications use fewer database queries.
 - Posting a comment uses fewer database queries when many subscribers have unread notifications.
 - Plain text comment edits use fewer database queries on issues with many subscribers or long threads.
 - Repeating an approval decision posts only one notice, even in long coding session threads.

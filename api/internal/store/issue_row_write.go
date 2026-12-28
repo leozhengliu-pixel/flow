@@ -805,6 +805,10 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
+	if w.input.StateID != nil && original.State.ID != w.result.State.ID {
+		inbox.owner = &ResourceRead{store: s}
+		defer inbox.owner.Close()
+	}
 	notifications, deliveries, err := inbox.lockChanged(ctx, tx, w.workspace, metadata.Notifications, metadata.NotificationDeliveries)
 	if err != nil {
 		return err
@@ -829,7 +833,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return err
 	}
 
-	writeCtx := withIssueRecordWriteAdmission(ctx, s)
+	writeCtx := withIssueRecordWriteAdmission(context.WithValue(ctx, inboxGroupLockKey{}, &inbox), s)
 	if err := w.persistChanges(writeCtx, tx, prior, metadata, previous, changed); err != nil {
 		return err
 	}
@@ -864,15 +868,8 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 			return err
 		}
 	}
-	for _, item := range notifications {
-		if err := writeContentRecord(writeCtx, tx, w.workspace, "notification", cmp.Or(item.IssueID, item.SourceID), item); err != nil {
-			return err
-		}
-	}
-	for _, delivery := range deliveries {
-		if err := writeContentRecord(writeCtx, tx, w.workspace, "delivery", "", delivery); err != nil {
-			return err
-		}
+	if err := inbox.writeChanged(writeCtx, tx, w.workspace, notifications, deliveries); err != nil {
+		return err
 	}
 	if err := writeMetadataRecordUpserts(ctx, tx, w.workspace, scopes); err != nil {
 		return err
@@ -1077,8 +1074,45 @@ func (w *issueRowWrite) documentScopes(ctx context.Context, tx *sqlTx, rows *iss
 // issueInbox is what the issue's notifications and deliveries were when the
 // callback read them.
 type issueInbox struct {
-	notifications []domain.Notification
-	deliveries    []domain.NotificationDelivery
+	notifications     []domain.Notification
+	deliveries        []domain.NotificationDelivery
+	owner             *ResourceRead
+	notices, channels map[contentRecordKey]lockedContentRow
+}
+
+func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
+	defer b.owner.Close()
+	// Consume each comparison once. After a point lookup, another spelling
+	// of the same database key could already have been written.
+	write := func(rows map[contentRecordKey]lockedContentRow, kind, resource, id string, item any) error {
+		key := contentRecordKey{resource, id}
+		row, ok := rows[key]
+		if !ok {
+			clear(rows)
+			return writeContentRecord(ctx, tx, workspace, kind, resource, item)
+		}
+		delete(rows, key)
+		writes := tx.metadataWrites
+		err := writeContentRecord(context.WithValue(ctx, inboxGroupLockKey{}, true), tx, workspace, kind, resource, item, row)
+		if tx.metadataWrites != writes || !errors.Is(err, ErrMetadataWorkBudget) {
+			return err
+		}
+		b.notices, b.channels = nil, nil
+		b.owner.Close()
+		return writeContentRecord(ctx, tx, workspace, kind, resource, item)
+	}
+	for _, item := range notifications {
+		resource := cmp.Or(item.IssueID, item.SourceID)
+		if err := write(b.notices, "notification", resource, item.ID, item); err != nil {
+			return err
+		}
+	}
+	for _, d := range deliveries {
+		if err := write(b.channels, "delivery", "", d.ID, d); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {
@@ -1113,10 +1147,10 @@ func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issue
 // rows of the changed ones and requires that they are still what the callback
 // read: the recipient may have read, snoozed or archived one meanwhile, and
 // a delivery may have been sent.
-func (b issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) ([]domain.Notification, []domain.NotificationDelivery, error) {
+func (b *issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) ([]domain.Notification, []domain.NotificationDelivery, error) {
 	changedDeliveries, storedDeliveries := changedRecords(b.deliveries, deliveries, func(item domain.NotificationDelivery) string { return item.ID })
 	changed, stored := changedRecords(b.notifications, notifications, func(item domain.Notification) string { return item.ID })
-	if err := lockUnchangedContent(ctx, tx, workspace, "delivery", storedDeliveries, func(domain.NotificationDelivery) string { return "" }, nil); err != nil {
+	if err := lockUnchangedContent(ctx, tx, workspace, "delivery", storedDeliveries, func(domain.NotificationDelivery) string { return "" }, nil, b.owner, &b.channels); err != nil {
 		return nil, nil, err
 	}
 	resource := func(item domain.Notification) string { return cmp.Or(item.IssueID, item.SourceID) }
@@ -1128,7 +1162,7 @@ func (b issueInbox) lockChanged(ctx context.Context, tx *sqlTx, workspace string
 		})
 		return i >= 0 && resolveIssueRead(ctx, key, tx.inboxReads[key], raw, &changed[i])
 	}
-	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, resource, resolve)
+	err := lockUnchangedContent(ctx, tx, workspace, "notification", stored, resource, resolve, b.owner, &b.notices)
 	return changed, changedDeliveries, err
 }
 
@@ -1151,7 +1185,21 @@ func changedRecords[T any](before, after []T, id func(T) string) (changed []T, s
 	return changed, stored
 }
 
-func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string, stored map[string]T, resource func(T) string, resolve func(contentRecordKey, []byte) bool) error {
+func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind string, stored map[string]T, resource func(T) string, resolve func(contentRecordKey, []byte) bool, owner *ResourceRead, locked *map[contentRecordKey]lockedContentRow) error {
+	// The optional allowance covers one kind's keys and retained driver
+	// copies. Keep the point reader for oversized or unadmitted bodies.
+	columns := "id,data"
+	room := 0
+	if owner != nil && owner.store.db == tx.database && len(stored) > 0 {
+		// Allow for the actor and group metadata in addition to delivery fields.
+		cost := min(issueContentPageBytes, 64<<10+(8<<10)*len(stored))
+		if _, release, err := owner.store.tryMetadataWork(ctx, cost, true); err == nil {
+			owner.release = append(owner.release, release)
+			columns += ",record_version,resource_id"
+			*locked = make(map[contentRecordKey]lockedContentRow)
+			room = cost
+		}
+	}
 	byResource := map[string][]string{}
 	for id, item := range stored {
 		byResource[resource(item)] = append(byResource[resource(item)], id)
@@ -1165,7 +1213,7 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 		slices.Sort(ids)
 		for part := range slices.Chunk(ids, recordFenceBatch) {
 			where, args := bindList("id", part)
-			rows, err := tx.QueryContext(ctx, `SELECT id,data FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order+fenceLock(tx, true), append([]any{workspace, kind, resource}, args...)...)
+			rows, err := tx.QueryContext(ctx, `SELECT `+columns+` FROM `+table+` WHERE workspace_key=? AND kind=? AND resource_id=? AND `+where+` ORDER BY `+order+fenceLock(tx, true), append([]any{workspace, kind, resource}, args...)...)
 			if err != nil {
 				return err
 			}
@@ -1174,7 +1222,13 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 				var id string
 				var raw []byte
 				var item T
-				if err := rows.Scan(&id, &raw); err != nil {
+				var version int
+				var physical string
+				dest := []any{&id, &raw}
+				if *locked != nil {
+					dest = append(dest, &version, &physical)
+				}
+				if err := rows.Scan(dest...); err != nil {
 					rows.Close()
 					return err
 				}
@@ -1182,8 +1236,15 @@ func lockUnchangedContent[T any](ctx context.Context, tx *sqlTx, workspace, kind
 					rows.Close()
 					return err
 				}
-				if reflect.DeepEqual(item, stored[id]) || resolve != nil && resolve(contentRecordKey{resource, id}, raw) {
+				key := contentRecordKey{resource, id}
+				if reflect.DeepEqual(item, stored[id]) || resolve != nil && resolve(key, raw) {
 					same++
+					cost := 512 + 4*(cap(raw)+len(id)+len(resource))
+					if *locked != nil && physical == resource && cost <= room && len(raw) <= metadataWorkBytes()/8 &&
+						StripNUL(id) == id && StripNUL(resource) == resource {
+						(*locked)[key] = lockedContentRow{raw: raw, version: version, exists: true}
+						room -= cost
+					}
 				}
 			}
 			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
