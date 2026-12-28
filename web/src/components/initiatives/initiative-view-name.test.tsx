@@ -130,3 +130,39 @@ it('keeps touched initiative view fields through matching and later peer edits',
   expect(await open('Third')).toHaveValue('Third')
   expect(screen.getByLabelText('View description')).toHaveValue('Third')
 })
+
+it('keeps the initiative view open on Escape during composition', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { open, save } = viewEditor()
+  const name = await open('Original')
+  fireEvent.change(name, { target: { value: 'Draft' } })
+  fireEvent.keyDown(name, { key: 'Escape', isComposing: true })
+  expect(screen.queryByLabelText('View name')).toHaveValue('Draft')
+  fireEvent.keyDown(name, { key: 'Escape' })
+  expect(screen.queryByLabelText('View name')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
+
+function newViewEditor() {
+  const data = mentionFixture({ projectTemplates: [] })
+  const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
+  const cancel = vi.fn(), create = vi.fn(), open = vi.fn()
+  const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'new', onTabChange: cancel,
+    onOpenView: open, onCreateSavedView: create } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+  render(<MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>)
+  return { name: screen.getByLabelText('All projects'), cancel, create, open, data }
+}
+
+it('ignores Enter and Escape during composition in a new initiative view', ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { name, cancel, create } = newViewEditor()
+  fireEvent.change(name, { target: { value: 'Draft' } })
+  fireEvent.keyDown(name, { key: 'Escape', isComposing: true })
+  expect(cancel).not.toHaveBeenCalled()
+  fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true, isComposing: true })
+  expect(create).not.toHaveBeenCalled()
+  fireEvent.keyDown(name, { key: 'Escape' })
+  expect(cancel).toHaveBeenCalledWith('projects')
+})

@@ -402,3 +402,15 @@ it('keeps both cycle edits across refresh and resets the description on reopen',
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Local', description: 'Local more Old' }))
   expect(await open()).toHaveTextContent(/^Old$/)
 })
+
+it('keeps the cycle dialog open on Escape during composition', async () => {
+  const save = vi.fn()
+  const dialog = await openEditor(userEvent.setup(), mentionFixture().cycles[0], save)
+  const name = within(dialog).getByLabelText('Cycle name')
+  fireEvent.change(name, { target: { value: 'Draft' } })
+  fireEvent.keyDown(name, { key: 'Escape', isComposing: true })
+  expect(screen.queryByLabelText('Cycle name')).toHaveValue('Draft')
+  fireEvent.keyDown(name, { key: 'Escape' })
+  expect(screen.queryByLabelText('Cycle name')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+})
