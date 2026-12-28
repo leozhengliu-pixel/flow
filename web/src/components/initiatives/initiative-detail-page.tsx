@@ -187,6 +187,7 @@ export function InitiativeDetailPage(props: Props) {
   const storedViews = useMemo(() => props.savedViews.filter(view => savedViewMatchesInitiative(view, initiative.id)).map(initiativeViewFromSavedView), [initiative.id, props.savedViews])
   const [editingViewId, setEditingViewId] = useState<string>()
   const editingView = storedViews.find(view => view.id === editingViewId)
+  if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
   const activeView = tab === 'view' ? storedViews.find(view => view.slugId === props.viewId || view.id === props.viewId) : undefined
   const update = (input: InitiativeMutationInput) => onUpdate(initiative.id, input)
