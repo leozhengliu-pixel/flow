@@ -39,9 +39,9 @@ type recoveryRead struct {
 	after  TriageRecoveryCursor
 }
 
-// QueueTriageRecoveryPages skips both queues when neither has due work.
-// A disabled team's rows can make the probe positive. Only the original
-// per-team predicates select jobs, with independent limits and cursors.
+// QueueTriageRecoveryPages skips pages only after a complete negative probe.
+// A disabled team's rows can make the probe positive. Only enabled teams
+// select jobs, with independent limits and cursors.
 func (s *SQLiteStore) QueueTriageRecoveryPages(ctx context.Context, workspace string, teams map[string]domain.TeamSettings, pending, heuristic time.Time, cursors TriageRecoveryPages) (TriageRecoveryPages, error) {
 	remaining := make(TriageRecoveryPages)
 	var result error
@@ -53,22 +53,33 @@ func (s *SQLiteStore) QueueTriageRecoveryPages(ctx context.Context, workspace st
 		}
 		batch, keyBytes = batch[:0], 0
 	}
-	probed := false
-	for team, settings := range teams {
-		if !settings.TriageEnabled {
-			continue
+	// Four teams fit one grouped read. For larger sweeps, limit the index
+	// range before testing ages. A full sample may have more work beyond it.
+	enabled := 0
+	for _, settings := range teams {
+		if settings.TriageEnabled {
+			enabled++
 		}
-		if !probed {
-			var one int
-			err := s.db.QueryRowContext(ctx, `SELECT 1 FROM issue_attribute_records WHERE workspace_key=?
-				AND field>='triageH' AND field<'triageQ'
-				AND ((field LIKE 'triagePending:%' AND value<=?) OR (field LIKE 'triageHeuristic:%' AND value<=?)) LIMIT 1`,
-				workspace, pending.UTC().Format(issueRecordTimestamp), heuristic.UTC().Format(issueRecordTimestamp)).Scan(&one)
-			// On a probe error let the individual ranges decide.
+		if enabled > 4 {
+			const probeLimit = 64
+			var count int
+			err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+				SELECT field,value FROM issue_attribute_records WHERE workspace_key=?
+				AND field>='triageH' AND field<'triageQ' ORDER BY field,value,issue_id LIMIT ?
+			) entries HAVING COUNT(*)>=? OR MAX(CASE WHEN
+				(field LIKE 'triagePending:%' AND value<=?) OR (field LIKE 'triageHeuristic:%' AND value<=?)
+				THEN 1 ELSE 0 END)=1`, workspace, probeLimit, probeLimit,
+				pending.UTC().Format(issueRecordTimestamp), heuristic.UTC().Format(issueRecordTimestamp)).Scan(&count)
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil, nil
 			}
-			probed = true
+			// A full sample, a due entry or an error requires the page reads.
+			break
+		}
+	}
+	for team, settings := range teams {
+		if !settings.TriageEnabled {
+			continue
 		}
 		for _, first := range []bool{true, false} {
 			key := recoveryRange{team, first}

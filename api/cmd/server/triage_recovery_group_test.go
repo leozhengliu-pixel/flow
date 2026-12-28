@@ -213,8 +213,16 @@ func TestTriageRecoveryDifferential(t *testing.T) {
 			stopped, cancel := context.WithCancel(ctx)
 			cancel()
 			for _, s := range []*server{f.s, peer} {
-				if err := s.queueTriageRecovery(stopped, key, teams, now); !errors.Is(err, context.Canceled) {
-					t.Fatalf("canceled sweep: %v", err)
+				var probe, page bool
+				observed := store.WithSQLStatementObserver(stopped, func(q string) {
+					if strings.Contains(q, "JOIN issue_records") {
+						page = true
+					} else if strings.Contains(q, "FROM issue_attribute_records") {
+						probe = true
+					}
+				})
+				if err := s.queueTriageRecovery(observed, key, teams, now); !errors.Is(err, context.Canceled) || !probe || !page {
+					t.Fatalf("canceled sweep: probe=%t page=%t err=%v", probe, page, err)
 				}
 			}
 		}
