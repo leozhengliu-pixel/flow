@@ -1,11 +1,11 @@
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead } from '@/lib/read-retry'
-import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
 import type { MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
-import type { SavedView, Team, User, Workspace, WorkspaceRole } from '@/types/flow'
+import type { Issue, SavedView, Team, User, Workspace, WorkspaceRole } from '@/types/flow'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import styles from './saved-view-panels.module.css'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -24,7 +24,13 @@ type SummaryItem = { id: string; label: string; color?: string; avatarUrl?: stri
 export type { SavedViewInsightDimension, SavedViewInsightMeasure, SavedViewInsightsConfig } from './insight-config'
 export { InsightHiddenNotice, SavedViewInsightsPanel, type InsightFilterControl } from './insights-panel'
 
-export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryOptions, team, teams, users, view, workspace }: {
+function summaryItemRef(button: HTMLButtonElement | null) {
+  return () => {
+    if (button && button === document.activeElement) button.closest('section')?.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')?.focus()
+  }
+}
+
+export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryIssues, summaryOptions, team, teams, users, view, workspace }: {
   viewerId?: string
   viewerRole?: WorkspaceRole
   authzEpoch?: string
@@ -35,11 +41,12 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   belowFilterBar?: boolean
   menu: ReactNode
   onClose: () => void
-  onSummaryItemSelect: (dimension: 'assignee' | 'labels' | 'project' | 'team', id: string, label: string, color?: string) => void
+  onSummaryItemSelect?: (dimension: 'assignee' | 'labels' | 'project' | 'team', id: string, label: string, color?: string) => void
   onToggleFavorite: () => void
   rows: MyIssuesRowData[]
   summaryQuery?: IssueQueryInput
   summaryRevision?: number
+  summaryIssues?: Issue[]
   summaryOptions?: MyIssuesRowPropertyOptions
   team?: Team
   teams?: Team[]
@@ -57,10 +64,16 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   const [retry, setRetry] = useState(0)
   const invalidate = useRef<() => void>(undefined)
   const pending = useRef<{ schedule?: () => void }>(undefined)
-  const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
+  const [remote, setRemote] = useState<{ key?: string; refresh?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([viewerId, viewerRole, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
-  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, { scope, onRemoval: invalidate, pending }) + retry
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, { onRemoval: invalidate, pending, scope, issues: summaryIssues, revision: summaryRevision, retry }) + retry
+  // A single read owns both the count and every estimate bucket.
+  const finish = useCallback(() => {
+    const schedule = pending.current?.schedule
+    pending.current = undefined
+    schedule?.()
+  }, [])
   useEffect(() => {
     if (!queryKey) return
     const abort = readController()
@@ -69,15 +82,10 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
     void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
       setRemote(current => current.key === scope ? current : { key: scope, error: true })
     }).then(result => {
-      if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
-    }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
-      .finally(() => {
-        if (abort.signal.aborted) return
-        pending.current?.schedule?.()
-        pending.current = undefined
-      })
-    return () => { invalidate.current = undefined; abort.abort() }
-  }, [readController, queryKey, scope, summaryRevision, refresh, workspaceKey])
+      if (!abort.signal.aborted) setRemote({ key: scope, refresh, groups: result.groups })
+    }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, refresh, error: true }) })
+    return () => { pending.current = invalidate.current = undefined; abort.abort() }
+  }, [readController, queryKey, scope, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
   const failed = Boolean(queryKey && remote.key === scope && remote.error)
   const items = (queryKey ? (remote.key === scope ? remote.groups ?? [] : []).map(group => {
@@ -87,14 +95,18 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   }) : localItems).map(item => tab === 'assignee' && item.id ? { ...item, ...assigneeIdentity(item, users, rows, t('Unknown user')) } : item)
   const enabledTeams = (teams ?? []).filter(item => teamUsesEstimates(estimateSettingsFor(item.id)))
   const estimatesKey = queryKey && enabledTeams.length && remote.key === scope && remote.groups
-    ? JSON.stringify({ scope, refresh: remote.refresh, revision: remote.revision, query: JSON.parse(queryKey), groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
+    ? JSON.stringify({ scope, refresh: remote.refresh, query: JSON.parse(queryKey), groups: remote.groups, teams: enabledTeams.map(item => ({ id: item.id, settings: estimateSettingsFor(item.id) })) }) : undefined
   const [remotePoints, setRemotePoints] = useState<{ key?: string; values?: Record<string, number>; error?: boolean }>({})
   const [pointsRetry, retryPoints] = useReducer((value: number) => value + 1, 0)
   useResetOnChange([scope], () => setRemote({}))
   useResetOnChange([remote, estimatesKey, pointsRetry], () => setRemotePoints({}))
   useEffect(() => {
-    if (!estimatesKey || remote.refresh !== refresh || remote.revision !== summaryRevision) return
+    if (remote.refresh !== refresh) return
+    if (!estimatesKey) return finish()
+    const owner = pending.current ??= {}
     const abort = new AbortController()
+    // At the retry notice let edits proceed, but keep automatic recovery until replaced.
+    const release = () => { if (!abort.signal.aborted && pending.current === owner) finish() }
     const failedPoints = () => { if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, error: true }) }
     const { query, groups, teams: estimateTeams } = JSON.parse(estimatesKey) as { query: IssueQueryInput; groups: { value: string; count: number }[]; teams: { id: string; settings: ReturnType<typeof estimateSettingsFor> }[] }
     // Aggregate the server's estimate buckets, not the bounded cache of loaded
@@ -113,9 +125,9 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
         if (total !== undefined) values[group.value] = total
       }
       if (!abort.signal.aborted) setRemotePoints({ key: estimatesKey, values })
-    }, failedPoints).catch(failedPoints)
+    }, () => { failedPoints(); release() }).catch(failedPoints).finally(release)
     return () => abort.abort()
-  }, [estimatesKey, pointsRetry, refresh, remote, summaryRevision, tab, workspaceKey])
+  }, [estimatesKey, pointsRetry, refresh, remote, tab, workspaceKey, finish])
   const scopeLabel = view.scope === 'personal' ? t('Personal') : view.scope === 'team' ? team?.name ?? t('Team') : workspace.name
   const tabLabel = t(tab === 'assignee' ? 'Assignees' : tab === 'labels' ? 'Labels' : tab === 'project' ? 'Projects' : 'Teams')
   return <aside aria-label={t('View sidebar')} className={inline ? `${styles.panel} ${styles.inline}${belowFilterBar ? ` ${styles.belowFilterBar}` : ''}` : styles.panel}>
@@ -139,7 +151,7 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
         {loading ? <div className={styles.empty}>{t('Loading...')}</div> : failed ? <div className={styles.empty}><span>{t('Could not load view summary')}</span><button type="button" onClick={() => { setRemote({}); setRetry(value => value + 1) }}>{t('Retry')}</button></div> : items.length ? items.map(item => {
           const label = item.id ? item.label : t(tab === 'assignee' ? 'No assignee' : tab === 'project' ? 'No project' : tab === 'team' ? 'No team' : 'No labels')
           const points = queryKey ? remotePoints.key === estimatesKey ? remotePoints.values?.[item.id] : undefined : sumEstimatePoints(rowsForDimension(rows, tab, item.id), estimateSettingsFor)
-          return <button aria-label={`${label} ${item.count}`} className={styles.summaryItem} data-unassigned={tab === 'assignee' && !item.id ? '' : undefined} key={item.id} onClick={() => onSummaryItemSelect(tab, item.id, label, item.color)} type="button">
+          return <button aria-label={`${label} ${item.count}`} className={styles.summaryItem} ref={summaryItemRef} data-unassigned={tab === 'assignee' && !item.id ? '' : undefined} key={item.id} disabled={!onSummaryItemSelect} onClick={() => onSummaryItemSelect?.(tab, item.id, label, item.color)} type="button">
           <SummaryMark color={item.color} userId={item.id} kind={tab} name={label} avatarUrl={item.avatarUrl} unassigned={!item.id} inline={inline}/><span data-i18n-ignore>{label}</span><small>{t('See issues')}</small><b>{points !== undefined && <EstimateIcon size={14}/>}<span>{points !== undefined ? formatEstimatePoints(points) : item.count}</span></b>
         </button>}) : <div className={styles.empty}>{t('No matching data')}</div>}
         {remotePoints.error && <div role="alert" className={styles.empty}><span>{t('Could not load estimates')}</span>

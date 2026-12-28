@@ -1,5 +1,6 @@
+import { isOlderTimestamp } from './updated-at'
 import { documentPath } from '@/lib/app-routes'
-import type { BootstrapData, FlowDocument, Initiative, Project, ProjectResource, ProjectTemplate } from '@/types/flow'
+import type { BootstrapData, FlowDocument, Initiative, Project, ProjectMilestone, ProjectResource, ProjectTemplate } from '@/types/flow'
 
 /**
  * A write the server has confirmed (2xx) is done: a follow-up refresh of the workspace (a full metadata bootstrap on
@@ -69,6 +70,20 @@ function sentDependencyIds({ dependencyIds, dependencyRelations }: SentProjectLi
   return [...new Set([...(dependencyIds ?? []), ...dependencyRelations.filter(relation => relation.type === 'blocked_by').map(relation => relation.projectId)])]
 }
 
+export function updatedMilestone(held: ProjectMilestone | undefined, milestone: ProjectMilestone) {
+  return held && isOlderTimestamp(milestone.updatedAt, held.updatedAt) ? held : milestone
+}
+
+export function updatedMilestones(held: Project, project: Project) {
+  // Milestone saves update the child independently of the held project timestamp.
+  let milestones = project.milestones
+  if (held.milestones?.length && milestones?.length) {
+    const saved = new Map(held.milestones.map(item => [item.id, item]))
+    milestones = milestones.map(item => updatedMilestone(saved.get(item.id), item))
+  }
+  return milestones
+}
+
 /**
  * An edited project as the answer names it. The server leaves its teams and
  * links out of the answer when it could not read them again; the sent or the
@@ -77,6 +92,7 @@ function sentDependencyIds({ dependencyIds, dependencyRelations }: SentProjectLi
 export function updatedProject(held: Project, project: Project, sent: SentProjectLinks): Project {
   return {
     ...project,
+    milestones: updatedMilestones(held, project),
     teamIds: project.teamIds ?? sent.teamIds ?? held.teamIds,
     initiatives: project.initiatives ?? sent.initiatives ?? held.initiatives,
     dependencyIds: project.dependencyIds ?? sentDependencyIds(sent) ?? held.dependencyIds,
@@ -91,6 +107,7 @@ export function withUpdatedProject(data: BootstrapData, project: Project, sent: 
 /** withUpdatedProject for an initiative, whose projects name it too. */
 export function withUpdatedInitiative(data: BootstrapData, initiative: Initiative, sent: Partial<Pick<Initiative, 'contributingTeamIds' | 'projectIds' | 'parentInitiativeIds'>>): BootstrapData {
   const held = data.initiatives.find(item => item.id === initiative.id)
+  if (held && isOlderTimestamp(initiative.updatedAt, held.updatedAt)) return data
   const projectIds = initiative.projectIds ?? sent.projectIds ?? held?.projectIds
   return {
     ...data,

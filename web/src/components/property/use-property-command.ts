@@ -1,14 +1,26 @@
-import { focusNextFrame } from '@/components/ui/focus-next-frame'
+import { focusNextFrame, watchReloadFocus } from '@/components/ui/focus-next-frame'
 import { createContext, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { directoryPerson, isPeopleProperty, personMatchesQuery, type PersonIdentity } from '@/lib/people'
 import { matchesSearch } from '@/lib/search-match'
 import { useOptionalTranslate } from '@/i18n/i18n'
 import { usePeopleDirectory } from './people-context'
 
-type RowMenuState = { label: string; query: string; activeId?: string }
+type RowMenuState = { chipKey?: string; label: string; query: string; activeId?: string }
 export type RowMenuMoves = Map<string, RowMenuState>
 export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
 
+export function useReloadMenus(scope: string, loading: boolean, pending?: (id: string) => boolean) {
+  const live = useMemo(() => ({ id: '', scope, moves: new Map<string, RowMenuState>() }), [scope])
+  const [held, setHeld] = useState<typeof live>()
+  if (loading && !held && live.moves.size) setHeld({ ...live, moves: new Map(live.moves) })
+  useEffect(() => held ? watchReloadFocus(() => setHeld(undefined), 'body,[data-row-focus-fallback]') : undefined, [held])
+  useEffect(() => {
+    if (!loading && held) queueMicrotask(() => {
+      if (held.scope !== scope || !pending || ![...held.moves.keys()].some(pending)) setHeld(undefined)
+    })
+  }, [loading, held, scope, pending])
+  return !loading && held?.scope === scope && document.activeElement?.matches('body,[data-row-focus-fallback]') ? held : live
+}
 export interface PropertyCommandOption {
   id: string
   label: string

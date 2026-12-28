@@ -52,6 +52,7 @@ function validState(value: unknown): value is InboxNotificationState {
 export function accessReadWindow(span = 5000, burst?: { quiet: number; maximum: number }) {
   let timer: ReturnType<typeof setTimeout> | undefined
   let waiting: (() => void) | undefined
+  let expedited = false
   let started = 0
   const flush = () => {
     timer = undefined
@@ -66,8 +67,16 @@ export function accessReadWindow(span = 5000, burst?: { quiet: number; maximum: 
   }
   return {
     pending() { return Boolean(waiting) },
-    changed(read: () => void) {
-      if (!timer) return start(read)
+    // A read starting now covers queued changes without ending the current window.
+    covered() { waiting = undefined },
+    changed(read: () => void, urgent = false) {
+      // Only the first urgent change in a continuous burst can bring a read forward.
+      if (!timer || urgent && !expedited) {
+        expedited = urgent
+        clearTimeout(timer)
+        waiting = undefined
+        return start(read)
+      }
       waiting = read
       if (!burst) return
       const now = Date.now()

@@ -39,7 +39,7 @@ export function HiddenByFiltersFooter({ hidden, onClear }: { hidden: number; onC
 }
 
 /** The reference app's empty list while filters match nothing. */
-export function NoMatchingIssues({ hidden = 0, onClear }: { hidden?: number; onClear?: () => void }) {
+export function NoMatchingIssues({ hidden = 0, onClear, disabled }: { hidden?: number; disabled?: boolean; onClear?: () => void }) {
   const { t } = useI18n()
   return <div className={styles.noMatches} role="status">
     <div className={styles.noMatchesBlock}>
@@ -54,7 +54,7 @@ export function NoMatchingIssues({ hidden = 0, onClear }: { hidden?: number; onC
     <strong className={styles.desktopHeading}>{t('No issues matching the filters')}</strong>
     {hidden > 0 && onClear && <div className={styles.emptyFilterCard} data-filter-empty-card>
       <span><b>{t(hidden === 1 ? '1 issue' : '{count} issues').replace('{count}', () => String(hidden))}</b><span>{t('hidden by filters')}</span></span>
-      <button type="button" onClick={onClear}><span>{t('Clear Filters')}</span><X size={12}/></button>
+      <button type="button" disabled={disabled} onClick={onClear}><span>{t('Clear Filters')}</span><X size={12}/></button>
     </div>}
     </div>
   </div>
