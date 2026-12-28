@@ -213,6 +213,35 @@ describe('issue activity timeline', () => {
     expect(screen.getByRole('list')).toBeVisible()
   })
 
+  it.for(['typing', 'another thread', 'reopened'])('keeps the current reply editor after a delayed send with %s', async (mode, { onTestFinished }) => {
+    stubEditorEnvironment()
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const user = userEvent.setup()
+    const root = { id: 'root', body: 'Note', user: viewer, version: 1, createdAt: '2026-09-01T00:00:00Z', reactions: {} }
+    let finish!: () => void
+    const reply = vi.fn().mockImplementationOnce(() => new Promise<void>(done => { finish = done })).mockResolvedValue(undefined)
+    render(<I18nProvider><ActivityTimeline events={[]} comments={[root, { ...root, id: 'other' }]} viewerId={viewer.id} onReply={reply} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/></I18nProvider>)
+    const open = () => user.click(screen.getAllByRole('button', { name: 'Reply' })[0])
+    const editor = () => screen.findByRole('textbox', { name: 'Leave a reply…' })
+    const send = () => user.click(screen.getByRole('button', { name: 'Submit comment' }))
+    await open()
+    await user.type(await editor(), 'First')
+    await send()
+    expect(reply.mock.calls[0][0]).toBe('First')
+    if (mode === 'reopened') await user.click(screen.getByText('Cancel'))
+    if (mode !== 'typing') await open()
+    const current = await editor()
+    await user.type(current, 'Second')
+    expect(current).toHaveTextContent('Second')
+    await act(async () => finish())
+    expect(current).toBeInTheDocument()
+    expect(current).toHaveTextContent('Second')
+    await send()
+    expect(reply.mock.calls[1][0]).toBe('Second')
+    expect(reply.mock.calls[1][2]).toBe(mode === 'another thread' ? 'other' : 'root')
+    expect(current).not.toBeInTheDocument()
+  })
+
   it('keeps reply composer commands separate from its text cancel action', async () => {
     const user = userEvent.setup()
     const comment = { id: 'comment-one', body: 'Reply here', user: viewer, createdAt: '2026-09-01T00:00:00Z', reactions: {} } as Comment

@@ -95,13 +95,36 @@ describe('row context menu', () => {
     if (mode === 'labels') expect(headers.filter(header => header.isConnected)).toHaveLength(2)
   })
 
-  it('shares the pending status preview when the same row regains focus', async () => {
+  it.each(['blur', 'outside'])('releases an abandoned status read on %s and reads again on focus', async exit => {
+    onTestFinished(() => { vi.restoreAllMocks() })
+    const read = vi.spyOn(api, 'fetchIssueHistory').mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ comments: [], activities: [] })
+    const issue = issueToExplorerRow(makeIssue({ id: 'abandoned-' + exit }), 'workspace')
+    render(<I18nProvider><TooltipProvider delayDuration={0}><MyIssuesList
+      groups={[{ id: 'all', label: 'All', issues: [issue] }]}
+    /><button>Outside</button></TooltipProvider></I18nProvider>)
+    const status = screen.getByLabelText(/Current status is/)
+    act(() => status.focus())
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+    if (exit === 'outside') {
+      await userEvent.click(status)
+      expect(await screen.findByRole('dialog')).toBeInTheDocument()
+      await userEvent.click(screen.getByText('Outside'))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    } else act(() => status.blur())
+    await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    await waitFor(() => expect(read.mock.calls[0][1]?.aborted).toBe(true))
+    act(() => status.focus())
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(read.mock.calls[1][1]?.aborted).toBe(false)
+  })
+
+  it.each([false, true])('shares the pending status preview when the same row regains focus (search focused: %s)', async search => {
     onTestFinished(() => { vi.restoreAllMocks() })
     let finish!: () => void
     const read = vi.spyOn(api, 'fetchIssueHistory').mockImplementation(() => new Promise(resolve => {
       finish = () => resolve({ comments: [], activities: [] })
     }))
-    const issue = issueToExplorerRow(makeIssue({ id: 'pending-status', version: 5 }), 'workspace')
+    const issue = issueToExplorerRow(makeIssue({ id: 'pending-status-' + search, version: 5 }), 'workspace')
     render(<I18nProvider><TooltipProvider delayDuration={0}><MyIssuesList
       groups={[{ id: 'all', label: 'All', issues: [issue] }]}
     /></TooltipProvider></I18nProvider>)
@@ -111,6 +134,7 @@ describe('row context menu', () => {
     await userEvent.click(status)
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
     await waitFor(() => expect(screen.queryByRole('tooltip')).toBeNull())
+    if (search) await waitFor(() => expect(screen.getByPlaceholderText('Change status...')).toHaveFocus())
     await userEvent.keyboard('{Escape}')
     await waitFor(() => expect(status).toHaveFocus())
     expect(await screen.findByRole('tooltip')).toBeInTheDocument()

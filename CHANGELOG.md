@@ -7,6 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- A delayed comment failure restores the text without moving focus or the caret in a newer comment.
+- Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
+- Each failed comment keeps its own Retry action while you send other comments.
+- Comment edits made during a save stay open and use the confirmed version for the next save.
+- Replies and comments on selected text keep later typing when an earlier send finishes.
+- Status previews start a fresh history request after you leave both the preview and its menu.
+- Back skips a full-page issue that closed automatically when it became unavailable.
 - Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
 - Selected issues stay selected when a teammate moves another issue across a page boundary.
 - Grouped lists and boards keep the last page visible when teammates repeatedly move issues to the front.

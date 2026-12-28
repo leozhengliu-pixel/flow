@@ -299,13 +299,11 @@ const CommentThread = memo(function CommentThread({
               placeholder="Edit comment…"
               onUpload={onUpload}
               onCancel={() => setEditing(null)}
-              onSubmit={async (body, data) => {
-                await onEdit(item.id, body, {
-                  ...data,
-                  ...(item.bodyData?.selection ? { selection: item.bodyData.selection } : {}),
-                })
-                setEditing(null)
-              }}
+              onSubmit={(body, data) => onEdit(item.id, body, {
+                ...data,
+                ...(item.bodyData?.selection ? { selection: item.bodyData.selection } : {}),
+              })}
+              onSent={() => setEditing(null)}
             />
           )}
           {(printing || editing !== item.id) && (
@@ -353,7 +351,8 @@ const CommentThread = memo(function CommentThread({
                 placeholder="Edit comment…"
                 onUpload={onUpload}
                 onCancel={() => setEditing(null)}
-                onSubmit={async (body, data) => { await onEdit(reply.id, body, data); setEditing(null) }}
+                onSubmit={(body, data) => onEdit(reply.id, body, data)}
+                onSent={() => setEditing(null)}
               />
             )}
             {(printing || editing !== reply.id) && (
@@ -382,10 +381,8 @@ const CommentThread = memo(function CommentThread({
               placeholder="Leave a reply…"
               onUpload={onUpload}
               onCancel={() => setReplying(null)}
-              onCreateComment={async (body, data, key) => {
-                await onReply(body, data, item.id, key)
-                setReplying(null)
-              }}
+              onCreateComment={(body, data, key) => onReply(body, data, item.id, key)}
+              onSent={() => setReplying(null)}
             />
           </div>
         ) : replyUser ? (

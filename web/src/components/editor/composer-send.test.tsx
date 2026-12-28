@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as toolbar from '@/components/issue/editor/selection-toolbar'
@@ -152,6 +152,37 @@ describe('sending a comment', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
     expect(submit.mock.calls[1][0]).toBe('first')
+  })
+
+  it.each(['saved', 'failed'])('keeps an earlier Retry when a second comment is %s', async outcome => {
+    const user = userEvent.setup()
+    let fail!: (reason: Error) => void
+    const submit = vi.fn().mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject }))
+      .mockResolvedValue(undefined)
+    if (outcome === 'failed') submit.mockRejectedValueOnce(new Error('Second failure'))
+    const close = vi.fn()
+    renderComposer({ onCreateComment: submit, onSent: close })
+    const input = await box()
+    const send = () => user.click(screen.getByLabelText('Submit comment'))
+    await user.type(input, 'First')
+    await send()
+    await user.type(input, 'Second')
+    await act(async () => fail(new Error('First failure')))
+    expect(screen.getByRole('alert')).toHaveTextContent('First failure')
+    expect(input).toHaveTextContent('Second')
+    await send()
+    expect(submit.mock.calls.map(([body]) => body)).toEqual(['First', 'Second'])
+    const retry = (message: string) => user.click(within(screen.getAllByRole('alert').find(row => row.textContent?.includes(message))!).getByText('Retry'))
+    expect(screen.getAllByRole('alert')).toHaveLength(outcome === 'failed' ? 2 : 1)
+    expect(close).not.toHaveBeenCalled()
+    await retry('First failure')
+    expect(submit.mock.calls[2]).toEqual(submit.mock.calls[0])
+    if (outcome === 'failed') {
+      expect(input).toHaveTextContent('Second')
+      await retry('Second failure')
+      expect(submit.mock.calls[3]).toEqual(submit.mock.calls[1])
+    }
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('keeps an edited comment in place until the save finishes', async () => {

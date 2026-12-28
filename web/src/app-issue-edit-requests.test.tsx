@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { Fragment, type ReactNode } from 'react'
-import { Link, MemoryRouter } from 'react-router-dom'
+import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import * as api from '@/lib/api'
@@ -148,6 +148,12 @@ type Probe = {
   holdClosed?: Promise<number>
   singles?: string[]
   batches?: Batch[]; deletedId?: string; visibilityChecks?: number; holdHistory?: Promise<void>; historySignal?: AbortSignal | null; visible?: boolean; failVisibility?: boolean; failGraph?: boolean }
+function RouterBack() {
+  const navigate = useNavigate()
+  const location = useLocation()
+  return <button data-testid="router-back" onClick={() => void navigate(-1)}>{location.pathname}</button>
+}
+
 async function openPage({ page, local, inbox }: typeof cases[number], probe: Probe = {}) {
   const overlay = inbox === 'state'
   vi.useFakeTimers()
@@ -340,6 +346,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
   })
   await act(async () => {
     render(<MemoryRouter initialEntries={[probe.triage ? { pathname: route, state: { returnTo: teamTriagePath(workspaceKey, team) } } : route]}>
+      <RouterBack/>
       <Link to="/auth/token">Switch account</Link>
       <Link to={myIssuesPath(other.urlKey)}>Switch workspace</Link>
       <Link to={myIssuesPath(workspaceKey)}>Local list</Link>
@@ -1387,12 +1394,37 @@ it('retries split history, receives live comments and reactions and opens older 
   expect(document.querySelector('.issue-view')).toHaveTextContent('Older discussion')
 })
 
+it.each(['forced', 'manual'])('keeps the correct Back destination after a %s issue exit', async mode => {
+  const { probe, send } = await openPage(previewList)
+  const back = screen.getByTestId('router-back')
+  fireEvent.click(screen.getByText('Local list'))
+  await advance(500)
+  const list = back.textContent
+  expect(list).toContain('my-issues')
+  fireEvent.click(screen.getByText('Open first issue'))
+  await advance(500)
+  const issue = back.textContent
+  expect(issue).toContain('/issue/TST-1')
+  if (mode === 'forced') {
+    probe.historyStatus = 403
+    send('comment.updated', { entity: makeIssue(), commentId: firstComment.id })
+  } else fireEvent.keyDown(document.body, { key: 'Escape' })
+  await advance(1500)
+  expect(back.textContent).not.toBe(issue)
+  probe.historyStatus = undefined
+  fireEvent.click(back)
+  await advance(500)
+  expect(back.textContent).toBe(mode === 'forced' ? list : issue)
+})
+
 it.each([403, 404])('closes the preview when its history returns %s', async historyStatus => {
   await openPage({ page: 'list', local: false, inbox: 'none' }, { preview: true, historyStatus })
+  const path = screen.getByTestId('router-back').textContent
   fireEvent.click(document.querySelector('[data-issue-row-id="issue-1"]')!)
   expect(document.querySelector('.issue-view')).toBeVisible()
   await advance(500)
   expect(document.querySelector('.issue-view')).toBeNull()
+  expect(screen.getByTestId('router-back').textContent).toBe(path)
 })
 
 it('closes the preview when access changes on an older history page', async () => {
@@ -1984,4 +2016,105 @@ it.each(historyPages)('returns to live comments from older activity on the %s', 
   expect(document.querySelectorAll('.comment-card')).toHaveLength(2)
   expect(reads(actions)).toBe(beforeActions + 1)
   expect(screen.getByRole('textbox', { name: 'Leave a comment…' })).toHaveTextContent('Still typing')
+})
+
+it.each(['comment', 'reply', 'reopened'])('keeps later edits to a %s editor and saves against the confirmed version', async mode => {
+  stubEditorEnvironment()
+  const post = mode === 'reply' ? { ...myPost, parentId: firstComment.id } : myPost
+  const first = pending<Comment>()
+  const save = vi.spyOn(api, 'updateComment').mockReturnValueOnce(first.promise)
+    .mockResolvedValue({ ...post, body: 'Later typing', version: 3 })
+  const opened = await openDiscussion('issue', firstComment)
+  opened.comments.push(post)
+  opened.send('comment.created', { entity: makeIssue(), commentId: post.id })
+  await advance(300)
+  const edit = async () => {
+    const menu = within(document.getElementById('comment-' + post.id)!).getByLabelText('Comment options')
+    fireEvent.keyDown(menu, { key: 'Enter' })
+    await advance(50)
+    fireEvent.click(screen.getByText('Edit comment'))
+    await advance(50)
+    return screen.getByLabelText('Edit comment…') as HTMLElement & { editor: Editor }
+  }
+  let field = await edit()
+  const send = () => fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
+  act(() => { field.editor.commands.setContent('First edit') })
+  send()
+  expect(save).toHaveBeenCalledWith('issue-1', post.id, 'First edit', expect.anything(), 1)
+  if (mode === 'reopened') {
+    fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByText('Cancel'))
+    field = await edit()
+  }
+  act(() => { field.editor.commands.setContent('Later typing') })
+  expect(field).toHaveTextContent('Later typing')
+  first.resolve({ ...post, body: 'First edit', version: 2 })
+  await advance(100)
+  expect(field).toBeInTheDocument()
+  expect(field).toHaveTextContent('Later typing')
+  send()
+  await advance(100)
+  expect(save).toHaveBeenLastCalledWith('issue-1', post.id, 'Later typing', expect.anything(), 2)
+  expect(field).not.toBeInTheDocument()
+})
+
+it.each(['unchanged', 'changed'])('reopens a failed preview comment with the correct key for %s text', async mode => {
+  stubEditorEnvironment()
+  const stored = new Map<string, Comment>()
+  let offline = true
+  const create = vi.fn(async (key: string, body: string) => {
+    if (!stored.has(key)) stored.set(key, { ...myPost, id: 'saved-' + stored.size, body })
+    if (offline) throw new TypeError('Failed to fetch')
+    return Response.json(stored.get(key))
+  })
+  await openPage(previewList, { preview: true, create })
+  await openPreview(1)
+  submitPost()
+  await advance(2000)
+  expect(screen.getByText('Retry')).toBeVisible()
+  expect(create).toHaveBeenCalledTimes(3)
+  expect(stored.size).toBe(1)
+  const field = () => screen.getByLabelText('Leave a comment…') as HTMLElement & { editor: Editor }
+  await openPreview(2)
+  expect(field().textContent).toBe('')
+  await openPreview(1)
+  expect(field().textContent).toBe(myPost.body)
+  offline = false
+  if (mode === 'changed') act(() => { field().editor.commands.setContent('Changed') })
+  fireEvent.click(within(field().closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
+  await advance(500)
+  expect(create).toHaveBeenCalledTimes(4)
+  expect(create.mock.calls[3][1]).toBe(mode === 'changed' ? 'Changed' : myPost.body)
+  expect(stored.size).toBe(mode === 'changed' ? 2 : 1)
+  expect(create.mock.calls[3][0] === create.mock.calls[0][0]).toBe(mode === 'unchanged')
+  submitPost()
+  await advance(500)
+  expect(create.mock.calls[4][0]).not.toBe(create.mock.calls[0][0])
+})
+
+it.each(['title', 'caret'])('preserves the current %s when a delayed comment fails', async target => {
+  stubEditorEnvironment()
+  const first = pending<Response>()
+  const create = vi.fn(() => first.promise)
+  await openPage({ ...previewList, page: 'issue' }, { create })
+  submitPost()
+  await advance(50)
+  expect(create).toHaveBeenCalledTimes(1)
+  const title = screen.getByLabelText('Issue title')
+  const box = screen.getByLabelText('Leave a comment…') as HTMLElement & { editor: Editor }
+  act(() => {
+    if (target === 'title') title.focus()
+    else {
+      box.focus()
+      box.editor.commands.setContent('Next comment')
+      box.editor.commands.setTextSelection(3)
+    }
+  })
+  const focused = target === 'title' ? title : box
+  expect(focused).toHaveFocus()
+  first.resolve(Response.json({}, { status: 400 }))
+  await advance(100)
+  expect(screen.getByText('Retry')).toBeVisible()
+  expect(box.textContent).toBe(target === 'title' ? myPost.body : 'Next comment')
+  expect(focused).toHaveFocus()
+  if (target === 'caret') expect(box.editor.state.selection.from).toBe(3)
 })
