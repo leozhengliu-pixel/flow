@@ -1,3 +1,4 @@
+import * as people from '@/components/property/people-context'
 import * as issueIcons from '@/components/issue/issue-icons'
 import { labelChoice } from '@/lib/labels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -77,6 +78,32 @@ it('builds only the opened picker once across rows and leaves filter counts cold
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(reads).toEqual({ people: 0, projects: 1, labels: 0, cycles: 0, counts: 0 })
   }
+})
+
+it('keeps row inputs idle but follows a renamed label and newest menu choices', async () => {
+  const read = vi.spyOn(people, 'usePeopleDirectory')
+  try {
+    const data = makeBootstrap()
+    const issue = issueToExplorerRow(makeIssue({ labels: [label] }), 'flow')
+    const display = new Set(['labels'] as const)
+    const list = (snapshot: typeof data, options = initial) => <I18nProvider>
+      <IssueRowActionsProvider value={{ data: snapshot, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={issue} displayProperties={display} propertyOptions={options}/>
+      </IssueRowActionsProvider>
+    </I18nProvider>
+    const initial = explorerPropertyOptions(data)
+    const view = render(list(data))
+    expect(read).toHaveBeenCalled()
+    read.mockClear()
+    view.rerender(list({ ...data, issues: [makeIssue({ id: 'other', title: 'Remote change' })] }))
+    expect.soft(read).not.toHaveBeenCalled()
+    const changed = { ...data, labels: [{ ...label, name: 'Renamed' }] }
+    view.rerender(list(changed))
+    expect(read).toHaveBeenCalled()
+    view.rerender(list(changed, explorerPropertyOptions(changed)))
+    await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
+    expect(await screen.findByRole('option', { name: /Renamed/ })).toBeVisible()
+  } finally { read.mockRestore() }
 })
 
 it('renders only the changed row while using the latest list actions', async () => {

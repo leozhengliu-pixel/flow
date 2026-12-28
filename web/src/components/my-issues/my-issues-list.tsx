@@ -4,7 +4,6 @@ import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import { useStatusTime } from '@/components/issue-explorer/use-status-time'
-import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef, useOptionalAction } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -29,7 +28,7 @@ import { DueDatePicker } from '@/components/issue/due-date-picker'
 import styles from './my-issues-list.module.css'
 import { ContextMenuIcon } from './context-menu-icon'
 import { IssueRowActionGroups, IssueRowEstimateItem, IssueRowMoreProperties } from './issue-row-actions'
-import { RowLabelsContext, useIssueRowActions, useIssueRowShortcuts, useTeamEstimateSettings } from './use-issue-row-actions'
+import { useRowDirectory, RowLabelsContext, useIssueRowActions, useIssueRowShortcuts, useTeamEstimateSettings } from './use-issue-row-actions'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { useListGroupCountMode } from '@/lib/list-group-count-mode'
@@ -475,17 +474,17 @@ function useRowActions(props: RowActions) {
 export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
-  const data = useIssueRowActions()?.data, index = data && explorerDataIndex(data)
+  const index = useRowDirectory()
   const { propertyOptions = EMPTY_OPTIONS, menuMoves, ...row } = props
   const menu = useMemo(() => menuMoves && { id: row.issue.id, moves: menuMoves }, [menuMoves, row.issue.id])
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
-  const selection = useDepsSnapshot([data?.viewerRole, data?.workspaceSettings?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
+  const selection = useDepsSnapshot([index?.viewerRole, index?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
     index?.states.get(row.issue.state.id), project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''),
     ...labels, ...labels.map(label => index?.labels.get(label.id))], () => ({ shownLabels: labels }))
   const { users } = usePeopleDirectory()
   const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
-  return <RowMenuContext.Provider value={menu}><RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={selection.shownLabels} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
+  return <RowMenuContext.Provider value={menu}><RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={selection.shownLabels} creator={creator} selection={selection} hasEstimateContext={Boolean(index)}
     estimateSettings={estimateSettingsFor(props.issue.teamId)}
     {...handlers}/></RowPickerOptions.Provider></RowMenuContext.Provider>
 })
