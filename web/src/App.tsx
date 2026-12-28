@@ -3365,7 +3365,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       failure = error;
       const unconfirmed = uncertainIssueWrite(error);
       const timeout = error instanceof DOMException && error.name === "TimeoutError";
-      if (unconfirmed || (subscriberEdit && timeout)) keys.forEach(id => verify.add(id));
+      if (unconfirmed || timeout) keys.forEach(id => verify.add(id));
       if (unconfirmed || timeout || (error instanceof ApiError && error.status === 404)) refresh.push(...keys);
       settle(keys.filter(id => pending.delete(id)), true);
     };

@@ -1199,16 +1199,20 @@ it.each(['Label', 'Subscribe'].flatMap(action => ['lost', 'truncated', 'partial'
     }
   })
 
-it('keeps only the unmatched issue selected after an unconfirmed batch', async () => {
+it.each(['unconfirmed', 'timeout'])('keeps only the unmatched issue selected after a batch (%s)', async mode => {
+  const error = vi.spyOn(toast, 'error')
   const { issues, reply, batches, patches } = await openProject(false, undefined, undefined, 'loaded')
   await selectRow(1)
   await selectRow(2)
   reply.mockImplementationOnce(async () => {
     issues[0].labels.push({ ...label, id: 'A', name: 'A', groupId: undefined })
     issues[0].version++
+    if (mode === 'timeout') return new Promise<Response>(() => {})
     return Response.json({ code: 'write_unconfirmed' }, { status: 503 })
   })
   await pick('A')
+  if (mode === 'timeout') await act(async () => { await vi.advanceTimersByTimeAsync(31_000) })
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
   expect(screen.getByText('1 selected')).toBeVisible()
   await pick('B')
   expect(batches).toHaveLength(1)
@@ -1384,7 +1388,7 @@ it.each([1, 2])('bounds the whole label retry and reads back the selection for %
   const requests = vi.spyOn(globalThis, 'fetch')
   await act(async () => { await vi.advanceTimersByTimeAsync(27000) })
   expect(reply.mock.calls.map(([, input]) => input)).toEqual([add('A'), add('A'), add('B')])
-  expect(error).toHaveBeenCalledExactlyOnceWith('Could not update selected issue labels')
+  expect(error).toHaveBeenCalledExactlyOnceWith('The server could not confirm this change. It may have been saved.')
   expect(requests.mock.calls.some(([url]) => {
     const filter = new URL(String(url), location.origin).searchParams.get('filter')
     return filter && JSON.parse(filter).field === 'id'
