@@ -1,5 +1,5 @@
 import { focusNextFrame } from '@/components/ui/focus-next-frame'
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { directoryPerson, isPeopleProperty, personMatchesQuery, type PersonIdentity } from '@/lib/people'
 import { matchesSearch } from '@/lib/search-match'
 import { useOptionalTranslate } from '@/i18n/i18n'
@@ -44,6 +44,8 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
   const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string>()
   const inputRef = useRef<HTMLInputElement>(null)
+  // A change to the active ID or its position alone is not a request to scroll.
+  const [navigation, navigate] = useReducer((step: number) => step + 1, 0)
   const normalizedQuery = query.trim().toLocaleLowerCase()
   const selectionKey = JSON.stringify(selectedIds)
   const selectedSet = useMemo(() => new Set<string>(JSON.parse(selectionKey)), [selectionKey])
@@ -84,6 +86,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     if (!enabled.length) return
     const current = enabled.findIndex(option => option.id === activeId)
     const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : ((current + offset) % enabled.length + enabled.length) % enabled.length
+    navigate()
     setActiveId(enabled[next].id)
   }
   const onKeyDown = (event: KeyboardEvent<HTMLElement>, visibleRows?: T[]) => {
@@ -101,7 +104,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
     }
     if (event.key === 'Home' || event.key === 'End') {
       const enabled = rows.filter(option => !option.disabled)
-      if (enabled.length) { event.preventDefault(); setActiveId(enabled[event.key === 'Home' ? 0 : enabled.length - 1].id) }
+      if (enabled.length) { event.preventDefault(); navigate(); setActiveId(enabled[event.key === 'Home' ? 0 : enabled.length - 1].id) }
       return
     }
     if (event.key === 'Enter') {
@@ -129,6 +132,7 @@ export function usePropertyCommand<T extends PropertyCommandOption>({ autoFocus 
 
   return {
     activeId,
+    navigation,
     choose,
     filteredOptions,
     inputRef,

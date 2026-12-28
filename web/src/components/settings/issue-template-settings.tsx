@@ -3,11 +3,12 @@
  * "Choose issue template type" dialog and the full-page template editor shared by workspace and
  * team templates (standard and form templates, default properties, sub-issues).
  */
+import { useCurrentTimeMs } from "@/hooks/use-current-time";
 import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { toast } from "@/lib/toast";
 import {
@@ -82,7 +83,7 @@ export function IssueTemplateSettings({
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const items = workspaceIssueTemplates(data.issueTemplates);
+  const items = useMemo(() => workspaceIssueTemplates(data.issueTemplates), [data.issueTemplates]);
   if (mode === "new" || mode === "new-form")
     return (
       <IssueTemplateEditor
@@ -231,7 +232,7 @@ export function TemplateActionsMenu({ items, ariaLabel = "Open menu", className 
   );
 }
 
-function IssueTemplateListCard({
+const IssueTemplateListCard = memo(function IssueTemplateListCard({
   data,
   items,
   teamId,
@@ -250,6 +251,7 @@ function IssueTemplateListCard({
   onDeleted: () => Promise<void>;
 }) {
   const { t } = useI18n();
+  useCurrentTimeMs(); // Keep relative creation dates current while the list stays open.
   const [chooser, setChooser] = useState(false);
   const copyUrl = async (template: IssueTemplate) => {
     await navigator.clipboard.writeText(issueTemplateCreateUrl(data, template));
@@ -318,7 +320,7 @@ function IssueTemplateListCard({
       />
     </>
   );
-}
+});
 
 /** A team's issue templates (team Settings › Templates): the list card plus the type chooser. */
 export function TeamIssueTemplateList(props: {

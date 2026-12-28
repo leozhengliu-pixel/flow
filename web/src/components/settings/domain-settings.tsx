@@ -5,7 +5,11 @@ import { nowISO } from '@/lib/clock'
 import { refreshResourcePreferences } from '@/lib/resource-preferences'
 import { Archive, ChevronDown, ChevronRight, Merge, RotateCcw, Star, Trash2, X } from 'lucide-react'
 import * as Popover from '@radix-ui/react-popover'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useRowInput } from '@/components/initiatives/use-row-input'
+import { useCurrentTimeMs } from '@/hooks/use-current-time'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { sameJsonValue } from '@/lib/same-json-value'
 import { useServerDraft } from '@/hooks/use-server-draft'
 import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import { toast } from '@/lib/toast'
@@ -53,15 +57,17 @@ function MenuDotsGlyph() {
 }
 
 /** What a row needs to render the reference app's value columns. */
-interface RowContext {
-  data: BootstrapData
+interface CellContext {
+  data: Pick<BootstrapData, 'teams' | 'users' | 'issues'>
   resourceType: LabelResourceType
   columns: LabelColumn[]
-  href: (label: IssueLabel) => string
-  usage: (label: IssueLabel) => number
-  rules: (label: IssueLabel) => LabelRuleUsage
   /** The team whose labels are listed: its own labels have no sub-team. */
   contextTeamId?: string
+}
+
+interface RowContext extends CellContext {
+  data: BootstrapData
+  usage: (label: IssueLabel) => number
 }
 
 const NOUNS: Record<LabelResourceType, { one: string; many: string; zh: string }> = {
@@ -127,7 +133,7 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   }
   const hiddenIds = useMemo(() => new Set([...deletedIds, ...pendingDeleteIds]), [deletedIds, pendingDeleteIds])
   const allGroups = useMemo(() => groupsForResource(data.labelGroups, resourceType).filter(group => !hiddenIds.has(group.id) && (team ? group.scope === team.id : !teamIds.has(group.scope ?? '') || canScopeTeams)), [data.labelGroups, resourceType, hiddenIds, team, teamIds, canScopeTeams])
-  const groups = allGroups.filter(group => scopeIncluded(group.scope) && (display.showArchived || !group.archivedAt))
+  const groups = useRowInput(allGroups.filter(group => scopeIncluded(group.scope) && (display.showArchived || !group.archivedAt)))
   const groupIds = new Set(groups.map(group => group.id))
   const candidates = data.labels.filter(item => {
     if (hiddenIds.has(item.id) || hiddenIds.has(item.groupId ?? '')) return false
@@ -249,7 +255,17 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     return counts
   }, [data.labels])
   const href = (label: IssueLabel) => labelPath(data.workspace.urlKey, resourceType, label.name, label, nameCounts[resourceType])
-  const context: RowContext = { data, resourceType, columns, href, usage, rules, contextTeamId: team?.id }
+  const context: RowContext = { data, resourceType, columns, usage, contextTeamId: team?.id }
+  const cells = useRowInput({ data: { teams: data.teams, users: data.users, issues }, resourceType, columns, contextTeamId: team?.id })
+  const now = useCurrentTimeMs()
+  const reveal = useStableCallback((node: HTMLDivElement | null) => {
+    if (node && revealed.current !== target) { revealed.current = target; node.querySelector<HTMLInputElement>('.domain-label-name input')?.focus() }
+  })
+  const actions = {
+    toggle: useStableCallback(toggleSelected), save: useStableCallback(saveLabel),
+    archive: useStableCallback(archiveLabel), move: useStableCallback(moveLabelToTeams),
+    convert: useStableCallback(convertLabelToGroup), remove: useStableCallback(deleteLabel),
+  }
   const renderEntry = (entry: Entry) => entry.kind === 'group'
     ? <GroupSectionRows
       key={entryKey(entry)}
@@ -270,20 +286,15 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     />
     : <LabelRow
       key={entry.label.id}
-      context={context}
+      context={cells}
       label={entry.label}
-      grouped={entry.treeLast !== undefined} treeLast={entry.treeLast}
-      reveal={entry.label.id === target ? node => {
-        if (node && revealed.current !== target) { revealed.current = target; node.querySelector<HTMLInputElement>('.domain-label-name input')?.focus() }
-      } : undefined}
+      treeLast={entry.treeLast}
+      reveal={entry.label.id === target ? reveal : undefined}
       selected={selected.includes(entry.label.id)}
       groups={groups}
-      onToggleSelected={shift => toggleSelected(entry.label.id, shift)}
-      onSave={input => saveLabel(entry.label, input)}
-      onArchive={() => archiveLabel(entry.label)}
-      onMoveToTeams={() => moveLabelToTeams(entry.label)}
-      onConvert={() => convertLabelToGroup(entry.label)}
-      onDelete={() => deleteLabel(entry.label)}
+      count={usage(entry.label)} href={href(entry.label)} rules={rules(entry.label)}
+      now={entry.label.lastAppliedAt || entry.label.archivedAt ? now : undefined}
+      actions={actions}
     />
   const selectedGroups = allGroups.filter(group => selected.includes(group.id))
   const selectedLabels = data.labels.filter(label => selected.includes(label.id))
@@ -446,7 +457,7 @@ function InlineLabelRow({ kind, grouped = false, treeLast = false, continuous = 
 }
 
 /** Value cells after Name and Description, placed on the named grid columns. */
-function ValueCells({ context, label, usage, rules, teamUsage, lastAppliedAt, group = false }: { context: RowContext; label: IssueLabel | LabelGroup; usage: number; rules?: LabelRuleUsage; teamUsage?: () => Map<string, number>; lastAppliedAt?: string; group?: boolean }) {
+function ValueCells({ context, label, href, usage, rules, teamUsage, lastAppliedAt }: { context: CellContext; href?: string; label: IssueLabel | LabelGroup; usage: number; rules?: LabelRuleUsage; teamUsage?: () => Map<string, number>; lastAppliedAt?: string }) {
   const { locale, t } = useI18n()
   const { data, resourceType, columns } = context
   const created = label.createdAt
@@ -459,7 +470,7 @@ function ValueCells({ context, label, usage, rules, teamUsage, lastAppliedAt, gr
     let content: ReactNode = null
     if (column === 'team') content = team && team.id !== context.contextTeamId ? <span data-i18n-ignore>{team.name}</span> : null
     else if (column === 'rules') content = rules && rules.total > 0 ? <RulesCount rules={rules} data={data}/> : null
-    else if (column === 'usage') content = usage > 0 ? group ? <span className="label-settings-usage is-static">{usage}</span> : <UsageCount count={usage} href={context.href(label as IssueLabel)} resourceType={resourceType} data={data} teamUsage={teamUsage}/> : null
+    else if (column === 'usage') content = usage > 0 ? !href ? <span className="label-settings-usage is-static">{usage}</span> : <UsageCount count={usage} href={href} resourceType={resourceType} data={data} teamUsage={teamUsage}/> : null
     else if (column === 'lastAppliedAt') content = lastAppliedAt ? <DateCell value={lastAppliedAt} relative title={t('Last applied on {date}').replace('{date}', () => longDate(lastAppliedAt, locale))}/> : null
     else if (column === 'createdAt') content = created ? <DateCell value={created} title={creator ? t('Created by {name}').replace('{name}', () => creator.name) : t('Created {date}').replace('{date}', () => longDate(created, locale))}/> : null
     else if (column === 'archivedAt') content = label.archivedAt ? <DateCell value={label.archivedAt} relative title={t('Archived on {date}').replace('{date}', asIs(longDate(label.archivedAt, locale)))}/> : null
@@ -473,7 +484,7 @@ function DateCell({ value, relative = false, title }: { value: string; relative?
   return <FlowTooltip label={title}><span>{relative ? relativeDate(value, locale) : shortDate(value, locale)}</span></FlowTooltip>
 }
 
-function UsageCount({ count, href, resourceType, data, teamUsage }: { count: number; href: string; resourceType: LabelResourceType; data: BootstrapData; teamUsage?: () => Map<string, number> }) {
+function UsageCount({ count, href, resourceType, data, teamUsage }: { count: number; href: string; resourceType: LabelResourceType; data: CellContext['data']; teamUsage?: () => Map<string, number> }) {
   const { locale, t } = useI18n()
   const teams = resourceType === 'issue' && teamUsage ? [...teamUsage().entries()].map(([id, value]) => ({ team: data.teams.find(item => item.id === id), value })).filter(item => item.team) : []
   const noun = NOUNS[resourceType]
@@ -487,11 +498,11 @@ function UsageCount({ count, href, resourceType, data, teamUsage }: { count: num
   return <FlowTooltip side="top" contentClassName="flow-tooltip-content--title label-settings-usage-tooltip" label={card}><AppLink className="label-settings-usage" href={href} aria-label={locale === 'zh-CN' ? `查看 ${count} 个带此标签的${noun.zh}` : `View ${count} labeled ${count === 1 ? noun.one : noun.many}`}>{count}</AppLink></FlowTooltip>
 }
 
-function RulesCount({ rules, data }: { rules: LabelRuleUsage; data: BootstrapData }) {
+function RulesCount({ rules, data }: { rules: LabelRuleUsage; data: CellContext['data'] }) {
   const { t } = useI18n()
   const card = <div className="label-settings-usage-card" data-i18n-ignore>
     {rules.sla > 0 && <><strong>{t('Workspace')}</strong><span>{t('SLA rules')} · {rules.sla}</span></>}
-    {rules.triage.size > 0 && <><strong>{t('Team triage rules')}</strong>{[...rules.triage.entries()].map(([teamId, value]) => { const team = data.teams.find(item => item.id === teamId); return <span key={teamId}>{team?.name ?? teamId} · {value}</span> })}</>}
+    {rules.triage.length > 0 && <><strong>{t('Team triage rules')}</strong>{rules.triage.map(([teamId, value]) => { const team = data.teams.find(item => item.id === teamId); return <span key={teamId}>{team?.name ?? teamId} · {value}</span> })}</>}
   </div>
   return <FlowTooltip side="top" contentClassName="flow-tooltip-content--title label-settings-usage-tooltip" label={card}><span className="label-settings-usage">{rules.total}</span></FlowTooltip>
 }
@@ -508,18 +519,26 @@ function GroupRow({ group, context, labels, collapsed = false, selected, onToggl
     <SelectionCell kind="group" selected={selected} onToggle={onToggleSelected}/>
     <div className="domain-label-name is-group-name">{onToggleCollapsed ? <button aria-label={actionLabel(collapsed ? 'expand' : 'collapse')} className="domain-label-group-chevron" onClick={onToggleCollapsed} type="button">{collapsed ? <ChevronRight/> : <ChevronDown/>}</button> : <span className="domain-label-group-chevron is-placeholder"/>}<LabelColorPicker color={group.color} disabled={Boolean(group.archivedAt)} kind="group" label={actionLabel('color')} onChange={color => onSave?.({ color })}/><LabelEditableText value={group.name} field={t('Name')} editing={editing === 'name'} archived={Boolean(group.archivedAt)} onEdit={() => setEditing('name')} onCancel={() => setEditing(null)} onSave={async value => { await onSave?.({ name: value }); setEditing(null) }}/></div>
     {context.columns.includes('description') && <EditableDescription value={group.description ?? ''} editing={editing === 'description'} archived={Boolean(group.archivedAt)} onEdit={() => setEditing('description')} onCancel={() => setEditing(null)} onSave={async value => { await onSave?.({ description: value }); setEditing(null) }}/>}
-    <ValueCells context={context} label={group} usage={usage} lastAppliedAt={lastApplied} group/>
+    <ValueCells context={context} label={group} usage={usage} lastAppliedAt={lastApplied}/>
     <GroupRowMenu group={group} workspaceSlug={context.data.workspace.urlKey} resourceType={context.resourceType} usage={usage} canConvert={!children.length && Boolean(onConvert)} onEdit={() => setEditing('name')} onCreateLabel={onCreateLabel} onMoveToTeams={usage > 0 ? onMoveToTeams : undefined} onArchive={async () => { if (group.archivedAt || usage === 0) await onArchive(); else setConfirm('archive') }} onGroupType={multiSelect => void onSave?.({ multiSelect })} onConvert={() => void onConvert?.()} onDelete={async () => setConfirm('delete')}/>
   </div><LabelConfirmDialog kind="group" action={confirm} name={group.name} archived={Boolean(group.archivedAt)} resourceType={context.resourceType} usage={usage} onArchive={onArchive} onClose={() => setConfirm(null)} onConfirm={async () => { if (confirm === 'archive') await onArchive(); else await onDelete(); setConfirm(null) }}/></>
 }
 
-function LabelRow({ reveal, context, label, grouped, treeLast = false, selected, groups, onToggleSelected, onSave, onArchive, onMoveToTeams, onConvert, onDelete }: { reveal?: React.Ref<HTMLDivElement>; context: RowContext; label: IssueLabel; grouped: boolean; treeLast?: boolean; selected: boolean; groups: LabelGroup[]; onToggleSelected: (shift: boolean) => void; onSave: (input: Partial<IssueLabel>) => Promise<void>; onArchive: () => Promise<void>; onMoveToTeams?: () => Promise<void>; onConvert?: () => Promise<void>; onDelete: () => Promise<void> }) {
+const LabelRow = memo(function LabelRow({ reveal, context, label, treeLast, selected, groups, count, href, rules, actions }: {
+  reveal?: React.RefCallback<HTMLDivElement>; context: CellContext; label: IssueLabel; treeLast?: boolean
+  selected: boolean; groups: LabelGroup[]; count: number; href: string; now?: number; rules: LabelRuleUsage
+  actions: {
+    toggle: (id: string, shift: boolean) => void
+    save: (label: IssueLabel, input: Partial<IssueLabel>) => Promise<void>
+  } & Record<'archive' | 'move' | 'convert' | 'remove', (label: IssueLabel) => Promise<void>>
+}) {
+  const grouped = treeLast !== undefined
+  const onSave = (input: Partial<IssueLabel>) => actions.save(label, input)
+  const onArchive = () => actions.archive(label)
   const { locale, t } = useI18n()
   const { data, resourceType } = context
   const [editing, setEditing] = useState<'name'|'description'|null>(null)
   const [confirm, setConfirm] = useState<'archive'|'delete'|null>(null)
-  const count = context.usage(label)
-  const rules = context.rules(label)
   const colorLabel = locale === 'zh-CN' ? `选择 ${label.name} 的颜色` : `Choose ${label.name} color`
   const archive = async () => {
     if (label.archivedAt) { await onArchive(); return }
@@ -528,24 +547,24 @@ function LabelRow({ reveal, context, label, grouped, treeLast = false, selected,
     toast.success(t('Label archived'), { description: t('"{name}" has been archived').replace('{name}', () => label.name) })
   }
   return <><div ref={reveal} data-testid="domain-label-row" className={`domain-labels-row${grouped ? ' is-nested' : ''}${label.archivedAt ? ' is-archived' : ''}${selected ? ' is-selected' : ''}`}>
-    <SelectionCell kind="label" selected={selected} onToggle={onToggleSelected}/>
+    <SelectionCell kind="label" selected={selected} onToggle={shift => actions.toggle(label.id, shift)}/>
     <div className="domain-label-name">{grouped && <GroupTreeBranch last={treeLast}/>}<LabelColorPicker color={label.color} disabled={Boolean(label.archivedAt)} kind="label" label={colorLabel} onChange={color => onSave({ color })}/><LabelEditableText value={label.name} field={t('Name')} editing={editing === 'name'} archived={Boolean(label.archivedAt)} onEdit={() => setEditing('name')} onCancel={() => setEditing(null)} onSave={async value => { await onSave({ name: value }); setEditing(null) }}/></div>
     {context.columns.includes('description') && <EditableDescription value={label.description ?? ''} editing={editing === 'description'} archived={Boolean(label.archivedAt)} onEdit={() => setEditing('description')} onCancel={() => setEditing(null)} onSave={async value => { await onSave({ description: value }); setEditing(null) }}/>}
-    <ValueCells context={context} label={label} usage={count} rules={rules} teamUsage={() => labelTeamUsage(label, data)} lastAppliedAt={label.lastAppliedAt}/>
+    <ValueCells context={context} label={label} href={href} usage={count} rules={rules} teamUsage={() => labelTeamUsage(label, data)} lastAppliedAt={label.lastAppliedAt}/>
     <LabelRowMenu
       label={label}
       groups={groups}
-      href={count > 0 ? context.href(label) : undefined}
+      href={count > 0 ? href : undefined}
       resourceType={resourceType}
       onEdit={() => setEditing('name')}
       onGroup={groupId => onSave({ groupId })}
       onArchive={() => void archive()}
-      onMoveToTeams={resourceType === 'issue' && isWorkspaceLabel(label) && count > 0 ? onMoveToTeams : undefined}
-      onConvert={!label.groupId && !label.archivedAt && count === 0 && rules.total === 0 ? onConvert : undefined}
+      onMoveToTeams={resourceType === 'issue' && isWorkspaceLabel(label) && count > 0 ? () => actions.move(label) : undefined}
+      onConvert={!label.groupId && !label.archivedAt && count === 0 && rules.total === 0 ? () => actions.convert(label) : undefined}
       onDelete={async () => setConfirm('delete')}
     />
-  </div><LabelConfirmDialog kind="label" action={confirm} name={label.name} archived={Boolean(label.archivedAt)} resourceType={resourceType} usage={count} onArchive={onArchive} onClose={() => setConfirm(null)} onConfirm={async () => { if (confirm === 'archive') await onArchive(); else await onDelete(); setConfirm(null) }}/></>
-}
+  </div><LabelConfirmDialog kind="label" action={confirm} name={label.name} archived={Boolean(label.archivedAt)} resourceType={resourceType} usage={count} onArchive={onArchive} onClose={() => setConfirm(null)} onConfirm={async () => { if (confirm === 'archive') await onArchive(); else await actions.remove(label); setConfirm(null) }}/></>
+}, sameJsonValue)
 
 function GroupTreeBranch({last}:{last:boolean}){return <span aria-hidden="true" className={`domain-label-tree-branch${last?' is-last':''}`}/>}
 
@@ -557,13 +576,39 @@ function PaletteMark({ color }: { color: string }) { return <svg aria-hidden="tr
 
 function SelectionCell({ kind, selected, onToggle }: { kind: 'label'|'group'; selected: boolean; onToggle: (shift: boolean) => void }) { const { t } = useI18n(); return <label className="domain-label-indent domain-label-select"><input type="checkbox" aria-label={t(kind === 'group' ? 'Select group' : 'Select label')} checked={selected} onChange={event => onToggle((event.nativeEvent as MouseEvent).shiftKey)}/></label> }
 
+function restoreLabelFocus(row: Element, cancel = false) {
+  const trigger = row.querySelector<HTMLButtonElement>('.domain-label-menu-button')
+  const filter = row.closest('.domain-labels-page')?.querySelector<HTMLInputElement>('.domain-labels-search input')
+  requestAnimationFrame(() => {
+    if (document.activeElement !== document.body) return
+    if (!row.isConnected) filter?.focus({ preventScroll: true })
+    else if (cancel) trigger?.focus({ preventScroll: true })
+  })
+}
+
+function watchLabelTrigger(button: HTMLButtonElement | null, pendingEdit?: { current: boolean }) {
+  if (!button) return
+  return () => {
+    const row = button.closest('.domain-labels-row')
+    if (row && (pendingEdit?.current || button.ariaExpanded === 'true' || row.querySelector('.is-editing'))) restoreLabelFocus(row)
+  }
+}
+
 function LabelEditableText({ value, field, editing, archived, onEdit, onCancel, onSave }: { value: string; field: string; editing: boolean; archived: boolean; onEdit: () => void; onCancel: () => void; onSave: (value: string) => Promise<void> }) {
   const [draft, setDraft] = useServerDraft(value)
   const inputRef=useRef<HTMLInputElement>(null)
   if (!editing && draft !== value) setDraft(value)
   useEffect(()=>{if(editing){inputRef.current?.focus();inputRef.current?.select()}},[editing])
   if (!editing) return <div className="domain-label-inline-input domain-label-name-input"><input aria-label={value} readOnly value={value} disabled={archived} onFocus={()=>{if(!archived)onEdit()}} onClick={()=>{if(!archived)onEdit()}}/><span data-testid="domain-label-name">{value}</span></div>
-  return <input ref={inputRef} className="domain-label-inline-input domain-label-name-input is-editing" aria-label={`Edit ${field}`} value={draft} onChange={event=>setDraft(event.target.value)} onBlur={()=>{const next=draft.trim();if(next&&next!==value)void onSave(next);else onCancel()}} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();if(event.key==='Escape'){event.preventDefault();setDraft(value);onCancel();requestAnimationFrame(()=>inputRef.current?.blur())}}}/>
+  return <input ref={inputRef} className="domain-label-inline-input domain-label-name-input is-editing" aria-label={`Edit ${field}`} value={draft} onChange={event=>setDraft(event.target.value)} onBlur={()=>{const next=draft.trim();if(next&&next!==value)void onSave(next);else onCancel()}} onKeyDown={event => {
+    if (event.key === 'Enter') event.currentTarget.blur()
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    const row = event.currentTarget.closest('.domain-labels-row')
+    if (row) restoreLabelFocus(row, true)
+    setDraft(value)
+    onCancel()
+  }}/>
 }
 
 function EditableDescription({ value, editing, archived, onEdit, onCancel, onSave }: { value: string; editing: boolean; archived: boolean; onEdit: () => void; onCancel: () => void; onSave: (value: string) => Promise<void> }) {
@@ -576,9 +621,10 @@ function EditableDescription({ value, editing, archived, onEdit, onCancel, onSav
   return <button type="button" tabIndex={-1} className={`domain-label-description domain-label-description-button${value ? '' : ' is-empty'}`} disabled={archived} onClick={onEdit}>{value || t('Add label description…')}</button>
 }
 
-function MenuShell({ label, kind, children }: { label: string; kind: 'group'|'label'|'bulk'; children: ReactNode }) {
+function MenuShell({ label, kind, children, pendingEdit, onCloseAutoFocus }: { pendingEdit?: { current: boolean }; onCloseAutoFocus?: (event: Event) => void; label: string; kind: 'group'|'label'|'bulk'; children: ReactNode }) {
   const { locale } = useI18n()
-  return <DropdownMenu><DropdownMenuTrigger asChild><button className="domain-label-menu-button" aria-label={locale === 'zh-CN' ? `打开 ${label} 菜单` : `Open ${label} menu`}><MenuDotsGlyph/></button></DropdownMenuTrigger><DropdownMenuContent data-i18n-ignore className={`domain-label-row-menu is-${kind}-menu`} align="end" sideOffset={4}>{children}</DropdownMenuContent></DropdownMenu>
+  const watchTrigger = useStableCallback((button: HTMLButtonElement | null) => watchLabelTrigger(button, pendingEdit))
+  return <DropdownMenu><DropdownMenuTrigger asChild><button ref={watchTrigger} className="domain-label-menu-button" aria-label={locale === 'zh-CN' ? `打开 ${label} 菜单` : `Open ${label} menu`}><MenuDotsGlyph/></button></DropdownMenuTrigger><DropdownMenuContent onCloseAutoFocus={onCloseAutoFocus} data-i18n-ignore className={`domain-label-row-menu is-${kind}-menu`} align="end" sideOffset={4}>{children}</DropdownMenuContent></DropdownMenu>
 }
 
 function GroupRowMenu({ group, workspaceSlug, resourceType, usage, canConvert, onEdit, onCreateLabel, onMoveToTeams, onArchive, onGroupType, onConvert, onDelete }: { group: LabelGroup; workspaceSlug: string; resourceType: LabelResourceType; usage: number; canConvert: boolean; onEdit: () => void; onCreateLabel?: () => void; onMoveToTeams?: () => Promise<void>; onArchive: () => Promise<void>; onGroupType: (multiSelect: boolean) => void; onConvert: () => void; onDelete: () => Promise<void> }) {
@@ -607,12 +653,19 @@ function LabelRowMenu({ label, groups, href, resourceType, onEdit, onGroup, onAr
   const { locale, t } = useI18n()
   const [moveOpen, setMoveOpen] = useState(false)
   const [moving, setMoving] = useState(false)
+  const editOnClose = useRef(false)
+  const finishClose = (event: Event) => {
+    if (!editOnClose.current) return
+    editOnClose.current = false
+    event.preventDefault()
+    onEdit()
+  }
   const groupOptions = labelGroupOptions(label, groups)
   const canMoveToGroup = Boolean(label.groupId) || groupOptions.length > 0
   const move = async () => { if (!onMoveToTeams) return; setMoving(true); try { await onMoveToTeams(); setMoveOpen(false) } finally { setMoving(false) } }
   const viewLabel = resourceType === 'project' ? 'View labeled projects' : resourceType === 'initiative' ? 'View labeled initiatives' : 'View labeled issues'
-  return <><MenuShell kind="label" label={label.name}>{label.archivedAt ? <><DropdownMenuItem onSelect={onArchive}><MenuIcon name="restore"/><span>{t('Restore')}</span></DropdownMenuItem><DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem></> : <>
-    <DropdownMenuItem onSelect={onEdit}><MenuIcon name="edit"/><span>{t('Edit label name')}</span><MenuShortcut>E</MenuShortcut></DropdownMenuItem>
+  return <><MenuShell kind="label" label={label.name} pendingEdit={editOnClose} onCloseAutoFocus={finishClose}>{label.archivedAt ? <><DropdownMenuItem onSelect={onArchive}><MenuIcon name="restore"/><span>{t('Restore')}</span></DropdownMenuItem><DropdownMenuItem className="danger-item" onSelect={() => void onDelete()}><MenuIcon name="delete"/><span>{t('Delete')}</span></DropdownMenuItem></> : <>
+    <DropdownMenuItem onSelect={() => { editOnClose.current = true }}><MenuIcon name="edit"/><span>{t('Edit label name')}</span><MenuShortcut>E</MenuShortcut></DropdownMenuItem>
     {canMoveToGroup && <DropdownMenuSub><DropdownMenuSubTrigger><MenuIcon name="move"/><span>{t(label.groupId ? 'Change group' : 'Move to group…')}</span></DropdownMenuSubTrigger><DropdownMenuSubContent data-i18n-ignore className="domain-label-group-submenu" sideOffset={4}>{label.groupId && <DropdownMenuItem onSelect={() => void onGroup('')}><span>{t('Remove from group')}</span></DropdownMenuItem>}{label.groupId && groupOptions.length > 0 && <DropdownMenuSeparator/>}{groupOptions.map(group => <DropdownMenuItem key={group.id} onSelect={() => void onGroup(group.id)}><PaletteMark color={group.color}/><span>{group.name}</span></DropdownMenuItem>)}</DropdownMenuSubContent></DropdownMenuSub>}
     {onConvert && <DropdownMenuItem onSelect={() => void onConvert()}><MenuIcon name="group"/><span>{t('Convert to label group')}</span></DropdownMenuItem>}
     {onMoveToTeams && <DropdownMenuItem onSelect={() => setMoveOpen(true)}><MenuIcon name="teams"/><span>{t('Move to teams…')}</span></DropdownMenuItem>}

@@ -1,4 +1,5 @@
 import { useStableCallback } from '@/hooks/use-latest-ref'
+import { useEditorPrinting } from '@/components/editor/editor-viewport'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useExitPresence } from '@/components/ui/motion'
@@ -7,7 +8,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import * as Tooltip from '@radix-ui/react-tooltip'
 import { ChevronRight, Layers3, Plus } from 'lucide-react'
-import { memo, Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactElement, type ReactNode } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import './virtual-property-options.css'
 import { createPortal } from 'react-dom'
@@ -250,53 +251,53 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       command.filteredOptions.some(option => option.id === command.activeId)) {
     command.setActiveId(labelRows.find(row => !row.disabled)?.id)
   }
+  // Keep a surviving neighbour highlighted when another editor removes a label.
+  const labelCursor = useRef<{ id: string; index: number; query: string } | null>(null)
+  useLayoutEffect(() => {
+    const previous = labelCursor.current
+    if (!open || !labelRows || previous?.query !== command.query) labelCursor.current = null
+    if (!open || !labelRows || command.activeId === undefined) return
+    const index = labelRows.findIndex(row => row.id === command.activeId)
+    if (index >= 0) labelCursor.current = { id: command.activeId, index, query: command.query }
+    else if (previous?.id === command.activeId && previous.query === command.query) {
+      const next = labelRows.slice(previous.index).find(row => !row.disabled)
+        ?? labelRows.slice(0, previous.index).findLast(row => !row.disabled)
+      command.setActiveId(next?.id)
+    }
+  })
   const showLabelHeadings = showGroupHeadings && (Boolean(groupHeading) || !command.query)
   const chooseLabel = useStableCallback((option: PropertyOption) => command.choose(option))
   const activateLabel = useStableCallback((id: string) => { setOpenLabelGroupId(undefined); command.setActiveId(id) })
-  const labelEntry = (entry: LabelMenuEntry, checked: boolean) => entry.type === 'group'
-    ? <LabelGroupOption key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
-    : <LabelChoice key={entry.option.id} {...entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={checked} listboxId={listboxId} menuLabel={label} choose={chooseLabel} activate={activateLabel}/>
+  const labelEntry = (entry: LabelMenuEntry, section: string) => entry.type === 'group'
+    ? <LabelGroupOption returnToSearch={() => commandInputRef.current?.focus({ preventScroll: true })} key={`group:${entry.group.id}`} group={entry.group} active={command.activeId === `group:${entry.group.id}`} open={openLabelGroupId === entry.group.id} selectedIds={selectedSet} listboxId={listboxId} onOpenChange={next => setOpenLabelGroupId(next ? entry.group.id : undefined)} onChoose={option => { command.choose(option); setOpen(false) }} onToggle={option => command.choose(option)} onClear={() => { const option = entry.group.options.find(item => selectedSet.has(item.id)); if (option) command.choose(option) }} onCreate={onCreate ? name => { setOpen(false); void onCreate(name, entry.group.id) } : undefined}/>
+    : <LabelChoice key={`${section}:${entry.option.id}`} {...entry.option} groupName={entry.groupName} active={entry.option.id === command.activeId} checked={section === 'selected'} listboxId={listboxId} menuLabel={label} choose={chooseLabel} activate={activateLabel}/>
   const projectOptions = present && kind === 'project' ? command.filteredOptions : []
   const longList = !tree && !roundWidth && (projectOptions.length >= 200 || labelRowCount >= 200)
   // The popover attaches its ref on mount. Search and live updates must not
   // restart measurement on an already mounted surface.
   const trackList = !phone && !embedded && (kind === 'project' || kind === 'labels') && options.length >= 200
   const [opening, setOpening] = useState({ open, trackList })
-  if (opening.open !== open) setOpening({ open, trackList: open ? trackList : opening.trackList })
+  const [scrollRow, setScrollRow] = useState(0)
+  const [focusId, setFocusId] = useState<string>()
+  if (opening.open !== open) {
+    setOpening({ open, trackList: open ? trackList : opening.trackList })
+    if (open) { setScrollRow(0); setFocusId(undefined) }
+  }
   // Reserve a full viewport for the popover's initial style and size reads. Its ref
   // supplies the surface before paint, so the rows mount only on the following render.
   const measureList = longList && opening.trackList && !treeSurface && !embedded && !phone
-  // Live edits can move the focused button into a different block.
+  // A live edit can move the focused button to a different section.
   const focusedRow = useRef<HTMLElement | null>(null)
   useLayoutEffect(() => {
     const previous = focusedRow.current
     if (!previous || (open && previous.isConnected)) return
     focusedRow.current = null
-    if (open && previous.id && document.activeElement === document.body) {
-      document.getElementById(previous.id)?.focus()
+    if (open && document.activeElement === document.body) {
+      const replacement = previous.id ? document.getElementById(previous.id) : null
+      const target = replacement ?? commandInputRef.current
+      target?.focus({ preventScroll: true })
     }
   })
-  const rows = (items: ReactElement[]) => {
-    if (!longList || items.length <= 32) return items
-    // Keep the first five blocks in normal flow. Deferring paint closer to the
-    // top changes the antialiasing of project icons on the first scroll.
-    const blocks = kind === 'project' ? items.slice(0, 5 * 32) : []
-    const rowHeight = phone && !phonePopover && !embedded ? 46 : 32
-    for (let start = blocks.length; start < items.length;) {
-      // Keep group triggers in place so an open submenu retains its search.
-      if (items[start].type === LabelGroupOption) {
-        blocks.push(items[start++])
-        continue
-      }
-      let end = start + 1
-      while (end < items.length && end - start < 32 && items[end].type !== LabelGroupOption) end++
-      blocks.push(<div key={start} role="presentation" style={{ contentVisibility: 'auto', containIntrinsicBlockSize: `${(end - start) * rowHeight}px` }}>
-        {items.slice(start, end)}
-      </div>)
-      start = end
-    }
-    return blocks
-  }
   const noProject = projectOptions.filter(option => !option.id)
   const projects = projectOptions.filter(option => option.id)
   const selectedProjects = projects.filter(option => command.isSelected(option.id))
@@ -310,18 +311,91 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const createLabelText = kind === 'labels' ? 'Create new workspace label' : t('Create new label')
   const createLabel = () => { if (!canCreateLabel || !onCreate) return; setOpen(false); void onCreate(createName) }
   const createMilestone = () => { if (!canCreateMilestone || !onCreate) return; setOpen(false); void onCreate(createName) }
-  const revealOption = useRef(false)
-  useLayoutEffect(() => {
-    if (!revealOption.current) return
-    revealOption.current = false
+  const choices = labelRows ?? (kind === 'project' ? [...noProject, ...selectedProjects, ...otherProjects] : kind === 'milestone' ? command.filteredOptions : [])
+  const standard = useWindowedRows(command.filteredOptions.length > 60)
+  const longChoices = choices.length > 80 && !tree && !roundWidth
+  const printing = useEditorPrinting(longChoices || (kind === 'standard' && standard.windowed))
+  const windowed = longChoices && !printing
+  const rowHeight = phone && !phonePopover && !embedded ? 46 : 32
+  const listRef = useRef<HTMLDivElement>(null)
+  const activeIndex = windowed ? choices.findIndex(row => row.id === command.activeId) : -1
+  const focusIndex = windowed && focusId ? choices.findIndex(row => (row.id || 'none') === focusId) : -1
+  // One scroll range across sections. Keep headings and group anchors as direct
+  // siblings, including when the list crosses the threshold with a submenu open.
+  // Allow for three headings and separators above the viewport, and a 454px list.
+  const viewportRows = Math.ceil(454 / rowHeight)
+  const first = Math.min(scrollRow, Math.max(0, choices.length - viewportRows))
+  let offset = 0
+  function rows<T>(items: T[], render: (item: T) => ReactElement) {
+    if (!windowed) return items.map(render)
+    const visible: ReactElement[] = []
+    let skipped = 0
+    const gap = () => {
+      if (skipped) visible.push(<div key={`gap:${offset}`} aria-hidden="true" data-skipped={skipped} style={{ height: skipped * rowHeight }}/>)
+      skipped = 0
+    }
+    for (const item of items) {
+      const index = offset++
+      // Keep both tab stops and the neighbours of a focused button reachable.
+      if ((index >= first - 8 && index < first + viewportRows + 4) || index === 0 || index === choices.length - 1 ||
+          index === activeIndex || Math.abs(index - focusIndex) <= 1 ||
+          (openLabelGroupId && choices[index].id === `group:${openLabelGroupId}`)) {
+        gap()
+        visible.push(render(item))
+      } else skipped++
+    }
+    gap()
+    return visible
+  }
+  // Keep group portals under one keyed parent as they move into and out of the selection.
+  function labelOptions() {
+    const items = rows(labelMenu.selected, entry => labelEntry(entry, 'selected'))
+    if (items.length && !command.query && labelSections.length) items.push(<div key="selected-divider" className="property-command-separator" role="separator"/>)
+    labelSections.forEach((section, index) => {
+      if (index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings) items.push(<div key={`divider:${section.id}`} className="property-command-separator" role="separator"/>)
+      if (showLabelHeadings) items.push(<div key={`heading:${section.id}`} className="property-command-group">{t(section.heading)}</div>)
+      items.push(...rows(section.entries, entry => labelEntry(entry, section.id)))
+    })
+    return items
+  }
+  // A row's position can change without its memoized contents changing.
+  const numberRows = useStableCallback(() => {
+    const list = listRef.current
+    if (!list || !open || (!windowed && !list.querySelector('[aria-setsize]'))) return
+    const size = choices.length + Number(canCreateLabel || canCreateMilestone || (kind === 'project' && !!onCreate))
+    let position = 0
+    for (const node of list.querySelectorAll<HTMLElement>('[data-skipped], [role=option]')) {
+      if (node.dataset.skipped) { position += Number(node.dataset.skipped); continue }
+      if (windowed) {
+        position++
+        if (node.ariaSetSize !== String(size)) node.ariaSetSize = String(size)
+        if (node.ariaPosInSet !== String(position)) node.ariaPosInSet = String(position)
+      } else if (node.hasAttribute('aria-setsize')) {
+        node.removeAttribute('aria-setsize')
+        node.removeAttribute('aria-posinset')
+      }
+    }
+  })
+  const optionRow = (option: PropertyOption) => <CommandOption key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>
+  const reveal = useStableCallback(() => {
+    if (!open || measureList || (kind === 'standard' && standard.windowed)) return
     if (command.activeId !== undefined) document.getElementById(`${listboxId}-${command.activeId || 'none'}`)?.scrollIntoView({ block: 'nearest' })
   })
+  // The portal can attach after the opening layout effects.
+  const attachList = useStableCallback((node: HTMLDivElement | null) => {
+    listRef.current = node
+    if (node) { numberRows(); reveal() }
+  })
+  useLayoutEffect(numberRows)
+  useLayoutEffect(reveal, [reveal, open, measureList, command.navigation, command.query])
   const onCommandKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || (event.defaultPrevented && event.key !== 'Escape') || !event.currentTarget.contains(event.target as Node)) return
     if (embedded) {
       event.stopPropagation()
       if (event.key === 'ArrowLeft') { event.preventDefault(); setOpen(false); return }
     }
+    // Losing the last match must not turn Enter into a create or first-row action.
+    if (event.key === 'Enter' && labelCursor.current && command.activeId === undefined) { event.preventDefault(); return }
     if (event.key === 'Enter' && canCreateLabel && !command.filteredOptions.length) { event.preventDefault(); createLabel(); return }
     if (event.key === 'Enter' && canCreateMilestone && !command.filteredOptions.length) { event.preventDefault(); createMilestone(); return }
     if (event.key === 'Enter' && canCreateStandard && !command.filteredOptions.length) { event.preventDefault(); createStandard(); return }
@@ -329,7 +403,6 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       const submenuOption = command.filteredOptions.find(option => option.id === command.activeId && option.submenu)
       if (submenuOption) { event.preventDefault(); setOpenSubmenuId(submenuOption.id); return }
     }
-    revealOption.current = (kind === 'project' || kind === 'labels') && ['Home', 'End', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(event.key)
     command.onKeyDown(event, labelRows)
   }
   const placeholder = searchPlaceholder ?? (kind === 'labels' ? 'Change or add labels…' : kind === 'project' ? 'Add to project…' : `Change ${label.toLowerCase()}…`)
@@ -352,22 +425,31 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
       </button>
   const plainTooltip = !hoverContent && Boolean(tooltip)
   const tooltipContent = hoverContent ?? (tooltip ? <TooltipBody label={tooltip} shortcut={tooltipShortcut}/> : undefined)
-  const standard = useWindowedRows(command.filteredOptions.length > 60)
-  const content = !present ? null : kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div {...(kind === 'standard' ? { ...standard.focus, onFocusCapture: event => { if (event.target !== commandInputRef.current) standard.focus.onFocusCapture() } } : {})} data-property-multiple={multiple ? kind : undefined} onKeyDown={onCommandKeyDown}>
+  const standardSize = command.filteredOptions.length + Number(canCreateStandard)
+  const createRow = canCreateStandard && createOptionLabel ? <button type="button" className="property-command-create" role="option"
+    {...(standard.windowed && !printing ? { 'aria-posinset': standardSize, 'aria-setsize': standardSize } : {})}
+    aria-label={createOptionLabel(createName)} onClick={createStandard}><Plus size={16}/><span data-i18n-ignore>{createOptionLabel(createName)}</span></button> : null
+  const content = !present ? null : kind === 'project-labels' ? <ProjectLabelMenuContent options={options} selectedIds={selected} groupId={labelGroupId} onChoose={id => { void onChange?.(id) }} onCreate={onCreate} onClose={() => setOpen(false)}/> : <div {...(kind === 'standard' ? { ...standard.focus, onFocusCapture: event => { if (event.target !== commandInputRef.current) standard.focus.onFocusCapture() } } : {})} data-property-multiple={multiple ? kind : undefined} onKeyDownCapture={open ? undefined : blockClosingKeys} onKeyDown={onCommandKeyDown}>
           {kind === 'standard' && groupHeading && <h3 className="sr-only">{t(groupHeading)}</h3>}
           <div className={`property-command-search${hideSearch && !command.query ? ' is-visually-hidden' : ''}`}>
             <input ref={commandInputRef} value={command.query} onFocus={() => setOpenLabelGroupId(undefined)} onChange={event => { command.onQueryChange(event.target.value); onSearchChange?.(event.target.value) }} aria-label={placeholder} aria-controls={listboxId} aria-activedescendant={command.activeId !== undefined ? `${listboxId}-${command.activeId || 'none'}` : undefined} placeholder={placeholder} autoComplete="off" spellCheck={false}/>
             {(searchShortcut ?? (kind === 'labels' ? 'L' : kind === 'project' ? 'Shift P' : undefined)) && <SearchShortcut value={searchShortcut ?? (kind === 'labels' ? 'L' : 'Shift P')}/>}
           </div>
           {measureList ? <div className="property-command-options" style={{ height: 454 }}/> :
-            kind === 'standard' && standard.windowed ? <VirtualStandardOptions openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
-            onFocusCapture={event => { if ((kind === 'project' || kind === 'labels') && event.currentTarget.contains(event.target)) focusedRow.current = event.target }}
+            kind === 'standard' && standard.windowed && !printing ? <VirtualStandardOptions createRow={createRow} navigation={command.navigation} query={command.query} openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div style={windowed ? { overflowAnchor: 'none' } : undefined} ref={kind === 'standard' ? undefined : attachList} id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
+            onScroll={kind !== 'standard' ? event => setScrollRow(Math.floor(event.currentTarget.scrollTop / rowHeight)) : undefined}
+            onFocusCapture={event => {
+              if (kind === 'standard' || !event.currentTarget.contains(event.target)) return
+              focusedRow.current = event.target
+              // Keep the last anchor through blur into a portal, just as WindowedRows does.
+              setFocusId(event.target.id.slice(listboxId.length + 1))
+            }}
             onBlurCapture={() => { focusedRow.current = null }} onWheel={event => event.stopPropagation()}>
-            {kind === 'labels' && <>{labelMenu.selected.length > 0 && <>{rows(labelMenu.selected.map(entry => labelEntry(entry, true)))}{!command.query && labelSections.length > 0 && <div className="property-command-separator" role="separator"/>}</>}{labelSections.map((section, index) => <Fragment key={section.id}>{index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings && <div className="property-command-separator" role="separator"/>}{showLabelHeadings && <div className="property-command-group">{t(section.heading)}</div>}{rows(section.entries.map(entry => labelEntry(entry, false)))}</Fragment>)}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}
-            {kind === 'project' && <>{noProject.map(option => <CommandOption key="none" option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>) }{selectedProjects.map(option => <CommandOption key={option.id} option={option} active={option.id === command.activeId} checked listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>)}{otherProjects.length > 0 && <div className="property-command-group">{teamName ? t('Projects in {team} team').replace('{team}', () => teamName) : t('Projects')}</div>}{rows(otherProjects.map(option => <CommandOption key={option.id} option={option} active={option.id === command.activeId} checked={false} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>))}{onCreate&&<><div className="property-command-group">{t('New project')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new project…')} onClick={()=>{setOpen(false);void onCreate('')}}><Plus size={15}/><span>{t('Create new project…')}</span></button></>}</>}
-            {kind === 'milestone' && <>{command.filteredOptions.map(option => <CommandOption key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} onChoose={() => command.choose(option)} onActive={() => command.setActiveId(option.id)}/>)}{canCreateMilestone&&<><div className="property-command-group">{t('New project milestone')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new milestone…')} onClick={createMilestone}><Plus size={15}/><span>{t('Create new milestone…')}</span></button></>}</>}
+            {kind === 'labels' && <>{labelOptions()}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}
+            {kind === 'project' && <>{rows(noProject, optionRow)}{rows(selectedProjects, optionRow)}{otherProjects.length > 0 && <div className="property-command-group">{teamName ? t('Projects in {team} team').replace('{team}', () => teamName) : t('Projects')}</div>}{rows(otherProjects, optionRow)}{onCreate&&<><div className="property-command-group">{t('New project')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new project…')} onClick={()=>{setOpen(false);void onCreate('')}}><Plus size={15}/><span>{t('Create new project…')}</span></button></>}</>}
+            {kind === 'milestone' && <>{rows(command.filteredOptions, optionRow)}{canCreateMilestone&&<><div className="property-command-group">{t('New project milestone')}</div><button type="button" className="property-command-create" role="option" aria-label={t('Create new milestone…')} onClick={createMilestone}><Plus size={15}/><span>{t('Create new milestone…')}</span></button></>}</>}
             {kind === 'standard' && groupOptionSections(command.filteredOptions).map(section => { const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0)); return <div className="property-command-section" data-unlabelled={!section.label || undefined} key={section.id} style={{ '--property-option-count': section.options.length } as CSSProperties}>{section.label && <div className="property-command-group">{t(section.label)}</div>}{section.options.map((option, index) => <CommandOption rowIndex={index} treeThrough={guides[index]} key={option.id || 'none'} option={option} active={option.id === command.activeId} checked={command.isSelected(option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} submenuOpen={openSubmenuId === option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? option.id : undefined)} onSubmenuChosen={() => setOpen(false)} onChoose={() => command.choose(option)} onActive={() => { if (openSubmenuId && openSubmenuId !== option.id) setOpenSubmenuId(undefined); command.setActiveId(option.id) }}/>)}</div> }) }
-            {canCreateStandard && createOptionLabel && <button type="button" className="property-command-create" role="option" aria-label={createOptionLabel(createName)} onClick={createStandard}><Plus size={16}/><span data-i18n-ignore>{createOptionLabel(createName)}</span></button>}
+            {createRow}
             {!(kind === 'labels' ? labelRowCount : command.filteredOptions.length) && !canCreateLabel && !canCreateMilestone && !canCreateStandard && !showLabelCreateHint && <div className="core-property-empty">{t(emptyLabel ?? 'No results')}</div>}
           </div>}
         </div>
@@ -398,22 +480,49 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     : renderMenu(triggerButton)
 }
 
-function VirtualStandardOptions({ openSubmenuId, setOpenSubmenuId, close, options, activeId, selected, label, multiple, listboxId, onChoose, onActive }: {
-  openSubmenuId?: string; setOpenSubmenuId: (id?: string) => void; close: () => void
+function VirtualStandardOptions({ createRow, navigation, query, openSubmenuId, setOpenSubmenuId, close, options, activeId, selected, label, multiple, listboxId, onChoose, onActive }: {
+  createRow: ReactElement | null; navigation: number; query: string; openSubmenuId?: string; setOpenSubmenuId: (id?: string) => void; close: () => void
   options: PropertyOption[]; activeId?: string; selected: Set<string>; label: string; multiple: boolean; listboxId: string; onChoose: (option: PropertyOption) => void; onActive: (id: string) => void
 }) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
   const ref = useRef<VirtuosoHandle>(null)
   const sections = useMemo(() => groupOptionSections(options), [options])
-  const rows = useMemo(() => sections.flatMap(section => { const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0)); return [...(section.label ? [{ key: `header:${section.id}`, heading: section.label, option: undefined as PropertyOption | undefined, through: undefined as number[] | undefined }] : []), ...section.options.map((option, index) => ({ key: `option:${option.id}`, heading: '', option, through: guides[index] }))] }), [sections])
+  const hasCreate = Boolean(createRow)
+  const rows = useMemo(() => {
+    let number = 0
+    const items = sections.flatMap(section => {
+      const guides = treeGuideLevels(section.options.map(option => option.indent ?? 0))
+      const heading = { key: `header:${section.id}`, heading: section.label ?? '', option: undefined, through: undefined, position: undefined }
+      return [...(section.label ? [heading] : []), ...section.options.map((option, index) => ({
+        key: `option:${option.id}`, heading: '', option, through: guides[index],
+        position: { 'aria-posinset': ++number, 'aria-setsize': options.length + Number(hasCreate) },
+      }))]
+    })
+    if (hasCreate) items.push({ key: 'create', heading: '', option: undefined, through: undefined, position: undefined })
+    return items
+  }, [sections, options.length, hasCreate])
   const indices = useMemo(() => new Map(rows.flatMap((row, index) => row.option ? [[row.option.id, index] as const] : [])), [rows])
   const activeIndex = activeId === undefined ? 0 : indices.get(activeId) ?? 0
-  useEffect(() => { if (activeId !== undefined) ref.current?.scrollIntoView({ index: activeIndex }) }, [activeId, activeIndex])
-  return <Virtuoso ref={ref} id={listboxId} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="property-command-options virtual-property-options" data={rows} fixedItemHeight={phone ? undefined : 32} defaultItemHeight={phone ? 46 : 32} initialTopMostItemIndex={activeIndex} increaseViewportBy={64} computeItemKey={(_index, row) => row.key} style={{height:Math.min(phone ? 369 : 319, rows.length*(phone ? 46 : 32))}} itemContent={(_index,row) => row.option ? <CommandOption option={row.option} submenuOpen={openSubmenuId === row.option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? row.option?.id : undefined)} onSubmenuChosen={close} treeThrough={row.through} active={row.option.id===activeId} checked={selected.has(row.option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} onChoose={()=>onChoose(row.option!)} onActive={()=>onActive(row.option!.id)}/> : <div className="property-command-group" style={{height:phone ? 30 : 32}}>{t(row.heading)}</div>}/>
+  const reveal = useStableCallback(() => {
+    if (activeId !== undefined) ref.current?.scrollIntoView({ index: activeIndex })
+  })
+  useEffect(reveal, [reveal, navigation, query])
+  return <Virtuoso ref={ref} id={listboxId} role="listbox" aria-label={label} aria-multiselectable={multiple || undefined} className="property-command-options virtual-property-options" data={rows} fixedItemHeight={phone ? undefined : 32} defaultItemHeight={phone ? 46 : 32} initialTopMostItemIndex={activeIndex} increaseViewportBy={64} computeItemKey={(_index, row) => row.key} style={{height:Math.min(phone ? 369 : 319, rows.length*(phone ? 46 : 32))}} itemContent={(_index,row) => row.key === 'create' ? createRow : row.option ? <CommandOption position={row.position} option={row.option} submenuOpen={openSubmenuId === row.option.id} onSubmenuOpenChange={next => setOpenSubmenuId(next ? row.option?.id : undefined)} onSubmenuChosen={close} treeThrough={row.through} active={row.option.id===activeId} checked={selected.has(row.option.id)} listboxId={listboxId} icon={iconFor(label)} multi={multiple} onChoose={()=>onChoose(row.option!)} onActive={()=>onActive(row.option!.id)}/> : <div className="property-command-group" style={{height:phone ? 30 : 32}}>{t(row.heading)}</div>}/>
 }
 
-function LabelGroupOption({ group, active, open, selectedIds, listboxId, onOpenChange, onChoose, onToggle, onClear, onCreate }: { group: LabelMenuGroup; active: boolean; open: boolean; selectedIds: Set<string>; listboxId: string; onOpenChange: (open: boolean) => void; onChoose: (option: PropertyOption) => void; onToggle: (option: PropertyOption) => void; onClear: () => void; onCreate?: (name: string) => void }) {
+function blockClosingKeys(event: KeyboardEvent) {
+  event.preventDefault()
+  event.stopPropagation()
+}
+
+function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, listboxId, onOpenChange, onChoose, onToggle, onClear, onCreate }: { returnToSearch: () => void; group: LabelMenuGroup; active: boolean; open: boolean; selectedIds: Set<string>; listboxId: string; onOpenChange: (open: boolean) => void; onChoose: (option: PropertyOption) => void; onToggle: (option: PropertyOption) => void; onClear: () => void; onCreate?: (name: string) => void }) {
+  const escape = (event: KeyboardEvent | globalThis.KeyboardEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    onOpenChange(false)
+    returnToSearch()
+  }
   const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string>()
   const inputRef = useRef<HTMLInputElement>(null)
@@ -427,6 +536,9 @@ function LabelGroupOption({ group, active, open, selectedIds, listboxId, onOpenC
   const createName = query.trim()
   const canCreate = Boolean(onCreate && createName && !group.options.some(option => option.label.toLocaleLowerCase() === createName.toLocaleLowerCase()))
   const filtered = createName ? group.options.filter(option => option.label.toLocaleLowerCase().includes(createName.toLocaleLowerCase())) : group.options
+  const enabled = filtered.filter(option => !option.disabled)
+  // Retain the last match ID until new input, even when no enabled choices remain.
+  if (open && enabled.length && !enabled.some(option => option.id === activeId)) setActiveId(enabled[0].id)
   useEffect(() => () => { if (openTimer.current) clearTimeout(openTimer.current) }, [])
   const changeOpen = (next: boolean) => {
     onOpenChange(next)
@@ -447,24 +559,25 @@ function LabelGroupOption({ group, active, open, selectedIds, listboxId, onOpenC
   }
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing) return
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onOpenChange(false); return }
+    if (event.key === 'Escape') return escape(event)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
-      const current = filtered.findIndex(option => option.id === activeId)
+      const current = enabled.findIndex(option => option.id === activeId)
       const offset = event.key === 'ArrowDown' ? 1 : -1
-      const next = current < 0 ? (offset > 0 ? 0 : filtered.length - 1) : (current + offset + filtered.length) % filtered.length
-      if (filtered[next]) setActiveId(filtered[next].id)
+      const next = current < 0 ? (offset > 0 ? 0 : enabled.length - 1) : (current + offset + enabled.length) % enabled.length
+      if (enabled[next]) setActiveId(enabled[next].id)
       return
     }
     if (event.key === 'Enter') {
-      if (!filtered.length && canCreate) { event.preventDefault(); onCreate?.(createName); return }
-      const option = filtered.find(item => item.id === activeId) ?? filtered[0]
-      if (option) { event.preventDefault(); choose(option) }
+      event.preventDefault()
+      const option = enabled.find(item => item.id === activeId)
+      if (option) choose(option)
+      else if (activeId === undefined && !filtered.length && canCreate) onCreate?.(createName)
     }
   }
   return <Popover.Root open={open} onOpenChange={changeOpen}><Popover.Anchor asChild><button ref={setTrigger} id={`${listboxId}-group:${group.id}`} type="button" className="property-command-label-group-option" role="option" aria-label={group.detail ? `${group.label} ${group.detail}` : group.label} aria-selected={active || open} aria-checked={group.checked} aria-haspopup="listbox" aria-expanded={open} onPointerEnter={openFromHover} onPointerLeave={cancelHoverOpen} onFocus={() => { if (!phone) changeOpen(true) }} onClick={() => changeOpen(true)}>
     <span className="property-command-option-background"/>{group.checked && <span className="property-command-checkbox" onPointerDown={event => event.preventDefault()} onClick={event => { event.stopPropagation(); cancelHoverOpen(); onOpenChange(false); onClear() }}><CheckboxMark/></span>}<span className="property-command-icon"><LabelGroupIcon color={group.color ?? group.options[0]?.color ?? 'currentColor'} size={16}/></span><span className="property-command-group-copy"><span className="property-command-label" data-i18n-ignore>{group.label}</span>{group.detail && <span className="property-command-group-detail" data-i18n-ignore>{group.detail}</span>}</span><span className="property-command-group-chevron"><SubmenuChevron/></span>
-  </button></Popover.Anchor><Popover.Portal><Popover.Content ref={setContent} data-flow-motion="floating" data-phone-submenu={phone ? '' : undefined} className="property-command-label-submenu" side="right" align="start" alignOffset={-6} sideOffset={-2} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()} onCloseAutoFocus={event => { if (phone) event.preventDefault() }} onInteractOutside={event => { if (phone && event.target instanceof Node && trigger?.contains(event.target)) event.preventDefault() }}><div onKeyDown={onKeyDown}><div className="property-command-search"><input ref={inputRef} value={query} onChange={event=>{setQuery(event.target.value);const normalized=event.target.value.trim().toLocaleLowerCase();setActiveId(group.options.find(option=>option.label.toLocaleLowerCase().includes(normalized))?.id)}} aria-label={group.label} placeholder={group.label} autoComplete="off" spellCheck={false}/></div><div className="property-command-options" role="listbox" aria-label={group.label}>{filtered.map(option => <CommandOption key={option.id} option={option} active={option.id === activeId} checked={selectedIds.has(option.id)} multi={group.multiSelect} listboxId={`${listboxId}-${group.id}`} icon={<LabelIcon size={14}/>} onChoose={() => choose(option)} onActive={() => setActiveId(option.id)}/>)}{canCreate&&<button type="button" className="property-command-create" role="option" aria-label={`${t('Create label in group')} "${group.label}": "${createName}"`} onClick={() => onCreate?.(createName)}><Plus size={15}/><span data-i18n-ignore>{t('Create label in group')} "{group.label}": <strong data-i18n-ignore>"{createName}"</strong></span></button>}{!filtered.length&&!canCreate&&<div className="core-property-empty">{t('No results')}</div>}</div></div></Popover.Content></Popover.Portal></Popover.Root>
+  </button></Popover.Anchor><Popover.Portal><Popover.Content ref={setContent} data-flow-motion="floating" data-phone-submenu={phone ? '' : undefined} className="property-command-label-submenu" side="right" align="start" alignOffset={-6} sideOffset={-2} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { if (!event.isComposing) escape(event) }} onCloseAutoFocus={event => { if (phone) event.preventDefault() }} onInteractOutside={event => { if (phone && event.target instanceof Node && trigger?.contains(event.target)) event.preventDefault() }}><div onKeyDownCapture={open ? undefined : blockClosingKeys} onKeyDown={onKeyDown}><div className="property-command-search"><input ref={inputRef} value={query} onChange={event=>{setQuery(event.target.value);const normalized=event.target.value.trim().toLocaleLowerCase();setActiveId(group.options.find(option=>option.label.toLocaleLowerCase().includes(normalized))?.id)}} aria-label={group.label} placeholder={group.label} autoComplete="off" spellCheck={false}/></div><div className="property-command-options" role="listbox" aria-label={group.label}>{filtered.map(option => <CommandOption key={option.id} option={option} active={option.id === activeId} checked={selectedIds.has(option.id)} multi={group.multiSelect} listboxId={`${listboxId}-${group.id}`} icon={<LabelIcon size={14}/>} onChoose={() => choose(option)} onActive={() => setActiveId(option.id)}/>)}{canCreate&&<button type="button" className="property-command-create" role="option" aria-label={`${t('Create label in group')} "${group.label}": "${createName}"`} onClick={() => onCreate?.(createName)}><Plus size={15}/><span data-i18n-ignore>{t('Create label in group')} "{group.label}": <strong data-i18n-ignore>"{createName}"</strong></span></button>}{!filtered.length&&!canCreate&&<div className="core-property-empty">{t('No results')}</div>}</div></div></Popover.Content></Popover.Portal></Popover.Root>
 }
 
 // Keep option fields separate so refreshing counts only redraws changed choices.
@@ -480,7 +593,9 @@ const LabelChoice = memo(function LabelChoice({ groupName, active, checked, list
   return <CommandOption option={option} groupName={groupName} active={active} checked={checked} labelHover listboxId={listboxId} icon={iconFor(menuLabel)} multi onChoose={() => choose(option)} onActive={() => activate(option.id)}/>
 })
 
-function CommandOption({ option, active, checked, icon, groupName, labelHover = false, listboxId, multi = false, rowIndex, submenuOpen = false, treeThrough, onSubmenuOpenChange, onSubmenuChosen, onChoose, onActive }: { option: PropertyOption; active: boolean; checked: boolean; icon: ReactNode; groupName?: 'detail' | 'path'; labelHover?: boolean; listboxId: string; multi?: boolean; rowIndex?: number; treeThrough?: number[]; submenuOpen?: boolean; onSubmenuOpenChange?: (open: boolean) => void; onSubmenuChosen?: () => void; onChoose: () => void; onActive: () => void }) {
+type OptionPosition = { 'aria-posinset': number; 'aria-setsize': number }
+
+function CommandOption({ option, position, active, checked, icon, groupName, labelHover = false, listboxId, multi = false, rowIndex, submenuOpen = false, treeThrough, onSubmenuOpenChange, onSubmenuChosen, onChoose, onActive }: { option: PropertyOption; position?: OptionPosition; active: boolean; checked: boolean; icon: ReactNode; groupName?: 'detail' | 'path'; labelHover?: boolean; listboxId: string; multi?: boolean; rowIndex?: number; treeThrough?: number[]; submenuOpen?: boolean; onSubmenuOpenChange?: (open: boolean) => void; onSubmenuChosen?: () => void; onChoose: () => void; onActive: () => void }) {
   const { t } = useI18n()
   const phone = usePhoneLayout()
   if (option.renderRow) option = { ...option.renderRow(), ...option }
@@ -490,11 +605,11 @@ function CommandOption({ option, active, checked, icon, groupName, labelHover = 
   const person = option.person
   if (person) option = { ...option, icon: <span aria-hidden="true">{option.icon ?? <UserAvatar className="people-menu-avatar" avatarUrl={person.avatarUrl} name={person.displayName || ('label' in person ? person.label : undefined) || person.name || person.id} userId={person.id}/>}</span>, hoverContent: option.hoverContent ?? <PersonInfo person={person}/>, hoverClassName: option.hoverClassName ?? 'person-info-surface' }
   if (option.submenu) {
-    const submenuRow = <OptionSubmenuRow option={option} submenu={option.submenu} active={active} checked={checked} listboxId={listboxId} multi={multi} treeThrough={treeThrough} open={submenuOpen} onOpenChange={next => onSubmenuOpenChange?.(next)} onChosen={onSubmenuChosen} onActive={onActive}/>
+    const submenuRow = <OptionSubmenuRow position={position} option={option} submenu={option.submenu} active={active} checked={checked} listboxId={listboxId} multi={multi} treeThrough={treeThrough} open={submenuOpen} onOpenChange={next => onSubmenuOpenChange?.(next)} onChosen={onSubmenuChosen} onActive={onActive}/>
     return option.hoverContent && !phone ? <OptionHover besideMenu={option.hoverBesideMenu} className={option.hoverClassName} content={option.hoverContent} suppressed={submenuOpen}>{submenuRow}</OptionHover> : submenuRow
   }
   const indent = option.indent ?? 0
-  const row = <button aria-label={option.ariaLabel} aria-disabled={option.disabled || undefined} data-indent={indent || undefined} style={indent || rowIndex !== undefined ? { '--option-indent': indent || undefined, '--property-option-index': rowIndex } as CSSProperties : undefined} disabled={option.disabled} id={`${listboxId}-${option.id || 'none'}`} role="option" type="button" aria-selected={active} aria-checked={checked} onPointerMove={onActive} onFocus={onActive} onClick={onChoose}>
+  const row = <button {...position} aria-label={option.ariaLabel} aria-disabled={option.disabled || undefined} data-indent={indent || undefined} style={indent || rowIndex !== undefined ? { '--option-indent': indent || undefined, '--property-option-index': rowIndex } as CSSProperties : undefined} disabled={option.disabled} id={`${listboxId}-${option.id || 'none'}`} role="option" type="button" aria-selected={active} aria-checked={checked} onPointerMove={onActive} onFocus={onActive} onClick={onChoose}>
     <span className="property-command-option-background"/>{multi && !option.action && <span className="property-command-checkbox">{checked && <CheckboxMark/>}</span>}{indent > 0 && <TreeElbow through={treeThrough}/>}<span className="property-command-icon">{option.icon ?? (option.color ? <i className="option-dot" style={{ background: option.color }}/> : icon)}</span>{(() => { const name = <span className="property-command-label" data-i18n-ignore={option.i18nIgnore || undefined}>{option.labelContent ?? (option.i18nIgnore ? option.label : t(option.label))}</span>
       // A label of a group names the group: after it (a frequently used label) or before it as "Group › Label" (a search result).
       if (!groupName || !option.groupLabel) return name
@@ -510,7 +625,7 @@ function CommandOption({ option, active, checked, icon, groupName, labelHover = 
 }
 
 /** A row that opens a single-select submenu to its right on hover, click or ArrowRight. */
-function OptionSubmenuRow({ option, submenu, active, checked, listboxId, multi, treeThrough, open, onOpenChange, onChosen, onActive }: { option: PropertyOption; submenu: PropertyOptionSubmenu; active: boolean; checked: boolean; listboxId: string; multi: boolean; treeThrough?: number[]; open: boolean; onOpenChange: (open: boolean) => void; onChosen?: () => void; onActive: () => void }) {
+function OptionSubmenuRow({ option, position, submenu, active, checked, listboxId, multi, treeThrough, open, onOpenChange, onChosen, onActive }: { option: PropertyOption; position?: OptionPosition; submenu: PropertyOptionSubmenu; active: boolean; checked: boolean; listboxId: string; multi: boolean; treeThrough?: number[]; open: boolean; onOpenChange: (open: boolean) => void; onChosen?: () => void; onActive: () => void }) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string>()
@@ -552,7 +667,7 @@ function OptionSubmenuRow({ option, submenu, active, checked, listboxId, multi, 
     }
   }
   return <Popover.Root open={open} onOpenChange={onOpenChange}>
-    <Popover.Anchor asChild><button aria-checked={checked} aria-expanded={open} aria-haspopup="listbox" aria-selected={active} className="has-submenu" data-indent={option.indent || undefined} style={option.indent ? { '--option-indent': option.indent } as CSSProperties : undefined} id={`${listboxId}-${option.id}`} role="option" type="button" onClick={() => onOpenChange(true)} onFocus={onActive} onPointerEnter={openFromHover} onPointerLeave={cancelHoverOpen} onPointerMove={onActive}>
+    <Popover.Anchor asChild><button {...position} aria-checked={checked} aria-expanded={open} aria-haspopup="listbox" aria-selected={active} className="has-submenu" data-indent={option.indent || undefined} style={option.indent ? { '--option-indent': option.indent } as CSSProperties : undefined} id={`${listboxId}-${option.id}`} role="option" type="button" onClick={() => onOpenChange(true)} onFocus={onActive} onPointerEnter={openFromHover} onPointerLeave={cancelHoverOpen} onPointerMove={onActive}>
       <span className="property-command-option-background"/>{multi && <span className="property-command-checkbox is-locked">{checked && <CheckboxMark/>}</span>}{Boolean(option.indent) && <TreeElbow through={treeThrough}/>}<span className="property-command-icon">{option.icon}</span><span className="property-command-label" data-i18n-ignore={option.i18nIgnore || undefined}>{option.labelContent ?? (option.i18nIgnore ? option.label : t(option.label))}</span>{submenu.bare ? <span aria-hidden="true" className="property-command-submenu-caret">▶</span> : <ChevronRight className="property-command-group-chevron" size={13}/>}
     </button></Popover.Anchor>
     <Popover.Portal><Popover.Content data-flow-motion="floating" className={`property-command-surface ${submenu.bare ? 'property-command-bare-submenu' : 'property-command-option-submenu'}${submenu.className ? ` ${submenu.className}` : ''}`} side="right" align="start" alignOffset={submenu.bare ? -6 : -67} sideOffset={-2} collisionPadding={10} onClick={event => event.stopPropagation()} onOpenAutoFocus={event => event.preventDefault()} role="dialog" aria-label={submenu.placeholder}>

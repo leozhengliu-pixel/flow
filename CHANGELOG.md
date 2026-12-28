@@ -21,6 +21,21 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Returning to an initiative reuses unchanged project update indicators.
 - Owner and subscriber menus and @mentions reuse the workspace directory and offer Retry if a lookup fails.
 - The document Share dialog follows membership changes while open and lets you retry a failed lookup.
+- Escape in a label group returns the keyboard to the parent label search.
+- When the highlighted label disappears, Enter uses the next highlighted choice and never creates a label from a lost match.
+- Cancelling a label rename returns focus to its menu button. If the row disappears, focus moves to the name filter.
+- Long dashboard filters provide item positions while keeping each checkbox’s name and checked state.
+- Hovering or receiving a live selection no longer scrolls a menu away from the pointer between picks.
+- Dashboard and issue filters keep keyboard focus and unfinished submenu searches through live updates.
+- Property menus and issue filters keep your place when a teammate adds or removes choices.
+- Expanding a team’s documents or renaming one skips unchanged rows and their pickers.
+- Typing in a document keeps unchanged comment cards in place as their anchors follow edits.
+- Long label, project and milestone menus open faster by rendering only nearby choices and keeping keyboard selections in view.
+- Dashboard filters show long lists a screenful at a time and keep checked people and labels selected as you scroll.
+- Long issue filter menus show a screenful of choices at a time while searching every name and keeping issue counts visible.
+- Searching for teams in the workspace directory and Settings skips rows that stay the same.
+- Label settings skip unchanged rows during search and editing, and keep focus in the name field when you choose Edit label name.
+- Searching Settings keeps the issue template list in place as you type.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
 - Issue lists size the identifier column when rows first appear after loading, an error or an empty result.

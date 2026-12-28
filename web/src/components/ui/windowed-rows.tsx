@@ -1,19 +1,19 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
-import { Children, isValidElement, useState, type ReactNode, type SyntheticEvent } from "react";
+import { Children, cloneElement, isValidElement, useState, type HTMLAttributes, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { Virtuoso, type ListProps } from "react-virtuoso";
 
-type WindowProps = { items: string[]; height: number; renderRow: (index: number) => ReactNode; fillViewport?: boolean; target?: string; printing?: boolean };
+type WindowProps = { indexed?: boolean; items: string[]; height: number; renderRow: (index: number) => ReactNode; fillViewport?: boolean; target?: string; printing?: boolean };
 
 export type WindowedRowsProps<T> = {
-  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T) => ReactNode; fillViewport?: boolean; target?: string;
+  items: T[]; itemKey: (item: T) => string; height: number; children: (item: T, index: number) => ReactNode; fillViewport?: boolean; target?: string;
 };
 
-export function WindowedRows<T>({ items, itemKey, height, children, fillViewport, target, printing, scrollParent, className, windowClassName }: WindowedRowsProps<T> & {
-  scrollParent: string; printing?: boolean; className?: string; windowClassName?: string;
+export function WindowedRows<T>({ items, itemKey, height, children, fillViewport, target, indexed, minimum = 81, printing, scrollParent, className, windowClassName }: WindowedRowsProps<T> & {
+  indexed?: boolean; minimum?: number; scrollParent: string; printing?: boolean; className?: string; windowClassName?: string;
 }) {
-  const { windowed, focus } = useWindowedRows(items.length > 80);
+  const { windowed, focus } = useWindowedRows(items.length >= minimum);
   return <div className={className} style={{ display: "contents" }} {...focus}>{windowed
-    ? <RowWindow printing={printing} scrollParent={scrollParent} windowClassName={windowClassName} items={items.map(itemKey)} height={height} renderRow={i => children(items[i])} fillViewport={fillViewport} target={target} />
+    ? <RowWindow indexed={indexed} printing={printing} scrollParent={scrollParent} windowClassName={windowClassName} items={items.map(itemKey)} height={height} renderRow={i => children(items[i], i)} fillViewport={fillViewport} target={target} />
     : items.map(children)}</div>;
 }
 
@@ -26,9 +26,9 @@ function RowList({ context, children, style, ...props }: ListProps & { context: 
     const row = (event.target as Element).closest<HTMLElement>("[data-index]");
     if (row) setAnchor(items[Number(row.dataset.index)]);
   };
-  const rows = new Map<number, ReactNode>();
+  const rows = new Map<number, ReactElement<HTMLAttributes<HTMLDivElement>>>();
   Children.forEach(children, child => {
-    if (isValidElement<{ "data-index": number }>(child)) rows.set(child.props["data-index"], child);
+    if (isValidElement<HTMLAttributes<HTMLDivElement> & { "data-index": number }>(child)) rows.set(child.props["data-index"], child);
   });
   const index = anchor ? items.indexOf(anchor) : -1;
   const retained = [0, items.length - 1, index - 1, index, index + 1, context.target ? items.indexOf(context.target) : -1];
@@ -42,8 +42,10 @@ function RowList({ context, children, style, ...props }: ListProps & { context: 
     ));
   }
   return (
-    <div {...props} style={{ ...style, position: "relative" }} onFocusCapture={remember} onPointerDownCapture={remember} onContextMenuCapture={remember}>
-      {[...rows].sort(([a], [b]) => a - b).map(([, row]) => row)}
+    <div {...props} role={context.indexed ? "list" : undefined} style={{ ...style, position: "relative" }} onFocusCapture={remember} onPointerDownCapture={remember} onContextMenuCapture={remember}>
+      {[...rows].sort(([a], [b]) => a - b).map(([i, row]) => context.indexed
+        ? cloneElement(row, { role: "listitem", "aria-posinset": i + 1, "aria-setsize": items.length })
+        : row)}
     </div>
   );
 }

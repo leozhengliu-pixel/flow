@@ -1,6 +1,6 @@
 import { simulateMenuExit } from '@/test/menu-exit'
 import { controlAnimationFrames } from '@/test/animation-frames'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -293,4 +293,99 @@ it('wraps Page Up over three visible label rows when the groups contain more tha
   await user.keyboard('{Home}{PageUp}')
   expect(groupRow(dialog, longGroup)).toHaveAttribute('aria-selected', 'true')
   expect(onChange).not.toHaveBeenCalled()
+})
+
+it('returns from the group search to the parent search on keyboard Escape', async () => {
+  renderMenu()
+  const { user, dialog } = await openMenu()
+  const search = within(dialog).getByRole('textbox')
+  await user.hover(groupRow(dialog, longGroup))
+  const nested = await screen.findByRole('textbox', { name: longGroup })
+  await user.type(nested, '缺')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(search).toHaveFocus())
+  expect(dialog).toBeInTheDocument()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+})
+
+const area = [
+  { id: 'red', label: 'Red', groupId: 'area', groupLabel: 'Area' },
+  { id: 'blue', label: 'Blue', groupId: 'area', groupLabel: 'Area' },
+]
+
+it.each(['another group', 'another control'])('keeps focus on %s after a group Escape', async target => {
+  render(<I18nProvider><button>Other</button><PropertyMenu label="Labels" multiple options={[
+    ...area, { id: 'high', label: 'High', groupId: 'kind', groupLabel: 'Kind' },
+  ]}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  const old = screen.getByRole('textbox', { name: 'Area' })
+  act(() => old.focus())
+  fireEvent.keyDown(old, { key: 'Escape' })
+  const group = target === 'another group'
+  if (group) fireEvent.click(screen.getByText('Kind'))
+  const next = group ? screen.getByRole('textbox', { name: 'Kind' }) : screen.getByText('Other')
+  act(() => next.focus())
+  if (group) fireEvent.change(next, { target: { value: 'hi' } })
+  await act(() => new Promise<void>(resolve => setTimeout(resolve, 40)))
+  expect(next).toHaveFocus()
+  if (group) expect(next).toHaveValue('hi')
+})
+
+it.each([true, false])('requires new typing after losing a match and blocks exit keys, grouped %s', grouped => {
+  const styles = simulateMenuExit()
+  onTestFinished(() => { styles.mockRestore() })
+  const create = vi.fn(), choose = vi.fn()
+  const menu = (rows: PropertyOption[]) => <I18nProvider><PropertyMenu multiple label="Labels"
+    options={grouped ? rows : rows.map(({ id, label }) => ({ id, label }))}
+    onCreate={create} onChange={choose}/></I18nProvider>
+  const view = render(menu(area))
+  fireEvent.click(screen.getByRole('combobox'))
+  if (grouped) fireEvent.click(screen.getByText('Area'))
+  const input = grouped ? screen.getByRole('textbox', { name: 'Area' }) : screen.getByRole('textbox')
+  act(() => input.focus())
+  fireEvent.change(input, { target: { value: 'Red' } })
+  view.rerender(menu(area.slice(1)))
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(create).not.toHaveBeenCalled()
+  fireEvent.change(input, { target: { value: 'Rose' } })
+  fireEvent.keyDown(input, { key: 'Escape' })
+  expect(input.closest('[role=dialog]')).toHaveAttribute('data-state', 'closed')
+  for (const key of ['Enter', 'ArrowDown', '1', ' ']) expect(fireEvent.keyDown(input, { key })).toBe(false)
+  expect(create).not.toHaveBeenCalled()
+  expect(choose).not.toHaveBeenCalled()
+})
+
+it('highlights the surviving group match and waits for Enter before choosing it', () => {
+  onTestFinished(() => localStorage.removeItem('flow:label-usage'))
+  const choose = vi.fn()
+  const menu = (rows: PropertyOption[]) => <I18nProvider><PropertyMenu label="Labels" multiple options={rows} onChange={choose}/></I18nProvider>
+  const view = render(menu(area))
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  const input = screen.getByRole('textbox', { name: 'Area' })
+  fireEvent.change(input, { target: { value: 'e' } })
+  view.rerender(menu(area.slice(1)))
+  expect(screen.getByRole('option', { name: 'Blue' })).toHaveAttribute('aria-selected', 'true')
+  expect(choose).not.toHaveBeenCalled()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(choose).toHaveBeenCalledExactlyOnceWith('blue')
+})
+
+it('keeps the focused group query when another user moves it to selected', () => {
+  const draw = (selectedIds: string[]) => <I18nProvider><PropertyMenu multiple label="Labels"
+    options={area} selectedIds={selectedIds}/></I18nProvider>
+  const view = render(draw([]))
+  fireEvent.click(screen.getByRole('combobox'))
+  fireEvent.click(screen.getByText('Area'))
+  const input = () => screen.getByRole('textbox', { name: 'Area' })
+  act(() => input().focus())
+  fireEvent.change(input(), { target: { value: 're' } })
+  for (const ids of [['blue'], []]) {
+    view.rerender(draw(ids))
+    expect(input()).toHaveValue('re')
+    expect(input()).toHaveFocus()
+    expect(screen.getByRole('option', { name: 'Red' })).toHaveAttribute('aria-selected', 'true')
+  }
 })

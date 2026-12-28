@@ -1,4 +1,8 @@
-import { cloneElement, Fragment, isValidElement, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react'
+import { useStableCallback } from '@/hooks/use-latest-ref'
+import { useWindowedRows } from '@/hooks/use-windowed-rows'
+import { WindowedRows } from '@/components/ui/windowed-rows'
+import { useRowInput } from '@/components/initiatives/use-row-input'
+import { cloneElement, Fragment, isValidElement, useId, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as Popover from '@radix-ui/react-popover'
 import { Command, defaultFilter } from 'cmdk'
@@ -181,7 +185,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
     if (field === 'ai' && (variant === 'advanced' || !aiAllowed || optionsPending)) return false
     if (desktop && layout === 'issues' && variant === 'root' && ['triageIntelligence', 'releases'].includes(field)) return false
     // Fields with nothing to pick from (no cycles, no customers, no external sources) are not offered in the compact desktop root.
-    if (desktop && layout === 'issues' && variant === 'root' && options) {
+    if (desktop && layout === 'issues' && variant === 'root' && options && field !== activeField) {
       // "No cycle" / "No external source" are not values to pick: without a real cycle or source the field is not offered.
       const probe = field === 'addedToCycle' ? 'cycle' : field
       if (['cycle', 'externalSource'].includes(probe) && !available(probe, true)) return false
@@ -262,7 +266,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
               {visibleItems.map(item => {
                 const field = item.id as MyIssuesFilterKey
                 const fieldOptions = field === activeField ? options?.(field) ?? [] : undefined
-                const hasValues = field === 'advanced' ? Boolean(onAdvanced) : fieldOptions ? fieldOptions.length > 0 : available(field)
+                const hasValues = field === 'advanced' ? Boolean(onAdvanced) : field === activeField || available(field)
                 const hasSubmenu = 'submenu' in item && item.submenu
                 const directApply = field === 'autoClosed' || field === 'advanced'
                 return <Popover.Root key={field} open={activeField === field} onOpenChange={next => setActiveField(next ? field : undefined)}>
@@ -359,6 +363,75 @@ function useFilterMenuHeight(element: HTMLDivElement | null, enabled: boolean, q
   return enabled ? height : undefined
 }
 
+// The search and keyboard cursor always refer to the full filtered list, including offscreen rows.
+function useValueList(field: MyIssuesFilterKey, total: number, command: { navigation: number; activeId?: string; filteredOptions: MyIssuesFilterOption[]; query: string }) {
+  const id = useId()
+  const ref = useRef<HTMLDivElement>(null)
+  const desktop = useDesktopLayout()
+  const { t } = useI18n()
+  const { windowed, focus } = useWindowedRows(command.filteredOptions.length >= 80)
+  const options = useRowInput(total >= 80 || windowed ? command.filteredOptions : undefined)
+  const height = usePhoneLayout() ? 46 : 32
+  const index = command.filteredOptions.findIndex(option => option.id === command.activeId)
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.scrollTop = 0
+  }, [command.query])
+  const reveal = useStableCallback(() => {
+    const list = ref.current
+    if (!list || index < 0) return
+    // The target can still be outside the mounted range when a key moves the cursor.
+    const top = 6 + index * height
+    if (top < list.scrollTop) list.scrollTop = index === 0 ? 0 : top
+    else if (list.clientHeight && top + height > list.scrollTop + list.clientHeight) list.scrollTop = top + height - list.clientHeight
+  })
+  useLayoutEffect(reveal, [reveal, command.navigation, command.query])
+  // Size once from all matches. A newly mounted row must never move the submenu under the pointer.
+  useLayoutEffect(() => {
+    const menu = ref.current?.parentElement
+    if (!desktop || !menu || !options || options.length < 80) return
+    return fitValueMenu(menu, options, field, t)
+  }, [desktop, field, options, t])
+  return {
+    windowed,
+    list: { ...focus, ref, id },
+    search: { 'aria-controls': id, 'aria-activedescendant': index >= 0 ? id + '-' + index : undefined },
+  }
+}
+
+function fitValueMenu(menu: HTMLElement, options: MyIssuesFilterOption[], field: MyIssuesFilterKey, t: ReturnType<typeof useI18n>['t']) {
+  const text = document.createElement('canvas').getContext('2d')
+  const count = document.createElement('canvas').getContext('2d')
+  if (!text || !count) return
+  const fit = () => {
+    const font = getComputedStyle(menu).fontFamily
+    text.font = '450 13px ' + font
+    count.font = '450 12px ' + font
+    const border = menu.offsetWidth - menu.clientWidth
+    let widest = 0
+    for (const item of options) {
+      const kind = valueRowKind(field, item)
+      const name = isSystemOption(field, item) ? t(item.label) : item.label
+      // Both paddings, then the checkbox and icon slots with their gaps.
+      let width = 32 + (kind === 'check' ? 22 : 0) + (kind === 'plain' || item.kind === 'customerTier' ? 0 : 24) + text.measureText(name).width
+      if (item.groupLabel && (field === 'labels' || item.kind === 'labels')) width += 21 + text.measureText(item.groupLabel).width
+      if (item.kind === 'team') width += 2 + (item.indent ?? 0) * 24
+      if (item.agent) {
+        text.font = '500 11px ' + font
+        width += 20 + border + text.measureText('Agent').width
+        text.font = '450 13px ' + font
+      }
+      if (item.children || item.numberInput) width += 24
+      if ((item.count ?? 0) > 0 && (kind === 'check' || item.kind === 'dueDate')) width += 8 + count.measureText(item.count + ' ' + t(item.count === 1 ? 'issue' : 'issues')).width
+      widest = Math.max(widest, width)
+    }
+    menu.style.width = Math.ceil(widest + border) + 'px'
+  }
+  fit()
+  let current = true
+  if (document.fonts?.status === 'loading') void document.fonts.ready.then(() => { if (current) fit() })
+  return () => { current = false; menu.style.width = '' }
+}
+
 function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, onToggle, onToggleAny, optionsFor, options = optionsFor(field) ?? [] }: { field: MyIssuesFilterKey; filters: MyIssuesAppliedFilter[]; label: string; layer: number; minSearchOptions?: number; onClose: () => void; onToggle: MyIssuesFilterMenuProps['onToggle']; onToggleAny: MyIssuesFilterMenuProps['onToggle']; options?: MyIssuesFilterOption[]; optionsFor: (field: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined }) {
   const { t } = useI18n()
   const selectedIds = useMemo(() => {
@@ -368,6 +441,7 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
     return aliased.length ? [...new Set([...stored, ...aliased])] : stored
   }, [field, filters, options])
   const { inputRef: commandInputRef, ...command } = usePropertyCommand({ personOptions: isPeopleProperty(field), autoFocus: false, closeOnSelect: false, highlightOnOpen: false, onOpenChange: open => { if (!open) onClose() }, onSelect: option => onToggle(field, option), open: true, options, selectedIds })
+  const values = useValueList(field, options.length, command)
   const [aiPending, setAiPending] = useState(false)
   // Hosts build the next filter list from their current props, so apply AI results one render at a time.
   const toggleAnyRef = useRef(onToggleAny)
@@ -389,11 +463,11 @@ function ValueMenu({ field, filters, label, layer, minSearchOptions, onClose, on
   const hideSearch = isCategoryList(field, options) || (minSearchOptions !== undefined && options.length < minSearchOptions)
   return <Popover.Content data-flow-motion="floating" className={styles.valueMenu} data-field={field} data-level={1} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event => event.preventDefault()} onEscapeKeyDown={event => { event.preventDefault(); onClose() }} onKeyDown={command.onKeyDown}>
       <div className={styles.valueSearch} data-hidden={hideSearch || undefined}>
-        <input ref={commandInputRef} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={field==='content'?t('Filter by content…'):field==='ai'?t('AI filter'):t('Filter…')} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event=>{if(event.key!=='Enter'||!command.query.trim())return;if(field==='content'){event.preventDefault();event.stopPropagation();onToggle(field,{id:`query:${command.query.trim()}`,label:command.query.trim()})}else if(field==='ai'){event.preventDefault();event.stopPropagation();if(!aiPending)runAIFilter(command.query)}}}/>
+        <input ref={commandInputRef} {...values.search} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={field==='content'?t('Filter by content…'):field==='ai'?t('AI filter'):t('Filter…')} value={command.query} onChange={event => command.onQueryChange(event.target.value)} onKeyDown={event=>{if(event.key!=='Enter'||!command.query.trim())return;if(field==='content'){event.preventDefault();event.stopPropagation();onToggle(field,{id:`query:${command.query.trim()}`,label:command.query.trim()})}else if(field==='ai'){event.preventDefault();event.stopPropagation();if(!aiPending)runAIFilter(command.query)}}}/>
       </div>
-      <div className={styles.valueList} role="listbox" aria-label={label} aria-multiselectable="true">
+      <div {...values.list} className={styles.valueList} role="listbox" aria-label={label} aria-multiselectable="true">
         {aiPending ? <div className={styles.empty} role="status">{t('Building filters…')}</div> : !command.filteredOptions.length && <div className={styles.empty}>{t('No results')}</div>}
-        <FilterValueItems field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={command.isSelected} onActive={command.setActiveId} onChoose={next=>next.id==='content-prompt'?commandInputRef.current?.focus():command.choose(next)}/>
+        <FilterValueItems windowed={values.windowed} listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={command.isSelected} onActive={command.setActiveId} onChoose={next=>next.id==='content-prompt'?commandInputRef.current?.focus():command.choose(next)}/>
       </div>
     </Popover.Content>
 }
@@ -421,41 +495,59 @@ function isSystemOption(field: MyIssuesFilterKey, option: MyIssuesFilterOption) 
   return !option.id || option.id === '*' || option.id.endsWith(':*') || option.id.endsWith(':') || Boolean(option.children?.length) || Boolean(option.numberInput) || option.kind === 'priority' || option.kind === 'projectPriority' || option.label === 'Current user' || field === 'relations' || field === 'dates' || field === 'agentSession' || valueRowKind(field, option) !== 'check'
 }
 
-function FilterValueItems({ activeId, field, isSelected = () => false, layer, onActive = () => {}, onChoose, options }: { activeId?: string; field: MyIssuesFilterKey; isSelected?: (id: string) => boolean; layer: number; onActive?: (id: string) => void; onChoose: (option: MyIssuesFilterOption) => void; options: MyIssuesFilterOption[] }) {
-  const [openId, setOpenId] = useState<string>()
+function FilterValueItems({ windowed, listId, activeId, field, isSelected = () => false, layer, onActive = () => {}, onChoose, options }: { windowed: boolean; listId?: string; activeId?: string; field: MyIssuesFilterKey; isSelected?: (id: string) => boolean; layer: number; onActive?: (id: string) => void; onChoose: (option: MyIssuesFilterOption) => void; options: MyIssuesFilterOption[] }) {
+  // A submenu opened by hover can own a draft before the parent has focus.
+  const [submenu, setSubmenu] = useState<{ id: string; windowed: boolean }>()
+  const openId = submenu?.id
+  if (submenu && !options.some(option => option.id === openId)) setSubmenu(undefined)
   // Hovering any other row closes an open nested submenu (the reference app opens exactly one per level).
   const guides = treeGuideLevels(options.map(option => option.indent ?? 0))
-  return <>{options.map((option, index) => <div className={styles.valueRowSlot} key={option.id || 'none'}><FilterValueItem field={field} layer={layer} option={option} treeThrough={guides[index]} active={activeId === option.id} selected={isSelected(option.id)} nestedOpen={openId === option.id} onActive={() => { onActive(option.id); if (!option.children?.length) setOpenId(undefined) }} onNestedOpen={next => setOpenId(next ? option.id : current => current === option.id ? undefined : current)} onChoose={onChoose}/></div>)}</>
+  const phone = usePhoneLayout()
+  const row = (option: MyIssuesFilterOption, index: number) => <div className={styles.valueRowSlot} key={'v' + option.id}>
+    <FilterValueItem field={field} layer={layer} option={option} treeThrough={guides[index]} active={activeId === option.id}
+      position={listId ? { id: listId + '-' + index, 'aria-setsize': options.length, 'aria-posinset': index + 1 } : undefined}
+      isSelected={isSelected} nestedOpen={openId === option.id} onChoose={onChoose}
+      onActive={() => { onActive(option.id); if (!option.children?.length) setSubmenu(undefined) }}
+      onNestedOpen={next => setSubmenu(current => next
+        ? current?.id === option.id ? current : { id: option.id, windowed: current?.windowed ?? windowed }
+        : current?.id === option.id ? undefined : current)}/>
+  </div>
+  if (!(submenu?.windowed ?? windowed)) return <>{options.map(row)}</>
+  const target = openId ?? activeId
+  return <WindowedRows items={options} minimum={0} itemKey={option => 'v' + option.id} height={phone ? 46 : 32}
+    scrollParent="[role=listbox]" target={target === undefined ? undefined : 'v' + target} fillViewport>{row}</WindowedRows>
 }
 
-function FilterValueItem({ field, layer, option, treeThrough, active, selected, nestedOpen, onActive, onNestedOpen, onChoose }: { field: MyIssuesFilterKey; layer: number; option: MyIssuesFilterOption; treeThrough?: number[]; active:boolean; selected:boolean; nestedOpen:boolean; onActive:()=>void; onNestedOpen:(open:boolean)=>void; onChoose:(option:MyIssuesFilterOption)=>void }) {
+function FilterValueItem({ position, field, layer, option, treeThrough, active, isSelected, nestedOpen, onActive, onNestedOpen, onChoose }: { position?: { id: string; 'aria-setsize': number; 'aria-posinset': number }; field: MyIssuesFilterKey; layer: number; option: MyIssuesFilterOption; treeThrough?: number[]; active:boolean; isSelected:(id:string)=>boolean; nestedOpen:boolean; onActive:()=>void; onNestedOpen:(open:boolean)=>void; onChoose:(option:MyIssuesFilterOption)=>void }) {
   const {t}=useI18n()
   const desktop = useDesktopLayout()
+  const selected = isSelected(option.id)
   const kind = valueRowKind(field, option)
   const label = isSystemOption(field, option) ? t(option.label) : option.label
   // The reference app's customer tier values carry no image.
   const mark = kind === 'plain' || option.kind === 'customerTier' ? null : <span className={styles.optionSlot} aria-hidden="true"><OptionMark field={field} option={option}/></span>
   // The reference app shows counts on selectable values and on the Dates presets (not on categories or one-click relation rows).
   const count = (optionCount(option)??0)>0 && (kind === 'check' || option.kind === 'dueDate') ? <span className={styles.valueMetaLine}>{desktop ? <span className={styles.countLine}><span className={styles.count}>{optionCount(option)} {t(optionCount(option)===1?'issue':'issues')}</span></span> : <span className={styles.count}>{optionCount(option)} {t(optionCount(option)===1?'issue':'issues')}</span>}</span> : null
-  if(option.numberInput)return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}><Popover.Trigger asChild><button type="button" role="option" aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind} onMouseMove={()=>{onActive();onNestedOpen(true)}}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span></button></Popover.Trigger><Popover.Portal><NumberValueMenu field={field} layer={layer} option={option} onChoose={onChoose} onClose={()=>onNestedOpen(false)}/></Popover.Portal></Popover.Root>
-  if(option.children&&(option.children.length||field==='customers'))return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}><Popover.Trigger asChild><button type="button" role="option" aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind} onMouseMove={()=>{onActive();onNestedOpen(true)}}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span></button></Popover.Trigger><Popover.Portal><NestedValueMenu category={option} field={field} label={option.label} layer={layer} options={option.children} onChoose={onChoose} onClose={()=>onNestedOpen(false)}/></Popover.Portal></Popover.Root>
-  if(kind!=='check')return <button type="button" role="option" aria-selected={active} className={styles.valueItem} data-row-kind={kind} onMouseMove={onActive} onClick={()=>onChoose(option)}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span>{count}</button>
-  return <PersonHover userId={isPeopleProperty(option.kind ?? field) ? option.id : undefined}><button type="button" role="option" aria-selected={active} aria-checked={selected} className={styles.valueItem} data-row-kind={kind} data-label-value={field==='labels'||undefined} data-team={option.kind==='team'||undefined} data-indent={option.indent||undefined} style={option.indent?{'--option-indent':option.indent} as CSSProperties:undefined} onMouseMove={onActive} onClick={()=>onChoose(option)}>{option.indent?<TreeElbow through={treeThrough}/>:null}<span className={styles.checkbox} role="checkbox" aria-checked={selected}>{selected&&<CheckboxMark/>}</span>{mark}{option.groupLabel&&(field==='labels'||option.kind==='labels')?<><span className={styles.valueGroup} data-i18n-ignore>{option.groupLabel}</span><svg className={styles.valueGroupChevron} aria-hidden="true" width="5" height="9" viewBox="0 0 5 9"><path d="M1 1.25 3.75 4.5 1 7.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25"/></svg><span className={`${styles.valueLabel} ${styles.valueGroupLabel}`} data-i18n-ignore>{label}</span></>:<span className={styles.valueLabel} data-i18n-ignore>{label}</span>}{option.agent&&<AgentBadge/>}{count}</button></PersonHover>
+  if(option.numberInput)return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}><Popover.Trigger asChild><button type="button" role="option" {...position} aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind} onMouseMove={()=>{onActive();onNestedOpen(true)}}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span></button></Popover.Trigger><Popover.Portal><NumberValueMenu field={field} layer={layer} option={option} onChoose={onChoose} onClose={()=>onNestedOpen(false)}/></Popover.Portal></Popover.Root>
+  if(option.children&&(nestedOpen||option.children.length||field==='customers'))return <Popover.Root open={nestedOpen} onOpenChange={onNestedOpen}><Popover.Trigger asChild><button type="button" role="option" {...position} aria-selected={active} aria-expanded={nestedOpen} aria-haspopup="listbox" className={styles.valueItem} data-row-kind={kind} onMouseMove={()=>{onActive();onNestedOpen(true)}}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span><span className={styles.submenuMarker} aria-hidden="true">▶</span></button></Popover.Trigger><Popover.Portal><NestedValueMenu isSelected={isSelected} category={option} field={field} label={option.label} layer={layer} options={option.children} onChoose={onChoose} onClose={()=>onNestedOpen(false)}/></Popover.Portal></Popover.Root>
+  if(kind!=='check')return <button type="button" role="option" {...position} aria-selected={active} className={styles.valueItem} data-row-kind={kind} onMouseMove={onActive} onClick={()=>onChoose(option)}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span>{count}</button>
+  return <PersonHover userId={isPeopleProperty(option.kind ?? field) ? option.id : undefined}><button type="button" role="option" {...position} aria-selected={active} aria-checked={selected} className={styles.valueItem} data-row-kind={kind} data-label-value={field==='labels'||undefined} data-team={option.kind==='team'||undefined} data-indent={option.indent||undefined} style={option.indent?{'--option-indent':option.indent} as CSSProperties:undefined} onMouseMove={onActive} onClick={()=>onChoose(option)}>{option.indent?<TreeElbow through={treeThrough}/>:null}<span className={styles.checkbox} role="checkbox" aria-checked={selected}>{selected&&<CheckboxMark/>}</span>{mark}{option.groupLabel&&(field==='labels'||option.kind==='labels')?<><span className={styles.valueGroup} data-i18n-ignore>{option.groupLabel}</span><svg className={styles.valueGroupChevron} aria-hidden="true" width="5" height="9" viewBox="0 0 5 9"><path d="M1 1.25 3.75 4.5 1 7.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25"/></svg><span className={`${styles.valueLabel} ${styles.valueGroupLabel}`} data-i18n-ignore>{label}</span></>:<span className={styles.valueLabel} data-i18n-ignore>{label}</span>}{option.agent&&<AgentBadge/>}{count}</button></PersonHover>
 }
 
-function NestedValueMenu({ category, field, label, layer, onChoose, onClose, options }: { category?: MyIssuesFilterOption; field: MyIssuesFilterKey; label: string; layer: number; onChoose: (option: MyIssuesFilterOption) => void; onClose: () => void; options: MyIssuesFilterOption[] }) {
+function NestedValueMenu({ isSelected, category, field, label, layer, onChoose, onClose, options }: { isSelected: (id: string) => boolean; category?: MyIssuesFilterOption; field: MyIssuesFilterKey; label: string; layer: number; onChoose: (option: MyIssuesFilterOption) => void; onClose: () => void; options: MyIssuesFilterOption[] }) {
   const { t } = useI18n()
   // The reference app's Time in current status also offers what the search reads as a duration ("2 days", "3w").
   const [typed, setTyped] = useState('')
   const typedOptions = useMemo(() => category?.durationSearch ? durationFilterOptions(category.durationSearch, typed, category.label).filter(option => !options.some(existing => existing.id === option.id)) : [], [category, options, typed])
   const { inputRef: commandInputRef, ...command } = usePropertyCommand({ personOptions: isPeopleProperty(field), autoFocus: false, closeOnSelect: false, highlightOnOpen: field !== 'dates', onOpenChange: open => { if (!open) onClose() }, onSelect: onChoose, open: true, options: typedOptions.length ? [...options, ...typedOptions] : options })
+  const values = useValueList(field, options.length, command)
   // The reference app's Dates presets open with no row highlighted (arrow keys still move from the top).
   // Like the reference, a short team list (under four teams) has no search.
   const desktopLayout = useDesktopLayout()
   const hideSearch = isCategoryList(field, options) || (desktopLayout && field === 'team' && options.length < 4)
-  return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onEscapeKeyDown={event=>{event.preventDefault();onClose()}} onKeyDown={command.onKeyDown}>
-    <div className={styles.valueSearch} data-hidden={hideSearch || undefined}><input ref={commandInputRef} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={t(category?.searchPlaceholder ?? 'Filter…')} value={command.query} onChange={event=>{command.onQueryChange(event.target.value);setTyped(event.target.value)}}/></div>
-    <div className={styles.valueList} role="listbox" aria-label={t(label)}><FilterValueItems field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} onActive={command.setActiveId} onChoose={command.choose}/>{!command.filteredOptions.length&&<div className={styles.empty}>{t('No results')}</div>}</div>
+  return <Popover.Content data-flow-motion="floating" className={`${styles.valueMenu} ${styles.nestedValueMenu}`} data-level={2} style={{ zIndex: layer }} side="left" align="start" alignOffset={submenuAlignOffset(hideSearch)} sideOffset={SUBMENU_SIDE_OFFSET} collisionPadding={11} onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()} onEscapeKeyDown={event=>{event.preventDefault();onClose()}} onKeyDown={event=>{event.stopPropagation();command.onKeyDown(event)}}>
+    <div className={styles.valueSearch} data-hidden={hideSearch || undefined}><input ref={commandInputRef} {...values.search} role="searchbox" aria-label={`${t('Filter')} ${t(label)}`} placeholder={t(category?.searchPlaceholder ?? 'Filter…')} value={command.query} onChange={event=>{command.onQueryChange(event.target.value);setTyped(event.target.value)}}/></div>
+    <div {...values.list} className={styles.valueList} role="listbox" aria-label={t(label)}><FilterValueItems windowed={values.windowed} listId={values.list.id} field={field} layer={layer + 1} options={command.filteredOptions} activeId={command.activeId} isSelected={isSelected} onActive={command.setActiveId} onChoose={command.choose}/>{!command.filteredOptions.length&&<div className={styles.empty}>{t('No results')}</div>}</div>
   </Popover.Content>
 }
 

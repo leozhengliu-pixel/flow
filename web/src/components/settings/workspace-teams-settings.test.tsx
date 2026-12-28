@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, viewer } from '@/test/fixtures'
+import type { Team } from '@/types/flow'
 
 import { WorkspaceTeamsSettings } from './workspace-teams-settings'
 
@@ -68,4 +69,27 @@ describe('WorkspaceTeamsSettings private teams', () => {
     await user.click(screen.getByRole('button', { name: 'Open menu QA private vis' }))
     expect(screen.getByRole('menuitem', { name: 'Go to all issues' })).toBeInTheDocument()
   })
+})
+
+it('skips retained team glyphs during settings search and opens the updated team on the first menu action', async () => {
+  const user = userEvent.setup()
+  const data = makeBootstrap({ teams, issues: [], teamMembers: [], viewerRole: 'admin' })
+  const list = (team: Team, open: (team: Team) => void) =>
+    <MemoryRouter><I18nProvider><WorkspaceTeamsSettings data={{ ...data, teams: [team, teams[1]] }} onCreate={vi.fn()} onOpen={open} onReload={vi.fn()}/></I18nProvider></MemoryRouter>
+  const glyph = vi.spyOn(await import('@/components/views/view-icon-picker'), 'ViewGlyph')
+  try {
+    const view = render(list(teams[0], vi.fn()))
+    expect(glyph).toHaveBeenCalled()
+    glyph.mockClear()
+    await user.type(screen.getByLabelText('Filter by name…'), 'Pub')
+    expect(screen.queryByText('QA private vis')).toBeNull()
+    expect(glyph).toHaveBeenCalledTimes(0)
+    const changed = { ...teams[0], name: 'Publishing', color: '#ff8800', private: true }
+    const open = vi.fn()
+    view.rerender(list(changed, open))
+    await user.click(screen.getByLabelText('Open menu Publishing'))
+    expect(screen.queryByText('Go to all issues')).toBeNull()
+    await user.click(await screen.findByText('Team settings'))
+    expect(open).toHaveBeenCalledWith(changed)
+  } finally { glyph.mockRestore() }
 })

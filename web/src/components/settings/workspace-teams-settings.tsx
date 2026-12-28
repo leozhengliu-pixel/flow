@@ -1,5 +1,7 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { sameJsonValue } from '@/lib/same-json-value';
+import { useStableCallback } from '@/hooks/use-latest-ref';
+import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Archive, ArchiveRestore, ArrowDown, ArrowUp, ChevronDown, MoreHorizontal, RotateCcw, Search, Settings, SquareStack, Trash2 } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDesktopSettings } from '@/hooks/use-desktop-settings';
@@ -45,8 +47,7 @@ export function WorkspaceTeamsSettings({
   onOpen: (team: Team) => void;
   onReload: () => Promise<void>;
 }) {
-  const { t, formatDate } = useI18n();
-  const navigate = useNavigate();
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [visibility, setVisibility] = useState<Visibility>("Active");
   const desktop = useDesktopSettings();
@@ -109,7 +110,7 @@ export function WorkspaceTeamsSettings({
     if (access === "restricted") return "Restricted";
     return "Workspace";
   }
-  const run = async (action: () => Promise<unknown>, success: string) => {
+  const run = useStableCallback(async (action: () => Promise<unknown>, success: string) => {
     try {
       await action();
       refreshAfterConfirmedWrite(onReload);
@@ -117,7 +118,12 @@ export function WorkspaceTeamsSettings({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t("Could not update team"));
     }
-  };
+  });
+  const toggle = useStableCallback((id: string) => setCollapsedTeams(current => {
+    const next = new Set(current);
+    if (!next.delete(id)) next.add(id);
+    return next;
+  }));
   const exportCsv = () => {
     const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
     const csv = [
@@ -143,7 +149,6 @@ export function WorkspaceTeamsSettings({
     link.click();
     URL.revokeObjectURL(url);
   };
-  const count = (value: number) => (value ? value.toLocaleString() : "-");
   const header = (key: TeamSort, label: string) => desktop ? <span role="columnheader" aria-sort={sort === key ? descending ? 'descending' : 'ascending' : 'none'}><button type="button" data-sorted={sort === key} aria-label={`${t('Order by')} ${t(label)}${sort === key ? `, ${t(descending ? 'sorted descending' : 'sorted ascending')}` : ''}`} onClick={() => { if (sort === key) setDescending(value => !value); else { setSort(key); setDescending(key === 'members' || key === 'issues'); } }}><span>{t(label)}</span>{sort === key && descending ? <ArrowUp size={12}/> : <ArrowDown size={12}/>}</button></span> : <span>{t(label)}</span>;
   const actions = <>
     {!phone && admin && visibility !== "Recently deleted" && data.teams.length > 0 && (
@@ -208,123 +213,12 @@ export function WorkspaceTeamsSettings({
             <span>{teams.length}</span>
           </div>
         )}
-        {teamRows.map(({ team, depth, hasChildren }, rowIndex) => (
-          <div
-            className="settings-member-directory-row settings-teams-row"
-            key={team.id}
-            role="link"
-            tabIndex={0}
-            onClick={() => onOpen(team)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") onOpen(team);
-            }}
-          >
-            <span className="settings-teams-name" style={depth > 0 ? { paddingLeft: depth * 27 } : undefined}>
-              {depth > 0 && (
-                <>
-                  {teamGuides[rowIndex].filter(level => level < depth).map(level => <i key={level} className="settings-team-branch-line" data-continues="" style={{ "--branch-level": level } as CSSProperties} aria-hidden="true" />)}
-                  <i className="settings-team-branch-line" data-continues={teamGuides[rowIndex].includes(depth) ? "" : undefined} style={{ "--branch-level": depth } as CSSProperties} aria-hidden="true" />
-                  <TreeCurve className="settings-team-branch-elbow" style={{ "--branch-level": depth } as CSSProperties} />
-                </>
-              )}
-              <span className="settings-team-icon" style={{ color: team.color }}>
-                <ViewGlyph color={team.color} icon={team.icon || "Team"} />
-              </span>
-              <strong>{team.name}</strong>
-              <small>{team.key}</small>
-              {desktop && hasChildren && (
-                <button
-                  type="button"
-                  className="settings-team-collapse"
-                  aria-label={t(collapsedTeams.has(team.id) ? "Expand team" : "Collapse team")}
-                  aria-expanded={!collapsedTeams.has(team.id)}
-                  data-collapsed={collapsedTeams.has(team.id) || undefined}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    setCollapsedTeams((current) => {
-                      const next = new Set(current);
-                      if (!next.delete(team.id)) next.add(team.id);
-                      return next;
-                    });
-                  }}
-                >
-                  <ChevronDown size={16} aria-hidden="true" />
-                </button>
-              )}
-            </span>
-            <span className="settings-teams-description">{data.teamSettings?.[team.id]?.description ?? ""}</span>
-            <span>{t(visibility === "Retired" && team.retiredAt ? formatDate(team.retiredAt, { dateStyle: "medium" }) : visibilityLabel(team))}</span>
-            <span>{desktop ? <Link className="settings-team-count" to={settingsPath(data.workspace.urlKey, 'team', team.key, 'members')} onClick={event => event.stopPropagation()}>{count(memberCounts.get(team.id) ?? 0)}</Link> : count(memberCounts.get(team.id) ?? 0)}</span>
-            <span>{desktop && teamContentAccessible(data, team) ? <Link className="settings-team-count" to={teamIssuesPath(data.workspace.urlKey, team.key)} onClick={event => event.stopPropagation()}>{count(issueCounts.get(team.id) ?? 0)}</Link> : count(issueCounts.get(team.id) ?? 0)}</span>
-            <span title={team.createdAt ? `${t('Created')} ${formatDate(team.createdAt, { dateStyle: 'medium', timeStyle: 'medium' })}` : undefined}>{team.createdAt ? formatDate(team.createdAt, { month: "short", day: "numeric" }) : "-"}</span>
-            <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button className="settings-member-more" aria-label={`${t("Open menu")} ${team.name}`}>
-                    <MoreHorizontal size={15} />
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="settings-member-action-menu">
-                  <DropdownMenuItem onSelect={() => onOpen(team)}>
-                    <Settings size={16} />
-                    {t("Team settings")}
-                  </DropdownMenuItem>
-                  {/* Like the reference app, an admin outside a private team gets its settings, not its issues. */}
-                  {teamContentAccessible(data, team) && (
-                    <DropdownMenuItem onSelect={() => navigate(teamIssuesPath(data.workspace.urlKey, team.key))}>
-                      <SquareStack size={16} />
-                      {t("Go to all issues")}
-                    </DropdownMenuItem>
-                  )}
-                  {admin && (
-                    <>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        onSelect={() =>
-                          void (async () => {
-                            const retiring = !team.retiredAt;
-                            if (
-                              retiring &&
-                              !(await confirmAction(`${t("Retire")} ${team.name}?`, {
-                                confirmLabel: t("Retire team"),
-                                description: t("Retired teams are read-only and hidden from the sidebar."),
-                              }))
-                            )
-                              return;
-                            await run(
-                              () => updateTeam(data.workspace.urlKey, team.id, { retired: retiring, subTeamAction: "retire" }),
-                              retiring ? "Team retired" : "Team restored",
-                            );
-                          })()
-                        }
-                      >
-                        {team.retiredAt ? <ArchiveRestore size={16} /> : <Archive size={16} />}
-                        {t(team.retiredAt ? "Restore team" : "Retire team…")}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        className="danger-item"
-                        onSelect={() =>
-                          void (async () => {
-                            if (
-                              !(await confirmAction(`${t("Delete")} ${team.name}?`, {
-                                confirmLabel: t("Delete team"),
-                                description: t(DELETE_TEAM_DESCRIPTION),
-                              }))
-                            )
-                              return;
-                            await run(() => deleteTeam(data.workspace.urlKey, team.id), "Team deleted");
-                          })()
-                        }
-                      >
-                        <Trash2 size={16} />
-                        {t("Delete team…")}
-                      </DropdownMenuItem>
-                    </>
-                  )}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </span>
-          </div>
+        {teamRows.map((row, index) => (
+          <SettingsTeamRow key={row.team.id} {...row} guides={teamGuides[index]} collapsed={collapsedTeams.has(row.team.id)}
+            workspace={data.workspace.urlKey} admin={admin} desktop={desktop} accessible={teamContentAccessible(data, row.team)}
+            description={data.teamSettings?.[row.team.id]?.description} visibility={visibilityLabel(row.team)}
+            members={memberCounts.get(row.team.id) ?? 0} issues={issueCounts.get(row.team.id) ?? 0}
+            onOpen={onOpen} toggle={toggle} run={run}/>
         ))}
         {!teams.length && (
           <div className="settings-team-members-empty">
@@ -341,6 +235,77 @@ export function WorkspaceTeamsSettings({
     </div>
   );
 }
+
+const SettingsTeamRow = memo(function SettingsTeamRow({
+  team, depth, hasChildren, guides, collapsed, workspace, admin, desktop, accessible, description, visibility, members, issues, onOpen, toggle, run,
+}: {
+  team: Team; depth: number; hasChildren: boolean; guides: number[]; collapsed: boolean
+  workspace: string; admin: boolean; desktop: boolean; accessible: boolean; description?: string
+  visibility: string; members: number; issues: number; onOpen: (team: Team) => void; toggle: (id: string) => void
+  run: (action: () => Promise<unknown>, success: string) => Promise<void>
+}) {
+  const { t, formatDate } = useI18n();
+  const navigate = useNavigate();
+  const count = (value: number) => value ? value.toLocaleString() : "-";
+  const retire = async () => {
+    const retiring = !team.retiredAt;
+    if (retiring && !(await confirmAction(`${t("Retire")} ${team.name}?`, {
+      confirmLabel: t("Retire team"), description: t("Retired teams are read-only and hidden from the sidebar."),
+    }))) return;
+    await run(() => updateTeam(workspace, team.id, { retired: retiring, subTeamAction: "retire" }), retiring ? "Team retired" : "Team restored");
+  };
+  const remove = async () => {
+    if (await confirmAction(`${t("Delete")} ${team.name}?`, { confirmLabel: t("Delete team"), description: t(DELETE_TEAM_DESCRIPTION) }))
+      await run(() => deleteTeam(workspace, team.id), "Team deleted");
+  };
+  return (
+    <div className="settings-member-directory-row settings-teams-row" role="link" tabIndex={0}
+      onClick={() => onOpen(team)} onKeyDown={event => { if (event.key === "Enter") onOpen(team); }}>
+      <span className="settings-teams-name" style={depth > 0 ? { paddingLeft: depth * 27 } : undefined}>
+        {depth > 0 && <>
+          {guides.filter(level => level < depth).map(level => <i key={level} className="settings-team-branch-line" data-continues="" style={{ "--branch-level": level } as CSSProperties} aria-hidden="true" />)}
+          <i className="settings-team-branch-line" data-continues={guides.includes(depth) ? "" : undefined} style={{ "--branch-level": depth } as CSSProperties} aria-hidden="true" />
+          <TreeCurve className="settings-team-branch-elbow" style={{ "--branch-level": depth } as CSSProperties} />
+        </>}
+        <span className="settings-team-icon" style={{ color: team.color }}><ViewGlyph color={team.color} icon={team.icon || "Team"} /></span>
+        <strong>{team.name}</strong>
+        <small>{team.key}</small>
+        {desktop && hasChildren && (
+          <button type="button" className="settings-team-collapse" aria-label={t(collapsed ? "Expand team" : "Collapse team")}
+            aria-expanded={!collapsed} data-collapsed={collapsed || undefined} onClick={event => { event.stopPropagation(); toggle(team.id); }}>
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+        )}
+      </span>
+      <span className="settings-teams-description">{description ?? ""}</span>
+      <span>{t(team.retiredAt ? formatDate(team.retiredAt, { dateStyle: "medium" }) : visibility)}</span>
+      <span>{desktop ? <Link className="settings-team-count" to={settingsPath(workspace, 'team', team.key, 'members')} onClick={event => event.stopPropagation()}>{count(members)}</Link> : count(members)}</span>
+      <span>{desktop && accessible ? <Link className="settings-team-count" to={teamIssuesPath(workspace, team.key)} onClick={event => event.stopPropagation()}>{count(issues)}</Link> : count(issues)}</span>
+      <span title={team.createdAt ? `${t('Created')} ${formatDate(team.createdAt, { dateStyle: 'medium', timeStyle: 'medium' })}` : undefined}>{team.createdAt ? formatDate(team.createdAt, { month: "short", day: "numeric" }) : "-"}</span>
+      <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button className="settings-member-more" aria-label={`${t("Open menu")} ${team.name}`}><MoreHorizontal size={15} /></button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="settings-member-action-menu">
+            <DropdownMenuItem onSelect={() => onOpen(team)}><Settings size={16} />{t("Team settings")}</DropdownMenuItem>
+            {accessible && <DropdownMenuItem onSelect={() => navigate(teamIssuesPath(workspace, team.key))}>
+              <SquareStack size={16} />{t("Go to all issues")}
+            </DropdownMenuItem>}
+            {admin && <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => void retire()}>
+                {team.retiredAt ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+                {t(team.retiredAt ? "Restore team" : "Retire team…")}
+              </DropdownMenuItem>
+              <DropdownMenuItem className="danger-item" onSelect={() => void remove()}><Trash2 size={16} />{t("Delete team…")}</DropdownMenuItem>
+            </>}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </span>
+    </div>
+  );
+}, sameJsonValue);
 
 function DeletedTeamsTable({
   teams,
