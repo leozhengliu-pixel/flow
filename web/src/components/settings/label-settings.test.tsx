@@ -288,3 +288,27 @@ it('refreshes the relative last-applied date on the next minute tick', () => {
     expect(screen.getByText('1 day ago')).toBeVisible()
   } finally { vi.useRealTimers() }
 })
+
+it.each(['cancel', 'editor removed', 'menu removed', 'blur'])('returns keyboard focus after label edits (%s)', async action => {
+  const user = userEvent.setup()
+  const data = makeBootstrap({ labelGroups: [] })
+  const label = { id: 'one', name: 'Bug', color: '#333', issueCount: 0 }
+  const list = (labels: typeof label[]) => <I18nProvider><DomainLabelsSettings resourceType="issue" data={{ ...data, labels }} onReload={vi.fn()}/></I18nProvider>
+  const view = render(list([label]))
+  const trigger = screen.getByLabelText('Open Bug menu')
+  trigger.focus()
+  await user.keyboard('{Enter}')
+  const edit = await screen.findByText('Edit label name')
+  if (action !== 'menu removed') {
+    await user.click(edit)
+    expect(await screen.findByLabelText('Edit Name')).toHaveFocus()
+    if (action !== 'blur') await user.keyboard('Draft')
+  }
+  const filter = screen.getByLabelText('Filter by name…')
+  if (action === 'cancel') await user.keyboard('{Escape}')
+  else if (action === 'blur') await user.click(filter)
+  else view.rerender(list([]))
+  await waitFor(() => expect(action === 'cancel' ? trigger : filter).toHaveFocus())
+  if (action === 'cancel') expect(screen.getByLabelText('Bug')).toHaveValue('Bug')
+  expect(updateWorkspaceLabel).not.toHaveBeenCalled()
+})

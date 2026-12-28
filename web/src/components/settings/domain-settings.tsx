@@ -576,13 +576,39 @@ function PaletteMark({ color }: { color: string }) { return <svg aria-hidden="tr
 
 function SelectionCell({ kind, selected, onToggle }: { kind: 'label'|'group'; selected: boolean; onToggle: (shift: boolean) => void }) { const { t } = useI18n(); return <label className="domain-label-indent domain-label-select"><input type="checkbox" aria-label={t(kind === 'group' ? 'Select group' : 'Select label')} checked={selected} onChange={event => onToggle((event.nativeEvent as MouseEvent).shiftKey)}/></label> }
 
+function restoreLabelFocus(row: Element, cancel = false) {
+  const trigger = row.querySelector<HTMLButtonElement>('.domain-label-menu-button')
+  const filter = row.closest('.domain-labels-page')?.querySelector<HTMLInputElement>('.domain-labels-search input')
+  requestAnimationFrame(() => {
+    if (document.activeElement !== document.body) return
+    if (!row.isConnected) filter?.focus({ preventScroll: true })
+    else if (cancel) trigger?.focus({ preventScroll: true })
+  })
+}
+
+function watchLabelTrigger(button: HTMLButtonElement | null) {
+  if (!button) return
+  return () => {
+    const row = button.closest('.domain-labels-row')
+    if (row && (button.ariaExpanded === 'true' || row.querySelector('.is-editing'))) restoreLabelFocus(row)
+  }
+}
+
 function LabelEditableText({ value, field, editing, archived, onEdit, onCancel, onSave }: { value: string; field: string; editing: boolean; archived: boolean; onEdit: () => void; onCancel: () => void; onSave: (value: string) => Promise<void> }) {
   const [draft, setDraft] = useServerDraft(value)
   const inputRef=useRef<HTMLInputElement>(null)
   if (!editing && draft !== value) setDraft(value)
   useEffect(()=>{if(editing){inputRef.current?.focus();inputRef.current?.select()}},[editing])
   if (!editing) return <div className="domain-label-inline-input domain-label-name-input"><input aria-label={value} readOnly value={value} disabled={archived} onFocus={()=>{if(!archived)onEdit()}} onClick={()=>{if(!archived)onEdit()}}/><span data-testid="domain-label-name">{value}</span></div>
-  return <input ref={inputRef} className="domain-label-inline-input domain-label-name-input is-editing" aria-label={`Edit ${field}`} value={draft} onChange={event=>setDraft(event.target.value)} onBlur={()=>{const next=draft.trim();if(next&&next!==value)void onSave(next);else onCancel()}} onKeyDown={event=>{if(event.key==='Enter')event.currentTarget.blur();if(event.key==='Escape'){event.preventDefault();setDraft(value);onCancel();requestAnimationFrame(()=>inputRef.current?.blur())}}}/>
+  return <input ref={inputRef} className="domain-label-inline-input domain-label-name-input is-editing" aria-label={`Edit ${field}`} value={draft} onChange={event=>setDraft(event.target.value)} onBlur={()=>{const next=draft.trim();if(next&&next!==value)void onSave(next);else onCancel()}} onKeyDown={event => {
+    if (event.key === 'Enter') event.currentTarget.blur()
+    if (event.key !== 'Escape') return
+    event.preventDefault()
+    const row = event.currentTarget.closest('.domain-labels-row')
+    if (row) restoreLabelFocus(row, true)
+    setDraft(value)
+    onCancel()
+  }}/>
 }
 
 function EditableDescription({ value, editing, archived, onEdit, onCancel, onSave }: { value: string; editing: boolean; archived: boolean; onEdit: () => void; onCancel: () => void; onSave: (value: string) => Promise<void> }) {
@@ -597,7 +623,7 @@ function EditableDescription({ value, editing, archived, onEdit, onCancel, onSav
 
 function MenuShell({ label, kind, children, onCloseAutoFocus }: { onCloseAutoFocus?: (event: Event) => void; label: string; kind: 'group'|'label'|'bulk'; children: ReactNode }) {
   const { locale } = useI18n()
-  return <DropdownMenu><DropdownMenuTrigger asChild><button className="domain-label-menu-button" aria-label={locale === 'zh-CN' ? `打开 ${label} 菜单` : `Open ${label} menu`}><MenuDotsGlyph/></button></DropdownMenuTrigger><DropdownMenuContent onCloseAutoFocus={onCloseAutoFocus} data-i18n-ignore className={`domain-label-row-menu is-${kind}-menu`} align="end" sideOffset={4}>{children}</DropdownMenuContent></DropdownMenu>
+  return <DropdownMenu><DropdownMenuTrigger asChild><button ref={watchLabelTrigger} className="domain-label-menu-button" aria-label={locale === 'zh-CN' ? `打开 ${label} 菜单` : `Open ${label} menu`}><MenuDotsGlyph/></button></DropdownMenuTrigger><DropdownMenuContent onCloseAutoFocus={onCloseAutoFocus} data-i18n-ignore className={`domain-label-row-menu is-${kind}-menu`} align="end" sideOffset={4}>{children}</DropdownMenuContent></DropdownMenu>
 }
 
 function GroupRowMenu({ group, workspaceSlug, resourceType, usage, canConvert, onEdit, onCreateLabel, onMoveToTeams, onArchive, onGroupType, onConvert, onDelete }: { group: LabelGroup; workspaceSlug: string; resourceType: LabelResourceType; usage: number; canConvert: boolean; onEdit: () => void; onCreateLabel?: () => void; onMoveToTeams?: () => Promise<void>; onArchive: () => Promise<void>; onGroupType: (multiSelect: boolean) => void; onConvert: () => void; onDelete: () => Promise<void> }) {

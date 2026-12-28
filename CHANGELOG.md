@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cancelling a label rename returns focus to its menu button. If the row disappears, focus moves to the name filter.
 - Long dashboard filters provide item positions while keeping each checkbox’s name and checked state.
 - Hovering or receiving a live selection no longer scrolls a menu away from the pointer between picks.
 - Dashboard and issue filters keep keyboard focus and unfinished submenu searches through live updates.
