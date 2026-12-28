@@ -360,6 +360,7 @@ dialect	./cmd/server	TestBulkLoopsRetryDecision
 dialect	./cmd/server	TestBulkLoopsSelectedCascade
 dialect	./cmd/server	TestBulkLoopsSkipHistory
 dialect	./cmd/server	TestBulkLoopsTrashed
+dialect	./cmd/server	TestCascadeDeleteCost
 dialect	./cmd/server	TestCatalogRefreshContinuesAfterWorkspaceRemoval
 dialect	./cmd/server	TestChangingTeamRoleBelowClosedParent
 dialect	./cmd/server	TestChatBindablePolicyDifferential
