@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import * as icons from '@/components/issue/issue-icons'
 import * as pickers from '@/components/projects-page/project-property-picker'
 import * as dialog from '@/components/projects-page/new-project-dialog'
 import { parseAppRoute } from '@/lib/app-routes'
@@ -10,7 +11,7 @@ import { savedViewLink } from '@/lib/search-result-link'
 import { createProject } from '@/lib/api'
 import { makeBootstrap, project, viewer } from '@/test/fixtures'
 import { stubEditorEnvironment } from '@/test/mention-host-harness'
-import type { Initiative, ProjectTemplate, SavedView } from '@/types/flow'
+import type { Initiative, ProjectTemplate, ProjectUpdate, SavedView } from '@/types/flow'
 import { InitiativeDetailPage } from './initiative-detail-page'
 
 const initiative = {
@@ -87,6 +88,46 @@ describe('a new project of an initiative', () => {
     await userEvent.click(screen.getByRole('combobox', { name: 'Change Updated plan status' }))
     await userEvent.click(screen.getByRole('option', { name: /Later/ }))
     expect(onUpdateProject).toHaveBeenCalledWith(project.id, { statusId: 'later' })
+  })
+
+  it('keeps unchanged overview rows and opens the current inherited project after a rename', () => {
+    const renders = vi.spyOn(icons, 'PriorityIcon')
+    try {
+      const detail = linkedDetail('overview')
+      const view = render(detail())
+      const rows = () => renders.mock.calls.filter(([props]) => props.size === 13)
+      expect(rows()).toHaveLength(1)
+      renders.mockClear()
+      view.rerender(detail({ projects: [structuredClone(project)], onOpenProject: vi.fn() }))
+      expect(rows()).toHaveLength(0)
+      const renamed = { ...project, name: 'New name', lead: { ...viewer, displayName: 'New lead' } }
+      const child = { ...other, parentInitiativeIds: [initiative.id], projectIds: [project.id] }
+      const changes = { projects: [renamed], initiative, initiatives: [initiative, child] }
+      view.rerender(detail(changes))
+      const onOpenProject = vi.fn()
+      view.rerender(detail({ ...changes, onOpenProject }))
+      const row = screen.getByText('New name').closest('button')!
+      expect(row).toHaveTextContent('Inherited')
+      expect(row.querySelector('.avatar')).toHaveAttribute('aria-label', 'New lead')
+      fireEvent.click(row)
+      expect(onOpenProject).toHaveBeenCalledWith(renamed)
+    } finally { renders.mockRestore() }
+  })
+
+  it.each(['projects', 'overview'] as const)('shows late health indicators and then the loaded history on %s', async tab => {
+    const data = makeBootstrap({ issueCollectionPaged: true })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+      schema: 1, revision: '1', authzEpoch: 'epoch', items: [{ id: project.id }], offset: 0, total: 1,
+      hasMore: false, versions: { [project.id]: '1' },
+    })))
+    const detail = linkedDetail(tab)
+    const view = render(detail({ data }))
+    const health = () => tab === 'projects'
+      ? view.container.querySelector('.li-roadmap-metadata button')?.getAttribute('aria-label')
+      : view.container.querySelector('.li-detail-project-row .li-health')?.textContent
+    await waitFor(() => expect(health()).toMatch(/no updates/i))
+    view.rerender(detail({ data, projectUpdates: { [project.id]: [{ id: 'report' } as ProjectUpdate] } }))
+    expect(health()).toMatch(/Open updates|On track/)
   })
 
   it('counts project leads once in first appearance order', async () => {
