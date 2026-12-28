@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	appconfig "flow/api/internal/config"
 	"flow/api/internal/coordination"
@@ -85,6 +88,134 @@ func TestAgentReplacedReplySaves(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAgentReplacementKeepsLateToolCard(t *testing.T) {
+	f, edit, session, _ := agentViewChangeReply(t)
+	s, ws := f.service, f.data.Workspace.URLKey
+	issues := f.host.URL + "/api/issue-records"
+	issue := authRequest[domain.Issue](t, f.admin, http.MethodPost, issues,
+		domain.IssueCreateInput{TeamID: f.data.Teams[0].ID, Title: "Original"}, ws, http.StatusCreated)
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	if err := s.appendAgentSessionMessage(edit, session.ID, agentMessageInput{Message: "Rename " + issue.Identifier + " to Planned"}); err != nil {
+		t.Fatal(err)
+	}
+	question := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK).Messages[0]
+
+	// Start the tool once the streaming reply is visible to the editor.
+	visible := make(chan struct{})
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-visible:
+		case <-time.After(10 * time.Second):
+			t.Error("missing streaming reply")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, chatToolCallSSE("rename", "save_issue", map[string]any{"id": issue.Identifier, "title": "Planned"}))
+	}))
+	defer provider.Close()
+	s.agent = appconfig.AgentConfig{Enabled: true, BaseURL: provider.URL, Model: "flow-test", ToolsEnabled: true, WriteTools: true}
+	s.agentClient = provider.Client()
+	var once sync.Once
+	var writes atomic.Int32
+	f.repository.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+		if event.Type == "agent.message_updated" && event.AggregateID == session.ID {
+			once.Do(func() { close(visible) })
+		}
+		// The issue is committed, and the tool has yet to return its result.
+		if event.Type == "issue.updated" && event.AggregateID == issue.ID && writes.Add(1) == 1 {
+			if err := s.replaceAgentSessionMessage(edit, session.ID, question.ID, agentMessageEdit{Message: "Revised"}); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	defer f.repository.SetRealtimeSink(nil)
+	ctx := mcpRouteContext(t.Context(), mcpActor{WorkspaceKey: ws, User: f.data.Viewer, APIKey: domain.APIKey{Scopes: []string{"read", "write"}}})
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, chat+"/messages/stream", nil)
+	writer, err := newAgentEventWriter(httptest.NewRecorder(), r.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	completed, err := s.runAgentSession(r, session.ID, writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := func() string {
+		return authRequest[domain.Issue](t, f.admin, http.MethodGet, issues+"/"+issue.ID, nil, ws, http.StatusOK).Title
+	}
+	if title() != "Planned" || writes.Load() != 1 {
+		t.Fatalf("expected one saved rename, got %d writes", writes.Load())
+	}
+	stored := authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	for _, got := range []domain.AgentSession{completed, stored} {
+		if len(got.Messages) != 2 || got.Messages[0].ID != question.ID || got.Messages[0].Content != "Revised" {
+			t.Fatalf("expected the revised message and a change card, got %+v", got.Messages)
+		}
+		card := got.Messages[1]
+		part := findAgentChangePart(t, card, "updated", "issue")
+		if card.Status != "" || card.Content != "" || len(card.Parts) != 1 || !part.ToolCall.Change.Undoable || part.ToolCall.Change.EntityID != issue.ID {
+			t.Fatalf("expected only the undoable rename, got %+v", card)
+		}
+		if _, ok := storedAgentToolCall(got, *part.ToolCall); !ok {
+			t.Fatal("missing saved result for a repeat of the same call")
+		}
+	}
+	card := stored.Messages[1]
+	undo := authRequest[changeAnswer](t, f.admin, http.MethodPost, chat+"/messages/"+card.ID+"/undo", map[string]any{}, ws, http.StatusOK)
+	if undo.Outcomes[card.Parts[0].ID] != "Undone" || title() != "Original" || writes.Load() != 2 {
+		t.Fatalf("expected one Undo, got %v and %d writes", undo.Outcomes, writes.Load())
+	}
+}
+
+func TestAgentReplacementKeepsNewAnswerWithLateCard(t *testing.T) {
+	f, r, session, reply := agentViewChangeReply(t)
+	s, ws := f.service, f.data.Workspace.URLKey
+	if err := s.appendAgentSessionMessage(r, session.ID, agentMessageInput{Message: "Plan"}); err != nil {
+		t.Fatal(err)
+	}
+	chat := f.host.URL + "/api/agent/sessions/" + session.ID
+	load := func() domain.AgentSession {
+		return authRequest[domain.AgentSession](t, f.admin, http.MethodGet, chat, nil, ws, http.StatusOK)
+	}
+	question := load().Messages[0]
+	live := s.startAgentLiveReply(r, session.ID, session.UserID, reply.ID, reply.CreatedAt)
+	defer live.release()
+	snapshot := reply
+	snapshot.Status, snapshot.UpdatedAt = agentMessageStreaming, &reply.CreatedAt
+	snapshot.Parts = reply.Parts[1:]
+	live.write(snapshot)
+	if live.written == nil {
+		t.Fatal("expected a saved snapshot")
+	}
+	if err := s.replaceAgentSessionMessage(r, session.ID, question.ID, agentMessageEdit{Message: "Revised"}); err != nil {
+		t.Fatal(err)
+	}
+	next := domain.AgentMessage{ID: "next", Role: "assistant", Content: "New answer", CreatedAt: time.Now().UTC()}
+	if _, err := s.persistAgentCompletion(r, session, next); err != nil {
+		t.Fatal(err)
+	}
+	reply.Content = "Old answer"
+	reply.Parts[0].ToolCall.Result = mustJSON(t, map[string]string{"id": reply.Parts[0].ToolCall.Change.EntityID})
+	reply.Parts = append(reply.Parts, domain.AgentMessagePart{ID: "text", Type: "text", Text: reply.Content})
+	for range 2 {
+		if _, err := s.persistAgentCompletion(r, session, reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := load()
+	if len(got.Messages) != 3 || got.Messages[0].Content != "Revised" || got.Messages[2].ID != next.ID || got.Messages[2].Content != next.Content {
+		t.Fatalf("expected the edit, one card and the new answer, got %+v", got.Messages)
+	}
+	card := got.Messages[1]
+	if card.Content != "" || len(card.Parts) != 1 || card.Parts[0].ID != "saved" || len(agentChangeParts(card)) != 1 {
+		t.Fatalf("expected only the newly completed change, got %+v", card)
+	}
+	history := agentProviderHistory(got, "system", nil)
+	if len(history) != 3 || history[1].Content != "Revised" || history[2].Content != next.Content {
+		t.Fatal("expected the model to see only the revised conversation")
 	}
 }
 

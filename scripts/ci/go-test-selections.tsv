@@ -165,6 +165,8 @@ dialect	./cmd/server	TestAgentHistoryRetryWork
 dialect	./cmd/server	TestAgentProjectWritesRequireLiveMembership
 dialect	./cmd/server	TestAgentReplacedReplySaves
 dialect	./cmd/server	TestAgentReplacementCompletesStream
+dialect	./cmd/server	TestAgentReplacementKeepsLateToolCard
+dialect	./cmd/server	TestAgentReplacementKeepsNewAnswerWithLateCard
 dialect	./cmd/server	TestAgentReplacementStopsReply
 dialect	./cmd/server	TestAgentRepliesReachOnlyTheIssuesReaders
 dialect	./cmd/server	TestAgentReplyIncludesIssueReadersWhoJoinBeforeTheWrite
