@@ -342,7 +342,7 @@ export function InitiativeDetailPage(props: Props) {
       agentSkills={props.agentSkills}
       leads={peopleChoices}
       members={peopleChoices}
-      statuses={props.projectStatuses.map(status => ({ id: status.name, label: status.name, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
+      statuses={props.projectStatuses.map(status => ({ id: status.name, label: status.name, statusType: status.type, color: status.color, icon: <ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(props.projectTemplates, { projectStatuses: props.projectStatuses, projectLabels, projects: props.projects })}
       onClose={() => setProjectCreateOpen(false)}
       onCreate={async draft => { await props.onCreateProject({ ...projectDraftMutation(draft, props.projects, props.projectStatuses), initiatives: newProjectInitiatives(draft, initiative, props.initiatives) }); setProjectCreateOpen(false) }}

@@ -927,7 +927,7 @@ export function ProjectsPage({
     return loaded ? [loaded] : selected ? [{ ...selected, health: 'no-update' as const, priority: 'none' as const, issueCount: 0, progress: 0, status: '' }] : []
   }) : items.filter(item => view.state.selectedIds.includes(item.id))
   const bulkActionOptions = (action: ProjectBulkAction) => {
-    if (action === 'status') return statusOptions.map(option => ({ id: option.value, label: option.label, color: option.color }))
+    if (action === 'status') return statusOptions.map(option => ({ id: option.value, label: option.label, statusType: option.statusType, color: option.color }))
     if (action === 'priority') return [{ id: 'none', label: 'No priority' }, { id: 'urgent', label: 'Urgent', color: '#e56a68' }, { id: 'high', label: 'High' }, { id: 'medium', label: 'Medium' }, { id: 'low', label: 'Low' }]
     if (action === 'lead') return propertyOptions.lead?.map(option => ({ id: option.value, label: option.label, avatarUrl: option.avatarUrl }))
     if (action === 'targetDate') return propertyOptions.targetDate?.map(option => ({ id: option.value, label: option.label }))
@@ -1133,7 +1133,7 @@ export function ProjectsPage({
       labels={projectLabelOptions(projectLabels, labelGroups)}
       leads={peopleChoices}
       members={peopleChoices}
-      statuses={availableProjectStatuses.map(status=>({id:status.name,label:status.name,color:status.color,icon:<ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
+      statuses={availableProjectStatuses.map(status=>({id:status.name,label:status.name,statusType:status.type,color:status.color,icon:<ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(projectTemplates, { projectStatuses: availableProjectStatuses, projectLabels, projects: creationProjects })}
       onClose={closeCreate}
       onCreate={create}

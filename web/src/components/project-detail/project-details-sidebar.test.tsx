@@ -313,6 +313,17 @@ describe('project sidebar parity', () => {
     /></I18nProvider>)
   }
 
+  it('uses the shared status names in project details', async () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const { container } = renderSidebar({ status: { ...project.status, name: 'Review' } })
+    const trigger = container.querySelector('.project-details-sidebar__property-trigger.is-status')!
+    expect.soft(trigger).toHaveTextContent('Review')
+    expect.soft(trigger).toHaveAccessibleName(/Review/)
+    await userEvent.click(trigger)
+    expect(screen.queryByRole('option', { name: /Review/ })).toBeInTheDocument()
+  })
+
   it('dims empty property placeholders and uses the reference app copy', () => {
     const { container } = renderSidebar()
     expect(screen.getByText('Add lead').closest('button')).toHaveClass('is-empty')
