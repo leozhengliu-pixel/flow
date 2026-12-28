@@ -803,6 +803,7 @@ dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSavesWithInlineTeams
+dialect	./cmd/server	TestDocumentSearchBatchesCost
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentTrashCost
@@ -2215,6 +2216,7 @@ dialect	./cmd/server	TestSearchHistoryAfterErasure
 dialect	./cmd/server	TestSearchSnapshotCheckpoint
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
+dialect	./cmd/server	TestSemanticDocumentBatchResults
 dialect	./cmd/server	TestSemanticSearchCheckpointDuringPeerLag
 dialect	./cmd/server	TestSemanticSearchDuringPeerLag
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
@@ -3217,6 +3219,7 @@ dialect	./internal/store	TestDocumentSaveWithDefaultTeamSettings
 dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
+dialect	./internal/store	TestDocumentSearchBatchSnapshot
 dialect	./internal/store	TestDraftDiscardRechecksRowsAtDelete
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestDuplicateTeamIDsBeforeLegacyMigration
