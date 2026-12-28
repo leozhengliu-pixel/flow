@@ -1,6 +1,7 @@
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { EntityStoreContext } from '@/store/application-store-contexts'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Building2, Search, UserRound, X } from 'lucide-react'
 import { SidebarLeftIcon } from '@/components/ui/view-action-icons'
@@ -106,7 +107,7 @@ export function WorkspaceSearchPage({ onOpenSidebar, onOpenResult, getResultHref
   }
   const resultsReady = currentResults && !inputPending && !loading
   const views = useContext(EntityStoreContext)?.entities.savedView
-  const choose = (result: SearchResult) => result.type === 'view' ? onOpenResult(result, views) : onOpenResult(result)
+  const choose = useStableCallback((result: SearchResult) => result.type === 'view' ? onOpenResult(result, views) : onOpenResult(result))
   const loadMore=async()=>{
     if(!currentResults||!nextCursor||loadingMore||!normalizedQuery)return
     const request=requestRef.current
@@ -172,30 +173,49 @@ export function WorkspaceSearchPage({ onOpenSidebar, onOpenResult, getResultHref
       {resultsReady && normalizedQuery && response.results.length === 0 && <div className="workspace-search-state workspace-search-no-results"><strong>{t('No results found for "{query}"').replace('{query}', () => normalizedQuery)}</strong></div>}
       {resultsReady && results.length > 0 && <div className="workspace-search-results" ref={resultListRef}>
         <h2>{t(normalizedQuery ? 'Search results' : 'Recently viewed')}</h2>
-        {results.map((result, index) => {
-          const context = resultContext(result)
-          return <a
-            href={getResultHref(result, views)}
-            data-result-index={index}
-            key={`${result.type}-${result.id}`}
-            className={activeIndex === index ? 'active' : ''}
-            onMouseEnter={() => setActiveIndex(index)}
-            onClick={event => {if(event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;event.preventDefault();choose(result)}}
-          >
-            <SearchResultIcon result={result}/>
-            <span className="workspace-search-result-copy" data-i18n-ignore>
-              <strong>{state.showId && result.identifier && <small>{result.identifier}</small>}{result.title}</strong>
-              {context && <span>{context}</span>}
-            </span>
-            <time>{relativeTime(result.updatedAt,locale)}</time>
-          </a>
-        })}
+        {results.map((result, index) => <SearchResultLink
+          key={`${result.type}-${result.id}`}
+          result={result} index={index} active={index === activeIndex} showId={state.showId}
+          href={getResultHref(result, views)} time={relativeTime(result.updatedAt, locale)}
+          onActivate={setActiveIndex} onChoose={choose}
+        />)}
         {moreError&&<p role="alert">{t(moreError)}</p>}
         {nextCursor&&<button type="button" className="workspace-search-more" disabled={loadingMore} onClick={()=>void loadMore()}>{t(loadingMore?'Loading...':moreError?'Try again':'Load more')}</button>}
       </div>}
     </section>
   </main>
 }
+
+const SearchResultLink = memo(function SearchResultLink({ result, index, active, showId, href, time, onActivate, onChoose }: {
+  result: SearchResult
+  index: number
+  active: boolean
+  showId: boolean
+  href: string
+  time: string
+  onActivate: (index: number) => void
+  onChoose: (result: SearchResult) => void
+}) {
+  const context = resultContext(result)
+  return <a
+    href={href}
+    data-result-index={index}
+    className={active ? 'active' : ''}
+    onMouseEnter={() => onActivate(index)}
+    onClick={event => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      onChoose(result)
+    }}
+  >
+    <SearchResultIcon result={result}/>
+    <span className="workspace-search-result-copy" data-i18n-ignore>
+      <strong>{showId && result.identifier && <small>{result.identifier}</small>}{result.title}</strong>
+      {context && <span>{context}</span>}
+    </span>
+    <time>{time}</time>
+  </a>
+})
 
 function SearchEmpty() {
   const {t}=useI18n()

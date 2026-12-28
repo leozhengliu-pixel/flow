@@ -1,14 +1,14 @@
 import { parseAppRoute } from "@/lib/app-routes"
 import { Editor } from '@tiptap/core'
 import { editorViewport } from '@/test/editor-viewport'
-import { pulseUpdateLink } from "./pulse-card-model"
+import * as cardModel from './pulse-card-model'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { StrictMode } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ApiError, fetchInitiativeProjectUpdatesSubscription, fetchPulseFeed, markPulseSeen, setInitiativeProjectUpdatesSubscription, uploadInitiativeCommentAttachment, uploadProjectCommentAttachment } from '@/lib/api'
-import { resetInitiativeProjectUpdatesChoices } from '@/lib/pulse-subscriptions'
+import * as subscriptions from '@/lib/pulse-subscriptions'
 import userEvent from '@testing-library/user-event'
 import { makeBootstrap, project, teammate, viewer } from '@/test/fixtures'
 import type { BootstrapData, PulseFeedPage, PulseItem, SavedView } from '@/types/flow'
@@ -118,6 +118,84 @@ afterEach(() => {
 })
 
 describe('Pulse page', () => {
+  it('draws only added Pulse cards on scroll, arrival and reply', async () => {
+    const scroll = observePaging()
+    const items = updates(16)
+    const fresh = pulseItem('new', new Date(Date.now() + 1000).toISOString())
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page(items)).mockResolvedValue(page([fresh, ...structuredClone(items)]))
+    const links = vi.spyOn(cardModel, 'pulseUpdateLink')
+    onTestFinished(() => { links.mockRestore() })
+    const initial = data()
+    const { rerender, handlers } = renderPage({ data: initial, view: 'all' })
+    await screen.findByText('Body of 1')
+    expect.soft(links).toHaveBeenCalledTimes(6)
+    links.mockClear()
+    await scroll()
+    expect(screen.getByText('Body of 16')).toBeInTheDocument()
+    expect.soft(links).toHaveBeenCalledTimes(10)
+    links.mockClear()
+    await probeFeed()
+    const send = vi.fn().mockResolvedValue(fresh.update)
+    rerender(<TooltipProvider><I18nProvider><PulsePage {...handlers} view="all" data={structuredClone(initial)} onCommentProject={send}/></I18nProvider></TooltipProvider>)
+    expect.soft(links).toHaveBeenCalledTimes(0)
+    links.mockClear()
+    fireEvent.click(screen.getByText('New update available'))
+    const card = (await screen.findByText('Body of new')).closest<HTMLElement>('[data-pulse-item]')!
+    expect.soft(links).toHaveBeenCalledTimes(1)
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    const box = await within(card).findByRole('textbox') as HTMLElement & { editor: Editor }
+    act(() => { box.editor.commands.insertContent('My reply') })
+    expect(box).toHaveTextContent('My reply')
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Comment' })) })
+    expect(send).toHaveBeenCalledWith(project.id, fresh.update.id, 'My reply', expect.any(Object))
+    expect(links.mock.calls.filter(([item]) => item.id !== fresh.id)).toHaveLength(0)
+  })
+
+  it('keeps an unsent reply through a remote edit and uses the latest post menu', async () => {
+    const [item] = updates(1)
+    const edited = structuredClone(item)
+    edited.source = { ...item.source, name: 'Renamed project', url: '/workspace/project/renamed/updates' }
+    edited.update.body = 'Revised by teammate'
+    edited.update.reactions = { like: [teammate.id] }
+    edited.update.user = { ...teammate, displayName: 'New author name', avatarUrl: '/new-avatar.png' }
+    edited.subscribed = false
+    vi.mocked(fetchPulseFeed).mockResolvedValueOnce(page([item])).mockResolvedValue(page([edited]))
+    const { rerender, handlers } = renderPage({ view: 'all' })
+    const card = (await screen.findByText('Body of 1')).closest<HTMLElement>('[data-pulse-item]')!
+    fireEvent.click(within(card).getByRole('button', { name: 'Leave a comment' }))
+    const box = await within(card).findByRole('textbox') as HTMLElement & { editor: Editor }
+    act(() => { box.editor.commands.insertContent('Still writing') })
+    await probeFeed()
+    expect(card).toHaveTextContent('Revised by teammate')
+    expect(card).toHaveTextContent('Renamed project')
+    expect(card).toHaveTextContent('New author name')
+    expect(card.querySelector('.pulse-byline-avatar img')).toHaveAttribute('src', '/new-avatar.png')
+    expect(within(card).getByRole('button', { name: /like/ })).toHaveTextContent('like1')
+    const navigate = vi.fn()
+    rerender(<TooltipProvider><I18nProvider><PulsePage {...handlers} view="all" data={data()} onNavigate={navigate}/></I18nProvider></TooltipProvider>)
+    await userEvent.click(within(card).getByRole('button', { name: 'Post actions' }))
+    expect(await screen.findByRole('menuitem', { name: 'Subscribe to this project' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Go to update in project' }))
+    expect(navigate).toHaveBeenCalledWith(edited.source.url)
+    expect(within(card).getByRole('textbox')).toBe(box)
+    expect(box).toHaveTextContent('Still writing')
+  })
+
+  it('keeps the draft editor on a For me card when unsubscribing', async () => {
+    const toggle = vi.spyOn(subscriptions, 'changePulseSubscription').mockResolvedValue(false)
+    onTestFinished(() => { toggle.mockRestore() })
+    vi.mocked(fetchPulseFeed).mockResolvedValue(page(updates(1)))
+    renderPage()
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave a comment' }))
+    const box = await screen.findByRole('textbox') as HTMLElement & { editor: Editor }
+    act(() => { box.editor.commands.insertContent('Unsent text') })
+    await userEvent.click(screen.getByRole('button', { name: 'Post actions' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Unsubscribe from this project' }))
+    expect(toggle).toHaveBeenCalledWith('project', project.id, false)
+    expect(box).toBeInTheDocument()
+    expect(box).toHaveTextContent('Unsent text')
+  })
+
   it('keeps distant posts and replies searchable without opening their editors', async () => {
     const show = editorViewport()
     const items = updates(20)
@@ -147,7 +225,7 @@ describe('Pulse page', () => {
       show([card.querySelector('.pulse-post-body')!])
       expect(box).toHaveTextContent('Unsent reply')
       fireEvent.click(card.querySelector('.pulse-post-byline')!)
-      expect(card.querySelector('.pulse-post-byline')).toHaveAttribute('href', pulseUpdateLink(first))
+      expect(card.querySelector('.pulse-post-byline')).toHaveAttribute('href', cardModel.pulseUpdateLink(first))
       expect(handlers.onNavigate).toHaveBeenCalledWith(`${first.source.url}#update-${first.update.id}`)
     } finally { mounts.mockRestore() }
   })
@@ -978,7 +1056,7 @@ describe('Pulse page', () => {
   })
 
   it('initiative cards offer "Subscribe to initiative\'s project updates" wired to the Pulse API', async () => {
-    resetInitiativeProjectUpdatesChoices()
+    subscriptions.resetInitiativeProjectUpdatesChoices()
     const initiativeItem = pulseItem('i', new Date().toISOString(), {
       kind: 'initiative',
       source: { id: 'initiative-1', name: 'Growth', url: '/workspace/initiative/growth/updates', icon: 'Initiative', color: '#5e6ad2' },
@@ -1020,7 +1098,7 @@ it.each(['project', 'initiative'] as const)('opens the copied %s update on its a
   const item = pulseItem('older', '2026-01-01', { kind })
   item.update.id = kind + '_update_1798400000000000000_0123456789'
   item.source.url = kind === 'project' ? '/workspace/project/plan/overview' : '/workspace/initiative/plan'
-  const url = new URL(pulseUpdateLink(item))
+  const url = new URL(cardModel.pulseUpdateLink(item))
   const route = parseAppRoute(url.pathname, url.search, url.hash)
   expect(route).toMatchObject({ kind, tab: 'activity', [kind + 'SlugId']: 'plan', updateId: item.update.id })
 })

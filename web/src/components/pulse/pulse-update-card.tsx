@@ -4,7 +4,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as Popover from '@radix-ui/react-popover'
 import type { Editor } from '@tiptap/react'
 import { ArrowUp, BellOff, BellRing, Copy, FileText, HelpCircle, Link2, MessageCircle, MoreHorizontal, Paperclip, SquareArrowOutUpRight } from 'lucide-react'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, use, useEffect, useMemo, useRef, useState } from 'react'
 import { formatDistanceToNowStrict } from 'date-fns'
 import { toast } from '@/lib/toast'
 import { liveActorUser } from '@/lib/actor-attribution'
@@ -21,8 +21,9 @@ import { FlowTooltip } from '@/components/ui/tooltip'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import { useI18n } from '@/i18n/i18n'
 import { useInitiativeProjectUpdatesSubscription } from '@/lib/pulse-subscriptions'
-import type { Comment, PulseItem, User } from '@/types/flow'
+import type { Comment, PulseItem } from '@/types/flow'
 import { HEALTH_LABELS, PULSE_HEALTH_LABELS, pulseUpdateLink, pulseUpdateMarkdown, userName } from './pulse-card-model'
+import { PulseDirectory } from './pulse-directory'
 import { PulseDiffBlock } from './pulse-diff-block'
 import { PulseWhyDialog } from './pulse-why-dialog'
 
@@ -40,9 +41,9 @@ type Props = PulseCardHandlers & {
   setHeld: React.Dispatch<React.SetStateAction<Map<string, boolean>>>
   item: PulseItem
   view: 'following' | 'popular' | 'all'
-  viewer: User
-  users: User[]
-  data: Parameters<typeof PulseWhyDialog>[0]['data']
+  viewerId: string
+  /** The feed's minute tick refreshes relative timestamps even on unchanged cards. */
+  clock: Date
   /** Shown after unsubscribing on the For me tab. */
   unsubscribed?: boolean
   /** Bumped by the R shortcut on the active card. */
@@ -63,13 +64,15 @@ function commentsLabel(open: boolean, count: number) {
 }
 
 export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
-  const { item, viewer, setHeld } = props
+  const { item, viewerId, setHeld } = props
   const { t, formatDate } = useI18n()
   const phone = usePhoneLayout()
   const update = item.update
+  // Application names and avatars follow the current workspace directory.
+  if (update.user?.app) use(PulseDirectory)
   const author = liveActorUser(update.user)
   const type = item.kind === 'project' ? t('project') : t('initiative')
-  const [commentsOpen, setCommentsOpen] = useState(false)
+  const [commentsOpen, setCommentsOpen] = useState(Boolean(props.replyRequest))
   const [comment, setComment] = useState<DescriptionSnapshot>()
   const [composerKey, setComposerKey] = useState(0)
   const unsent = Boolean(comment?.markdown), held = commentsOpen || unsent
@@ -100,14 +103,14 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
 
   // R: "Reply to update" opens the thread and focuses the composer.
   const replyRequest = props.replyRequest
-  useResetOnChange([replyRequest], () => { if (replyRequest) setCommentsOpen(true) }, { runOnMount: true })
+  useResetOnChange([replyRequest], () => { if (replyRequest) setCommentsOpen(true) })
   useEffect(() => {
     if (!replyRequest) return
     const timer = window.setTimeout(() => editorRef.current?.commands.focus('end'), 30)
     return () => window.clearTimeout(timer)
   }, [replyRequest])
 
-  if (props.unsubscribed) {
+  if (props.unsubscribed && !held) {
     return <article className="pulse-post-card is-unsubscribed" data-pulse-item={item.id}>
       <p>{t('Unsubscribed from updates to the {name} {type}').split(/(\{name\}|\{type\})/).map((part, index) => part === '{name}' ? <strong data-i18n-ignore key={index}>{item.source.name}</strong> : part === '{type}' ? <span key={index}>{type}</span> : <span key={index}>{part}</span>)}</p>
       <button className="pulse-secondary-button" onClick={() => props.onToggleSubscription(item, true).catch(() => undefined)} type="button">{t('Subscribe')}</button>
@@ -191,7 +194,7 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
         <button aria-expanded={commentsOpen} aria-label={t(label)} className="pulse-footer-button" onClick={() => setCommentsOpen(value => !value)} type="button"><MessageCircle size={16}/>{comments.length > 0 && <span>{comments.length}</span>}</button>
       </FlowTooltip>
       <div className="pulse-post-reactions">
-        {Object.entries(reactions).filter(([, userIds]) => userIds.length).map(([emoji, userIds]) => <button aria-pressed={userIds.includes(viewer.id)} key={emoji} onClick={() => props.onReact(item, emoji).catch(() => undefined)} type="button"><span>{emoji}</span>{userIds.length}</button>)}
+        {Object.entries(reactions).filter(([, userIds]) => userIds.length).map(([emoji, userIds]) => <button aria-pressed={userIds.includes(viewerId)} key={emoji} onClick={() => props.onReact(item, emoji).catch(() => undefined)} type="button"><span>{emoji}</span>{userIds.length}</button>)}
         <EmojiPicker align="start" onSelect={emoji => props.onReact(item, emoji).catch(() => undefined)}><button aria-label={t('Add reaction')} className="pulse-footer-button" type="button"><AddReactionIcon size={14}/></button></EmojiPicker>
       </div>
     </footer>
@@ -199,7 +202,7 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
       {comments.map(entry => <PulseComment comment={entry} key={entry.id}/>)}
       <div className="pulse-post-comment-box">
         <div className="pulse-post-comment-editor">
-          <IssueDescriptionEditor ariaLabel={t('Leave a comment…')} className="pulse-post-comment-rich-editor" editorRef={editor => { editorRef.current = editor }} key={composerKey} onChange={setComment} onInsertImage={uploadMedia} onSubmit={() => void submitComment()} placeholder={t('Leave a comment…')} state={comment?.documentJSON} users={props.users} value={comment?.markdown ?? ''}/>
+          <IssueDescriptionEditor ariaLabel={t('Leave a comment…')} className="pulse-post-comment-rich-editor" editorRef={editor => { editorRef.current = editor }} key={composerKey} onChange={setComment} onInsertImage={uploadMedia} onSubmit={() => void submitComment()} placeholder={t('Leave a comment…')} state={comment?.documentJSON} users={use(PulseDirectory).users} value={comment?.markdown ?? ''}/>
           <div className="pulse-post-comment-actions">
             {uploadMedia && <>
               <FlowTooltip label={t('Attach images, files, or videos')}><button aria-label={t('Attach images, files, or videos')} className="pulse-post-comment-attach" onClick={() => fileInputRef.current?.click()} type="button"><Paperclip size={16}/></button></FlowTooltip>
@@ -210,7 +213,7 @@ export const PulseUpdateCard = memo(function PulseUpdateCard(props: Props) {
         </div>
       </div>
     </section>}
-    {whyOpen && <PulseWhyDialog data={props.data} item={item} onOpenChange={setWhyOpen} onToggleSubscription={() => toggleSubscription().catch(() => undefined)} onToggleTeam={(teamId, subscribed) => props.onToggleTeam(teamId, subscribed).catch(() => undefined)} open={whyOpen}/>}
+    {whyOpen && <PulseWhyDialog data={use(PulseDirectory)} item={item} onOpenChange={setWhyOpen} onToggleSubscription={() => toggleSubscription().catch(() => undefined)} onToggleTeam={(teamId, subscribed) => props.onToggleTeam(teamId, subscribed).catch(() => undefined)} open={whyOpen}/>}
   </article>
 })
 
