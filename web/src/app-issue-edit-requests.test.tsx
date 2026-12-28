@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import type { Editor } from '@tiptap/react'
 import { Fragment, type ReactNode } from 'react'
 import { Link, MemoryRouter } from 'react-router-dom'
@@ -26,6 +26,7 @@ import * as resume from '@/lib/local-store-resume'
 import { queueDurableIssueEdit } from '@/lib/local-store-outbox'
 import { resetIssueMutationQueue } from '@/lib/issue-mutation-queue'
 import { toast } from '@/lib/toast'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { CycleDetailPage, DetailPane, IssueExplorerPage, MyIssuesPage } from '@/lib/route-pages'
 import * as realtime from '@/lib/shared-realtime'
@@ -136,6 +137,7 @@ type Probe = {
   initialComments?: Comment[]
   initialActivities?: ActivityEvent[]
   older?: Comment
+  create?: (key: string, body: string) => Promise<Response>
   post?: Promise<Comment>
   historyStatus?: number
   recordReply?: Promise<Response>
@@ -273,6 +275,7 @@ async function openPage({ page, local, inbox }: typeof cases[number], probe: Pro
     if (path === records + '/visibility') probe.visibilityChecks = (probe.visibilityChecks ?? 0) + 1
     if (path === records + '/visibility' && probe.failVisibility) return Response.json({}, { status: 500 })
     if (path === records + '/visibility') return Response.json({ ids: probe.previewCycles ? JSON.parse(String(init.body)).ids : probe.visible ? [issue.id] : [] })
+    if (path === record + '/comments' && probe.create) return probe.create(new Headers(init.headers).get('Idempotency-Key') ?? '', JSON.parse(String(init.body)).body)
     if (path === record + '/comments' && probe.post) return Response.json(await probe.post)
     if (probe.preview) {
       const next = rest.find(row => path === records + '/' + row.id || path === records + '/' + row.id + '/history')
@@ -1279,7 +1282,7 @@ const myPost = { ...firstComment, id: 'saved', user: viewer, body: 'Posted today
 function submitPost() {
   const box = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
   act(() => { box.editor.commands.insertContent(myPost.body) })
-  fireEvent.click(screen.getByRole('button', { name: 'Submit comment' }))
+  fireEvent.click(within(box.closest<HTMLElement>('.composer')!).getByRole('button', { name: 'Submit comment' }))
 }
 
 it('keeps list activity and a pending post when another retained preview loads', async () => {
@@ -1861,4 +1864,72 @@ it('refreshes once after both comment writes settle when a live read finishes fi
   await advance(300)
   expect(reads(history)).toBe(before + 2)
   expect(props().comments).toEqual(comments)
+})
+
+it.each(historyPages)('reuses the creation key on Retry after lost acknowledgements on the %s', async page => {
+  stubEditorEnvironment()
+  const stored = new Map<string, Comment>()
+  let offline = true
+  const create = vi.fn(async (key: string) => {
+    if (!key) throw new Error('Missing creation key')
+    if (!stored.has(key)) stored.set(key, { ...myPost, id: 'saved-' + stored.size })
+    if (offline) throw new TypeError('Failed to fetch')
+    return Response.json(stored.get(key))
+  })
+  const { comments, send } = await openPage({ ...previewList, page }, { preview: page === 'list', create })
+  if (page === 'list') await openPreview(1)
+  submitPost()
+  await advance(50)
+  comments.push(...stored.values())
+  send('comment.created', { entity: makeIssue(), commentId: comments[0].id }, 'issue-1', viewer.id)
+  await advance(2000)
+  expect(create).toHaveBeenCalledTimes(3)
+  expect(stored.size).toBe(1)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
+  offline = false
+  fireEvent.click(screen.getByText('Retry'))
+  await advance(500)
+  expect(create).toHaveBeenCalledTimes(4)
+  expect.soft(stored.size).toBe(1)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
+  submitPost()
+  await advance(500)
+  expect(stored.size).toBe(2)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(2)
+})
+
+it.each(['restored', 'new draft'])('keeps the right text and key on Retry after typing into a %s', async stage => {
+  stubEditorEnvironment()
+  const first = pending<Response>()
+  const create = vi.fn(async (_key: string, body: string) => Response.json({ ...myPost, body }))
+    .mockReturnValueOnce(first.promise)
+  await openPage({ ...previewList, page: 'issue' }, { create })
+  submitPost()
+  await advance(50)
+  const box = screen.getByRole('textbox', { name: 'Leave a comment…' }) as HTMLElement & { editor: Editor }
+  const type = () => act(() => { box.editor.commands.setContent('Changed') })
+  if (stage === 'new draft') type()
+  first.resolve(Response.json({}, { status: 400 }))
+  await advance(100)
+  if (stage === 'restored') type()
+  fireEvent.click(screen.getByText('Retry'))
+  await advance(500)
+  const [[original], [retry, body]] = create.mock.calls
+  expect(body).toBe(stage === 'restored' ? 'Changed' : myPost.body)
+  expect(box.textContent).toBe(stage === 'restored' ? '' : 'Changed')
+  expect(retry === original).toBe(stage === 'new draft')
+})
+
+it.each(historyPages)('posts once without another history read on the %s', async page => {
+  const create = vi.fn(async () => Response.json(myPost))
+  const { reads, history, counts, actions } = await openPage({ ...previewList, page }, { preview: page === 'list', create })
+  if (page === 'list') await openPreview(1)
+  const before = reads(history)
+  const snapshot = { ...counts() }
+  submitPost()
+  await advance(1500)
+  expect(counts()).toEqual({ ...snapshot, [actions]: 2 })
+  expect(create).toHaveBeenCalledOnce()
+  expect(reads(history)).toBe(before)
+  expect(document.querySelectorAll('.comment-card')).toHaveLength(1)
 })

@@ -2851,6 +2851,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     body: string,
     bodyData?: Record<string, unknown>,
     parentId?: string,
+    creationKey?: string,
   ) => {
     if (!data) throw new Error("Workspace is not loaded");
     const temporary: Comment = {
@@ -2865,7 +2866,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     };
     updateIssueComments(issue.id, (comments) => [...comments, temporary]);
     const posts = historyRequests.posts.get(issue.id) ?? new Set<Promise<Comment>>();
-    const post = createComment(issue.id, body, bodyData, parentId);
+    const post = createComment(issue.id, body, bodyData, parentId, creationKey);
     historyRequests.posts.set(issue.id, posts);
     posts.add(post);
     try {
@@ -3129,9 +3130,10 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     body: string,
     bodyData?: Record<string, unknown>,
     parentId?: string,
+    creationKey?: string,
   ) => {
     if (!selectedIssue) return;
-    await createCommentOptimistically(selectedIssue, body, bodyData, parentId);
+    await createCommentOptimistically(selectedIssue, body, bodyData, parentId, creationKey);
   };
   const editComment = async (
     id: string,
@@ -3771,8 +3773,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     body: string,
     bodyData?: Record<string, unknown>,
     parentId?: string,
+    creationKey?: string,
   ) => {
-    await createCommentOptimistically(issue, body, bodyData, parentId);
+    await createCommentOptimistically(issue, body, bodyData, parentId, creationKey);
   };
   const editInboxComment = async (
     issue: Issue,
@@ -5472,8 +5475,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
           );
           replaceIssue(updated);
         }}
-        onComment={async (body, bodyData, parentId) => {
-          await createCommentOptimistically(issue, body, bodyData, parentId);
+        onComment={async (body, bodyData, parentId, creationKey) => {
+          await createCommentOptimistically(issue, body, bodyData, parentId, creationKey);
         }}
         onEditComment={async (id, body, bodyData) => {
           await editCommentOptimistically(issue, id, body, bodyData);

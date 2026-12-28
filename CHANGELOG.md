@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retrying an unchanged issue comment reuses its original send, even if you started typing another comment.
 - Issue activity keeps saved edits, reactions, resolutions and deletions when new comments arrive at the same time.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.

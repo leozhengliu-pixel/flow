@@ -76,7 +76,7 @@ export function ActivityTimeline({
   threadSummariesEnabled?: boolean
   parentId?: string
   parentType?: 'issue' | 'document'
-  onReply: (body: string, bodyData: Record<string, unknown> | undefined, parentId: string) => Promise<void>
+  onReply: (body: string, bodyData: Record<string, unknown> | undefined, parentId: string, creationKey?: string) => Promise<void>
   onEdit: (id: string, body: string, bodyData?: Record<string, unknown>) => Promise<void>
   onDelete: (id: string) => Promise<void>
   onReaction: (id: string, emoji: string) => Promise<void>
@@ -382,8 +382,8 @@ const CommentThread = memo(function CommentThread({
               placeholder="Leave a reply…"
               onUpload={onUpload}
               onCancel={() => setReplying(null)}
-              onSubmit={async (body, data) => {
-                await onReply(body, data, item.id)
+              onCreateComment={async (body, data, key) => {
+                await onReply(body, data, item.id, key)
                 setReplying(null)
               }}
             />

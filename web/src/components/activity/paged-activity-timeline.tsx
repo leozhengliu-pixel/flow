@@ -32,9 +32,9 @@ export function PagedActivityTimeline({ issueId, cursors, onAccessLost, ...props
     await deleteComment(issueId, id)
     setPage(current => current ? { ...current, comments: current.comments.filter(comment => comment.id !== id && comment.parentId !== id) } : current); changed()
   }
-  const reply: typeof props.onReply = async (body, bodyData, parentId) => {
-    if (!page) return props.onReply(body, bodyData, parentId)
-    const saved = await createComment(issueId, body, bodyData, parentId)
+  const reply: typeof props.onReply = async (body, bodyData, parentId, creationKey) => {
+    if (!page) return props.onReply(body, bodyData, parentId, creationKey)
+    const saved = await createComment(issueId, body, bodyData, parentId, creationKey)
     setPage(current => current ? { ...current, comments: [...current.comments, saved] } : current); changed()
   }
   const react: typeof props.onReaction = async (id, emoji) => {

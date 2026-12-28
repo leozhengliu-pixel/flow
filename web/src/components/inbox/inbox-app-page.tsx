@@ -109,7 +109,7 @@ export interface InboxAppPageProps {
   onDeleteRelation: (issue: Issue, relationId: string) => Promise<void>
   onCreateSubIssue: (issue: Issue, input: SubIssueInput) => Promise<void>
   onReactIssue: (issue: Issue, emoji: string) => Promise<void>
-  onCreateComment: (issue: Issue, body: string, bodyData?: Record<string, unknown>, parentId?: string) => Promise<void>
+  onCreateComment: (issue: Issue, body: string, bodyData?: Record<string, unknown>, parentId?: string, creationKey?: string) => Promise<void>
   onEditComment: (issue: Issue, commentId: string, body: string, bodyData?: Record<string, unknown>) => Promise<void>
   onDeleteComment: (issue: Issue, commentId: string) => Promise<void>
   onReactComment: (issue: Issue, commentId: string, emoji: string) => Promise<void>
@@ -590,7 +590,7 @@ export function InboxAppPage({ data, presence = [], onReload, onOpenIssue, onOpe
           onDelete={() => onDeleteIssue?.(issue) ?? Promise.resolve()}
           onCreateSubIssue={input => onCreateSubIssue(issue, input)}
           onReactIssue={emoji => onReactIssue(issue, emoji)}
-          onComment={(body, bodyData, parentId) => onCreateComment(issue, body, bodyData, parentId)}
+          onComment={(...args) => onCreateComment(issue, ...args)}
           onEditComment={(commentId, body, bodyData) => onEditComment(issue, commentId, body, bodyData)}
           onDeleteComment={commentId => onDeleteComment(issue, commentId)}
           onReactComment={(commentId, emoji) => onReactComment(issue, commentId, emoji)}

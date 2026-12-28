@@ -41,7 +41,7 @@ import { useI18n } from '@/i18n/i18n'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import { encodeDirectiveUrl } from '@/lib/directive-url'
 
-type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
+type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onCreateComment?: (body: string, data: Record<string, unknown> | undefined, creationKey: string) => Promise<void>; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
 
 export function Composer(props: ComposerProps) {
   // A composer edits one draft context: another issue gets its own editor and draft, so no text or draft crosses over.
@@ -49,7 +49,7 @@ export function Composer(props: ComposerProps) {
   return <ComposerEditor entityData={entityData} key={props.draftType && props.draftResourceId ? `${entityData?.workspace.id}:${props.draftType}:${props.draftResourceId}` : 'composer'} {...props}/>
 }
 
-function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSubmit, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
+function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initialValue = '', initialData, compact = false, mobileIssue = false, onCancel, onSubmit, onCreateComment, onAttach, onUpload, draftType, draftResourceId, drafts = [], draftTitle = '', draftMetadata, users }: ComposerProps & { entityData: ReturnType<typeof useAgentEntityData> }) {
   const { t } = useI18n()
   const directory=usePeopleDirectory()
   const mentionUsers=(users??[...directory.users.values()]).filter(user=>user.active&&(!user.app||user.appScopes?.includes('app:mentionable')))
@@ -135,30 +135,35 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const editing = Boolean(initialValue || initialData)
   // The draft being sent leaves the context with it: it is deleted once the comment is in (after any save it still has in
   // flight, so it cannot come back), or handed back when the send fails.
-  const failedSend = useRef<{ body: string; json?: Record<string, unknown>; draft?: DetachedDraft }>(undefined)
+  const failedSend = useRef<{ body: string; json?: Record<string, unknown>; draft?: DetachedDraft; creationKey?: string; restored: boolean }>(undefined)
   const sending = useRef(false)
   const submit = async (retry = false) => {
     if (!editor) return
-    const pending = retry ? failedSend.current : undefined
+    const failed = retry ? failedSend.current : undefined
+    const pending = failed?.restored ? undefined : failed
     const json = pending ? pending.json : editor.getJSON() as Record<string, unknown>
     const body = pending ? pending.body : commentBody(commentText(editor), json)
     const immediate = !editing
     if (!body || (!immediate && (saving || sending.current))) return
+    const unchanged = failed && failed.body === body && JSON.stringify(failed.json) === JSON.stringify(json)
+    const creationKey = unchanged ? failed.creationKey : onCreateComment && crypto.randomUUID()
     failedSend.current = undefined
     setError('')
     const sentDraft = pending ? pending.draft : autosave?.detach()
     if (immediate) { if (!pending) editor.commands.clearContent() } else { sending.current = true; setSaving(true) }
     try {
-      const posted = Promise.resolve(onSubmit?.(body, json))
+      const posted = Promise.resolve(onCreateComment && creationKey ? onCreateComment(body, json, creationKey) : onSubmit?.(body, json))
       await (sentDraft?.trackPost(body, posted) ?? posted)
       if (!immediate) editor.commands.clearContent()
     } catch (reason) {
       if (immediate) {
-        if (editor.isEmpty && json?.type === 'doc') {
+        const restored = editor.isEmpty && json?.type === 'doc'
+        failedSend.current = { body, json, creationKey, restored, draft: restored ? undefined : sentDraft }
+        if (restored) {
           // The restored text is the draft again; if the composer already started another one, that one takes it over.
           if (sentDraft && !sentDraft.restore()) void sentDraft.discard()
           editor.commands.setContent(json, { emitUpdate: true })
-        } else failedSend.current = { body, json, draft: sentDraft }
+        }
         editor.commands.focus('end')
       } else sentDraft?.restore()
       setError(reason instanceof Error ? reason.message : 'Comment could not be submitted')
