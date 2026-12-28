@@ -82,6 +82,24 @@ function titlePane() {
   return { props, view, key }
 }
 
+it.each([{ full: true }, { full: false }, { embedded: true }])('keeps current chips after a late edit in %j and its sub-issue rows', mode => {
+  const { props, view } = titlePane()
+  Object.assign(props, mode)
+  const berry = { ...props.data.labels[0], name: 'Berry' }
+  const child = { ...props.issue, id: 'child', title: 'Child', parentId: props.issue.id, labels: [berry] }
+  const parent = { ...props.issue, labels: [], subIssueIds: [child.id] }
+  props.data = { ...props.data, issues: [parent, child], labels: [berry], issueCollectionPaged: true }
+  const { rerender, container } = render(view(parent))
+  expect(container.querySelector('.detail-sub-issue-row')).toHaveTextContent('Berry')
+  props.data = { ...props.data, labels: [{ ...berry, name: 'Blueberry' }] }
+  rerender(view(parent))
+  const reply = { ...parent, labels: [berry], version: 2 }
+  props.data = { ...props.data, issues: [reply, child] }
+  rerender(view(reply))
+  expect.soft(container.querySelector('.detail-sub-issue-row')).toHaveTextContent('Blueberry')
+  expect(container.querySelector('aside.issue-properties')).toHaveTextContent('Blueberry')
+})
+
 it('follows the assignee and project directory while keeping the issue labels', () => {
   const { props, view } = titlePane()
   const person = props.data.users[1]
