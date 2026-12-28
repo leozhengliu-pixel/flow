@@ -4,7 +4,7 @@ import { IssueRowActionsProvider } from './issue-row-actions'
 import { availableIssueGroupings, unavailableDisplayProperties } from './display-property-availability'
 import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
+import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { issueFiltersToQueryAst } from './my-issues-filter-types'
@@ -397,7 +397,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
           />
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(splitRowIds).size} onShow={() => controller.changeDisplay({ ...controller.display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(splitRowIds).size} onShow={() => controller.changeDisplay(showDrillMatches(controller.display, drillRows))}/>}
       {insightsOpen && <SavedViewInsightsPanel
         allRows={allInsightRows}
         data={data}

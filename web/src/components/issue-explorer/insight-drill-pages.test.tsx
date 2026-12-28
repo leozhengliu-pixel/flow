@@ -6,7 +6,7 @@ import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
-import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import { backlog, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { IssueExplorerPage } from './issue-explorer-page'
 
@@ -49,4 +49,23 @@ it.each(pages)('counts drill matches in a hidden priority group on %s', async pa
   fireEvent.click(screen.getByRole('button', { name: 'Show hidden issues' }))
   expect(screen.getByText(issue.title)).toBeVisible()
   expect(requests).not.toHaveBeenCalled()
+})
+
+it.each(pages)('reveals archived drill matches including triage on %s', async page => {
+  const requests = vi.spyOn(globalThis, 'fetch')
+  const archivedAt = '2026-09-01T00:00:00Z'
+  const issue = makeIssue({ archivedAt, state: backlog, triagedAt: '2026-08-01T00:00:00Z' })
+  const triage = makeIssue({ archivedAt, state: backlog, id: 'other', identifier: 'TST-2', title: 'Awaiting triage' })
+  const data = makeBootstrap({ issues: [issue, triage], issueSlas: [], teamSettings: {} })
+  data.teamSettings[issue.team.id] = { teamId: issue.team.id, triageEnabled: true } as BootstrapData['teamSettings'][string]
+  const view = page === 'workspace' ? 'workspace:issue-explorer:workspace:all' : 'my-issues-assigned'
+  localStorage.setItem(`flow:saved-view:${view}:insights`, JSON.stringify({ showArchived: true }))
+  showPage(page, data, { showArchived: false, showTriageIssues: false })
+  await drillStatus()
+  expect(screen.getByText('2 issues hidden by display options')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Show hidden issues' }))
+  expect(requests).not.toHaveBeenCalled()
+  expect(screen.getByText(issue.title)).toBeVisible()
+  expect(screen.getByText(triage.title)).toBeVisible()
+  expect(screen.queryByText('Show hidden issues')).toBeNull()
 })

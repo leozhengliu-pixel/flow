@@ -50,7 +50,7 @@ import { useIsSplitView } from '@/components/split-view'
 import { MyIssuesSummaryCard } from '@/components/my-issues/my-issues-summary-card'
 import { SkeletonRows } from '@/components/state/state-view'
 import { useIssueViewSummary } from '@/components/my-issues/use-issue-view-summary'
-import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, type IssueGroupSummary } from './issue-grouping'
+import { labelGroupOptions, groupSummaries, needsScopedIssueDisplay, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from './issue-grouping'
 import { readScopedIssueRecords, useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { isActiveSubscription } from '@/lib/subscription-records'
 import { BacklogEmptyState } from './backlog-empty-state'
@@ -906,7 +906,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           </>
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(flatRowIds).size} onShow={() => changeDisplay({ ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(flatRowIds).size} onShow={() => changeDisplay(showDrillMatches(display, drillRows))}/>}
       {insightsView && insightsOpen && <SavedViewInsightsPanel
         allRows={insightRows}
         data={data}
