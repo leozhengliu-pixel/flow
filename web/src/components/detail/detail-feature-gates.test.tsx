@@ -82,6 +82,26 @@ function titlePane() {
   return { props, view, key }
 }
 
+it('keeps sub-issue rows mounted while typing and uses the latest navigation callback', async () => {
+  const { props, view } = titlePane()
+  const title = vi.fn(() => 'Child')
+  const child = { ...props.issue, id: 'child', parentId: props.issue.id, get title() { return title() } }
+  const parent = { ...props.issue, subIssueIds: [child.id] }
+  props.data = { ...props.data, issues: [parent, child] }
+  props.onNavigateIssue = vi.fn()
+  vi.mocked(props.onUpdate).mockResolvedValue(undefined)
+  const { rerender } = render(view(parent))
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  title.mockClear()
+  act(() => { field.editor.commands.insertContent('x') })
+  expect.soft(title).not.toHaveBeenCalled()
+  const navigate = vi.fn()
+  props.onNavigateIssue = navigate
+  rerender(view(parent))
+  fireEvent.click(screen.getByText('Child'))
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith(child, undefined))
+})
+
 it.each([{ full: true }, { full: false }, { embedded: true }])('keeps current chips after a late edit in %j and its sub-issue rows', mode => {
   const { props, view } = titlePane()
   Object.assign(props, mode)

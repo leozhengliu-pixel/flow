@@ -40,10 +40,22 @@ const PRIORITIES: MyIssuesContextOption[] = ['No priority', 'Urgent', 'High', 'M
 
 const DATA_INDEX_CACHE = new WeakMap<BootstrapData, ReturnType<typeof buildExplorerDataIndex>>()
 
+const displays = new WeakMap<Issue, Issue>()
+function displayEntry<T extends { id: string; name: string; color?: string; type?: string; groupId?: string; displayName?: string; avatarUrl?: string }>(item: T, directory: Map<string, T>) {
+  const next = directory.get(item.id)
+  return !next || next === item || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
+}
 export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
   const { labels, users, states } = explorerDataIndex(data)
-  return { ...issue, state: states.get(issue.state.id) ?? issue.state, labels: (issue.labels ?? []).map(label => labels.get(label.id) ?? label),
-    assignee: issue.assignee && (users.get(issue.assignee.id) ?? issue.assignee), delegate: issue.delegate && (users.get(issue.delegate.id) ?? issue.delegate), creator: users.get(issue.creator.id) ?? issue.creator }
+  const state = displayEntry(issue.state, states), creator = displayEntry(issue.creator, users)
+  const assignee = issue.assignee && displayEntry(issue.assignee, users), delegate = issue.delegate && displayEntry(issue.delegate, users)
+  const cached = displays.get(issue) ?? issue
+  const matches = (other: Issue) => !issue.labels?.some((item, i) => displayEntry(item, labels) !== other.labels[i])
+  if (state === cached.state && creator === cached.creator && assignee === cached.assignee && delegate === cached.delegate && matches(cached)) return cached
+  const current = state === issue.state && creator === issue.creator && assignee === issue.assignee && delegate === issue.delegate && matches(issue)
+    ? issue : { ...issue, state, creator, assignee, delegate, labels: matches(issue) ? issue.labels : issue.labels.map(item => displayEntry(item, labels)) }
+  displays.set(issue, current)
+  return current
 }
 export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: Issue[] = [], data?: BootstrapData): MyIssuesRowData {
   if (data) issue = currentIssueDisplay(issue, data)

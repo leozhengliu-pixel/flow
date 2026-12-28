@@ -12,6 +12,7 @@ import {
   applyExplorerFilters,
   buildExplorerIssueGroups,
   createExplorerRowCache,
+  currentIssueDisplay,
   deleteIssueSelection,
   explorerBoardGroupUpdate,
   explorerBulkOptions,
@@ -40,6 +41,22 @@ function filter(field: MyIssuesAppliedFilter['field'], values: string[], operato
 }
 
 describe('issue explorer workflow model', () => {
+  it('retains the issue and label array until its own display values change', () => {
+    const issue = makeIssue({ labels: [{ ...label }], state: { ...started }, assignee: { ...viewer } })
+    const data = makeBootstrap()
+    expect.soft(currentIssueDisplay(issue, data)).toBe(issue)
+    const person = { ...viewer, displayName: 'Ari' }
+    const assigned = currentIssueDisplay(issue, { ...data, users: [person] })
+    expect.soft(assigned.labels).toBe(issue.labels)
+    expect.soft(assigned.assignee).toBe(person)
+    const berry = { ...label, name: 'Berry' }
+    const renamed = currentIssueDisplay(issue, { ...data, labels: [berry] })
+    expect(renamed.labels[0]).toBe(berry)
+    expect.soft(currentIssueDisplay(issue, { ...data, labels: [berry, { ...label, id: 'other' }] })).toBe(renamed)
+    expect.soft(currentIssueDisplay(issue, data)).toBe(issue)
+    expect(issue.labels[0].name).toBe(label.name)
+  })
+
   it('projects hierarchy, release, project, and status-history data into rows', () => {
     const parent = makeIssue({ id: 'parent', identifier: 'TST-1', parentId: 'grandparent', subIssueIds: ['child', 'archived-child'] })
     const grandparent = makeIssue({ id: 'grandparent', identifier: 'TST-0', parentId: 'parent' })
