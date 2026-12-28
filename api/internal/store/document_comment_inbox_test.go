@@ -100,7 +100,14 @@ func TestDocumentCommentInboxDifferential(t *testing.T) {
 		if mode == "budget" {
 			defer view.SetMetadataWorkLimitForTesting(used + (4 << 20))()
 		}
-		var writes, admitted, denied int
+		input := ctx
+		if mode == "encoding" {
+			// The locks and optional page fit together, but the first row
+			// needs at least another 128 KiB for encoding.
+			input = withIssueRecordWriteAdmission(withCriticalAdmission(ctx), view)
+			defer view.SetMetadataWorkLimitForTesting(used + issueContentPageBytes + (128 << 10))()
+		}
+		var writes, admitted, denied, refusedRows int
 		stop := view.ObserveMetadataWorkForTesting(func(_, bytes int, refused bool) {
 			if bytes == issueContentPageBytes {
 				if refused {
@@ -108,9 +115,11 @@ func TestDocumentCommentInboxDifferential(t *testing.T) {
 				} else {
 					admitted++
 				}
+			} else if refused {
+				refusedRows++
 			}
 		})
-		writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		writeCtx := WithSQLStatementArgsObserverForTesting(input, func(q string, args []any) {
 			if strings.HasPrefix(q, contentRecordUpsertPrefix) && (args[1] == "notification" || args[1] == "delivery") {
 				writes++
 			}
@@ -126,6 +135,9 @@ func TestDocumentCommentInboxDifferential(t *testing.T) {
 		}
 		if writes != want || mode == "budget" && denied == 0 || mode == "paged" && admitted == 0 || mode == "scalar" && admitted+denied != 0 {
 			t.Fatalf("%s statements=%d want %d admitted=%d denied=%d", mode, writes, want, admitted, denied)
+		}
+		if mode == "encoding" && (admitted == 0 || refusedRows == 0) {
+			t.Fatalf("page admissions=%d row refusals=%d", admitted, refusedRows)
 		}
 		got := result{contentBytes: tx.writtenBytes}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: eventID, WorkspaceKey: ws, WorkspaceID: f.data.Workspace.ID,
@@ -156,7 +168,7 @@ func TestDocumentCommentInboxDifferential(t *testing.T) {
 		return got
 	}
 	want := run("scalar")
-	modes := []string{"paged", "budget"}
+	modes := []string{"paged", "budget", "encoding"}
 	if view.dialect == "mysql" {
 		modes = append(modes, "packet")
 	}
