@@ -2219,6 +2219,31 @@ it.each(['unsupported', 'limited'] as const)('settles an unsupported durable cho
   expect(issueRow().querySelector('[data-property="labels"]')).not.toHaveAttribute('aria-label', expect.stringContaining('Apricot'))
 })
 
+it.each([403, 500, 409])('recovers a refused title after switching previews (%i) and saves the next edit', async status => {
+  const reply = pending<Response>()
+  const titleSave = vi.fn<NonNullable<Probe['titleSave']>>()
+    .mockReturnValueOnce(reply.promise)
+    .mockImplementation(async ({ title }) => Response.json(makeIssue({ title, version: 2 })))
+  await openPage(previewList, { preview: true, titleSave })
+  const field = () => screen.getByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  await openPreview(1)
+  act(() => { field().focus(); field().editor.commands.setContent('Unsent review') })
+  await openPreview(2)
+  expect(titleSave).toHaveBeenCalledOnce()
+  reply.resolve(Response.json({}, { status }))
+  await advance(1000)
+  expect(field()).toHaveTextContent('Task 2')
+  expect(screen.queryByText('Download local changes')).toBeNull()
+  await openPreview(1)
+  const recovery = () => document.querySelector('a[download="issue-title.txt"]')
+  expect(recovery()?.getAttribute('href')).toContain(encodeURIComponent('Unsent review'))
+  act(() => { field().focus(); field().editor.commands.insertContentAt(1, 'X') })
+  act(() => field().blur())
+  await advance(1000)
+  expect(titleSave.mock.calls.map(([body]) => body.title)).toEqual(['Unsent review', 'XTask 1'])
+  expect(recovery()).toBeNull()
+})
+
 it.each(['before', 'after'])('keeps continued typing on blur %s the first title refusal', async order => {
   let refuse!: () => void
   const titleSave = vi.fn<NonNullable<Probe['titleSave']>>()

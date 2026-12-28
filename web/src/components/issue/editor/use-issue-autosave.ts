@@ -1,13 +1,14 @@
 import type { IssueUpdateInput } from '@/types/flow'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { recordTitleDuringLogout } from '@/lib/api'
-import { keepTitleRecovery } from '@/lib/issue-title-recovery'
-import { ApiError, sessionWrite } from '@/lib/api-client'
+import { keepTitleRecovery, readTitleRecovery } from '@/lib/issue-title-recovery'
+import { ApiError, currentWriteSession, sessionWrite } from '@/lib/api-client'
 import { newWriteHold, registerSessionEditor } from '@/lib/session-cache-registry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { IssueSaveState } from '../issue-header'
 
-type Pending = { input: IssueUpdateInput; send: () => Promise<void>; hold?: Promise<void>; admitted?: Pending }
+const titleSaves = new Map<string, Pending['send']>()
+type Pending = { input: IssueUpdateInput; session: AbortSignal; send: () => Promise<void>; hold?: Promise<void>; admitted?: Pending }
 
 export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<void>, delay = 600, recoveryKey?: string, visibleTitle?: () => string | undefined) {
   const [state, setState] = useState<IssueSaveState>('idle')
@@ -15,7 +16,8 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
   const saveRef = useLatestRef(onSave)
   const pendingRef = useRef<Pending | null>(null)
   const stage = useCallback((input: IssueUpdateInput) => {
-    const pending: Pending = { input, send: sessionWrite(() => saveRef.current(input), undefined, true), hold: newWriteHold() }
+    const session = currentWriteSession()
+    const pending: Pending = { input, session, send: sessionWrite(() => saveRef.current(input), session, true), hold: newWriteHold() }
     // A held edit can replace other held typing, but the queued save still has to finish.
     const previous = pendingRef.current
     if (pending.hold && previous) pending.admitted = previous.hold ? previous.admitted : previous
@@ -37,7 +39,7 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
     const drain = (async () => {
       while (!endedRef.current && pendingRef.current) {
         const pending: Pending = pendingRef.current
-        const { input, send, hold } = pending.admitted ?? pending
+        const { input, send, hold, session } = pending.admitted ?? pending
         if (hold) {
           // A later edit resumes after Cancel, outside the drain sign-out is awaiting.
           void hold.then(() => { if (pendingRef.current?.send === send) void flush() })
@@ -46,12 +48,16 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
         if (pending.admitted) pending.admitted = undefined
         else pendingRef.current = null
         if (mountedRef.current) setState('saving')
+        const key = input.title !== undefined ? recoveryKey : undefined
+        const previous = key && readTitleRecovery(key)
+        if (key) titleSaves.set(key, send)
         try {
           await send()
         } catch (error) {
-          if (endedRef.current) return false
+          if (endedRef.current || session.aborted || (key && titleSaves.get(key) !== send)) return false
           const newer = pendingRef.current as Pending | null
-          if (input.title !== undefined && error instanceof ApiError && error.status === 409) {
+          const conflict = error instanceof ApiError && error.status === 409
+          if (input.title !== undefined && (conflict || !mountedRef.current)) {
             const latest = newer?.input.title ?? input.title
             if (mountedRef.current && latest !== input.title && latest === visible.current?.()) {
               window.clearTimeout(timerRef.current)
@@ -59,13 +65,16 @@ export function useIssueAutosave(onSave: (input: IssueUpdateInput) => Promise<vo
               return false
             }
             pendingRef.current = null
-            if (recoveryKey && latest !== (error.current as { title?: string })?.title) keepTitleRecovery(recoveryKey, latest)
+            const saved = conflict ? (error.current as { title?: string })?.title : undefined
+            if (key && latest !== saved && readTitleRecovery(key) === previous) keepTitleRecovery(key, latest)
             if (mountedRef.current) setState('idle')
             return false
           }
           stage({ ...input, ...newer?.input })
           if (mountedRef.current) setState('error')
           return false
+        } finally {
+          if (key && titleSaves.get(key) === send) titleSaves.delete(key)
         }
       }
 
