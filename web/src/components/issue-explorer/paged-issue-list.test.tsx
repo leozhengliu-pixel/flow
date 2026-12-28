@@ -23,7 +23,7 @@ import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { pagedGroupId } from './paged-issue-groups'
 
 vi.mock('@/lib/api', () => ({ listIssueRecordGroups: vi.fn(), listIssueRecords: vi.fn() }))
-const viewport = vi.hoisted(() => ({ cards: 10 }))
+const viewport = vi.hoisted(() => ({ cards: 10, draw: vi.fn() }))
 vi.mock('react-virtuoso', async () => {
   const React = await import('react')
   return {
@@ -31,10 +31,11 @@ vi.mock('react-virtuoso', async () => {
       const [, refresh] = React.useReducer(n => n + 1, 0)
       return <><button onClick={refresh}>Refresh board viewport</button>{Array.from({ length: Math.min(totalCount, viewport.cards) }, (_, index) => <React.Fragment key={index}>{itemContent(index)}</React.Fragment>)}</>
     },
-    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style }: { groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
+    GroupedVirtuoso: ({ groupCounts, groupContent, itemContent, style, id }: { id?: string; groupCounts: number[]; groupContent: (index: number) => React.ReactNode; itemContent: (index: number, group: number) => React.ReactNode; style?: React.CSSProperties }) => {
+    viewport.draw()
     const [start, setStart] = React.useState(0)
     let offset = 0
-    return <div data-testid="paged-list" style={style}><button onClick={() => setStart(100)}>Next page viewport</button>{groupCounts.map((count, group) => {
+    return <div id={id} data-testid="paged-list" style={style}><button onClick={() => setStart(100)}>Next page viewport</button>{groupCounts.map((count, group) => {
       const base = offset; offset += count
       return <section key={group}>{groupContent(group)}{Array.from({ length: Math.max(0, Math.min(10, count - start)) }, (_, index) => <div key={index}>{itemContent(base + start + index, group)}</div>)}</section>
     })}</div>
@@ -968,6 +969,7 @@ describe('server-backed issue groups', () => {
     await screen.findByRole('button', { name: 'Long' })
     // Each identifier measures 8.4px a character here: the column fits the widest one.
     await waitFor(() => expect(screen.getByTestId('paged-list').style.getPropertyValue('--issue-identifier-width')).toBe(`${Math.floor(10 * 8.4)}px`))
+    expect(viewport.draw).toHaveBeenCalledOnce()
   })
 
   it('keeps the loaded extent and revalidates only the page on screen when a refresh lands', async () => {

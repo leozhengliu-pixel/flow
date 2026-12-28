@@ -3,7 +3,7 @@ import { accessReadWindow } from '@/lib/inbox-unread'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { currentReadSession, singleReadAttempt } from '@/lib/api-client'
 import { readParts, readRefused, retryRead, waitToRetry, transientReadFailure, type ReadPart } from '@/lib/read-retry'
-import { useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { GroupedVirtuoso, Virtuoso } from 'react-virtuoso'
 import { Plus } from 'lucide-react'
 import type { BootstrapData, Issue, IssueUpdateInput, ProjectMilestone } from '@/types/flow'
@@ -755,7 +755,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     grown.set(template, issue.identifier)
   }
   if (grown || identifierSamples.signature !== signature) { identifiers = grown ?? identifiers; setIdentifierSamples({ signature, samples: identifiers }) }
-  const identifierColumn = useIdentifierColumnWidth(identifiers.values(), undefined, JSON.stringify([viewerId, workspaceKey, layout, query]))
+  const id = useId()
+  // Reattach the width observer when the scroller appears or changes kind.
+  // Keep the probe in windowed mode while LastContent retains a previous list.
+  const listId = layout === 'list' && !loading && groups.some(group => group.count) ? id + (flatList ? '-flat' : '-grouped') : ''
+  const identifierColumn = useIdentifierColumnWidth(identifiers.values(), listId, JSON.stringify([viewerId, workspaceKey, layout, query]))
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const offsets: number[] = []; let offset = 0
   // Virtuoso includes headers in key indices but excludes them from content indices.
@@ -837,7 +841,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         const row = rowFor(issue, issuePageHierarchy(page!))
         return <><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><MyIssuesRow issue={row} active={rowProps.activeIssueId === issue.id} selected={rowProps.selectedIds?.has(issue.id)} displayProperties={rowProps.displayProperties} nestedLines={nested ? nestedPageLines(page!.items).get(issue.id) : undefined} propertyOptions={rowProps.propertyOptions} mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))} onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/></>
     }
-    const listProps = { className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
+    const listProps = { id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList
       ? <Virtuoso {...listProps} totalCount={counts[0]} computeItemKey={index => itemKey(listGroups[0].value, index)} itemContent={index => renderRow(index, 0)}/>
       : <GroupedVirtuoso {...listProps} groupCounts={counts} computeItemKey={index => {

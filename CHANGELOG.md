@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Paged issue lists size the identifier column without redrawing the first page.
 - Sidebar issue shortcuts load when you interact with the link.
 - Breadcrumb hints load on first interaction and follow the current link.
 - Confirmation dialogs wait for the first request before loading their controls.
