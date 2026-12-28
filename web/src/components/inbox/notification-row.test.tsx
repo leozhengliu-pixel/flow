@@ -1,8 +1,10 @@
 import { controlAnimationFrames } from '@/test/animation-frames'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
+import { I18nProvider, useI18n } from '@/i18n/i18n'
+import { THEME_CHANGE_EVENT } from '@/lib/theme'
 import { InboxNotificationList } from './notification-list'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { InboxNotificationRow, type InboxNotificationRowData } from './notification-row'
@@ -19,6 +21,65 @@ const notification: InboxNotificationRowData = {
   timestamp: 'Sep 12, 10:00',
   read: false,
 }
+
+describe('notification list updates', () => {
+  const actions = () => ({ onOpen: vi.fn(), onReadChange: vi.fn(), onDelete: vi.fn(), onSnooze: vi.fn(), onFavoriteChange: vi.fn() })
+
+  it('uses the current actions and order on an unchanged focused row', () => {
+    const first = actions(), next = actions()
+    const other = { ...notification, id: 'other' }
+    const { rerender } = render(<InboxNotificationList notifications={[notification, other]} {...first}/>)
+    const link = screen.getAllByRole('link')[0]
+    link.focus()
+    rerender(<InboxNotificationList notifications={[other, notification]} {...next}/>)
+    link.focus()
+    for (const key of ['Enter', 'u', 'Delete']) fireEvent.keyDown(link, { key })
+    fireEvent.keyDown(link, { key: 'f', altKey: true })
+    fireEvent.keyDown(link, { key: 'h' })
+    fireEvent.click(screen.getByRole('menuitem', { name: 'An hour from now' }))
+    link.focus()
+    fireEvent.keyDown(link, { key: 'ArrowUp' })
+    expect(next.onOpen.mock.calls).toEqual([[notification], [other]])
+    expect(next.onReadChange).toHaveBeenCalledWith(notification, true)
+    expect(next.onDelete).toHaveBeenCalledWith(notification)
+    expect(next.onFavoriteChange).toHaveBeenCalledWith(notification, true)
+    expect(next.onSnooze).toHaveBeenCalledWith(notification, 'hour')
+    for (const action of Object.values(first)) expect(action).not.toHaveBeenCalled()
+  })
+
+  it('updates status contrast and translated actions with unchanged inputs', async () => {
+    const root = document.documentElement
+    const { theme, locale: htmlLocale } = root.dataset
+    const lang = root.lang
+    const locale = localStorage.getItem('flow:locale')
+    onTestFinished(() => {
+      if (lang) root.lang = lang
+      else root.removeAttribute('lang')
+      if (htmlLocale) root.dataset.locale = htmlLocale
+      else delete root.dataset.locale
+      if (theme) root.dataset.theme = theme
+      else delete root.dataset.theme
+      if (locale) localStorage.setItem('flow:locale', locale)
+      else localStorage.removeItem('flow:locale')
+    })
+    root.dataset.theme = 'dark'
+    localStorage.setItem('flow:locale', 'en-US')
+    function SwitchLanguage() {
+      const { setLocale } = useI18n()
+      return <button onClick={() => setLocale('zh-CN')}>Switch</button>
+    }
+    const issueState = { id: 'backlog', name: 'Backlog', type: 'backlog', color: '#e2e2e2' } as const
+    render(<I18nProvider><SwitchLanguage/><InboxNotificationList notifications={[{ ...notification, issueState }]} {...actions()}/></I18nProvider>)
+    const circle = screen.getByRole('link').querySelector('circle')
+    expect(circle).toHaveAttribute('stroke', issueState.color)
+    root.dataset.theme = 'light'
+    act(() => { window.dispatchEvent(new Event(THEME_CHANGE_EVENT)) })
+    expect(circle?.getAttribute('stroke')).toMatch(/^lch/)
+    expect(screen.getByRole('button', { name: 'Snooze notification' })).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Switch'))
+    expect(await screen.findByRole('button', { name: '稍后提醒通知' })).toBeInTheDocument()
+  })
+})
 
 describe('inbox row hover actions', () => {
   async function openKeyboardSnooze() {
