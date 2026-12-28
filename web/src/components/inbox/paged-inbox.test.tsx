@@ -1,4 +1,3 @@
-import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { desktopInboxLink } from '@/hooks/use-desktop-notifications'
 import { parseAppRoute } from '@/lib/app-routes'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
@@ -504,53 +503,6 @@ describe('usePagedInbox', () => {
     act(() => { window.dispatchEvent(new Event('online')) })
     await waitFor(() => expect(result.current).toBe(2))
     expect(fetchInboxNotifications).toHaveBeenLastCalledWith('?limit=1')
-  })
-
-  it.each(['same', 'newer', 'earlier'])('checks the summary read against the reconnect event (%s)', async order => {
-    let answer!: (page: IssueQueryPage) => void
-    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-    const { result } = renderHook(() => usePagedInbox(inbox))
-    const eventId = 'reconnect'
-    const announce = () => fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, {
-      detail: { workspaceKey: 'workspace', force: true, eventId, reconnect: true },
-    }))
-    if (order !== 'earlier') announce()
-    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
-    if (order === 'earlier') announce()
-    const activity = (type: string, id: string) => fireEvent(window, new CustomEvent(INBOX_ACTIVITY_EVENT, {
-      detail: { type, id, aggregateId: pagedIssue.id, actorId: teammate.id },
-    }))
-    if (order === 'newer') activity('issue.updated', 'edit')
-    await act(async () => { activity('resync', eventId) })
-    expect(fetchInboxNotifications).toHaveBeenCalledTimes(2)
-    expect(listIssueRecords).toHaveBeenCalledTimes(order === 'same' ? 1 : 2)
-    const incoming = order === 'same' ? pagedIssue : { ...pagedIssue, title: 'Older title' }
-    await act(async () => { answer({ items: [incoming], hasMore: false, total: 1 }) })
-    expect(result.current.issues).toEqual([pagedIssue])
-  })
-
-  it('keeps the current summary read when a list refresh has no Inbox event', async () => {
-    let answer!: (page: IssueQueryPage) => void
-    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-    const { result } = renderHook(() => usePagedInbox(inbox))
-    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
-    fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } }))
-    await act(async () => { answer({ items: [pagedIssue], hasMore: false, total: 1 }) })
-    expect(result.current.issues).toEqual([pagedIssue])
-  })
-
-  it('ignores a pending summary when a live edit lands before the next notification page', async () => {
-    let answer!: (page: IssueQueryPage) => void
-    vi.mocked(listIssueRecords).mockImplementationOnce(() => new Promise(resolve => { answer = resolve }))
-    const { result } = renderHook(() => usePagedInbox(inbox))
-    await waitFor(() => expect(listIssueRecords).toHaveBeenCalledTimes(1))
-    fireEvent(window, new CustomEvent(INBOX_ACTIVITY_EVENT, {
-      detail: { type: 'issue.updated', aggregateId: pagedIssue.id, actorId: teammate.id },
-    }))
-    await act(async () => { answer({ items: [{ ...pagedIssue, title: 'Older title' }], hasMore: false, total: 1 }) })
-    expect(result.current.issues).toEqual([])
-    await act(async () => { await result.current.reload() })
-    expect(result.current.issues).toEqual([pagedIssue])
   })
 
   it.each(['before', 'after'])('resolves the issue when the old summary arrives %s the reloaded page', async order => {

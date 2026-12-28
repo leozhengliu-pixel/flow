@@ -7,7 +7,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Inbox reuses issue summaries already loading on reconnect and ignores replies superseded by live edits.
 - Closing the status menu returns to the issue preview without restarting its history request.
 - Returning to an initiative reuses unchanged project update indicators.
 - Grouped lists and boards keep the last page visible when a teammate moves an issue across page boundaries.

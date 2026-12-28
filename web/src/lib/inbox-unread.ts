@@ -1,4 +1,3 @@
-import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useEffect, useSyncExternalStore } from 'react'
 import { fetchInboxNotifications } from '@/lib/api'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
@@ -128,14 +127,6 @@ function set(next: State) {
 
 /** Dispatched by the app for realtime events that can change the viewer's inbox. */
 export const INBOX_ACTIVITY_EVENT = 'flow:inbox-activity'
-
-// A reconnect can be announced before the Inbox route mounts.
-let baseline: { workspaceKey: string; eventId: string } | undefined
-if (typeof window !== 'undefined') window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
-  const change = (event as CustomEvent<IssueQueryInvalidation>).detail
-  if (change?.reconnect && change.eventId) baseline = { workspaceKey: change.workspaceKey, eventId: change.eventId }
-})
-export const inboxSummaryBaseline = (workspace: string) => baseline?.workspaceKey === workspace ? baseline : undefined
 
 /**
  * New notifications are written inside other entity events (issue, comment,
