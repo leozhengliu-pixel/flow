@@ -276,8 +276,9 @@ it('handles Enter inside a nested option menu without reopening the parent choic
 
 it('wraps Page Up over three visible label rows when the groups contain more than a page of labels', async () => {
   const extra = Array.from({ length: 7 }, (_, index) => ({ ...options[0], id: 'extra-' + index, label: 'Extra ' + index }))
-  const { onChange } = renderMenu([], { options: [...options, ...extra] })
+  const { onChange } = renderMenu([], { options: [...options, ...extra], groupHeading: 'Workspace labels' })
   const { user, dialog } = await openMenu()
+  expect(within(dialog).getAllByRole('option')).toHaveLength(3)
   const input = within(dialog).getByRole('textbox')
   await user.click(input)
   await user.keyboard('{Home}{PageUp}')
