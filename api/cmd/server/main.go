@@ -4545,6 +4545,7 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 			return err
 		}
 		updates := data.InitiativeUpdates[id]
+		sortInitiativeUpdates(updates)
 		index := slices.IndexFunc(updates, func(item domain.InitiativeUpdate) bool { return item.ID == updateID })
 		if index < 0 {
 			return errNotFound
@@ -4558,10 +4559,15 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 		payload.Child.Entity = removed
 		updates = slices.Delete(updates, index, index+1)
 		data.InitiativeUpdates[id] = updates
-		initiative.Health = "noUpdate"
+		if index != 0 {
+			return nil
+		}
 		if len(updates) > 0 {
 			initiative.Health = updates[0].Health
+			initiative.UpdatedAt = updates[0].CreatedAt
+			return nil
 		}
+		initiative.Health = "noUpdate"
 		initiative.UpdatedAt = time.Now().UTC()
 		return nil
 	})
@@ -5189,6 +5195,7 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		updates := data.ProjectUpdates[projectID]
+		sortProjectUpdates(updates)
 		index := slices.IndexFunc(updates, func(update domain.ProjectUpdate) bool { return update.ID == updateID })
 		if index < 0 {
 			return errNotFound
