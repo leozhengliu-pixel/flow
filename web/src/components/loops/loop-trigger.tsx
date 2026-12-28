@@ -516,6 +516,16 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
   const timeLabel = timeOptions.find((option) => option.value === time)?.label ?? time;
   const unitLabel = units.find((item) => item.value === unit)?.label ?? unit;
   const weekdaySchedule = (unit === "day" || unit === "week") && weekdays.length > 0;
+  const chinese = locale === "zh-CN";
+  const displayDate = (value: string) => chinese
+    ? value.replace(/^(\d{4})-(\d{2})-(\d{2}).*$/, (_, year, month, day) => `${year} 年 ${Number(month)} 月 ${Number(day)} 日`)
+    : formatScheduleDate(value);
+  if (chinese && readOnly) {
+    const days = WEEKDAYS.filter(day => weekdays.includes(day.id)).map(day => t(day.short)).join("、");
+    const every = interval === 1 ? `每${t(unit)}` : `每 ${interval} ${t(unitLabel)}`;
+    const cadence = weekdaySchedule ? (interval === 1 ? `每${days}` : `${every}的${days}`) : every;
+    return <span data-i18n-ignore>从 {displayDate(start)}起，{cadence} {timeLabel}</span>;
+  }
   const setStart = (value: string) => {
     const next: Config = { ...config, startDate: value.slice(0, 10) };
     delete next.starting;
@@ -523,13 +533,13 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
   };
   return (
     <>
-      <span className="loops-sentence-text">{t("Starting")}</span>
+      <span className="loops-sentence-text">{chinese ? "从" : t("Starting")}</span>
       {readOnly ? (
-        <span className="loops-sentence-token">{formatScheduleDate(start)}</span>
+        <span className="loops-sentence-token">{displayDate(start)}</span>
       ) : (
-        <DateTimeControl className="loops-date-control" format={formatScheduleDate} label={t("Start date")} value={start} onChange={setStart} />
+        <DateTimeControl className="loops-date-control" locale={chinese ? locale : undefined} format={displayDate} label={t("Start date")} value={start} onChange={setStart} />
       )}
-      <span className="loops-sentence-text">{weekdaySchedule && interval === 1 && unit === "day" ? t("every weekday") : t("every")}</span>
+      <span className="loops-sentence-text">{chinese ? "起，每" : weekdaySchedule && interval === 1 && unit === "day" ? t("every weekday") : t("every")}</span>
       {!weekdaySchedule || unit !== "day" ? <>
         {readOnly ? (
           <span className="loops-sentence-token">{interval}</span>
@@ -554,7 +564,7 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
           <SelectControl className="loops-unit-select" label={t("Interval unit")} value={unit} onChange={(value) => onChange({ unit: value, ...(value === "week" || value === "day" ? {} : { weekdays: undefined }) })} options={units.map((item) => ({ value: item.value, label: t(item.label) }))} />
         )}
       </> : null}
-      <span className="loops-sentence-text">{t("at")}</span>
+      {!chinese && <span className="loops-sentence-text">{t("at")}</span>}
       {readOnly ? (
         <span className="loops-sentence-token">{timeLabel}</span>
       ) : (
@@ -562,7 +572,7 @@ function ScheduleSentence({ config, onChange, readOnly }: { config: Config; onCh
       )}
       {(unit === "week" || (unit === "day" && weekdays.length > 0)) && (!readOnly || weekdays.length > 0) && (
         <span className="loops-weekdays" role="group" aria-label={t("Weekdays")}>
-          <span className="loops-sentence-text">{t("On")}</span>
+          {!chinese && <span className="loops-sentence-text">{t("On")}</span>}
           {WEEKDAYS.map((day) => {
             const active = weekdays.includes(day.id);
             if (readOnly)
