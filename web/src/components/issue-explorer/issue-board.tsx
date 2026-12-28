@@ -313,7 +313,7 @@ export function HiddenBoardColumns({ groups, onShowGroup }: { groups: MyIssuesGr
           <strong>{t('Hidden columns')}</strong>
         </button>
       </div>
-      {!hiddenCollapsed&&<div className={styles.hiddenList}>{groups.map(group=><button className={styles.hiddenStatus} key={group.id} type="button" data-board-hidden-status onClick={()=>onShowGroup?.(group.id)}><div className={styles.hiddenStatusCard}><StatusIcon state={{...group.state,id:group.id,name:group.translatableLabel || group.state ? t(group.label):group.label,type:group.stateType??'unstarted',color:group.state?.color??'var(--status-neutral)'}} size={14}/><span className={styles.hiddenStatusName} data-i18n-ignore>{group.translatableLabel || group.state ? t(group.label):group.label}</span><b><span className={styles.desktopIcon}><EstimateIcon size={14}/></span><span className={styles.phoneIcon}><BoardWarningIcon size={14}/></span><span>{group.totalCount ?? group.issues.length}</span></b></div></button>)}</div>}
+      {!hiddenCollapsed&&<div className={styles.hiddenList}>{groups.map(group=><button className={styles.hiddenStatus} key={group.id} type="button" data-board-hidden-status onClick={()=>onShowGroup?.(group.id)}><div className={styles.hiddenStatusCard}><StatusIcon state={{...group.state,id:group.id,name:group.state?.name??group.label,type:group.stateType??group.state?.type??'unstarted',color:group.state?.color??'var(--status-neutral)'}} size={14}/><span className={styles.hiddenStatusName} data-i18n-ignore>{group.translatableLabel || group.state ? t(group.label):group.label}</span><b><span className={styles.desktopIcon}><EstimateIcon size={14}/></span><span className={styles.phoneIcon}><BoardWarningIcon size={14}/></span><span>{group.totalCount ?? group.issues.length}</span></b></div></button>)}</div>}
     </section>
 }
 
@@ -403,7 +403,7 @@ export function IssueBoardGroupHeader({group,estimateSum,createIssueLabel='Add n
   return <div className={styles.columnHeaderWrap} data-board-column-header>
       <header className={styles.columnHeader}>
         {group.stateType && <StatusIcon
-          state={{ id: group.id, teamId: group.state?.teamId, name: group.label, type: group.stateType, color: group.state?.color ?? 'var(--status-neutral)' }}
+          state={{ id: group.id, teamId: group.state?.teamId, name: group.state?.name ?? group.label, type: group.stateType, color: group.state?.color ?? 'var(--status-neutral)' }}
           size={14}
         />}
         {group.color && <span className={styles.columnDot} style={{ '--group-label-color': labelColors.dot(group.color) } as CSSProperties} aria-hidden="true"/>}

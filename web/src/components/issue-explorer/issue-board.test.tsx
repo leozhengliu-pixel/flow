@@ -306,3 +306,17 @@ it('names card priority, cycle and linked pull requests in Chinese', ({ onTestFi
   expect.soft(screen.queryByLabelText('更改周期。当前周期为 Iteration 1')).toBeInTheDocument()
   expect(screen.queryByTitle('关联的拉取请求')).toHaveAttribute('aria-label', '关联的拉取请求')
 })
+
+it('keeps the same progress icon when a review column is hidden', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const state = { ...row.state, name: 'Review' }
+  const board = (hiddenGroupIds: string[]) => <I18nProvider><IssueBoard hiddenGroupIds={hiddenGroupIds}
+    groups={[{ id: state.id, label: state.name, state, stateType: state.type, issues: [row] }]}
+    properties={new Set()} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>
+  const { container, rerender } = render(board([]))
+  const progress = container.querySelector('[data-board-column] .status-glyph circle:last-of-type')!.getAttribute('stroke-dashoffset')
+  expect(Number(progress)).toBeCloseTo(Math.PI * .97)
+  rerender(board([state.id]))
+  expect(container.querySelector('[data-board-hidden-status] .status-glyph circle:last-of-type')).toHaveAttribute('stroke-dashoffset', progress)
+})
