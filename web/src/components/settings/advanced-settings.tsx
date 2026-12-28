@@ -785,7 +785,7 @@ function MigrationAssistant({
                   <button
                     className="settings-action"
                     onClick={() =>
-                      void inviteMigrationUsers(job.id).then(setJob)
+                      void inviteMigrationUsers(job.id).then(setJob).catch(error => toast.error(error instanceof Error ? error.message : "Migration failed"))
                     }
                   >
                     <UserRoundPlus size={14} />
