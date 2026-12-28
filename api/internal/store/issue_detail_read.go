@@ -206,10 +206,12 @@ func (s *SQLiteStore) TextIssueRecords(ctx context.Context, q IssueRecordQuery, 
 	column := "i.id"
 	if identifiers {
 		column = "i.identifier"
-		where += " AND NOT EXISTS (SELECT 1 FROM issue_records shadow WHERE shadow.workspace_key=i.workspace_key AND shadow.id=i.identifier)"
 	}
-	prefix, params := issueAccessCTE(q)
 	selection, values := bindList(column, keys)
+	if identifiers {
+		selection += " AND NOT EXISTS (SELECT 1 FROM issue_records shadow WHERE shadow.workspace_key=i.workspace_key AND shadow.id=i.identifier)"
+	}
+	prefix, params := issueSelectedAccessCTE(q, selection, values)
 	statement := prefix + "SELECT " + column + ",i.data FROM issue_records i WHERE " + where + " AND " + selection + " AND " + metadataByteLength(s.dialect, "i.data") + "<=?"
 	rows, err := queryContentRecords[domain.Issue](ctx, s, statement, append(append(append(params, args...), values...), MetadataRecordPageMaxBytes/len(keys))...)
 	if err != nil {

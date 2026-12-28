@@ -211,7 +211,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "059ce859bb34fe089630c83913fb6764af0a332a60b60a09050c88f86e1f3fc2",
+		"issue_query.go": "9c7deb5ccc1609dc7168522911368ed282b70143824a4bfce3a32f0bfc9b4295",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -459,7 +459,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
-		"issue_detail_read.go": "011b6fe44c4eb31a5b938d0cf3f01b3c0cc4a88853bf32842a3531614507b495",
+		"issue_detail_read.go": "d5a80db1b343bc4ccd0733dbd0544814bb96718c2023e7536d326566de7c4957",
 		// Project detail retains its source before the stamp. The snapshot
 		// releases it at transaction end. The detail owner takes a separate
 		// reference only after checking the stamp and live project count.
