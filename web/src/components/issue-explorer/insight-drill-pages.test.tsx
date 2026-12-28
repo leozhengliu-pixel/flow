@@ -471,3 +471,34 @@ it.each(layouts)('keeps one immediate total through a local %s refresh and renew
     expect(screen.getByRole('option', { name: /High/ })).toBeVisible()
   } finally { vi.useRealTimers() }
 })
+
+it('settles delayed Assigned reads with a relative filter and subgroups', async () => {
+  const data = makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  localStorage.setItem('workspace:my-issues:assigned:filters', JSON.stringify([
+    { id: 'recent', field: 'dates', fieldLabel: 'Dates', operator: 'is', value: 'created:-1w', valueLabel: '1 week ago' },
+  ]))
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 1))
+    return { items: [makeIssue({ createdAt: new Date(2026, 10, 2, 10).toISOString() })], total: 1, hasMore: false }
+  })
+  vi.useFakeTimers({ now: new Date(2026, 10, 2, 11) })
+  try {
+    const refresh = showPage('assigned', data, { grouping: 'status', subGrouping: 'priority' })
+    for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    expect(records).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(records.mock.calls[0][0]?.filter)).toContain('createdAt')
+    expect(screen.getByText('Test issue')).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(600000) })
+    const issues = [makeIssue({ id: 'other', title: 'Updated' })]
+    linkRemoteIssues(data.issues, issues)
+    refresh({ issues })
+    expect(records).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Test issue')).toBeVisible()
+    await act(async () => { await vi.advanceTimersByTimeAsync(new Date().setHours(24, 0, 0, 0) - Date.now()) })
+    for (let i = 0; i < 5; i++) await act(async () => { await vi.advanceTimersByTimeAsync(2) })
+    expect(records).toHaveBeenCalledTimes(2)
+    expect(records.mock.calls[1][0]?.filter).not.toEqual(records.mock.calls[0][0]?.filter)
+    fireEvent.click(within(screen.getByText('Test issue').closest('a')!).getByRole('checkbox'))
+    expect(screen.getByRole('toolbar', { name: '1 selected issue' })).toBeVisible()
+  } finally { vi.useRealTimers() }
+})

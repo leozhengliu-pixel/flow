@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- My Issues keeps the same relative date filter while grouped results load.
 - Filtered lists and boards show matching issues or a loading error while the hidden issue count is still being fetched.
 - Filtered lists and boards share a date cutoff for rows and totals. They refresh in place at local midnight and keep your page when you return to the tab.
 - A focused issue title follows teammates’ renames until you start typing.
