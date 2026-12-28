@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Copying an initiative view keeps the project filter you’re typing in another view.
 - After a reload, boards and cycle lists reopen the issue picker under the same label with your search intact.
 - When a view finishes creating or copying, you stay on the view or draft you’ve since opened.
 - Changing a column in a shared issue view keeps your other column choices personal.

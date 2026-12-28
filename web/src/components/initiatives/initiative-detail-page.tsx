@@ -1,3 +1,4 @@
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useServerDraft } from '@/hooks/use-server-draft'
 import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
@@ -205,12 +206,14 @@ export function InitiativeDetailPage(props: Props) {
     onTabChange={changeTab} onCreateLabel={createLabel}/>)
   const projectLabels = useMemo(() => labelsForResource(props.labels, 'project', props.labelGroups), [props.labelGroups, props.labels])
 
-  // Opening a stored view (or a changed copy of it) loads its roadmap settings.
-  const [appliedView, setAppliedView] = useState<InitiativeStoredView>()
-  if (activeView !== appliedView) {
-    setAppliedView(activeView)
-    if (activeView) { setRoadmapQuery(activeView.query); setRoadmapZoom(activeView.zoom); setRoadmapHealth(activeView.health); setRoadmapProperties(activeView.properties) }
-  }
+  // Follow each saved field independently while another setting is being edited.
+  const viewId = activeView?.id
+  useResetOnChange([viewId, activeView?.query], () => { if (activeView) setRoadmapQuery(activeView.query) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.zoom], () => { if (activeView) setRoadmapZoom(activeView.zoom) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.health], () => { if (activeView) setRoadmapHealth(activeView.health) }, { runOnMount: true })
+  useResetOnChange([viewId, activeView?.properties.health, activeView?.properties.priority, activeView?.properties.lead], () => {
+    if (activeView) setRoadmapProperties(activeView.properties)
+  }, { runOnMount: true })
 
   const createStoredView = async (draft: InitiativeViewDraft) => {
     const visit = editVisit.current

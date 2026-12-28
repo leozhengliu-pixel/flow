@@ -32,9 +32,9 @@ function viewEditor(route: Partial<Parameters<typeof InitiativeDetailPage>[0]> =
   const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const save = vi.fn().mockResolvedValue(undefined)
-  const page = (name: string, description = 'Old', color = '#123456', id = data.savedViews[0].id) => {
+  const page = (name: string, description = 'Old', color = '#123456', id = data.savedViews[0].id, copies: typeof data.savedViews = []) => {
     const savedViews = !name ? [] : [{ ...data.savedViews[0], id, name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
-    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save, ...route } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews: [...savedViews, ...copies], onUpdateSavedView: save, ...route } as unknown as Parameters<typeof InitiativeDetailPage>[0]
     return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
   }
   const { rerender } = render(page('Original'))
@@ -253,23 +253,44 @@ it.for(['new', 'view'] as const)('keeps the next initiative %s open after a late
     tab: 'view' as 'view' | 'new', viewId: 'first', onOpenView: vi.fn(),
     onCreateSavedView: vi.fn(),
   }
-  const { page, rerender, user, data } = viewEditor(route)
-  route.onCreateSavedView.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(data.savedViews[0]) }))
+  const { page, rerender, user, data, save } = viewEditor(route)
+  route.onCreateSavedView.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(copy) }))
   rerender(page('Original', undefined, undefined, 'first'))
   Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
   fireEvent.contextMenu(screen.getByRole('link', { name: 'Original' }), { clientX: 40, clientY: 40 })
   await user.click(await screen.findByRole('menuitem', { name: /Duplicate…/ }))
   expect(route.onCreateSavedView).toHaveBeenCalledOnce()
+  const copy = { ...data.savedViews[0], ...route.onCreateSavedView.mock.calls[0][0], id: 'copy' }
   route.tab = tab
   route.viewId = 'second'
   rerender(page('Next', undefined, undefined, 'second'))
   Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
   if (tab === 'new') await user.type(screen.getByLabelText('All projects'), 'Latest')
+  let complete!: () => void
+  if (tab === 'view') {
+    save.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve }))
+    await user.click(screen.getByRole('button', { name: 'Add filter' }))
+    const input = await screen.findByLabelText('Filter projects')
+    await user.click(input)
+    await user.paste('Latest')
+    expect(save).toHaveBeenCalledOnce()
+  }
   await act(async () => finish())
+  rerender(page('Next', undefined, undefined, 'second', [copy]))
   if (tab === 'new') {
     expect(screen.getByLabelText('All projects')).toHaveValue('Latest')
     expect(screen.getByLabelText('All projects')).toHaveFocus()
-  } else expect(screen.getByRole('link', { name: 'Next' })).toHaveAttribute('aria-current', 'page')
+  } else {
+    expect(screen.getByRole('link', { name: 'Next', hidden: true })).toHaveAttribute('aria-current', 'page')
+    expect(save).toHaveBeenCalledOnce()
+    const input = screen.getByLabelText('Filter projects')
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('Latest')
+    await user.keyboard('x')
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]).toMatchObject(['second', { display: { query: 'Latestx' } }])
+    await act(async () => complete())
+  }
   expect(route.onOpenView).not.toHaveBeenCalled()
 })
 
