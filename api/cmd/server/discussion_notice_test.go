@@ -564,3 +564,111 @@ func discussionCostSamples(t *testing.T, sizes []discussionSize, samples int, op
 		t.Log(line)
 	}
 }
+
+func postDiscussionComment(t *testing.T, ctx context.Context, f scalePlatformFixture, issue, body, key string) domain.Comment {
+	t.Helper()
+	path := "/api/issues/" + issue + "/comments"
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
+	r.Header = scaleSmallReadRequest(f, path).Header
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Idempotency-Key", key)
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	var comment domain.Comment
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &comment) != nil || comment.ID == "" {
+		t.Fatalf("comment create returned HTTP %d: %.160s", w.Code, w.Body)
+	}
+	return comment
+}
+
+func TestDiscussionCreateRetriesUnreadSelection(t *testing.T) {
+	var sizes []discussionSize
+	for _, name := range []string{"read", "unread", "firstDelivery", "lastDelivery"} {
+		sizes = append(sizes, discussionSize{recipients: 5, suffix: name})
+	}
+	f, db := discussionFixture(t, sizes, false)
+	ws := f.data.Workspace.URLKey
+	peer := f.repository
+	if db.driver != "sqlite" {
+		peer = openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	}
+	for _, size := range sizes {
+		t.Run(size.suffix, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			issue := size.issue()
+			id := "notice_" + issue + "_0000"
+			var owner string
+			if err := db.QueryRow("SELECT owner_id FROM workspace_content_records WHERE workspace_key=? AND kind='notification' AND id=?", ws, id).Scan(&owner); err != nil {
+				t.Fatal(err)
+			}
+			setRead := func(read bool) {
+				n, err := peer.UpdateNotificationRecord(ctx, ws, owner, id, "notification.updated", nil, func(n *domain.Notification) {
+					n.UpdatedAt = time.Now().UTC()
+					n.ReadAt = nil
+					if read {
+						n.ReadAt = &n.UpdatedAt
+					}
+				})
+				if err != nil || (n.ReadAt != nil) != read {
+					t.Fatalf("peer read=%t: %v", read, err)
+				}
+			}
+			if size.suffix == "unread" {
+				setRead(true)
+			}
+			counts, changed := 0, false
+			observed := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				unread := strings.Contains(q, "kind='notification'") && strings.Contains(q, "status='unread'")
+				if unread && strings.HasSuffix(q, ") discussion_selection") {
+					counts++
+				}
+				if changed || counts != 1 || db.driver == "sqlite" {
+					return
+				}
+				switch size.suffix {
+				case "read", "unread":
+					if unread && strings.HasPrefix(q, "SELECT CASE WHEN ") {
+						changed = true
+						setRead(size.suffix == "read")
+					}
+				default:
+					if strings.HasPrefix(q, "SELECT 0 AS ordinal,") && len(args) == 50 && args[2] == "delivery" {
+						changed = true
+						at := 4
+						if size.suffix == "lastDelivery" {
+							at = len(args) - 1
+						}
+						result, err := db.Exec("DELETE FROM workspace_content_records WHERE workspace_key=? AND kind='delivery' AND id=?", ws, args[at])
+						if err != nil {
+							t.Fatal(err)
+						}
+						if n, err := result.RowsAffected(); err != nil || n != 1 {
+							t.Fatalf("removed %d deliveries: %v", n, err)
+						}
+					}
+				}
+			})
+			const body = `{"body":"New comment"}`
+			first := postDiscussionComment(t, observed, f, issue, body, issue)
+			replayed := postDiscussionComment(t, ctx, f, issue, body, issue)
+			want := 2
+			if db.driver == "sqlite" {
+				want = 1 // The SQLite transaction already holds the writer lock.
+			}
+			if counts != want || changed != (want == 2) || first.ID != replayed.ID {
+				t.Fatalf("counts=%d peer=%t replay=%t", counts, changed, first.ID == replayed.ID)
+			}
+			var comments int
+			if err := db.QueryRow("SELECT COUNT(*) FROM workspace_content_records WHERE workspace_key=? AND kind='comment' AND resource_id=?", ws, issue).Scan(&comments); err != nil || comments != 2 {
+				t.Fatalf("comments including root=%d: %v", comments, err)
+			}
+			if changed && size.suffix == "read" {
+				n, err := peer.NotificationRecord(ctx, ws, owner, id)
+				if err != nil || n.ReadAt == nil || n.OccurrenceCount != 1 {
+					t.Fatalf("read notice changed: count=%d err=%v", n.OccurrenceCount, err)
+				}
+			}
+		})
+	}
+}

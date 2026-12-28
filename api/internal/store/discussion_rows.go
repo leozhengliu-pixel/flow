@@ -180,6 +180,9 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		}
 		if int64(len(headers)) >= count || !id.Valid || !resource.Valid || !size.Valid || int64(len(id.String)) > idSize || int64(len(resource.String)) > resourceSize || size.Int64 < 0 {
 			rows.Close()
+			if int64(len(headers)) >= count || !id.Valid || !resource.Valid {
+				return nil, r.incomplete(false)
+			}
 			return nil, io.ErrUnexpectedEOF
 		}
 		if size.Int64 > int64(metadataWorkBytes())/16 {
@@ -193,7 +196,7 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		return nil, err
 	}
 	if int64(len(headers)) != count {
-		return nil, io.ErrUnexpectedEOF
+		return nil, r.incomplete(false)
 	}
 	return headers, nil
 }
@@ -238,12 +241,10 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 			rows.Close()
 			return err
 		}
-		// At read committed, a read or delivery update can resize the
-		// payload between its header and this bounded fetch.
-		if r.tx.issueInbox != nil && (kind == "notification" || kind == "delivery") &&
-			ordinal == len(bodies) && ordinal < len(headers) && size.Valid && size.Int64 != headers[ordinal].size {
+		// An intervening commit can remove a row or resize its payload.
+		if ordinal >= len(bodies) && ordinal < len(headers) && size.Valid && (ordinal != len(bodies) || size.Int64 != headers[ordinal].size) {
 			rows.Close()
-			return ErrConcurrentWrite
+			return r.incomplete(false)
 		}
 		if ordinal != len(bodies) || ordinal >= len(headers) || !size.Valid || size.Int64 != headers[ordinal].size || int64(len(body)) != headers[ordinal].size {
 			rows.Close()
@@ -261,7 +262,7 @@ func (r *issueMutationRows) discussionPayloads(ctx context.Context, kind string,
 		return err
 	}
 	if len(bodies) != len(headers) {
-		return io.ErrUnexpectedEOF
+		return r.incomplete(false)
 	}
 	rawCost := uint64(len(bodies))*uint64(reflect.TypeFor[[]byte]().Size())*2 + 4096
 	for _, body := range bodies {
