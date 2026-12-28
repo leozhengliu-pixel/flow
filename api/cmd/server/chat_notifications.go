@@ -255,8 +255,12 @@ func (s *server) queueChatDomainEvent(ctx context.Context, workspace string, eve
 			} else {
 				reason = chatBindingScopeBlock(projectMetadata, binding)
 			}
-			if reason == "" && !s.chatBindingAuthorizerValid(ctx, workspace, binding) {
-				reason = domain.ChatBindingBlockedAuthorizer
+			if reason == "" {
+				if err := s.checkChatBindingAuthorizer(ctx, workspace, binding); accessReadFailed(err) {
+					return err // The event stays queued.
+				} else if err != nil {
+					reason = domain.ChatBindingBlockedAuthorizer
+				}
 			}
 			concerns := chatEventConcernsBinding(projectMetadata, binding, event, kinds, issue)
 			if reason == "" && concerns {

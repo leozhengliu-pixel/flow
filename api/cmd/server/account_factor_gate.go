@@ -94,11 +94,16 @@ func (s *server) authorizeAccountFactorChange(w http.ResponseWriter, r *http.Req
 		return false
 	}
 	enrolled := false
-	for _, passkey := range s.accountPasskeys(user.ID) {
+	passkeys, err := s.accountPasskeys(r.Context(), user.ID)
+	for _, passkey := range passkeys {
 		if passkey.key.UserID == user.ID {
 			enrolled = true
 			break
 		}
+	}
+	if !enrolled && err != nil {
+		writePasskeysUnavailable(w, err) // An unread passkey would still be a second factor.
+		return false
 	}
 	now := time.Now()
 	if !enrolled {

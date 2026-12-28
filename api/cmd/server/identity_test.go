@@ -41,7 +41,7 @@ func TestScaleIdentityDifferential(t *testing.T) {
 					}
 					allowed := s.authorizeAuthenticationPolicy(w, r, data, role)
 					binding := domain.ChatBinding{TeamID: f.public, Authorization: &domain.ChatBindingAuthorization{UserID: user.ID, PrivateTeam: true}}
-					outcomes = append(outcomes, []any{allowed, w.Code, policyDifferentialResponse(t, w, false), s.codingMemberRoleOf(workspace, user.ID), s.chatBindingAuthorizerValid(t.Context(), workspace, binding), s.scimRole(workspace, "developer"), s.scimRole(workspace, "invalid"), normalizePolicyJSON(t, s.scimWorkspaceSettings(workspace), false)})
+					outcomes = append(outcomes, []any{allowed, w.Code, policyDifferentialResponse(t, w, false), codingRoleForTesting(t, s, workspace, user.ID), s.chatBindingAuthorizerValid(t.Context(), workspace, binding), s.scimRole(workspace, "developer"), s.scimRole(workspace, "invalid"), normalizePolicyJSON(t, s.scimWorkspaceSettings(workspace), false)})
 				}
 				if !reflect.DeepEqual(outcomes[0], outcomes[1]) {
 					t.Fatalf("identity differential: %s", policyFirstDifference(outcomes[0], outcomes[1]))
@@ -57,7 +57,7 @@ func TestScaleIdentityDifferential(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if services[0].codingMemberRoleOf(workspace, userID) != services[1].codingMemberRoleOf(workspace, userID) {
+			if codingRoleForTesting(t, services[0], workspace, userID) != codingRoleForTesting(t, services[1], workspace, userID) {
 				t.Fatal("coding role changed for suspended/missing principal")
 			}
 		}
