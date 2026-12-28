@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -18,6 +18,7 @@ afterEach(() => {
   clearPagedIssueListCache()
   localStorage.clear()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 const pages = ['workspace', 'assigned'] as const
@@ -30,7 +31,7 @@ function showPage(page: typeof pages[number] | 'activity', data: BootstrapData, 
   render(<MemoryRouter><I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
     {page === 'workspace'
       ? <IssueExplorerPage {...props} scope={{ kind: 'workspace' }} view="all" viewHref={view => `#${view}`} onNavigateView={vi.fn()}/>
-      : <MyIssuesPage {...props} initialView={page}/>}
+      : <MyIssuesPage {...props} initialView={page} renderIssuePreview={issue => <div>Preview {issue.identifier}</div>}/>}
   </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider></MemoryRouter>)
 }
 
@@ -95,4 +96,45 @@ it.each(['workspace', 'activity'] as const)('keeps the My activity date in a pag
   expect(counts()).toEqual([1, 2, 0])
   expect(screen.queryByLabelText('No activity')).toBeNull()
   expect(screen.getByLabelText(/^My activity /)).toHaveAttribute('datetime', activityDate)
+})
+
+async function splitDrill() {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 801px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+  const first = makeIssue({ priority: 1 })
+  const second = makeIssue({ id: 'other', identifier: 'TST-2', title: 'Insights only', priority: 2 })
+  const counts = pagedReads(first, [first, second])
+  showPage('assigned', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout: 'split' })
+  expect(await screen.findByText('Preview TST-1')).toBeVisible()
+  expect(counts()).toEqual([1, 1, 0])
+  await drillStatus()
+  const link = screen.getByText(second.title).closest('a')!
+  expect(counts()).toEqual([1, 2, 0])
+  return { counts, link, second }
+}
+
+it.each(['click', 'keyboard'])('previews a drill match beyond the loaded page by %s', async method => {
+  const { counts, link } = await splitDrill()
+  await act(async () => {
+    if (method === 'click') fireEvent.click(link)
+    else fireEvent.keyDown(document.body, { key: 'j' })
+  })
+  expect(link).toHaveAttribute('data-active', 'true')
+  expect.soft(counts()).toEqual([1, 2, 1])
+  expect(screen.getByText('Preview TST-2')).toBeVisible()
+  fireEvent.keyDown(document.body, { key: 'k' })
+  expect(screen.getByText('Preview TST-1')).toBeVisible()
+  expect(counts()).toEqual([1, 2, 1])
+})
+
+it('cancels the missing preview when the selection moves back to a loaded issue', async () => {
+  const { link, second, counts } = await splitDrill()
+  let finish!: (issue: typeof second) => void
+  const fetchIssue = vi.mocked(api.fetchIssueRecord).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  fireEvent.click(link)
+  expect(screen.getByLabelText('Issue TST-2')).toBeVisible()
+  fireEvent.keyDown(document.body, { key: 'k' })
+  expect(fetchIssue.mock.lastCall?.[1]?.aborted).toBe(true)
+  await act(async () => finish(second))
+  expect(screen.getByText('Preview TST-1')).toBeVisible()
+  expect(counts()).toEqual([1, 2, 1])
 })

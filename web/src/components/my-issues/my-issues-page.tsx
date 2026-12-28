@@ -240,8 +240,21 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     return () => removeEventListener('keydown', onKey)
   }, [previewIssueId, split, splitRowIds, usesPagedList])
   const splitProperties = useMemo(() => new Set([...controller.display.properties].filter(property => property === 'id' || property === 'status' || property === 'priority' || property === 'assignee')), [controller.display.properties])
-  const previewIssue = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
-  const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : undefined
+  const loadedPreview = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
+  const drillRow = split && drillRows && !loadedPreview && previewIssueId && splitRowIds.includes(previewIssueId) ? drillRows.find(row => row.id === previewIssueId) : undefined
+  const missingId = drillRow?.id
+  const [drillPreview, setDrillPreview] = useState<Issue>()
+  if (drillPreview && drillPreview.id !== missingId) setDrillPreview(undefined)
+  useEffect(() => {
+    if (!missingId) return
+    const request = new AbortController()
+    void fetchIssueRecord(missingId, request.signal, workspaceSlug).then(issue => {
+      if (!request.signal.aborted) setDrillPreview(issue)
+    }).catch(() => { if (!request.signal.aborted) toast.error('Could not load issue') })
+    return () => request.abort()
+  }, [missingId, workspaceSlug])
+  const previewIssue = loadedPreview ?? (drillPreview?.id === missingId ? drillPreview : undefined)
+  const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : drillRow
   const openRow = (row: MyIssuesRowData) => {
     // The issue's list position spans every visible group.
     const sequence = boundedIssueSequence(displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), row.id)
