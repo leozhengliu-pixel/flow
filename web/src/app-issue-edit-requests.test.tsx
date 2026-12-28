@@ -555,6 +555,17 @@ it('counts issue action reads when the writer replaces an optimistic comment', a
   expect(reads).toEqual([endpoint])
 })
 
+it('keeps the cycle detail deadline while hidden in StrictMode', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const read = vi.fn(async () => Response.json({ version: 1 }))
+  vi.stubGlobal('fetch', read)
+  const view = renderHook(() => useCycleGraph('one', 'initial'), { reactStrictMode: true })
+  await advance(250)
+  expect(read).toHaveBeenCalledOnce()
+  expect(view.result.current.graph).toMatchObject({ version: 1 })
+})
+
 it('combines live timeline graphs, catches up on return and keeps local deadlines', async () => {
   vi.useFakeTimers()
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')

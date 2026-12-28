@@ -130,8 +130,7 @@ export function ProjectDetailPage(props: ProjectDetailProps) {
   const previousIssues = useRef(issues);
   const summaries = useMemo(() => liveReads(signal => fetchProjectIssueSummary(project.id, signal).then(
     value => { if (!signal.aborted) setIssueSummary(value) },
-    error => { if (!signal.aborted) toast.error('Could not load project issue totals', { description: error.message }) },
-  )), [project.id]);
+  ), error => toast.error('Could not load project issue totals', { description: error instanceof Error ? error.message : undefined })), [project.id]);
   useEffect(() => summaries.cancel, [summaries, props.issueData?.issueCollectionPaged, props.issueData?.issueCollectionRevision]);
   useEffect(() => {
     if (!props.issueData?.issueCollectionPaged) return;

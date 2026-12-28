@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
 import { expireProjectProgress } from '@/components/project-detail/use-project-progress-history'
 import { I18nProvider } from '@/i18n/i18n'
+import { toast } from '@/lib/toast'
 import { projectPath } from '@/lib/app-routes'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { ProjectDetailPage } from '@/lib/route-pages'
@@ -147,6 +148,34 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
     payload: { progressHistory: true, entity: { ...openProject, issueCount: 0 } } })
   return { data, rows, server, complete, counts, history, summary, groups, records, badge, triage, points, deliver, issueEvent, worker, stream }
 }
+
+it('keeps the project removal deadline while hidden', async () => {
+  const { server, counts, summary, deliver, issueEvent } = await openPage('overview')
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  await deliver(issueEvent)
+  expect(counts[summary]).toBeUndefined()
+  server.total--
+  await deliver({ ...issueEvent, id: '42', type: 'issue.deleted', payload: { deleted: true } })
+  expect(stats()).toHaveTextContent('Scope1999')
+  expect(counts[summary]).toBe(1)
+})
+
+it('reports only the final project failure when another edit is waiting', async () => {
+  const { deliver, issueEvent, summary } = await openPage('overview')
+  const error = vi.spyOn(toast, 'error').mockReturnValue('error')
+  const original = fetch
+  let finish!: (response: Response) => void
+  const read = vi.fn<() => Promise<Response>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(Response.json({ error: 'Latest' }, { status: 503 }))
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) => url === summary ? read() : original(url, init))
+  await deliver(issueEvent)
+  await deliver({ ...issueEvent, id: '42', payload: { entity: { ...issueEvent.payload.entity, version: 3 } } })
+  await act(async () => finish(Response.json({ error: 'Earlier' }, { status: 403 })))
+  await advance(2500)
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(error.mock.calls).toEqual([['Could not load project issue totals', { description: 'Latest' }]])
+})
 
 it('combines live project totals, catches up on return and counts own edits immediately', async () => {
   const { server, counts, summary, deliver, issueEvent } = await openPage('overview')
