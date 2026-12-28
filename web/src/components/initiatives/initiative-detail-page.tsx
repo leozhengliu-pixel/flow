@@ -1,3 +1,4 @@
+import { useBlurText } from '@/hooks/use-blur-text'
 import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -48,7 +49,7 @@ import { initiativeProjectIds } from './initiative-hierarchy'
 import { labelsForResource } from '@/lib/labels'
 import { useI18n } from '@/i18n/i18n'
 import { useCurrentTime } from '@/hooks/use-current-time'
-import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
+import { useStableCallback } from '@/hooks/use-latest-ref'
 import { ProjectsPageEmptyIcon } from '@/components/projects-page/projects-page-empty-icon'
 import { MentionTextField } from '@/components/editor/mention-text-field'
 import './initiatives.css'
@@ -768,8 +769,14 @@ function StoredViewDeleteDialog({ view, open, onOpenChange, onDelete }: { view?:
   return <Dialog.Root onOpenChange={next => { onOpenChange(next); if (!next) setDeleting(false) }} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-view-delete-description" className="li-delete-dialog"><Dialog.Title>Delete the view “<span data-i18n-ignore>{view.name}</span>”?</Dialog.Title><Dialog.Description className="sr-only" id="initiative-view-delete-description">This saved initiative view will be permanently deleted.</Dialog.Description><footer><Dialog.Close asChild><button disabled={deleting} type="button">Cancel</button></Dialog.Close><button autoFocus disabled={deleting} onClick={() => { setDeleting(true); void onDelete().finally(() => setDeleting(false)) }} type="button">Delete view</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 
-function InitiativeEditableText({ value, placeholder, label, className, onCommit }: { value: string; placeholder?: string; label: string; className: string; onCommit: (value: string) => void }) { const [draft, setDraft] = useState(value); const [draftSource, setDraftSource] = useState(value); if (draftSource !== value) { setDraftSource(value); setDraft(value) } return <input aria-label={label} className={className} placeholder={placeholder} value={draft} onChange={event => setDraft(event.target.value)} onBlur={() => { if (draft.trim() !== value && draft.trim()) onCommit(draft.trim()) }} onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setDraft(value); event.currentTarget.blur() } }}/>}
-export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => void; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) { const [draft, setDraft] = useState(value); const [draftSource, setDraftSource] = useState(value); if (draftSource !== value) { setDraftSource(value); setDraft(value) } const latest = useLatestRef(draft); return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} value={draft} onChange={setDraft} onBlur={() => { if (latest.current !== value) onCommit(latest.current) }}/>}
+function InitiativeEditableText({ value, placeholder, label, className, onCommit }: { value: string; placeholder?: string; label: string; className: string; onCommit: (value: string) => void }) {
+  const input = useBlurText(value, onCommit)
+  return <input aria-label={label} className={className} placeholder={placeholder} {...input}/>
+}
+export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => void; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) {
+  const draft = useRef<string | undefined>(undefined)
+  return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} value={value} blurDraft={draft} onChange={text => { draft.current = text === value ? undefined : text }} onBlur={() => { if (draft.current !== undefined && draft.current !== value) onCommit(draft.current) }}/>
+}
 /** The initiative description: selecting text offers "Ask agent" and "Create issue from selection", as in an issue description. */
 export function InitiativeDescriptionField({ initiative, workspace, data, onComment, ...field }: { initiative: Pick<Initiative, 'id' | 'name' | 'slugId'>; workspace: string; data?: BootstrapData; value: string; placeholder?: string; label: string; onCommit: (value: string) => void; editorRef?: (editor: Editor | null) => void; /** "Comment" on the selection toolbar: starts an inline comment thread. */ onComment?: DescriptionSelectionActions['onComment'] }) { const { actions, panels } = useEntityDescriptionSelectionActions({ entity: { kind: 'initiative', id: initiative.id, name: initiative.name, href: initiativePath(workspace, initiative) }, data, onComment }); return <><EditableArea {...field} selectionActions={actions}/>{panels}</>} 
 function healthLabel(value: Project['health']) { return ({ onTrack: 'On track', atRisk: 'At risk', offTrack: 'Off track', noUpdate: 'No updates' } as const)[value] }

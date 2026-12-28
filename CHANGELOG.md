@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project, initiative, and milestone names, summaries, and descriptions keep your edits through a teammate’s update. Escape restores the latest saved text.
 - Editing a cycle keeps the name you type when a teammate updates the cycle.
 - View names follow teammates’ renames until you start typing and keep your edits until you save or cancel.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.

@@ -1,8 +1,8 @@
+import { useBlurText } from '@/hooks/use-blur-text'
 import { useProjectMemberOptions } from './project-member-options'
 import { useProjectHistory } from '@/lib/entity-updates'
 import { useStableCallback } from '@/hooks/use-latest-ref'
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from '@tiptap/react'
 import * as Dialog from '@radix-ui/react-dialog'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -284,23 +284,19 @@ function DateProperty({ label, max, min, onChange, onOpenChange, open, placehold
 }
 
 function ProjectEditableText({ ariaLabel, autoFocus, className, multiline, onCommit, onDone, placeholder, value, wrap }: { ariaLabel: string; autoFocus?: boolean; className: string; multiline?: boolean; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
-  const [draft, setDraft] = useState(value)
-  const cancelled = useRef(false)
-  useResetOnChange([value], () => setDraft(value))
-  const commit = () => { const next = draft.trim(); const skip = cancelled.current || (onDone && !next); cancelled.current = false; if (!skip && next !== value) void onCommit(next); onDone?.() }
-  if (multiline) return <MentionTextField ariaLabel={ariaLabel} autoFocus={autoFocus} className={className} onBlur={commit} onChange={setDraft} placeholder={placeholder} value={draft}/>
-  if (wrap) return <textarea aria-label={ariaLabel} autoFocus={autoFocus} className={className} onBlur={commit} onChange={event => setDraft(event.target.value.replace(/\n/g, ' '))} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur() } }} placeholder={placeholder} rows={1} value={draft}/>
-  return <input aria-label={ariaLabel} autoFocus={autoFocus} className={className} onBlur={commit} onChange={event => setDraft(event.target.value)} onKeyDown={onDone ? event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { cancelled.current = true; setDraft(value); event.currentTarget.blur() } } : undefined} placeholder={placeholder} value={draft}/>
+  const input = useBlurText(value, onCommit, !onDone, onDone)
+  const draft = useRef<string | undefined>(undefined)
+  if (multiline) return <MentionTextField ariaLabel={ariaLabel} autoFocus={autoFocus} className={className} blurDraft={draft} onBlur={() => { const next = draft.current?.trim(); if (next !== undefined && next !== value) void onCommit(next) }} onChange={text => { draft.current = text === value ? undefined : text }} placeholder={placeholder} value={value}/>
+  const props = { 'aria-label': ariaLabel, autoFocus, className, placeholder, ...input }
+  return wrap ? <textarea rows={1} {...props}/> : <input {...props}/>
 }
 
 const ProjectDescriptionEditor = memo(function ProjectDescriptionEditor({ users, value, onCommit, selection, editorRef }: { users: Props['users']; value: string; onCommit: (value: string) => Promise<void>; selection: Parameters<typeof useEntityDescriptionSelectionActions>[0]; editorRef?: (editor: Editor | null) => void }) {
-  // The editor owns the visible text. Only the blur handler needs the draft.
-  const draft = useRef(value)
-  useLayoutEffect(() => { draft.current = value }, [value])
+  const draft = useRef<string | undefined>(undefined)
   // Selecting text offers "Create issue from selection", "Ask agent" and "Comment", as in an issue description.
   const { actions, panels } = useEntityDescriptionSelectionActions(selection)
   return <>
-    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} onChange={snapshot => { draft.current = snapshot.markdown }} onBlur={() => { const next = draft.current.trim(); if (next !== value) void onCommit(next) }}/>
+    <IssueDescriptionEditor users={users} ariaLabel="Project description" className="project-overview__description-editor" extensions={projectDescriptionExtensions} placeholder="Add description…" value={value} selectionActions={actions} editorRef={editorRef} blurDraft={draft} onChange={snapshot => { draft.current = snapshot.markdown === value ? undefined : snapshot.markdown }} onBlur={() => { const next = draft.current?.trim(); if (next !== undefined && next !== value) void onCommit(next) }}/>
     {panels}
   </>
 })

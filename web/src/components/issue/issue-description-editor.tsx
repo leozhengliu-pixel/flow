@@ -76,6 +76,8 @@ interface DescriptionEditorProps {
   loadingFallback?: ReactNode
   state?: string
   onChange?: (snapshot: DescriptionSnapshot) => void
+  /** Only standalone fields that save on blur can discard an unsent edit. */
+  blurDraft?: React.RefObject<string | undefined>
   onBlur?: () => void
   onSubmit?: () => void
   editorRef?: (editor: Editor | null) => void
@@ -131,7 +133,7 @@ export function IssueDescriptionEditor(props: DescriptionEditorProps) {
   return <DescriptionEditorSession key={sessionKey} {...props}/>
 }
 
-function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, editorRef, extensions = [], className, collaboration, selectionActions, placeholder = 'Add description...', ariaLabel, users = [], onInsertImage, onPersistReady, outline = false, readOnly = false, compactInsertMenu = false, loadingFallback }: DescriptionEditorProps) {
+function DescriptionEditorSession({ value, state, onChange, blurDraft, onBlur, onSubmit, editorRef, extensions = [], className, collaboration, selectionActions, placeholder = 'Add description...', ariaLabel, users = [], onInsertImage, onPersistReady, outline = false, readOnly = false, compactInsertMenu = false, loadingFallback }: DescriptionEditorProps) {
   const { t } = useI18n()
   const getPlaceholder = useStableCallback(() => t(placeholder))
   const getDocumentId = useStableCallback(() => collaboration?.issueId ?? collaboration?.documentId)
@@ -386,7 +388,7 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
     },
     onTransaction: ({ editor: current }) => { liveEditorRef.current = current; syncSlashState(current); syncMentionState(current) },
     onSelectionUpdate: ({ editor: current }) => { syncSlashState(current); syncMentionState(current) },
-    onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession && !outboxScope) void persistRef.current(); onBlur?.() },
+    onBlur: () => { setSlash(closedSlash); mentionRef.current = closedMention; setMention(closedMention); if (collaborationSession && !outboxScope) void persistRef.current(); onBlur?.(); if (blurDraft) blurDraft.current = undefined },
   }, collaboration?.allowDisconnectedSave || outboxScope ? [collaborationSession] : [])
 
   useEffect(() => {
@@ -611,12 +613,13 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
   useEffect(() => {
     if (!editor) return
     if (collaborationSession) return
+    if (blurDraft && blurDraft.current === value) blurDraft.current = undefined
     // A server echo must not replace the active document and collapse its selection.
     if (sameDocument(editor, state) || (!state && editor.getMarkdown() === value)) return
-    if (editor.isFocused) return
+    if (editor.isFocused && (!blurDraft || blurDraft.current !== undefined)) return
     const next = parseDescriptionContent(value, state)
     editor.commands.setContent(next.content, { emitUpdate: false, contentType: next.contentType })
-  }, [collaborationSession, editor, state, value])
+  }, [blurDraft, collaborationSession, editor, state, value])
   useEffect(() => {
     // Another editor's saved snapshot merges into this Yjs document even while this one has unsaved edits (merging
     // a CRDT state never drops them), and the next save then builds on its version instead of conflicting with it.
@@ -810,7 +813,14 @@ function DescriptionEditorSession({ value, state, onChange, onBlur, onSubmit, ed
       }}/>}
       {blocked && <button type="button" onClick={() => window.location.reload()}>{t('Reload latest version')}</button>}
     </div>}
-    <EditorContent editor={editor}/>
+    <EditorContent editor={editor} onKeyDown={blurDraft ? event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return
+      event.preventDefault()
+      blurDraft.current = undefined
+      const saved = parseDescriptionContent(value, state)
+      editor.commands.setContent(saved.content, { emitUpdate: false, contentType: saved.contentType })
+      editor.view.dom.blur()
+    } : undefined}/>
     {editor.isEditable && <HeadingActions editor={editor} rootRef={rootRef}/>}
     {outline && <OutlineMinimap editor={editor} rootRef={rootRef}/>}
     <BubbleMenu editor={editor} options={{placement:'top',offset:6,shift:{padding:12},flip:true}} shouldShow={showsSelectionToolbar}><SelectionToolbar editor={editor} actions={selectionActions}/></BubbleMenu>
