@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Pressing Stop as an agent reply starts frees the composer immediately. For up to 30 seconds, Flow waits for the reply ID so it can stop that reply in its original workspace.
 - Workspace migration keeps your last bundle and target team through refreshes, even when previews arrive out of order or server clocks differ.
 - Older activity loads faster in issue conversations with plain text comments.
 - Long issue conversations now load comment menus, reaction pickers and activity timestamp tooltips on first use.
