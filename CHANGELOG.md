@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Initiative headers and sidebar controls keep the same layout in Chinese and English.
 - Chinese cycle pages keep Insights in the display menu on phones.
 - Press F to open filters in Projects, including while creating or editing a view.
 - Project lists highlight a sort column only when it matches the selected ordering.

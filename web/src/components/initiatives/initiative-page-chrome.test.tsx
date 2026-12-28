@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { I18nProvider } from '@/i18n/i18n'
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import type { Initiative } from '@/types/flow'
 import { InitiativePageChrome, InitiativePageChromeActions } from './initiative-page-chrome'
 
@@ -33,6 +34,17 @@ const chrome = (props: { detailsOpen?: boolean; updatesOpen?: boolean; onUpdates
 )
 
 describe('InitiativePageChrome (LS-0311)', () => {
+  it.each(['initiative-detail-mobile', 'initiative-desktop-parity'])('matches the Chinese updates visibility rule in %s', sheet => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    try {
+      render(<I18nProvider><div className="li-detail"><div className="li-detail-toolbar"><div>
+        <InitiativePageChromeActions updatesOpen={false} onToggleUpdates={vi.fn()}/>
+      </div></div></div></I18nProvider>)
+      const button = screen.getByRole('button', { name: '打开目标更新' })
+      expect(button.matches(visibilitySelectors('initiatives/' + sheet, '.li-detail-toolbar'))).toBe(true)
+    } finally { localStorage.removeItem('flow:locale') }
+  })
+
   it('shows the details sidebar while it is open and the floating updates panel', () => {
     const { rerender } = render(<I18nProvider>{chrome()}</I18nProvider>)
     expect(screen.getByText('Main')).toBeInTheDocument()

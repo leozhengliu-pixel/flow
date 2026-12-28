@@ -32,7 +32,7 @@
   .li-page .li-toolbar nav a > span { line-height: normal; }
   .li-page .li-toolbar-actions { gap: 6px; flex: 0 0 auto; margin-left: auto; }
   .li-page .li-toolbar-actions .li-icon-button { background: var(--project-toolbar-bg); transform: none; }
-  .li-page .li-toolbar-actions .li-icon-button[aria-label="Close sidebar"] { display: grid; }
+  .li-page .li-toolbar-actions .li-icon-button[aria-expanded="true"]:has(.li-sidebar-desktop) { display: grid; }
   .li-page .li-sidebar-desktop { display: none; }
   .li-page .li-sidebar-phone { display: block; }
   .li-page .li-columns { display: none; }
