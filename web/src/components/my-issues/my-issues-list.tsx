@@ -280,10 +280,9 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
   // Reloads follow the exact group row. Local moves can follow a unique issue across groups.
   const menuMoves = useMemo(() => {
     const rows = new Map<string, RowMenuMoves | undefined>()
-    if (reloadMoves) return rows
     for (const group of groups) for (const { id } of group.issues) rows.set(id, rows.has(id) ? undefined : localMoves)
     return rows
-  }, [groups, localMoves, reloadMoves])
+  }, [groups, localMoves])
   useSelectHoveredRowWithX(entries, selectedIds, onSelectIssue)
   const desktopList = useDesktopLayout()
   const listId = useId()
@@ -305,7 +304,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
     ? <div style={{ paddingBottom: entry.collapsed ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
     : entry.kind === 'group'
     ? <div style={{ paddingBottom: (entry.collapsed ? desktopList : !entry.group.issues.length) ? 4 : 2 }}><MyIssuesGroupHeader collapsed={entry.collapsed} createIssueLabel={createIssueLabel} group={entry.group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(entry.group)}/></div>
-    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuId={reloadMoves && entry.key} menuMoves={reloadMoves ?? menuMoves.get(entry.issue.id)} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
+    : <div style={{ paddingBottom: entry.groupEnd ? 2 : 0 }}><MyIssuesRow menuId={reloadMoves && entry.key} menuMoves={menuMoves.get(entry.issue.id)} reloadMoves={reloadMoves} issue={entry.issue} milestoneOverdue={overdue(entry.issue.rawMilestoneDate)} active={activeIssueId === entry.issue.id} selected={selectedIds.has(entry.issue.id)} displayProperties={displayProperties} nestedLines={entry.nestedLines} propertyOptions={propertyOptions} mutationError={mutationErrors.get(entry.issue.id)} {...actions}/></div>
   if (virtual) return <>{identifierColumn.probe}<Virtuoso {...focus}
     id={identifierTarget}
     className={styles.virtualList}
@@ -333,7 +332,7 @@ export function MyIssuesList({ groups, windowed = false, loading = false, error,
       return <section className={styles.group} data-collapsed={collapsed || undefined} key={group.id} aria-labelledby={hideGroupHeaders ? undefined : `my-issues-group-${group.id}`} data-subgroup={group.parentGroupId ? true : undefined}>
         {parentGroup && <MyIssuesGroupHeader collapsed={parentCollapsed} createIssueLabel={createIssueLabel} group={parentGroup} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(parentGroup)}/>}
         {!parentCollapsed && !hideGroupHeaders && <MyIssuesGroupHeader collapsed={collapsed} createIssueLabel={createIssueLabel} group={group} onCreateIssue={onCreateIssue} onGroupCollapsedChange={onGroupCollapsedChange} {...groupMenuActions(group)}/>}
-        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuId={reloadMoves && `issue:${group.id}:${issue.id}`} menuMoves={reloadMoves ?? menuMoves.get(issue.id)} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
+        {!collapsed && !parentCollapsed && <div>{group.issues.map(issue => <MyIssuesRow key={issue.id} menuId={reloadMoves && `issue:${group.id}:${issue.id}`} menuMoves={menuMoves.get(issue.id)} reloadMoves={reloadMoves} issue={issue} milestoneOverdue={overdue(issue.rawMilestoneDate)} active={activeIssueId === issue.id} selected={selectedIds.has(issue.id)} displayProperties={displayProperties} nestedLines={nestedLines.get(issue.id)??EMPTY_LINES} propertyOptions={propertyOptions} mutationError={mutationErrors.get(issue.id)} {...actions}/>)}</div>}
       </section>
     })}
   </div>
@@ -441,6 +440,7 @@ function PhoneNoPriorityIcon() {
 type RowProps = {
   menuId?: string
   menuMoves?: RowMenuMoves
+  reloadMoves?: RowMenuMoves
   milestoneOverdue?: boolean
   issue: MyIssuesRowData; active?: boolean; selected?: boolean; displayProperties?: ReadonlySet<MyIssuesProperty>; nestedLines?:readonly boolean[]; propertyOptions?: MyIssuesRowPropertyOptions; mutationError?: string
   onContextAction?: (issue: MyIssuesRowData, action: MyIssuesContextAction) => void; onOpen?: (issue: MyIssuesRowData) => void
@@ -478,8 +478,11 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const handlers = useRowActions(props)
   const estimateSettingsFor = useTeamEstimateSettings()
   const index = useRowDirectory()
-  const { propertyOptions = EMPTY_OPTIONS, menuMoves, menuId = props.issue.id, ...row } = props
-  const menu = useMemo(() => menuMoves && { id: menuId, moves: menuMoves }, [menuMoves, menuId])
+  const { propertyOptions = EMPTY_OPTIONS, menuMoves, reloadMoves, menuId = props.issue.id, ...row } = props
+  const menu = useMemo(() => {
+    const local = menuMoves && { id: row.issue.id, moves: menuMoves }
+    return reloadMoves ? { id: menuId, moves: reloadMoves, local } : menuMoves && { id: menuId, moves: menuMoves }
+  }, [menuMoves, reloadMoves, menuId, row.issue.id])
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([index?.viewerRole, index?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
@@ -496,7 +499,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
   hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
   const menu = useContext(RowMenuContext)
-  const [labelsOpen, setLabelsOpen] = useState(() => menu?.moves.get(menu.id)?.label === 'Labels')
+  const [labelsOpen, setLabelsOpen] = useState(() => (menu?.moves.get(menu.id) ?? menu?.local?.moves.get(menu.local.id))?.label === 'Labels')
   const labelOptions = useContext(RowLabelsContext)
   const nestedDepth=nestedLines.length
   const phone = usePhoneLayout()

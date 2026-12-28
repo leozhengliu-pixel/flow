@@ -7,7 +7,8 @@ import { usePeopleDirectory } from './people-context'
 
 type RowMenuState = { label: string; query: string; activeId?: string }
 export type RowMenuMoves = Map<string, RowMenuState>
-export const RowMenuContext = createContext<{ id: string; moves: RowMenuMoves } | undefined>(undefined)
+type MenuTarget = { id: string; moves: RowMenuMoves }
+export const RowMenuContext = createContext<(MenuTarget & { local?: MenuTarget }) | undefined>(undefined)
 
 export function useReloadMenus(scope: string, loading: boolean, pending?: (id: string) => boolean) {
   const live = useMemo(() => ({ id: '', scope, moves: new Map<string, RowMenuState>() }), [scope])

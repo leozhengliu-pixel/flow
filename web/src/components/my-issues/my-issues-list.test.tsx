@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
+import { RowMenuContext, useReloadMenus } from '@/components/property/use-property-command'
 import * as menus from '@/components/property/property-menu'
 import { clearNavigationCache } from '@/lib/navigation-cache'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -492,7 +493,12 @@ describe('MyIssuesList label preview', () => {
   })
 })
 
-describe('MyIssuesList virtualization', () => {
+function CycleMenus({ children }: { children: ReactNode }) {
+  return <RowMenuContext value={useReloadMenus('cycle', false)}>{children}</RowMenuContext>
+}
+
+describe.each(['cycle', 'local'])('live %s list moves', mode => {
+  const wrapper = mode === 'cycle' ? CycleMenus : undefined
   it.each([false, true])('keeps a selected row’s Priority search when its group changes (virtual=%s)', async virtual => {
     const data = makeBootstrap()
     const row = issueToExplorerRow(makeIssue({ state: started }), 'flow')
@@ -505,7 +511,7 @@ describe('MyIssuesList virtualization', () => {
           { id: backlog.id, label: backlog.name, issues: moved ? [{ ...row, state: backlog }] : [] },
           { id: 'other', label: 'Other', issues: others }]}/>
     </VirtuosoMockContext.Provider></I18nProvider>
-    const view = render(list(false))
+    const view = render(list(false), { wrapper })
     await userEvent.click(view.container.querySelector('[data-property="priority"]')!)
     const search = await screen.findByRole('textbox')
     await userEvent.type(search, 'Hi')
@@ -517,6 +523,7 @@ describe('MyIssuesList virtualization', () => {
     const movedSearch = await screen.findByRole('textbox')
     await waitFor(() => expect(movedSearch).toHaveFocus())
     expect(movedSearch).toHaveValue('Hi')
+    expect(document.getElementById(movedSearch.getAttribute('aria-activedescendant')!)).toHaveTextContent('High')
     expect(screen.getByRole('option', { name: /High/ })).toBeVisible()
     if (virtual) {
       await userEvent.keyboard('{Enter}')
@@ -536,7 +543,7 @@ describe('MyIssuesList virtualization', () => {
       displayProperties={new Set(['labels'])} groups={removed
         ? [{ id: 'none', label: 'No label', issues: [{ ...row, labels: [] }] }]
         : [{ id: label.id, label: label.name, issues: [row] }]}/></I18nProvider>
-    const view = render(list(false))
+    const view = render(list(false), { wrapper })
     await userEvent.click(screen.getByRole('combobox', { name: /Change labels/ }))
     await userEvent.type(await screen.findByRole('textbox'), label.name)
     view.rerender(list(true))
@@ -550,7 +557,7 @@ describe('MyIssuesList virtualization', () => {
     const row = issueToExplorerRow(makeIssue(), 'flow')
     const list = (...ids: string[]) => <I18nProvider><MyIssuesList propertyOptions={explorerPropertyOptions(makeBootstrap())}
       displayProperties={new Set(['priority'])} groups={ids.map(id => ({ id, label: id, issues: [row] }))}/></I18nProvider>
-    const view = render(list('first'))
+    const view = render(list('first'), { wrapper })
     await userEvent.click(screen.getByRole('combobox'))
     await userEvent.type(await screen.findByRole('textbox'), 'Hi')
     view.rerender(list('second', 'third'))
@@ -559,7 +566,9 @@ describe('MyIssuesList virtualization', () => {
     view.rerender(list('first'))
     expect(screen.queryByRole('textbox')).toBeNull()
   })
+})
 
+describe('MyIssuesList virtualization', () => {
   it('keeps repeated issues in separate groups independently keyed', async () => {
     const row: MyIssuesGroupData['issues'][number] = { id: 'shared', identifier: 'FLOW-1', title: 'Shared issue', href: '#shared', priority: 0, state: { id: 'started', name: 'In progress', type: 'started', color: '#f2c94c' }, createdAt: '', updatedAt: '' }
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})

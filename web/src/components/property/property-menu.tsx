@@ -164,7 +164,7 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   const labelColors = useLabelColors()
   const labelPicker = explicitKind === 'labels' || explicitKind === 'project-labels' || (multiple && label === 'Labels')
   const row = useContext(RowMenuContext)
-  const saved = row?.moves.get(row.id)
+  const saved = row?.moves.get(row.id) ?? row?.local?.moves.get(row.local.id)
   const transfer = !embedded && !disabled && controlledOpen === undefined && saved?.label === label ? saved : undefined
   const [localOpen, setLocalOpen] = useState(transfer !== undefined)
   const open = embedded || (controlledOpen ?? localOpen)
@@ -255,8 +255,13 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
   // A moving row reads the search before the previous group unmounts it.
   useLayoutEffect(() => {
     if (!row || !open || embedded || controlledOpen !== undefined) return
-    row.moves.set(row.id, { label, query: command.query, activeId: command.activeId })
-    return () => { row.moves.delete(row.id) }
+    const state = { label, query: command.query, activeId: command.activeId }
+    row.moves.set(row.id, state)
+    row.local?.moves.set(row.local.id, state)
+    return () => {
+      if (row.moves.get(row.id) === state) row.moves.delete(row.id)
+      if (row.local?.moves.get(row.local.id) === state) row.local.moves.delete(row.local.id)
+    }
   }, [row, open, embedded, controlledOpen, label, command.query, command.activeId])
   useLayoutEffect(() => {
     if (!open || !openLabelGroupId || orderedOptions.some(option => option.groupId === openLabelGroupId)) return

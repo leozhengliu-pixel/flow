@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- An open issue picker keeps your search when a live change moves the issue to another cycle list group.
 - Restoring an issue column to its shared setting lets you see later changes to the shared view.
 - Copying an initiative view keeps the project filter you’re typing in another view.
 - After a reload, boards and cycle lists reopen the issue picker under the same label with your search intact.
