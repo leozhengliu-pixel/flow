@@ -236,6 +236,26 @@ describe('MyIssuesList label preview', () => {
     }
   })
 
+  it('reuses the row with a pending label when another issue changes', () => {
+    const data = makeBootstrap({ labels: [label] })
+    const store = createIssueChoices()
+    const choices = { store, directory: data, write: vi.fn() }
+    const title = vi.fn(() => 'Saving')
+    const row = { ...issueToExplorerRow(makeIssue({ labels: [] }), 'flow'), get title() { return title() } }
+    const list = (other: string) => <I18nProvider><IssueChoices.Provider value={choices}>
+      <IssueRowActionsProvider value={{ data: { ...data, issues: [makeIssue({ id: 'other', title: other })] }, onUpdateIssue: vi.fn() }}>
+        <MyIssuesRow issue={row}/>
+      </IssueRowActionsProvider>
+    </IssueChoices.Provider></I18nProvider>
+    const page = render(list('Before'))
+    act(() => { store.begin([row.id], { addedLabelIds: [label.id] }) })
+    expect(screen.getByText(label.name)).toBeVisible()
+    expect(title).toHaveBeenCalled()
+    title.mockClear()
+    page.rerender(list('After'))
+    expect(title).not.toHaveBeenCalled()
+  })
+
   it('follows description edits and removal while the same row preview is open', async () => {
     const user = userEvent.setup()
     const label = { id: 'bug', name: 'Bug', color: '#eb5757', description: 'Original' }

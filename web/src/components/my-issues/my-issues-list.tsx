@@ -459,16 +459,17 @@ export const MyIssuesRow = memo(function MyIssuesRow(props: RowProps) {
   const labels = useLabelPreview(row.issue.id, (row.displayProperties ?? DEFAULT_PROPERTIES).has('labels'))(row.issue)
   const project = index?.projectsById.get(row.issue.project?.id ?? '')
   const selection = useDepsSnapshot([data?.viewerRole, data?.workspaceSettings?.preventGuestAgents, index?.users.get(row.issue.assignee?.id ?? ''),
-    index?.states.get(row.issue.state.id), project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''), ...labels.map(label => index?.labels.get(label.id))], () => ({}))
+    index?.states.get(row.issue.state.id), project?.name, project?.color, project?.icon, index?.cyclesById.get(row.issue.cycleId ?? ''),
+    ...labels, ...labels.map(label => index?.labels.get(label.id))], () => ({ shownLabels: labels }))
   const { users } = usePeopleDirectory()
   const creator = (props.displayProperties ?? DEFAULT_PROPERTIES).has('creator') && props.issue.creatorId ? directoryPerson(users, props.issue.creatorId) : undefined
-  return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={labels.length ? labels : undefined} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
+  return <RowPickerOptions.Provider value={propertyOptions}><MyIssuesRowView {...row} shownLabels={selection.shownLabels} creator={creator} selection={selection} hasEstimateContext={Boolean(data)}
     estimateSettings={estimateSettingsFor(props.issue.teamId)}
     {...handlers}/></RowPickerOptions.Provider>
 })
 
-const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels = [], milestoneOverdue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
-  hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels?: MyIssuesRowData['labels']
+const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, milestoneOverdue, active = false, selected = false, displayProperties = DEFAULT_PROPERTIES, nestedLines=EMPTY_LINES, creator, mutationError, onContextAction, onOpen, onPropertyChange, onRetryMutation, onSelect, hasEstimateContext, estimateSettings }: RowProps & {
+  hasEstimateContext: boolean; estimateSettings?: TeamSettings; creator?: ReturnType<typeof directoryPerson>; selection: object; shownLabels: NonNullable<MyIssuesRowData['labels']>
 }) {
   const [labelsOpen, setLabelsOpen] = useState(false)
   const labelOptions = useContext(RowLabelsContext)
