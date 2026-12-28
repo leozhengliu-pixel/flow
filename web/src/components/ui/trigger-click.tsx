@@ -1,19 +1,33 @@
 import type { ComponentProps } from 'react'
 import { flushSync } from 'react-dom'
 import type { Trigger } from '@radix-ui/react-dropdown-menu'
+const clickKeys = new WeakSet<Event>()
+const released = new WeakSet<EventTarget>()
 export function withTriggerClick(Primitive: typeof Trigger, select = false) {
   return function ClickTrigger({ onClick, ...props }: ComponentProps<typeof Primitive>) {
-    return <Primitive {...props} onClick={event => {
+    return <Primitive {...props} onKeyDown={event => {
+      if (clickKeys.has(event.nativeEvent)) event.stopPropagation()
+      props.onKeyDown?.(event)
+    }} onPointerUp={event => {
       const button = event.currentTarget
-      if (event.detail !== 0) return onClick?.(event)
+      if (button.labels?.length) { released.add(button); setTimeout(() => released.delete(button), 0) }
+      props.onPointerUp?.(event)
+    }} onClick={event => {
+      const button = event.currentTarget
+      if (!event.nativeEvent.composedPath().includes(button)) { onClick?.(event); if (select) event.preventDefault(); return }
+      if (event.detail !== 0 && (!button.labels?.length || released.has(button))) return onClick?.(event)
       // Let the trigger's own click (including an asChild handler) open a controlled menu first.
       const closed = button.matches('[aria-expanded="false"], [data-state="closed"]:not([aria-expanded])')
       flushSync(() => onClick?.(event))
       // Select's native click path depends on the last pointer type. Use only Enter for this click.
+      if (select && event.defaultPrevented) return
       if (select) event.preventDefault()
       if (!closed || !button.isConnected || button.matches(':disabled, [data-disabled], [aria-disabled="true"], [aria-expanded="true"], [data-state="open"]')) return
       // The menu tracks keyboard input during capture to decide where to move focus.
-      button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+      flushSync(() => { clickKeys.add(enter); button.dispatchEvent(enter) })
+      const menu = button.ownerDocument.getElementById(button.getAttribute('aria-controls') ?? '')
+      if (menu?.querySelector('.is-hidden :focus')) menu.querySelector<HTMLElement>('[role^=menuitem]:not([data-disabled])')?.focus({ preventScroll: true })
     }}/>
   }
 }
