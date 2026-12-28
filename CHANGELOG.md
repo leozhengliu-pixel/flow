@@ -37,6 +37,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Issue, project and initiative notifications keep moving when an unrelated team’s authorization cannot be read.
 - Coding follow-ups reach the session without an approval check. Invited members can answer coding approvals. Membership is checked again after saving the reply.
 - Agent chat retries temporary reply read failures, including when a run pauses for approval.
+- Project and status deletions that exceed the transaction limit return HTTP 413 and explain how to move issues before retrying.
+- Deleting a project now archives and unlinks its issues in batches while preserving their milestone links for restore.
+- Deleting a workflow status now moves issues to its replacement in batches, including issues on teams that inherit the workflow.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.

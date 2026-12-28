@@ -625,6 +625,9 @@ dialect	./cmd/server	TestDeferredAuditsDifferential
 dialect	./cmd/server	TestDeleteRelationPreservesCurrentParent
 dialect	./cmd/server	TestDeletedIssueLeavesSubIssuesOfOthers
 dialect	./cmd/server	TestDeletedProjectUpdateReminderStaysDeleted
+dialect	./cmd/server	TestDeletionIssuePages
+dialect	./cmd/server	TestDeletionTooLargeAnswer
+dialect	./cmd/server	TestDeletionTooLargeRefusedEarly
 dialect	./cmd/server	TestDeliveryAuditOutcomes
 dialect	./cmd/server	TestDeliveryHistoryDifferential
 dialect	./cmd/server	TestDeliveryHistoryScope
@@ -1404,6 +1407,7 @@ dialect	./cmd/server	TestProjectCodingListDuringPeerLag
 dialect	./cmd/server	TestProjectConnectionRecoversChangedRows
 dialect	./cmd/server	TestProjectCreateDefaultTeamLookup
 dialect	./cmd/server	TestProjectCreateWithoutAuthenticationUsesFirstTeam
+dialect	./cmd/server	TestProjectDeletionPagesDifferential
 dialect	./cmd/server	TestProjectDetailAdmissionRetry
 dialect	./cmd/server	TestProjectDetailDuringPeerLag
 dialect	./cmd/server	TestProjectDirectoryConnectionsAndTokens
@@ -2473,6 +2477,7 @@ dialect	./cmd/server	TestWorkerTokenStorageFailure
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
+dialect	./cmd/server	TestWorkflowDeletionPagesDifferential
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
@@ -2892,6 +2897,7 @@ dialect	./internal/store	TestDeleteProjectWithOverlongID
 dialect	./internal/store	TestDeleteRechecksListedRows
 dialect	./internal/store	TestDeletedReleaseEditConflicts
 dialect	./internal/store	TestDeletedTeamSettingsStayDeleted
+dialect	./internal/store	TestDeletionIssuePageSQLiteStorageClass
 dialect	./internal/store	TestDeliveryClaimUsesCurrentConnection
 dialect	./internal/store	TestDeliveryEmbeddedFieldResolution
 dialect	./internal/store	TestDeliveryEntrySourceAndPrecedence
