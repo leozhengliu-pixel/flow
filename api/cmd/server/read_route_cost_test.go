@@ -100,6 +100,12 @@ func (s *readCostSample) observe(q string, elapsed time.Duration, count, rows in
 	switch {
 	case q == "BEGIN" || q == "ROLLBACK" || q == "COMMIT":
 		group = "transaction"
+	case strings.Contains(q, " AS sort_value FROM metadata_catalog WHERE"):
+		group = "shellsByKey"
+		s.terms += count * strings.Count(q, "metadata_search_documents")
+	case strings.HasPrefix(q, "SELECT record_key,") && strings.Contains(q, "metadata_catalog) matching_records"):
+		group = "orderedKeys"
+		s.terms += count * strings.Count(q, "metadata_search_documents")
 	case strings.Contains(q, " AS sort_value") && strings.Contains(q, "metadata_catalog) matching_records"):
 		group = "firstPage"
 		if s.statements[group] > 0 {
@@ -235,12 +241,17 @@ func TestDocumentSearchBatchesCost(t *testing.T) {
 		for i := -1; i < readCostSamples; i++ {
 			s := f.get(t, documentCostSearch+query, min(40, accepted))
 			first := s.rows["firstPage"]
-			if first != min(64, headers) && !(first == 192 && headers >= 192 && terms == 2 && f.db.driver != "sqlite") {
+			if first != min(64, headers) && !(first == 192 && headers >= 192) {
 				t.Fatalf("%s first page rows=%d", name, first)
 			}
-			later := (headers - first) / 64
-			if s.statements["firstPage"] != 1 || s.statements["laterPages"] != later || s.rows["laterPages"] != headers-first ||
-				s.terms != terms*(later+1) || s.statements["documentText"] != 1 || s.rows["documentText"] != accepted || (s.cursor != "") != (accepted > 40) {
+			later, lists, shells := (headers-first)/64, 0, 0
+			if first == 192 && later > 0 {
+				later, lists, shells = 0, 1, later
+			}
+			if s.statements["firstPage"] != 1 || s.statements["laterPages"] != later || s.rows["laterPages"] != 64*later ||
+				s.statements["orderedKeys"] != lists || s.rows["orderedKeys"] != 4096*lists ||
+				s.statements["shellsByKey"] != shells || s.rows["shellsByKey"] != 64*shells ||
+				s.terms != terms*(1+later+lists) || s.statements["documentText"] != 1 || s.rows["documentText"] != accepted || (s.cursor != "") != (accepted > 40) {
 				t.Fatalf("%s branches=%d statements=%v rows=%v cursor=%q", name, s.terms, s.statements, s.rows, s.cursor)
 			}
 			for j, id := range s.ids {

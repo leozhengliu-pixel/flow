@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +73,9 @@ func TestDocumentSearchBatchSnapshot(t *testing.T) {
 			run := WithSQLStatementObserver(t.Context(), func(statement string) {
 				if page, ok := searchCatalogPageSelection(statement); ok {
 					pages++
+					if !strings.HasSuffix(page, fmt.Sprintf(" LIMIT %d", (limit+63)/64*64)) {
+						t.Error("unexpected catalog limit")
+					}
 					branches += strings.Count(page, "metadata_search_documents")
 					if f.dialect == "mysql" && strings.Count(page, mysqlMetadataTermMatch) != 2 {
 						t.Error("expected one MATCH per term")
@@ -95,15 +100,62 @@ func TestDocumentSearchBatchSnapshot(t *testing.T) {
 				}
 			}
 			wantChunks := (limit + 63) / 64
-			wantPages := wantChunks
-			if f.dialect != "sqlite" && limit <= 200 {
-				wantPages = 1
-			}
+			wantPages := 1
 			if pages != wantPages || branches != 2*wantPages || chunks != wantChunks || texts != 1 {
 				t.Fatalf("pages=%d want %d, term branches=%d, chunks=%d want %d, text reads=%d", pages, wantPages, branches, chunks, wantChunks, texts)
 			}
 		})
 	}
+	t.Run("optional work refused", func(t *testing.T) {
+		release, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		pages := 0
+		run := WithSQLStatementObserver(t.Context(), func(sql string) {
+			if page, ok := searchCatalogPageSelection(sql); ok && strings.HasSuffix(page, " LIMIT 64") {
+				pages++
+			}
+		})
+		got, err := view.SearchMetadata(run, policy, q)
+		if err != nil || pages != 3 || len(got.Documents) != 160 || got.Documents[159].ID != docs[159].ID {
+			t.Fatalf("fallback pages=%d documents=%d err=%v", pages, len(got.Documents), err)
+		}
+	})
+	t.Run("decode and reuse", func(t *testing.T) {
+		pool := view.db.DB
+		if view.db.snapshots != nil {
+			pool = view.db.snapshots
+		}
+		defer pool.SetMaxOpenConns(pool.Stats().MaxOpenConnections)
+		pool.SetMaxOpenConns(1)
+		// A valid JSON value with the wrong type reaches the shell decoder.
+		var original []byte
+		const predicate = " WHERE workspace_key=? AND field='documents' AND record_key=?"
+		if err := f.db.QueryRowContext(ctx, "SELECT summary FROM metadata_catalog"+predicate, workspace, docs[0].ID).Scan(&original); err != nil {
+			t.Fatal(err)
+		}
+		set := func(value []byte) {
+			t.Helper()
+			if _, err := f.db.ExecContext(ctx, "UPDATE metadata_catalog SET summary=?"+predicate, value, workspace, docs[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		set([]byte(`{"creator":7}`))
+		room := view.MetadataWorkReadRoomForTesting()
+		_, err := view.SearchMetadata(t.Context(), policy, q)
+		var bad *json.UnmarshalTypeError
+		if !errors.As(err, &bad) || pool.Stats().InUse != 0 || view.MetadataWorkReadRoomForTesting() != room {
+			t.Fatalf("decode err=%v pool=%+v", err, pool.Stats())
+		}
+		set(original)
+		before := pool.Stats().WaitCount
+		got, err := view.SearchMetadata(t.Context(), policy, q)
+		if err != nil || pool.Stats().WaitCount != before || len(got.Documents) != 160 {
+			t.Fatalf("follow-up documents=%d err=%v pool=%+v", len(got.Documents), err, pool.Stats())
+		}
+	})
 	t.Run("peer edit", func(t *testing.T) {
 		// Commit from a separate connection after the first visibility pass.
 		// Both the next shell and the accepted text must use the first view.
@@ -127,4 +179,184 @@ func TestDocumentSearchBatchSnapshot(t *testing.T) {
 			run = t.Context()
 		}
 	})
+}
+
+// Walk the fixture itself in the original 64-row order. No SQL selection,
+// continuation cursor or projected row from the implementation is reused.
+func TestDocumentSearchOrderedKeys(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	base := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	docs := make([]domain.Document, 4400)
+	for i := range docs {
+		id := fmt.Sprintf("orchard-%04d", i)
+		team := "other"
+		if i%10 == 0 {
+			team = "tenth"
+		}
+		if i == len(docs)-1 {
+			team = "last"
+		}
+		docs[i] = domain.Document{ID: id, SlugID: id, Title: fmt.Sprintf("Apricot %02d", i%17), Content: "Harvest " + id,
+			TeamIDs: []string{team}, Version: 1, CreatedAt: base.Add(time.Duration(i%7) * time.Minute), UpdatedAt: base}
+	}
+	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "documents"), ws, "test.seed", "", nil, func(data *domain.Bootstrap) error {
+		data.Documents = slices.Clone(docs)
+		slices.Reverse(data.Documents)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.ResetMetadataCatalogBackfill(ctx, ws, "documents"); err != nil {
+		t.Fatal(err)
+	}
+	scaleCompleteWorkspaceCatalog(t, f, ws)
+	view, err := f.BoundedMetadataViewForWorkspacesForTesting(ctx, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.releaseMetadataLogicalSources()
+	policy := domain.Bootstrap{Workspace: f.data.Workspace, Teams: []domain.Team{{ID: "tenth"}, {ID: "last"}, {ID: "other"}}}
+	for _, tc := range []struct {
+		name, order, direction string
+		teams                  []string
+		terms, lists, shells   int
+	}{
+		{"all", "updatedAt", "asc", nil, 1, 0, 0},
+		{"every tenth", "updatedAt", "desc", []string{"tenth"}, 2, 1, 22},
+		{"none", "createdAt", "asc", []string{}, 3, 2, 66},
+		{"only last", "updatedAt", "desc", []string{"last"}, 1, 2, 66},
+		{"titles", "title", "asc", []string{"last"}, 3, 2, 66},
+		{"dates", "createdAt", "desc", []string{"tenth"}, 2, 1, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const limit = 160
+			ordered := slices.Clone(docs)
+			slices.SortStableFunc(ordered, func(a, b domain.Document) int {
+				switch tc.order {
+				case "title":
+					return strings.Compare(a.Title, b.Title)
+				case "createdAt":
+					if tc.direction == "asc" {
+						return a.CreatedAt.Compare(b.CreatedAt)
+					}
+					return b.CreatedAt.Compare(a.CreatedAt)
+				}
+				return 0
+			})
+			var want []domain.Document
+			chunks := 0
+			for page := range slices.Chunk(ordered, 64) {
+				chunks++
+				for _, doc := range page {
+					if tc.teams == nil || slices.Contains(tc.teams, doc.TeamIDs[0]) {
+						want = append(want, doc)
+					}
+					if len(want) == limit {
+						break
+					}
+				}
+				if len(want) == limit {
+					break
+				}
+			}
+			q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: ws, AllowedTeamIDs: tc.teams, Sort: tc.order, Direction: tc.direction},
+				Types: map[string]bool{"document": true}, Terms: []string{"apricot", "harvest", "orchard"}[:tc.terms], Limit: limit, SkipSharedCache: true}
+			branches, lists, shells, texts := 0, 0, 0, 0
+			run := WithSQLStatementObserver(t.Context(), func(sql string) {
+				switch {
+				case strings.Contains(sql, "metadata_catalog) matching_records"):
+					branches += strings.Count(sql, "metadata_search_documents")
+					if strings.HasSuffix(sql, " LIMIT 4096") {
+						lists++
+					}
+				case strings.Contains(sql, " AS sort_value FROM metadata_catalog WHERE"):
+					shells++
+					if strings.Contains(sql, "metadata_search_documents") || strings.Contains(sql, "archived=0") || !strings.Contains(sql, "record_key IN (") {
+						t.Error("shell read should only select by key")
+					}
+				case strings.Contains(sql, "record_key,SUBSTR("):
+					texts++
+				}
+			})
+			// Change a later shell after the first batch of ordered keys.
+			edited := docs[len(docs)-1]
+			edited.Title, edited.Content = "Apricot revised", "Harvest revised"
+			batches := 0
+			if tc.name == "only last" {
+				run = WithSearchMetadataTiming(run, func(phase string, _ time.Duration) {
+					if phase == "visibility" {
+						batches++
+						if batches == 4 {
+							putSearchFixture(t, f, "documents", edited.ID, edited)
+						}
+					}
+				})
+			}
+			room := view.MetadataWorkReadRoomForTesting()
+			got, err := view.SearchMetadata(run, policy, q)
+			if err != nil || len(got.Documents) != len(want) || view.MetadataWorkReadRoomForTesting() != room {
+				t.Fatalf("documents=%d want %d err=%v", len(got.Documents), len(want), err)
+			}
+			for i, d := range got.Documents {
+				if d.ID != want[i].ID || d.Title != want[i].Title || d.Content != want[i].Content {
+					t.Fatalf("document %d got %q want %q", i, d.ID, want[i].ID)
+				}
+			}
+			if tc.name == "only last" {
+				fresh, err := view.SearchMetadata(t.Context(), policy, q)
+				if err != nil || batches < 4 || len(fresh.Documents) != 1 || fresh.Documents[0].Title != edited.Title || fresh.Documents[0].Content != edited.Content {
+					t.Fatalf("fresh search batches=%d documents=%d err=%v", batches, len(fresh.Documents), err)
+				}
+				putSearchFixture(t, f, "documents", edited.ID, docs[len(docs)-1])
+			}
+			if lists != tc.lists || shells != chunks-3 || tc.shells >= 0 && shells != tc.shells || branches != tc.terms*(1+lists) || texts != min(1, len(want)) {
+				t.Fatalf("%s lists=%d shells=%d chunks=%d term branches=%d texts=%d", f.dialect, lists, shells, chunks, branches, texts)
+			}
+		})
+	}
+}
+
+func TestProjectSearchOrderedKeys(t *testing.T) {
+	f := journalScaleDatabase(t)
+	at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	projects := make([]domain.Project, 300)
+	team := f.data.Teams[0].ID
+	for i := range projects {
+		id := fmt.Sprintf("garden-%03d", i)
+		teams := []string{team}
+		if i < 192 {
+			teams = nil
+		}
+		projects[i] = domain.Project{ID: id, Name: "Orchard " + id, TeamIDs: teams, Description: "Harvest " + id, CreatedAt: at, UpdatedAt: at}
+	}
+	view, policy, access := searchCatalogPageReader(t, f, projects)
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: f.data.Workspace.URLKey, Access: &access, Sort: "title", AllowedTeamIDs: []string{team}},
+		Types: map[string]bool{"project": true}, Terms: []string{"orchard", "harvest"}, Limit: 160, SkipSharedCache: true}
+	lists, shells, first := 0, 0, 0
+	run := WithSQLStatementObserver(t.Context(), func(sql string) {
+		if page, ok := searchCatalogPageSelection(sql); ok && strings.HasSuffix(page, " LIMIT 192") {
+			first++
+		} else if strings.Contains(sql, "metadata_catalog) matching_records") && strings.HasSuffix(sql, " LIMIT 4096") {
+			lists++
+		} else if strings.Contains(sql, " AS sort_value FROM metadata_catalog WHERE") {
+			shells++
+		}
+	})
+	got, err := view.SearchMetadata(run, policy, q)
+	if err != nil || len(got.Projects) != 108 {
+		t.Fatalf("projects=%d err=%v", len(got.Projects), err)
+	}
+	for i, item := range got.Projects {
+		if want := projects[i+192]; item.ID != want.ID || item.Description != want.Description {
+			t.Fatalf("project %d got %s want %s", i, item.ID, want.ID)
+		}
+	}
+	wantLists := 1
+	if f.dialect == "mysql" {
+		wantLists = 0 // SQL already filters project teams.
+	}
+	if first != 1 || lists != wantLists || shells != 2*wantLists {
+		t.Fatalf("%s first=%d lists=%d shells=%d", f.dialect, first, lists, shells)
+	}
 }

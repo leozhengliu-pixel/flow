@@ -96,8 +96,14 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 		path := "/api/search/semantic?limit=40&types=" + types + "&sort=" + order + "&q=" + url.QueryEscape(query) + "&cursor=" + url.QueryEscape(cursor)
 		r := f.request(t, http.MethodGet, path, nil)
 		pages := 0
-		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
-			if strings.Contains(q, "metadata_catalog) matching_records") && strings.Contains(q, " AS sort_value") {
+		ctx := r.Context()
+		table := "metadata_catalog"
+		if order == "updatedAt" {
+			table = "workspace_metadata_records"
+			ctx = context.WithValue(ctx, candidateTraceKey{}, &candidateTrace{omitSearchCatalog: true})
+		}
+		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+			if strings.Contains(q, table) && strings.Contains(q, " AS sort_value") {
 				pages++
 			}
 		})
@@ -110,8 +116,8 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 		personalCheck(t, json.Unmarshal(w.Body.Bytes(), &page))
 		return page, pages
 	}
-	// Explicit updatedAt uses the original 64-row walk. Every timestamp
-	// ties, so its second stable sort leaves the score and key order intact.
+	// Hide catalog coverage on the reference request to force the canonical
+	// 64-row walk. All timestamps tie, so updatedAt preserves score order.
 	check := func(query, types string, total, oldPages int) []string {
 		t.Helper()
 		var ids []string
@@ -129,8 +135,11 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 				t.Fatal("missing issue facets")
 			}
 			wantPages := oldPages
-			if cfg.Driver != "sqlite" && len(semanticTerms(query)) == 2 {
-				wantPages = max(1, oldPages-2)
+			if len(semanticTerms(query)) > 1 {
+				wantPages = 1
+				if oldPages > 3 {
+					wantPages += 1 + oldPages - 3 // ordered keys, then remaining shells
+				}
 			}
 			if pages != wantPages {
 				t.Errorf("%s offset %d pages=%d want %d", query, offset, pages, wantPages)

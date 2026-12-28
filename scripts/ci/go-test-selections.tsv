@@ -3220,6 +3220,7 @@ dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDocumentSearchBatchSnapshot
+dialect	./internal/store	TestDocumentSearchOrderedKeys
 dialect	./internal/store	TestDraftDiscardRechecksRowsAtDelete
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestDuplicateTeamIDsBeforeLegacyMigration
@@ -4393,6 +4394,7 @@ dialect	./internal/store	TestProjectScopedSummaryStalePreparation
 dialect	./internal/store	TestProjectScopedSummaryStoredViewer
 dialect	./internal/store	TestProjectScopedSummaryUnlockAfterInstall
 dialect	./internal/store	TestProjectScopedSummaryViewerTeams
+dialect	./internal/store	TestProjectSearchOrderedKeys
 dialect	./internal/store	TestProjectSearchProjection
 dialect	./internal/store	TestProjectSessionLock
 dialect	./internal/store	TestProjectStoredBodyEquality

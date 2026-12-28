@@ -60,6 +60,7 @@ type candidateStatement struct {
 
 type candidateTraceKey struct{}
 type candidateTrace struct {
+	omitSearchCatalog    bool
 	nullDocumentKeyAt    int
 	mu                   sync.Mutex
 	candidate, other     time.Duration
@@ -235,7 +236,7 @@ func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Tim
 	if err != nil || m == nil {
 		return rows, err
 	}
-	if m.observe != nil || m.nullDocumentKeyAt > 0 {
+	if m.observe != nil || m.nullDocumentKeyAt > 0 || m.omitSearchCatalog {
 		return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, query: q}, nil
 	}
 	match := candidateProjection(q)
@@ -268,6 +269,9 @@ func (r *candidateRows) Next(dest []driver.Value) error {
 	r.elapsed += time.Since(start)
 	if err == nil {
 		r.count++
+		if r.trace.omitSearchCatalog && strings.Contains(r.query, "SELECT field FROM metadata_catalog_collections") {
+			dest[0] = "incomplete"
+		}
 		if r.trace.nullDocumentKeyAt > 0 && strings.Contains(r.query, "metadata_catalog) matching_records") && strings.Contains(r.query, " AS sort_value") {
 			r.trace.nullDocumentKeyAt--
 			if r.trace.nullDocumentKeyAt == 0 {
