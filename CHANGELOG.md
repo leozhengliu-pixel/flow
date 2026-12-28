@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers.
 - An open project notification menu follows changes to your Pulse preference and keeps your selection while it saves.
 - Team Overview keeps saved parent and sub-team names in the Chinese interface, including the parent link tooltip.
 - Switching a loop from weeks to days clears weekday choices and keeps the interval editable. English and Chinese summaries show the days selected on existing schedules.

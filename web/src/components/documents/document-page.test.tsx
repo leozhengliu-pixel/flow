@@ -733,6 +733,18 @@ describe('DocumentPage header', () => {
     expect(menuRows()).not.toContain('Delete')
   })
 
+  it('focuses the phone document command filter on keyboard open', async () => {
+    layout.phone = true
+    const user = userEvent.setup()
+    renderPage()
+    const trigger = screen.getByRole('button', { name: 'Document options' })
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('textbox', { name: 'Command menu' })).toHaveFocus()
+    await user.keyboard('history')
+    expect(menuRows()).toEqual(['Show document history'])
+  })
+
   it('filters phone commands and resets the filter when the menu closes', async () => {
     layout.phone = true
     const user = userEvent.setup()
