@@ -4903,6 +4903,7 @@ dialect	./internal/store	TestSettingsPropertiesDifferential
 dialect	./internal/store	TestSettingsPropertiesSelection
 dialect	./internal/store	TestSettingsRepairProjectActivityRead
 dialect	./internal/store	TestSettingsRepairRolloverOrder
+dialect	./internal/store	TestSettingsRepairRolloverWorkspace
 dialect	./internal/store	TestSettingsRetrySelection
 dialect	./internal/store	TestSharedBlockCache
 dialect	./internal/store	TestSharedIssueCancellationStages

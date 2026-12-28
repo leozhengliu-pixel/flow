@@ -729,3 +729,67 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 		t.Fatalf("cycle=%q err=%v", optionalString(issue.CycleID), err)
 	}
 }
+
+func TestSettingsRepairRolloverWorkspace(t *testing.T) {
+	f := journalScaleDatabase(t)
+	first := f.data.Workspace.URLKey
+	second := selectedExtraWorkspace(t, f, first+"-second").Workspace.URLKey
+	seed := func(ws string, ids ...string) {
+		t.Helper()
+		if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.seed", "", nil, func(d *domain.Bootstrap) error {
+			d.Cycles = make([]domain.Cycle, 0, len(ids))
+			for i, id := range ids {
+				d.Cycles = append(d.Cycles, domain.Cycle{ID: id, TeamID: d.Teams[0].ID, Number: i + 1, Status: "upcoming"})
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(second, "shared", "second-only")
+	keys := []RecordKey{{"cycles", "shared"}, {"cycles", "first-only"}, {"cycles", "second-only"}}
+	for _, empty := range []bool{false, true} {
+		if empty {
+			seed(first)
+		} else {
+			seed(first, "shared", "first-only")
+		}
+		for _, update := range []bool{false, true} {
+			t.Run("empty="+strconv.FormatBool(empty)+"/update="+strconv.FormatBool(update), func(t *testing.T) {
+				tx := beginFenceTx(t, f.SQLiteStore)
+				tx.rolloverAdded = []domain.Cycle{}
+				localReads, suffix := 1, ""
+				if f.dialect != "sqlite" {
+					localReads, suffix = 0, " FOR SHARE"
+					if update {
+						suffix = " FOR UPDATE"
+					}
+					tx.expectedEpoch = &expectedAuthzEpoch{workspaceID: f.data.Workspace.ID}
+					if err := lockMetadataFields(t.Context(), tx, first, []string{"cycles"}); err != nil {
+						t.Fatal(err)
+					}
+					if tx.rolloverField == nil || (len(tx.rolloverField) == 0) != empty {
+						t.Fatalf("unexpected cached cycles %v", tx.rolloverField)
+					}
+				}
+				check := func(ws string, want [3]bool, reads int) {
+					t.Helper()
+					count := 0
+					ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+						count++
+						if !strings.Contains(q, "record_key IN (") || len(args) < 2 || args[0] != ws || args[1] != "cycles" || !strings.HasSuffix(q, suffix) {
+							t.Errorf("unexpected cycle lock for %s: %s", ws, q)
+						}
+					})
+					present, err := lockRecordRows(ctx, tx, ws, keys, update)
+					got := [3]bool{present[keys[0]], present[keys[1]], present[keys[2]]}
+					if err != nil || got != want || count != reads {
+						t.Errorf("%s present=%v reads=%d err=%v, want %v and %d reads", ws, got, count, err, want, reads)
+					}
+				}
+				check(first, [3]bool{!empty, !empty, false}, localReads)
+				check(second, [3]bool{true, false, true}, 1)
+			})
+		}
+	}
+}
