@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Retrying an unchanged comment after reopening its issue in the same tab uses the original submission key.
 - Each failed comment keeps its own Retry action while you send other comments.
 - Comment edits made during a save stay open and use the confirmed version for the next save.
 - Replies and comments on selected text keep later typing when an earlier send finishes.

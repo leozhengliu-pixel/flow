@@ -2056,3 +2056,37 @@ it.each(['comment', 'reply', 'reopened'])('keeps later edits to a %s editor and 
   expect(save).toHaveBeenLastCalledWith('issue-1', post.id, 'Later typing', expect.anything(), 2)
   expect(field).not.toBeInTheDocument()
 })
+
+it.each(['unchanged', 'changed'])('reopens a failed preview comment with the correct key for %s text', async mode => {
+  stubEditorEnvironment()
+  const stored = new Map<string, Comment>()
+  let offline = true
+  const create = vi.fn(async (key: string, body: string) => {
+    if (!stored.has(key)) stored.set(key, { ...myPost, id: 'saved-' + stored.size, body })
+    if (offline) throw new TypeError('Failed to fetch')
+    return Response.json(stored.get(key))
+  })
+  await openPage(previewList, { preview: true, create })
+  await openPreview(1)
+  submitPost()
+  await advance(2000)
+  expect(screen.getByText('Retry')).toBeVisible()
+  expect(create).toHaveBeenCalledTimes(3)
+  expect(stored.size).toBe(1)
+  const field = () => screen.getByLabelText('Leave a comment…') as HTMLElement & { editor: Editor }
+  await openPreview(2)
+  expect(field().textContent).toBe('')
+  await openPreview(1)
+  expect(field().textContent).toBe(myPost.body)
+  offline = false
+  if (mode === 'changed') act(() => { field().editor.commands.setContent('Changed') })
+  fireEvent.click(within(field().closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
+  await advance(500)
+  expect(create).toHaveBeenCalledTimes(4)
+  expect(create.mock.calls[3][1]).toBe(mode === 'changed' ? 'Changed' : myPost.body)
+  expect(stored.size).toBe(mode === 'changed' ? 2 : 1)
+  expect(create.mock.calls[3][0] === create.mock.calls[0][0]).toBe(mode === 'unchanged')
+  submitPost()
+  await advance(500)
+  expect(create.mock.calls[4][0]).not.toBe(create.mock.calls[0][0])
+})

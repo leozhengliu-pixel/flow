@@ -60,7 +60,10 @@ export interface DetachedDraft {
   restore: () => boolean
 }
 
+export type FailedPost = { body: string; json?: Record<string, unknown>; creationKey?: string }
+
 interface Generation {
+  failedPost?: FailedPost
   sent?: (body: string) => void
   id?: string
   clientKey: string
@@ -157,6 +160,10 @@ export class DraftAutosave {
     return this.pending ?? this.generation.wanted?.input
   }
 
+  // Retry identity belongs to this draft alone and never enters a draft write.
+  get failedPost() { return this.generation.failedPost }
+  rememberFailedPost(post: FailedPost) { this.generation.failedPost = post }
+
   get draftId() { return this.generation.id }
   get pristine() { return pristine(this.generation) && this.pending === undefined }
 
@@ -185,6 +192,7 @@ export class DraftAutosave {
   schedule(input: DraftSaveInput | null) {
     this.clearDebounce()
     const generation = this.generation
+    if (!input) generation.failedPost = undefined
     if (input ? draftFingerprint(input) === (generation.wanted?.fingerprint ?? generation.confirmed) : pristine(generation)) {
       if (!input) this.hooks.clearDeviceCopy?.()
       this.pending = undefined

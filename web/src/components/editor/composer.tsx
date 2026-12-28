@@ -16,7 +16,7 @@ import { MarkdownPaste } from './markdown-paste'
 import { useComposerSelectionActions } from './selection-issue'
 import { Button } from '@/components/ui/button'
 import { readComposerDraft, type ComposerDraftType } from '@/lib/composer-drafts'
-import { composerDraftAutosave, draftFingerprint, linkedDraft, serverDraftId, wasDiscardedDraft, type DetachedDraft, type DraftSaveInput } from '@/lib/draft-autosave'
+import { composerDraftAutosave, draftFingerprint, linkedDraft, serverDraftId, wasDiscardedDraft, type DetachedDraft, type DraftSaveInput, type FailedPost } from '@/lib/draft-autosave'
 import type { Draft, User } from '@/types/flow'
 import type { Editor } from '@tiptap/react'
 import { usePeopleDirectory } from '@/components/property/people-context'
@@ -41,7 +41,6 @@ import { useI18n } from '@/i18n/i18n'
 import { mentionTriggerBeforeCaret } from '@/lib/mention-trigger'
 import { encodeDirectiveUrl } from '@/lib/directive-url'
 
-type FailedPost = { body: string; json?: Record<string, unknown>; creationKey?: string }
 type DetachedPost = FailedPost & { draft?: DetachedDraft; error: string; id: string }
 
 type ComposerProps = { users?:User[]; placeholder?: string; initialValue?: string; initialData?: Record<string,unknown>; compact?: boolean; mobileIssue?: boolean; onCancel?: () => void; onSent?: () => void; onCreateComment?: (body: string, data: Record<string, unknown> | undefined, creationKey: string) => Promise<void>; onSubmit?: (body: string, bodyData?: Record<string, unknown>) => Promise<void>; onAttach?:()=>void; onUpload?: (file: File) => Promise<string>; draftType?: ComposerDraftType; draftResourceId?: string; drafts?: Draft[]; draftTitle?: string; draftMetadata?: Record<string, unknown> }
@@ -145,7 +144,7 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
   const submit = async (pending?: DetachedPost) => {
     if (!editor) return
     // Restored text sent with the button or the keyboard is the same retry.
-    const failed = pending ?? failedSend.current
+    const failed = pending ?? (autosave ? autosave.failedPost : failedSend.current)
     const json = pending ? pending.json : editor.getJSON() as Record<string, unknown>
     const body = pending ? pending.body : commentBody(commentText(editor), json)
     const immediate = !editing
@@ -172,9 +171,15 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
       const message = reason instanceof Error ? reason.message : 'Comment could not be submitted'
       if (immediate) {
         const failed = { body, json, creationKey }
+        if (!rootRef.current) {
+          // An editor opened since this send may already own a different draft.
+          if (autosave && sentDraft?.restore()) autosave.rememberFailedPost(failed)
+          return
+        }
         if (editor.isEmpty && json?.type === 'doc') {
-          failedSend.current = failed
           if (sentDraft && !sentDraft.restore()) void sentDraft.discard()
+          if (autosave) autosave.rememberFailedPost(failed)
+          else failedSend.current = failed
           editor.commands.setContent(json, { emitUpdate: true })
         } else {
           // Each earlier send keeps its own draft and Retry alongside the current text.
@@ -191,14 +196,15 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
       if (!immediate) setSaving(false)
     }
   }
+  const retries = detached.map(post => <div key={post.id} className="composer-error" role="alert">
+    <span>{post.error} · <span data-i18n-ignore>{post.body.slice(0, 60)}</span></span>
+    <button type="button" onClick={() => void submit(post)}>Retry</button>
+  </div>)
   const toolbar = useMemo(() => editor && <SelectionToolbar editor={editor} actions={selectionActions}/>, [editor, selectionActions])
   return <div className={`composer${compact ? ' compact' : ''}`} ref={rootRef} style={{position:'relative', display: useEditorPrinting() ? 'none' : undefined}}>
     <EditorContent editor={editor}/>
     {editor && toolbarHost && <BubbleMenu editor={editor} appendTo={toolbarHost === 'body' ? () => document.body : undefined} style={{ zIndex: 690 }} options={{ strategy: toolbarHost === 'body' ? 'fixed' : 'absolute', placement: 'top', offset: 6, shift: { padding: 12 }, flip: true }} shouldShow={showsSelectionToolbar}>{toolbar}</BubbleMenu>}
-    {detached.map(post => <div key={post.id} className="composer-error" role="alert">
-      <span>{post.error} · <span data-i18n-ignore>{post.body.slice(0, 60)}</span></span>
-      <button type="button" onClick={() => void submit(post)}>Retry</button>
-    </div>)}
+    {retries}
     {error &&<div className="composer-error" role="alert">{error}<button type="button" onClick={() => void submit()}>Retry</button></div>}
     <div className="composer-toolbar"><div className="composer-tools">
       <button type="button" aria-label="Attach images, files, or videos" onClick={attachFiles}>{mobileIssue ? <AttachmentIcon size={14}/> : <Paperclip size={14}/>}</button>
