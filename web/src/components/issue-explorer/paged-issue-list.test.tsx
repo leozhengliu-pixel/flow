@@ -1938,7 +1938,11 @@ describe('manual order across page boundaries', () => {
     vi.useFakeTimers()
   })
   afterEach(async () => {
-    try { await pendingAct } finally { viewport.realRows = false; vi.useRealTimers() }
+    try { await pendingAct } finally {
+      viewport.realRows = false
+      viewport.cards = 10
+      vi.useRealTimers()
+    }
   })
   // A timeout aborts the test while React may still be flushing a timer. Share
   // one promise with teardown and stop before the next edit or timer step.
@@ -2001,11 +2005,16 @@ describe('manual order across page boundaries', () => {
   }
 
   describe.each(['list', 'board'] as const)('%s group totals', layout => {
-    // Each case simulates 600 changes, which takes most of the default limit on a slow runner with coverage.
+    function mountForChanges(onTotalChange?: (count: number) => void) {
+      // Only the first card stays under observation across the 600 changes.
+      viewport.cards = 1
+      return mount(layout, 4700, false, undefined, onTotalChange)
+    }
+
     it.each([1, 10, 40].flatMap(page => ['edit', 'removal', 'revision', 'removal with revision'].map(mode => ({ page, mode }))))(
       'bounds reads on page $page for 600 foreign changes ($mode)', async ({ page, mode }) => {
         const total = vi.fn()
-        const { next, server, revise } = mount(layout, 4700, false, undefined, total)
+        const { next, server, revise } = mountForChanges(total)
         await advance()
         for (let i = 1; i < page; i++) { next(); await advance() }
         const first = 'Row ' + (page - 1) * 100
@@ -2036,7 +2045,7 @@ describe('manual order across page boundaries', () => {
 
     it.each([1, 10, 40].flatMap(page => [false, true].map(batch => ({ page, batch }))))(
       'shares reads on page $page for 600 confirmed changes (batch $batch)', async ({ page, batch }) => {
-        const { next, server, edit } = mount(layout, 4700)
+        const { next, server, edit } = mountForChanges()
         await advance()
         for (let i = 1; i < page; i++) { next(); await advance() }
         await tick(6000)
