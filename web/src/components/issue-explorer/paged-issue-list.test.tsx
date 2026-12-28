@@ -1930,9 +1930,24 @@ it('resolves milestone headings without flattening the catalog per group', async
 })
 
 describe('manual order across page boundaries', () => {
-  beforeEach(() => { vi.clearAllMocks(); vi.useFakeTimers() })
-  afterEach(() => { viewport.realRows = false; vi.useRealTimers() })
-  const advance = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  let testSignal: AbortSignal
+  let pendingAct: Promise<void> | undefined
+  beforeEach(({ signal }) => {
+    testSignal = signal
+    vi.clearAllMocks()
+    vi.useFakeTimers()
+  })
+  afterEach(async () => {
+    try { await pendingAct } finally { viewport.realRows = false; vi.useRealTimers() }
+  })
+  // A timeout aborts the test while React may still be flushing a timer. Share
+  // one promise with teardown and stop before the next edit or timer step.
+  async function flush(step: () => Promise<void>) {
+    pendingAct = Promise.resolve(act(step))
+    try { await pendingAct } finally { pendingAct = undefined }
+    testSignal.throwIfAborted()
+  }
+  const advance = (ms = 0) => flush(async () => { await vi.advanceTimersByTimeAsync(ms) })
   const cursors = () => vi.mocked(listIssueRecords).mock.calls.map(([query]) => query?.cursor)
   function mount(layout: 'list' | 'board', count = 101, nested = false, selectedIds?: Set<string>, onTotalChange?: (count: number) => void) {
     const rows = Array.from({ length: count }, (_, i) => makeIssue({ id: String(i), title: 'Row ' + i, state: backlog, version: 1, sortOrder: i }))
@@ -1982,7 +1997,7 @@ describe('manual order across page boundaries', () => {
   const tick = async (ms: number) => {
     const end = Date.now() + ms
     setTimeout(() => {}, ms)
-    while (Date.now() < end) await act(async () => { await vi.advanceTimersToNextTimerAsync() })
+    while (Date.now() < end) await flush(async () => { await vi.advanceTimersToNextTimerAsync() })
   }
 
   describe.each(['list', 'board'] as const)('%s group totals', layout => {
@@ -2135,9 +2150,9 @@ describe('manual order across page boundaries', () => {
       await tick(350)
       announce('99', true)
       server.count = 99
-      await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
+      await flush(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
       expect(total).toHaveBeenLastCalledWith(99)
-      await act(async () => finish())
+      await flush(async () => finish())
       await tick(6000)
       expect(total).toHaveBeenLastCalledWith(99)
       expect(reads).toHaveBeenCalledTimes(2)
