@@ -58,8 +58,17 @@ func statusInboxPeer(t *testing.T, f issueRowsFixture) func(string, string, stri
 }
 
 func TestIssueStatusInboxDifferential(t *testing.T) {
+	checkIssueStatusInbox(t, 5, false)
+}
+
+func TestIssueStatusInboxBudget(t *testing.T) {
+	checkIssueStatusInbox(t, 50, true)
+}
+
+func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
+	t.Helper()
 	useProductionAggregateLookups(t)
-	f := issueRows(t, true, 5)
+	f := issueRows(t, true, count)
 	peer := statusInboxPeer(t, f)
 	at := time.Now().UTC().Truncate(time.Second).Add(time.Minute)
 	const selectContent = "SELECT kind,resource_id,id,created_at,data,owner_id,parent_id,status,next_attempt_at,record_version FROM workspace_content_records WHERE workspace_key=? ORDER BY kind,resource_id,id"
@@ -82,6 +91,9 @@ func TestIssueStatusInboxDifferential(t *testing.T) {
 	run := func(mode string) (issueBatchSnapshot, int) {
 		t.Helper()
 		ctx, plan := WithPostCommitPlan(withIssueRecordWriteAdmission(f.context(t), f.edit), "issue.updated")
+		if pressure {
+			ctx = withCriticalAdmission(ctx)
+		}
 		tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
 		if err != nil {
 			t.Fatal(err)
@@ -95,7 +107,7 @@ func TestIssueStatusInboxDifferential(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, err := loadIssueInbox(ctx, tx, f.workspace, f.issue.ID)
-		if err != nil || len(b.notifications) != 5 || len(b.deliveries) != 10 {
+		if err != nil || len(b.notifications) != count || len(b.deliveries) != 2*count {
 			t.Fatal("missing inbox rows", err)
 		}
 		ns, ds := slices.Clone(b.notifications), slices.Clone(b.deliveries)
@@ -122,14 +134,29 @@ func TestIssueStatusInboxDifferential(t *testing.T) {
 			b.owner = &ResourceRead{store: f.edit}
 			defer b.owner.Close()
 		}
+		release := func() {}
+		defer func() { release() }()
+		if pressure && mode != "late" {
+			// Both caches fit (864 + 464 KiB), leaving only 64 KiB for
+			// the next encoding. Keep the competing work through the writes.
+			held, err := f.edit.HoldMetadataWorkForTesting(f.edit.MetadataWorkLimitForTesting() - f.edit.MetadataWorkUsedForTesting() - (1392 << 10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			release = held
+		}
+		beforeLocks := f.edit.MetadataWorkUsedForTesting()
 		restore := func() {}
 		if mode == "budget" {
 			restore = f.edit.SetMetadataWorkLimitForTesting(f.edit.MetadataWorkUsedForTesting() + 1)
 		}
 		ns, ds, err = b.lockChanged(ctx, tx, f.workspace, ns, ds)
 		restore()
-		if err != nil || len(ns) != 6 || len(ds) != 11 || ns[0].OccurrenceCount != 1 || !ns[0].CreatedAt.Equal(at) {
+		if err != nil || len(ns) != count+1 || len(ds) != 2*count+1 || ns[0].OccurrenceCount != 1 || !ns[0].CreatedAt.Equal(at) {
 			t.Fatal("status merge", err)
+		}
+		if pressure && mode != "scalar" && (len(b.notices) != count || len(b.channels) != 2*count || f.edit.MetadataWorkUsedForTesting()-beforeLocks != 1328<<10) {
+			t.Fatal("expected both inbox caches to be admitted")
 		}
 		if mode == "locked" {
 			for _, key := range [][3]string{{"notification", f.issue.ID, ns[0].ID}, {"delivery", "", ds[0].ID}} {
@@ -138,8 +165,16 @@ func TestIssueStatusInboxDifferential(t *testing.T) {
 				}
 			}
 		}
-		reads := 0
+		reads, writes := 0, 0
 		writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if strings.HasPrefix(q, contentRecordUpsertPrefix) && (args[1] == "notification" || args[1] == "delivery") {
+				writes++
+				if mode == "late" && writes == 1 {
+					// The first row has its full allowance. Leave 64 KiB
+					// after its temporary allocations are released.
+					release = f.edit.SetMetadataWorkLimitForTesting(beforeLocks + (1392 << 10))
+				}
+			}
 			if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
 				reads++
 			}
@@ -147,12 +182,20 @@ func TestIssueStatusInboxDifferential(t *testing.T) {
 		if err := b.writeChanged(writeCtx, tx, f.workspace, ns, ds); err != nil {
 			t.Fatal(err)
 		}
-		want := 32 // Two reads per existing row, one per new row.
-		if mode == "locked" {
+		if pressure && (f.edit.MetadataWorkUsedForTesting() != beforeLocks || len(b.notices)+len(b.channels) != 0) {
+			t.Fatal("status write retained inbox work")
+		}
+		release()
+		release = func() {}
+		want := 6*count + 2 // Two reads per existing row, one per new row.
+		if mode == "locked" && !pressure {
 			want = 2
 		}
-		if reads != want {
-			t.Fatalf("%s reads=%d want %d", mode, reads, want)
+		if mode == "late" {
+			want -= 2
+		}
+		if reads != want || writes != len(ns)+len(ds) {
+			t.Fatalf("%s reads=%d want %d, writes=%d want %d", mode, reads, want, writes, len(ns)+len(ds))
 		}
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: eventID, WorkspaceKey: f.workspace, WorkspaceID: workspaceID, AggregateID: f.issue.ID, Type: "issue.updated", Payload: json.RawMessage(`{"stateId":"next"}`), CreatedAt: at.Format(time.RFC3339Nano)}); err != nil {
 			t.Fatal(err)
@@ -175,17 +218,25 @@ func TestIssueStatusInboxDifferential(t *testing.T) {
 			tx.writeErr = stop
 		}}
 		defer f.edit.db.commitHooks.Store(f.edit.db.commitHooks.Swap(hooks))
-		if err := tx.Commit(); !errors.Is(err, stop) || len(got.events) != 1 || len(got.signals) != 6 || !reflect.DeepEqual(initial, committed()) {
+		if err := tx.Commit(); !errors.Is(err, stop) || len(got.events) != 1 || len(got.signals) != count+1 || !reflect.DeepEqual(initial, committed()) {
 			t.Fatal("status rollback", err)
 		}
 		return got, tx.writtenBytes
 	}
+	start := f.edit.MetadataWorkUsedForTesting()
 	want, bill := run("scalar")
-	for _, mode := range []string{"locked", "budget"} {
+	modes := []string{"locked", "budget"}
+	if pressure {
+		modes = []string{"locked", "late"}
+	}
+	for _, mode := range modes {
 		got, charged := run(mode)
 		if !reflect.DeepEqual(want, got) || charged != bill {
 			t.Fatalf("%s content=%t versions=%t signals=%t events=%t journal=%t bytes=%d/%d", mode, reflect.DeepEqual(want.content, got.content), reflect.DeepEqual(want.versions, got.versions), slices.Equal(want.signals, got.signals), reflect.DeepEqual(want.events, got.events), reflect.DeepEqual(want.change, got.change), charged, bill)
 		}
+	}
+	if pressure && f.edit.MetadataWorkUsedForTesting() != start {
+		t.Fatal("status write leaked work after rollback")
 	}
 	if err := peer("notification", f.issue.ID, f.notice(0)); err != nil {
 		t.Fatal(err)

@@ -25,6 +25,7 @@ type discussionSize struct {
 	suffix              string
 	deletedReply        bool
 	fresh, status       bool
+	statusPressure      bool
 }
 
 func (s discussionSize) issue() string {
@@ -254,6 +255,12 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		})
 		defer restore()
 	}
+	var releasePressure func()
+	defer func() {
+		if releasePressure != nil {
+			releasePressure()
+		}
+	}()
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -313,6 +320,15 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			case "notification":
 				group = "notificationLock"
 				result.notices++
+				if size.statusPressure && releasePressure == nil {
+					// Both cache reservations now belong to the writer.
+					repo := f.repository
+					var err error
+					releasePressure, err = repo.HoldMetadataWorkForTesting(repo.MetadataWorkLimitForTesting() - repo.MetadataWorkUsedForTesting() - (64 << 10))
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 			case "delivery":
 				group = "deliveryLock"
 				result.deliveries++
@@ -326,6 +342,10 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			}
 		case (op == "status" || size.fresh) && strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && (args[1] == "notification" || args[1] == "delivery"):
 			group = "inboxWrite"
+			if releasePressure != nil && result.inboxWrites == 3*size.recipients {
+				releasePressure()
+				releasePressure = nil
+			}
 		case strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?"):
 			// discussionWriteInputs.checkCollections precedes the issue lock.
 			writer = true
@@ -653,6 +673,15 @@ func discussionCostSamples(t *testing.T, sizes []discussionSize, samples int, op
 
 func statusInboxSizes() []discussionSize {
 	return []discussionSize{{recipients: 5, status: true}, {recipients: 50, status: true}, {recipients: 799, status: true}}
+}
+
+func TestIssueStatusInboxBudget(t *testing.T) {
+	size := discussionSize{recipients: 50, status: true, statusPressure: true}
+	f, db := discussionFixture(t, []discussionSize{size}, false)
+	s := discussionRequest(t, f, nil, db.driver, size, "status", 0)
+	if s.versionLocks != 2 || s.probes != 6*size.recipients {
+		t.Fatalf("%s version locks=%d point reads=%d", db.driver, s.versionLocks, s.probes)
+	}
 }
 
 func TestIssueStatusInboxStatements(t *testing.T) {

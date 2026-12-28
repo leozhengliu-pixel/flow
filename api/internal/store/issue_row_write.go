@@ -833,7 +833,7 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 		return err
 	}
 
-	writeCtx := withIssueRecordWriteAdmission(ctx, s)
+	writeCtx := withIssueRecordWriteAdmission(context.WithValue(ctx, inboxGroupLockKey{}, &inbox), s)
 	if err := w.persistChanges(writeCtx, tx, prior, metadata, previous, changed); err != nil {
 		return err
 	}
@@ -1063,24 +1063,31 @@ func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace stri
 	defer b.owner.Close()
 	// Consume each comparison once. After a point lookup, another spelling
 	// of the same database key could already have been written.
-	take := func(rows map[contentRecordKey]lockedContentRow, resource, id string) []lockedContentRow {
+	write := func(rows map[contentRecordKey]lockedContentRow, kind, resource, id string, item any) error {
 		key := contentRecordKey{resource, id}
 		row, ok := rows[key]
 		if !ok {
 			clear(rows)
-			return nil
+			return writeContentRecord(ctx, tx, workspace, kind, resource, item)
 		}
 		delete(rows, key)
-		return []lockedContentRow{row}
+		writes := tx.metadataWrites
+		err := writeContentRecord(context.WithValue(ctx, inboxGroupLockKey{}, true), tx, workspace, kind, resource, item, row)
+		if tx.metadataWrites != writes || !errors.Is(err, ErrMetadataWorkBudget) {
+			return err
+		}
+		b.notices, b.channels = nil, nil
+		b.owner.Close()
+		return writeContentRecord(ctx, tx, workspace, kind, resource, item)
 	}
 	for _, item := range notifications {
 		resource := cmp.Or(item.IssueID, item.SourceID)
-		if err := writeContentRecord(ctx, tx, workspace, "notification", resource, item, take(b.notices, resource, item.ID)...); err != nil {
+		if err := write(b.notices, "notification", resource, item.ID, item); err != nil {
 			return err
 		}
 	}
 	for _, d := range deliveries {
-		if err := writeContentRecord(ctx, tx, workspace, "delivery", "", d, take(b.channels, "", d.ID)...); err != nil {
+		if err := write(b.channels, "delivery", "", d.ID, d); err != nil {
 			return err
 		}
 	}
