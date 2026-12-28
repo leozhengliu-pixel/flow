@@ -2,7 +2,7 @@ import { useExitPresence } from '@/components/ui/motion'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { matchesSearch } from '@/lib/search-match'
 import { Plus, X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { ensureViewIconSprite } from '@/components/views/view-icon-sprite'
 import { toast } from '@/lib/toast'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -113,7 +113,8 @@ export function CustomersDirectory({ data, onCreate, onUpdate, onDelete, onOpen,
     : { ...current, ordering, direction: undefined })
   const toggleColumn = (column: CustomerColumn) => setPreferences(current => ({ ...current, columns: current.columns.includes(column) ? current.columns.filter(item => item !== column) : [...current.columns, column] }))
   const revenueHeader = t(customerRevenueLabel(settings))
-  const shown = customerRowColumns.filter(column => columns.has(column) && (column !== 'source' || hasDataSource(data)))
+  const source = hasDataSource(data)
+  const shown = useMemo(() => customerRowColumns.filter(column => columns.has(column) && (column !== 'source' || source)), [columns, source])
   const grid = useMemo(() => customerGrid(shown), [shown])
 
   const rows = useRef<HTMLDivElement>(null)
@@ -133,20 +134,9 @@ export function CustomersDirectory({ data, onCreate, onUpdate, onDelete, onOpen,
       ? <span className="customers-column-label" key={column}>{t(column === 'owner' ? 'Owner' : column === 'domains' ? 'Domains' : 'Data source')}</span>
       : <SortHeader key={column} active={preferences.ordering === column} direction={customerDirection(preferences)} end={column === 'requests' || column === 'revenue' || column === 'size'} label={column === 'requests' ? t('Requests') : column === 'revenue' ? revenueHeader : t(column === 'size' ? 'Size' : column === 'status' ? 'Status' : 'Tier')} onClick={() => sortBy(column as CustomerOrdering)}/>)}
   </div>
-  const renderRow = (customer: Customer) => <CustomerRowMenu key={customer.id} customer={customer} data={data} onDelete={onDelete} onEdit={() => setEditing(customer)} onMerge={target => setMerge({ source: customer, target })}>
-    <a
-      className="customers-row"
-      style={{ gridTemplateColumns: grid }}
-      href={customerPath(data.workspace.urlKey, customer)}
-      onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return; event.preventDefault(); onOpen(customer) }}
-    >
-      <span className="customers-cell customers-cell--name">
-        <CustomerLogo customer={customer} size={16}/>
-        <FlowTooltip label={customer.name}><span className="customers-name" data-i18n-ignore>{customer.name}</span></FlowTooltip>
-      </span>
-      {shown.map(column => <CustomerCell key={column} column={column} customer={customer} count={counts.get(customer.id) ?? 0} data={data} statuses={statuses} owner={usersById.get(customer.ownerId ?? '')} onUpdate={onUpdate}/>)}
-    </a>
-  </CustomerRowMenu>
+  const renderRow = (customer: Customer) => <CustomerRow key={customer.id} customer={customer} data={data}
+    grid={grid} shown={shown} statuses={statuses} owner={usersById.get(customer.ownerId ?? '')} count={counts.get(customer.id) ?? 0}
+    onOpen={onOpen} onUpdate={onUpdate} onDelete={onDelete} onEdit={setEditing} onMerge={setMerge}/>
 
   return <>
     <div className="workspace-directory__toolbar workspace-members-toolbar customers-toolbar">
@@ -253,6 +243,33 @@ function SortHeader({ label, active, direction, end = false, onClick }: { label:
     </svg>
   </button>
 }
+
+const CustomerRow = memo(function CustomerRow({ customer, data, grid, shown, statuses, owner, count, onOpen, onUpdate, onDelete, onEdit, onMerge }:
+  Pick<Props, 'data' | 'onOpen' | 'onUpdate' | 'onDelete'> & {
+    customer: Customer
+    grid: string
+    shown: CustomerColumn[]
+    statuses: CustomerStatus[]
+    owner?: User
+    count: number
+    onEdit: (customer: Customer) => void
+    onMerge: (merge: { source: Customer; target: Customer }) => void
+  }) {
+  return <CustomerRowMenu customer={customer} data={data} onDelete={onDelete} onEdit={() => onEdit(customer)} onMerge={target => onMerge({ source: customer, target })}>
+    <a
+      className="customers-row"
+      style={{ gridTemplateColumns: grid }}
+      href={customerPath(data.workspace.urlKey, customer)}
+      onClick={event => { if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return; event.preventDefault(); onOpen(customer) }}
+    >
+      <span className="customers-cell customers-cell--name">
+        <CustomerLogo customer={customer} size={16}/>
+        <FlowTooltip label={customer.name}><span className="customers-name" data-i18n-ignore>{customer.name}</span></FlowTooltip>
+      </span>
+      {shown.map(column => <CustomerCell key={column} column={column} customer={customer} count={count} data={data} statuses={statuses} owner={owner} onUpdate={onUpdate}/>)}
+    </a>
+  </CustomerRowMenu>
+})
 
 function CustomerCell({ column, customer, count, data, statuses, owner, onUpdate }: { column: CustomerColumn; customer: Customer; count: number; data: BootstrapData; statuses: CustomerStatus[]; owner?: User; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
   const settings = data.workspaceSettings.featureSettings

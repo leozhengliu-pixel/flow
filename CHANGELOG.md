@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Scrolling Customers redraws only rows that enter the list or change.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
 - My issues shows the current Insights row if its updated preview cannot load.
