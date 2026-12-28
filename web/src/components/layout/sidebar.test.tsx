@@ -8,16 +8,17 @@ import { inboxUnread } from '@/lib/inbox-unread'
 import { useI18n, I18nProvider } from '@/i18n/i18n'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { asksPath, customersPath, loopsPath } from '@/lib/app-routes'
-import { backlog, makeBootstrap, viewer } from '@/test/fixtures'
+import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { backlog, makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { AccountBootstrap, BootstrapData, WorkspaceSettings } from '@/types/flow'
 import { sidebarEntryAvailable, workspaceFeatureEnabled, type SidebarOrder, type SidebarPreferences } from './sidebar-customization-state'
 import { teamIndentPx } from '@/lib/team-hierarchy'
 import { Sidebar, SidebarCustomization, type PageId } from './sidebar'
 import * as layout from './use-sidebar-layout'
-import { listDrafts, updateFavorite } from '@/lib/api'
+import { listDrafts, listIssueRecordGroups, updateFavorite } from '@/lib/api'
 import { loadViewerDrafts } from '@/lib/viewer-drafts'
 
-vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn(), updateFavorite: vi.fn() }))
+vi.mock('@/lib/api', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/api')>(), listDrafts: vi.fn(), listIssueRecordGroups: vi.fn(), updateFavorite: vi.fn() }))
 
 const order: SidebarOrder = {
   personal: ['inbox', 'reviews', 'myIssues', 'pulse', 'drafts', 'agent'],
@@ -468,6 +469,53 @@ describe('mounted sidebar updates', () => {
     renders.mockClear()
     update({ issueCollectionRevision: 2 })
     expect(renders).toHaveBeenCalledTimes(0)
+  })
+
+  it.each([false, true])('wakes a rescheduled snooze without another edit (paged %s)', async paged => {
+    vi.useFakeTimers()
+    const read = vi.mocked(listIssueRecordGroups).mockResolvedValueOnce({ groups: [] })
+      .mockResolvedValue({ groups: [{ value: 'team-1', count: 1 }] })
+    const snoozed = (ms: number) => ({ ...base.issues[0], state: backlog, snoozedUntil: new Date(Date.now() + ms).toISOString() })
+    try {
+      const update = mount({ ...data, favorites: [], issueCollectionPaged: paged, issues: [snoozed(120_000)] })
+      update({ issues: [snoozed(30_000)] })
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      expect(document.querySelector('.team-links .nav-count')).toBeNull()
+      await act(async () => { await vi.advanceTimersByTimeAsync(29_500) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(150) })
+      expect(document.querySelector('.team-links .nav-count')).toHaveTextContent('1')
+      expect(read).toHaveBeenCalledTimes(paged ? 2 : 0)
+    } finally { read.mockReset(); vi.useRealTimers() }
+  })
+
+  it('keeps the teammate read window across a local title edit and promptly counts my state change', async () => {
+    vi.useFakeTimers()
+    const read = vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [] })
+    const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(160) })
+    let current: BootstrapData = { ...data, favorites: [], issueCollectionPaged: true, issues: [] }
+    const update = mount(current)
+    const edit = (actorId: string, id: string, version: number, state = backlog) => {
+      const issue = { ...base.issues[0], id, identifier: id, version, title: 'Edit ' + version, state }
+      const patch = applyRealtimePatch(current, { type: 'issue.updated', actorId, id, aggregateId: id,
+        createdAt: issue.updatedAt, payload: { issue } })
+      if (!patch.handled) throw Error('Missing issue edit')
+      current = { ...current, issues: patch.data.issues }
+      update({ issues: current.issues })
+    }
+    try {
+      await advance()
+      read.mockClear()
+      edit(teammate.id, 'first', 1)
+      await advance()
+      expect(read).toHaveBeenCalledOnce()
+      edit(viewer.id, 'first', 2)
+      edit(teammate.id, 'second', 1)
+      await advance()
+      expect(read).toHaveBeenCalledOnce()
+      edit(viewer.id, 'first', 3, base.issues[0].state)
+      await advance()
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { read.mockReset(); vi.useRealTimers() }
   })
 
   it('counts a local issue when its snooze ends before the next issue update', () => {

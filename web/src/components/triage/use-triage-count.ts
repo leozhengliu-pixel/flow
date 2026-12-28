@@ -11,7 +11,8 @@ const emptyCounts: ReadonlyMap<string, number> = new Map()
 
 export function triageSummary(issues: BootstrapData['issues'], teamSettings: BootstrapData['teamSettings'], teamKey: string, paged: boolean) {
   const local = new Map<string, number>()
-  let expired = false
+  let expired = false, wake = Infinity
+  const now = Date.now()
   const candidates: string[] = []
   const enabled = new Set(teamKey.split(','))
   if (teamKey) for (const issue of issues) {
@@ -23,12 +24,16 @@ export function triageSummary(issues: BootstrapData['issues'], teamSettings: Boo
     }
     // A first-seen update can leave triage even if the old row was off-screen.
     if (paged) candidates.push(`${teamId}:${issue.id}:${issue.state.type}:${issue.triagedAt ?? ''}:${issue.snoozedUntil ?? ''}:${issue.archivedAt ?? ''}`)
-    else if (!issue.archivedAt && isIssueInTriage(issue, teamSettings) && !isSnoozed(issue)) {
+    if (issue.archivedAt || !isIssueInTriage(issue, teamSettings)) continue
+    if (isSnoozed(issue, now)) {
+      wake = Math.min(wake, Date.parse(issue.snoozedUntil!))
+      if (!paged) candidates.push(`${teamId}:${issue.snoozedUntil}`)
+    } else if (!paged) {
       expired ||= Boolean(issue.snoozedUntil)
       local.set(teamId, (local.get(teamId) ?? 0) + 1)
     }
   }
-  return { local, expired, signature: candidates.sort().join('|') }
+  return { local, expired, wake, signature: candidates.sort().join('|') }
 }
 
 /** Count all sidebar badges together. One request per team can fill the browser's connection pool. */
@@ -37,16 +42,23 @@ export function useTriageCounts(data: BootstrapData, teams: readonly Pick<Team, 
   const workspaceKey = data.workspace.urlKey
   const paged = Boolean(data.issueCollectionPaged)
   const teamKey = useMemo(() => teams.filter(team => teamSettings?.[team.id]?.triageEnabled).map(team => team.id).sort().join(','), [teams, teamSettings])
-  const { local, signature } = useMemo(() => triageSummary(issues, teamSettings, teamKey, paged), [issues, teamSettings, teamKey, paged])
+  const [refreshId, setRefreshId] = useState(0)
+  const { local, signature, wake, tick } = useMemo(() => ({
+    ...triageSummary(issues, teamSettings, teamKey, paged), tick: refreshId,
+  }), [issues, teamSettings, teamKey, paged, refreshId])
+  useEffect(() => {
+    if (!Number.isFinite(wake)) return
+    const timer = setTimeout(() => setRefreshId(value => value + 1), Math.min(wake - Date.now(), 2_147_483_647))
+    return () => clearTimeout(timer)
+  }, [wake, tick])
   const backlogStates = useMemo(() => paged ? states.filter(state => state.type === 'backlog').map(state => state.id).sort().join(',') : '', [paged, states])
   const [remote, setRemote] = useState<{ scope: string; teamKey: string; counts: ReadonlyMap<string, number> }>()
-  const [tick, setTick] = useState(0)
   const [generation, readController] = useIssueReadGeneration(teamKey && paged ? workspaceKey : '')
   if (remote && (!teamKey || !paged)) setRemote(undefined)
   const scope = JSON.stringify([generation, workspaceKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, teamKey, backlogStates])
   useEffect(() => {
     if (!teamKey || !paged) return
-    const refresh = () => setTick(value => value + 1)
+    const refresh = () => setRefreshId(value => value + 1)
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail?.workspaceKey !== workspaceKey || detail.force || detail.labelIds) return

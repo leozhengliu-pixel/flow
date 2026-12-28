@@ -115,6 +115,7 @@ import {
   loopsPath,
   teamTriagePath,
 } from "@/lib/app-routes";
+import { onlyRemoteIssues } from "@/store/apply-realtime-patch";
 import { triageSummary, useTriageCounts } from "@/components/triage/use-triage-count";
 import { useIssuesById } from "@/components/issue/use-issues-by-id";
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
@@ -204,7 +205,8 @@ function sameSidebarData(a: BootstrapData, b: BootstrapData) {
   const joined = new Set(a.teamMembers.filter(member => member.userId === a.viewer.id).map(member => member.teamId));
   const teamKey = enabled.filter(team => joined.has(team.id)).map(team => team.id).join(',');
   if (!teamKey) return true;
-  if (a.issueCollectionPaged && oldRevision !== revision) return false;
+  // The next remote edit must be compared with the latest local issue array.
+  if (a.issueCollectionPaged && (oldRevision !== revision || !onlyRemoteIssues(left, right))) return false;
   const summary = (issues: Issue[]) => triageSummary(issues, a.teamSettings, teamKey, Boolean(a.issueCollectionPaged));
   const oldCounts = summary(left), newCounts = summary(right);
   // A snooze may have ended since the old count was rendered.
