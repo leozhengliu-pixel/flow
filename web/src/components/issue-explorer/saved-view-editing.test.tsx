@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
@@ -42,6 +43,61 @@ beforeEach(() => { localStorage.clear(); localStorage.setItem('flow:locale', 'en
 afterEach(() => history.replaceState(null, '', '/'))
 
 describe('editing a saved view', () => {
+  function projectList(ordering: string, orderingDirection = 'asc') {
+    const display = { ordering, orderingDirection, properties: ['Priority', 'Target date'] }
+    const { data, savedView } = setup({ resource: 'projects', display })
+    const projects = [
+      { ...project, id: 'a', name: 'Alpha', priority: 1, startDate: '2026-03-02', targetDate: '2026-05-01', updatedAt: '2026-01-02' },
+      { ...project, id: 'b', name: 'Beta', priority: 3, startDate: '2026-02-01', targetDate: '2026-10-02', updatedAt: '2026-01-01' },
+    ]
+    const css = readFileSync('src/components/projects-page/projects-page.css', 'utf8')
+    render(<I18nProvider>
+      <style>{css.split('\n').filter(line => line.includes('.lp-project-table__sort-icon')).join('\n')}</style>
+      <ProjectsPage projects={projects} users={data.users} teams={data.teams} workspaceKey="" savedView={savedView}/>
+    </I18nProvider>)
+    return () => screen.getAllByRole('row', { name: /^(Alpha|Beta)$/ }).map(row => row.getAttribute('aria-label'))
+  }
+
+  describe.each(['en-US', 'zh-CN'])('project headers in %s', locale => {
+    it.each(['Manual', 'Priority'])('rotates the priority arrow after opening a %s view', async ordering => {
+      localStorage.setItem('flow:locale', locale)
+      const zh = locale === 'zh-CN'
+      const user = userEvent.setup()
+      const order = projectList(ordering, 'desc')
+      const header = screen.getByRole('button', { name: zh ? /优先级(排序|降序排列)$/ : /Priority$/ })
+      const arrow = () => getComputedStyle(header.querySelector('svg')!).transform
+      if (ordering === 'Manual') {
+        header.focus()
+        await user.keyboard('{Enter}')
+        expect(order()).toEqual(['Alpha', 'Beta'])
+        expect(header).toHaveAccessibleName(zh ? '按优先级升序排列' : 'A–Z Priority')
+        expect(arrow()).toBe('rotate(0)')
+        await user.keyboard(' ')
+      }
+      expect(order()).toEqual(['Beta', 'Alpha'])
+      expect(header).toHaveAccessibleName(zh ? '按优先级降序排列' : 'Z–A Priority')
+      expect(arrow()).toBe('rotate(180deg)')
+    })
+  })
+
+  it.each([['Start date', 'Target date'], ['Updated', 'Priority']])('clears the active project header for %s', async (ordering, column) => {
+    const user = userEvent.setup()
+    const order = projectList('Priority')
+    expect(order()).toEqual(['Alpha', 'Beta'])
+    await user.click(screen.getByRole('button', { name: 'Display options' }))
+    await user.click(screen.getAllByRole('combobox').find(button => button.textContent === 'Priority')!)
+    await user.click(screen.getByRole('option', { name: ordering }))
+    await user.keyboard('{Escape}')
+    expect(order()).toEqual(['Beta', 'Alpha'])
+    const grid = screen.getByRole('grid')
+    expect.soft(grid.querySelector('.is-sorted')).toBeNull()
+    const header = within(grid).getByRole('columnheader', { name: new RegExp(column + '$') }).querySelector('button')!
+    expect.soft(header).toHaveAccessibleName('Order by ' + column)
+    await user.click(header)
+    expect(order()).toEqual(['Alpha', 'Beta'])
+    expect(header).toHaveAccessibleName('A–Z ' + column)
+  })
+
   describe.each(['en-US', 'zh-CN'])('project filters in %s', locale => {
     it.each(['create', 'edit', 'toolbar', 'saved'])('adds another project filter at the active trigger in %s', async mode => {
       localStorage.setItem('flow:locale', locale)

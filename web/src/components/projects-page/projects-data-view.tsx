@@ -126,7 +126,7 @@ export type ProjectsDataViewProps = {
   onProjectAction?: (project: ProjectPageItem, action: ProjectAction) => void
   projectMenu?: ProjectMenuIntegration
   labelGroupProperties?: Array<{ id: string; name: string }>
-  sort?: { column: ProjectSortColumn, direction: 'asc' | 'desc' }
+  sort?: ProjectHeaderSort
   hasMore?: boolean
   loadingMore?: boolean
   onLoadMore?: () => void
@@ -146,6 +146,7 @@ export type ProjectMenuIntegration = {
 }
 
 export type ProjectProperty = 'health' | 'priority' | 'lead' | 'members' | 'labels' | 'startDate' | 'targetDate' | 'status'
+export type ProjectHeaderSort = { column: ProjectSortColumn | null, direction: 'asc' | 'desc' }
 export type ProjectSortColumn = 'name' | 'health' | 'priority' | 'targetDate' | 'status'
 export type ProjectAction = 'copy' | 'move' | 'moveTop' | 'moveUp' | 'moveDown' | 'moveBottom' | 'favorite' | 'subscribe' | 'comment' | 'delete' | 'rename' | 'initiatives' | 'dependencies' | 'schedule' | 'customerRequest'
 export type ProjectPropertyOptions = Partial<Record<ProjectProperty, ProjectPropertyOption[]>>
@@ -226,7 +227,7 @@ export function ProjectsDataView({
   useProjectRowShortcuts(layout !== 'timeline')
   const [collapsed, setCollapsed] = useState<string[]>([])
   const [hiddenGroupIds, setHiddenGroupIds] = useState<string[]>([])
-  const [sort, setSort] = useState<{ column: ProjectSortColumn, direction: 'asc' | 'desc' }>(externalSort ?? { column: 'name', direction: 'asc' })
+  const [sort, setSort] = useState<ProjectHeaderSort>(externalSort ?? { column: 'name', direction: 'asc' })
 
   const [seededSort, setSeededSort] = useState(externalSort)
   if (seededSort !== externalSort) {
@@ -471,11 +472,12 @@ function ProjectSubgroup({ parentId, group, manualOrdering, onOpen, onOpenIssues
   </div>
 }
 
-function ProjectTableHeader({ customerSettings, labelGroupProperties, manualOrdering = false, sort, onSort, visible }: { manualOrdering?: boolean; customerSettings?: Partial<FeatureSettings>; labelGroupProperties: Array<{ id: string; name: string }>; sort: { column: ProjectSortColumn, direction: 'asc' | 'desc' }, onSort: (column: ProjectSortColumn) => void, visible: Set<string> }) {
+function ProjectTableHeader({ customerSettings, labelGroupProperties, manualOrdering = false, sort, onSort, visible }: { manualOrdering?: boolean; customerSettings?: Partial<FeatureSettings>; labelGroupProperties: Array<{ id: string; name: string }>; sort: ProjectHeaderSort, onSort: (column: ProjectSortColumn) => void, visible: Set<string> }) {
   const sorted = (column: ProjectSortColumn) => !manualOrdering && sort.column === column
   const header = (column: ProjectSortColumn, label: string) => <button
     aria-label={`${sorted(column) ? sort.direction === 'asc' ? 'A–Z' : 'Z–A' : 'Order by'} ${label}`}
     className={sorted(column) ? 'is-sorted' : ''}
+    data-direction={sorted(column) ? sort.direction : undefined}
     onClick={() => onSort(column)}
     type="button"
   ><span>{label}</span><span aria-hidden="true" className="lp-project-table__sort-icon"><ProjectSortIcon/></span></button>

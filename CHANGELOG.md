@@ -12,6 +12,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Changing a column in a shared issue view keeps your other column choices personal.
 - Saved project views keep their own grouping and follow shared changes until you choose a personal display.
 - Collapsing a status on the project timeline leaves the same status under other teams open.
+- Inherited project statuses hide the add button in Chinese team settings.
+- Initiative headers and sidebar controls keep the same layout in Chinese and English.
+- Chinese cycle pages keep Insights in the display menu on phones.
+- Press F to open filters in Projects, including while creating or editing a view.
+- Project lists highlight a sort column only when it matches the selected ordering.
+- Project list arrows show the selected sort direction in Chinese.
 - Project list headers announce the selected sort direction and reverse it on the first click.
 - Both Today buttons center the timeline when creating an initiative project view in Chinese.
 - The plus beside a project filter opens the same menu as Add filter, including while creating or editing a view.

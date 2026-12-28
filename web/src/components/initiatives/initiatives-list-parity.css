@@ -185,7 +185,7 @@
 @media(max-width:900px) {
   .li-list-body>.li-table,.li-list-body>.li-table.has-details { width: 100%; min-width: 0; }
   .li-toolbar-actions .li-icon-button:last-child { display:grid; }
-  .li-toolbar-actions .li-icon-button[aria-label="Close sidebar"] { display:none; }
+  .li-toolbar-actions .li-icon-button[aria-expanded="true"]:has(.li-sidebar-desktop) { display:none; }
   .li-list-sidebar { right: 8px; width: min(400px,calc(100% - 16px)); box-shadow: -10px 12px 30px lch(0 0 0/.24); }
   .li-table.has-details .li-create-row { width: calc(100% - 24px); }
 }

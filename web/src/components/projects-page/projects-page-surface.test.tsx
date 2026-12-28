@@ -1,9 +1,49 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { ProjectsPageSurface } from './projects-page-surface'
 
 beforeEach(() => localStorage.setItem('flow:locale', 'en-US'))
+
+it.each(['toolbar', 'create', 'edit'])('opens project filters with plain F from the %s', async mode => {
+  const user = userEvent.setup()
+  const editor = mode !== 'toolbar'
+  render(<I18nProvider>
+    <ProjectsPageSurface activeViewId="all" views={[]} creatingView={mode === 'create'}
+      viewEditor={editor ? actions => <><input aria-label="View name"/>{actions}</> : undefined}/>
+  </I18nProvider>)
+  if (editor) {
+    const name = screen.getByLabelText('View name')
+    await user.type(name, 'f')
+    expect(name).toHaveValue('f')
+  }
+  const trigger = screen.getByRole('button', { name: 'Add filter' })
+  trigger.focus()
+  for (const modifier of ['shiftKey', 'ctrlKey', 'metaKey', 'altKey', 'repeat']) fireEvent.keyDown(trigger, { key: 'f', [modifier]: true })
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Display options' }))
+  await user.keyboard('f')
+  expect(screen.getByRole('dialog', { name: 'Display options' })).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Display options' })).toHaveFocus())
+  trigger.focus()
+  await user.keyboard('f')
+  expect(trigger).toHaveAttribute('aria-pressed', 'true')
+  const menu = screen.getByRole('dialog', { name: 'Project filters' })
+  expect(menu.parentElement).toHaveClass(editor ? 'lp-projects__editor-surface' : 'lp-projects__toolbar')
+  await waitFor(() => expect(within(menu).getByRole('searchbox')).toHaveFocus())
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+})
+
+it('leaves an inert project editor closed on F', () => {
+  render(<I18nProvider>
+    <ProjectsPageSurface activeViewId="all" views={[]} viewEditor={actions => <div inert>{actions}</div>}/>
+  </I18nProvider>)
+  expect(fireEvent.keyDown(document.body, { key: 'f' })).toBe(true)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
 
 it('keeps the Projects toolbar actions wired with separate phone sidebar glyphs', () => {
   const create = vi.fn(), addView = vi.fn(), openSidebar = vi.fn(), toggleSidebar = vi.fn()

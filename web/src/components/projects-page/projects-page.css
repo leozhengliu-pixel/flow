@@ -614,7 +614,7 @@
 .lp-project-table__sort-icon svg { fill: currentColor; height: 12px; width: 12px; }
 .lp-project-table__header button.is-sorted .lp-project-table__sort-icon { opacity: 1; }
 .lp-project-table__header button.is-sorted .lp-project-table__sort-icon svg { transform: rotate(0); }
-.lp-project-table__header button.is-sorted[aria-label^="Z"] .lp-project-table__sort-icon svg { transform: rotate(180deg); }
+.lp-project-table__header button.is-sorted[data-direction="desc"] .lp-project-table__sort-icon svg { transform: rotate(180deg); }
 .lp-project-table__header > div:nth-child(6) > span,
 .lp-project-table__header > div:nth-child(8) > span { padding-right: 12px; }
 

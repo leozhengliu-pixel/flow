@@ -31,7 +31,7 @@
   .li-detail .li-detail-toolbar nav > a > span { line-height: normal; }
   .li-detail .li-detail-toolbar > div { gap: 6px; }
   .li-detail .li-detail-toolbar button[aria-label] { background: var(--project-toolbar-bg); transform: none; }
-  .li-detail .li-detail-toolbar button[aria-label*="initiative updates"] { display: none; }
+  .li-detail .li-detail-toolbar button[data-initiative-updates] { display: none; }
   .li-detail .li-detail-toolbar nav > button { width: 32px; padding: 0; background: transparent; }
   .li-detail .li-detail-toolbar nav > button[aria-label] { background: transparent; }
   .li-detail .li-detail-phone-icon { display: block; width: 14px; height: 14px; }
@@ -61,7 +61,7 @@
   .li-detail .li-properties button[aria-label="Owner"] svg { width: 18px; height: 18px; }
   .li-detail .li-properties button[aria-label="Owner"] svg,
   .li-detail .li-properties button[aria-label="Change initiative target date"] svg { color: var(--issue-muted); }
-  .li-detail .li-properties .phone-property-trigger:has(button[aria-label="Lead team"]), .li-detail .li-properties .li-team-picker:not(:has(.li-team-mark)) { display: none; }
+  .li-detail .li-properties .phone-property-trigger:has(button[data-property="lead team"][data-empty="true"]), .li-detail .li-properties .li-team-picker:not(:has(.li-team-mark)) { display: none; }
   .li-detail .li-more-properties { position: static; height: 28px; width: 28px; padding: 6px; border-radius: 9999px; background: transparent; color: var(--faint); }
   .li-detail .li-more-properties .li-detail-phone-icon { width: 16px; height: 16px; }
   .li-detail .li-resources { margin-bottom: 16px; }
