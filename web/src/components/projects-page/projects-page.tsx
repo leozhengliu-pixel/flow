@@ -956,10 +956,10 @@ export function ProjectsPage({
     displayDefault={view.displayDefault}
     displayProperties={displayProperties}
     displayTeamScoped={Boolean(scopeTeamId)}
-    filterBar={bandActive && !viewEditor ? <ProjectsFilterBar
+    filterBar={openFilter => bandActive && !viewEditor ? <ProjectsFilterBar
       band
       filters={extraFilters}
-      onAdd={() => document.querySelector<HTMLButtonElement>('.lp-projects__actions [aria-label="Add filter"]')?.click()}
+      onAdd={openFilter}
       onChange={next => setExtraFilters(current => current.map(filter => filter.id === next.id ? next : filter))}
       onClear={() => setExtraFilters([])}
       onRemove={id => setExtraFilters(current => current.filter(filter => filter.id !== id))}
@@ -968,7 +968,7 @@ export function ProjectsPage({
       customerOptions={customerOptions}
     /> : <ProjectsFilterBar
       filters={projectFilters}
-      onAdd={() => document.querySelector<HTMLButtonElement>('.lp-projects__actions [aria-label="Add filter"]')?.click()}
+      onAdd={() => { if (!viewSaving) openFilter() }}
       onChange={next => setProjectFilters(current => current.map(filter => filter.id === next.id ? next : filter))}
       onClear={() => setProjectFilters([])}
       onRemove={id => setProjectFilters(current => current.filter(filter => filter.id !== id))}

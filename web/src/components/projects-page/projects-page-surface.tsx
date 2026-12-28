@@ -54,7 +54,7 @@ export type ProjectsPageSurfaceProps = {
   paged?: boolean
   viewEditor?: (actions: ReactNode) => ReactNode
   viewActions?: ReactNode
-  filterBar?: ReactNode
+  filterBar?: (openFilter: () => void) => ReactNode
   filterOptions?: Partial<Record<string, ProjectFilterOption[]>>
   displaySettings?: Partial<ProjectsDisplaySettings>
   /** The settings "Reset" returns to; the display menu footer only shows once settings differ from it. */
@@ -239,7 +239,7 @@ export function ProjectsPageSurface({
     </div>
     {!creatingView && viewEditor?.(<div className="lp-projects__editor-row"><span/><div className="lp-projects__editor-actions">{editorActions}</div></div>)}
     <div className="lp-projects__editor-surface">{surfaceMenu('editor')}</div>
-    {filterBar}
+    {filterBar?.(() => (editorFilterTriggerRef.current ?? filterTriggerRef.current)?.click())}
     <section className="lp-projects__content" data-paged={paged || undefined}>{children}</section>
   </div>
 }

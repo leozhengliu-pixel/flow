@@ -42,6 +42,34 @@ beforeEach(() => { localStorage.clear(); localStorage.setItem('flow:locale', 'en
 afterEach(() => history.replaceState(null, '', '/'))
 
 describe('editing a saved view', () => {
+  describe.each(['en-US', 'zh-CN'])('project filters in %s', locale => {
+    it.each(['create', 'edit', 'toolbar', 'saved'])('adds another project filter at the active trigger in %s', async mode => {
+      localStorage.setItem('flow:locale', locale)
+      const zh = locale === 'zh-CN'
+      const user = userEvent.setup()
+      const { data, savedView } = setup({ resource: 'projects' })
+      render(<I18nProvider>
+        <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data}
+          creatingView={mode === 'create'} editingView={mode === 'edit'} savedView={mode === 'edit' || mode === 'saved' ? savedView : undefined}/>
+      </I18nProvider>)
+      const trigger = screen.getByRole('button', { name: zh ? '添加筛选条件' : 'Add filter' })
+      const menu = () => screen.getByRole('dialog', { name: zh ? '项目筛选' : 'Project filters' })
+      const choose = async (field: string, value: string) => {
+        await user.click(within(menu()).getByRole('option', { name: field }))
+        await user.click(within(menu()).getByRole('option', { name: value }))
+      }
+      await user.click(trigger)
+      const anchor = menu().parentElement
+      await choose(zh ? '优先级' : 'Priority', zh ? '紧急' : 'Urgent')
+      await user.click(screen.getByRole('button', { name: zh ? '添加另一个筛选条件' : 'Add another filter' }))
+      expect(trigger).toHaveAttribute('aria-pressed', 'true')
+      expect(menu().parentElement).toBe(anchor)
+      await choose(zh ? '健康度' : 'Health', zh ? '进展正常' : 'On track')
+      expect(screen.getByRole('button', { name: zh ? '优先级 值' : 'Priority values' })).toBeVisible()
+      expect(screen.getByRole('button', { name: zh ? '健康度 值' : 'Health values' })).toBeVisible()
+    })
+  })
+
   it.each([true, false])('names the project view editor in Chinese (editing %s)', editing => {
     localStorage.setItem('flow:locale', 'zh-CN')
     const { data, savedView } = setup({ resource: 'projects', name: 'Today' })
