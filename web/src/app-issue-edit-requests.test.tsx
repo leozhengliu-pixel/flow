@@ -6,6 +6,10 @@ import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import App from './App'
 import * as api from '@/lib/api'
 import { ApiError } from '@/lib/api-client'
+import * as panels from '@/components/issue-explorer/saved-view-panels'
+import * as surface from '@/components/my-issues/my-issues-surface'
+import * as lists from '@/components/my-issues/my-issues-list'
+import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import * as historyReader from '@/hooks/use-issue-history'
 import * as dialogs from '@/components/ui/action-dialog-service'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
@@ -1888,6 +1892,37 @@ async function pickOption(name: string) {
   fireEvent.click(option!)
   await advance(200)
 }
+
+it('reuses a confirmed Assigned drill row on another issue update and removes the label', async () => {
+  const panel = vi.spyOn(panels, 'SavedViewInsightsPanel').mockImplementation(() => <></>)
+  const toolbar = vi.spyOn(surface, 'MyIssuesSurface')
+  const list = vi.spyOn(lists, 'MyIssuesList')
+  const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
+  const labelWrites: unknown[] = []
+  let first!: Issue
+  const { send, data } = await openPage({ ...previewList, page: 'assigned' }, {
+    labelGate: Promise.resolve(), labelWrites,
+    setupLabels(issues, workspace) {
+      first = issues[0]
+      first.labels = [workspace.labels[1]]
+    },
+  })
+  act(() => toolbar.mock.lastCall![0].onInsightsOpenChange!(true))
+  const drill = { ...issueToExplorerRow(first, data.workspace.urlKey), viewMatch: true, myActivityAt: first.createdAt }
+  act(() => panel.mock.lastCall![0].onDrillChange!([drill]))
+  const row = () => list.mock.lastCall![0].groups.flatMap(group => group.issues).find(item => item.id === first.id)!
+  fireEvent.click(issueRow().querySelector('[data-property="labels"]')!)
+  await pickOption('Alpha')
+  const confirmed = row()
+  expect(confirmed).toMatchObject({ version: 2, myActivityAt: first.createdAt, viewMatch: true })
+  const issue = makeIssue({ id: 'issue-8', identifier: 'TST-8', isSummary: true, version: 2 })
+  send('issue.updated', { issue }, issue.id)
+  await advance(80)
+  expect(stores.mock.lastCall![0]?.issues.some(item => item.id === issue.id)).toBe(true)
+  expect(row()).toBe(confirmed)
+  await pickOption('Alpha')
+  expect(labelWrites).toEqual([{ addedLabelIds: ['Alpha'] }, { removedLabelIds: ['Alpha'] }])
+})
 
 it('retries the newer team label after an older timeout read finishes', async () => {
   const read = pending<Response>(), batches: Batch[] = []
