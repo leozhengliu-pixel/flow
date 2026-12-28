@@ -2399,6 +2399,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- Customer requests you collapse after following a link stay closed when another request arrives.
+- The Customers section on an issue stays closed after you collapse it, even when requests change.
 - Release Issues keeps your open picker and search text when issues are added or reordered.
 - Review updates keep your reading position after you follow a comment link. Opening the link again returns to the comment.
 - Editing the selected issue in Triage no longer scrolls the list back to it.

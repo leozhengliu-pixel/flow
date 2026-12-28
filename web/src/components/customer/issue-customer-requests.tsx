@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { DisclosureTriangle } from '@/components/ui/disclosure-triangle'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n/i18n'
@@ -87,16 +88,17 @@ export function IssueCustomerRequests({ data, issueId, requests, onLocalCreated 
 
   // A `#customerRequest-{id}` link opens the section and reveals the request.
   const hashRevealsRequest = hash.startsWith(CUSTOMER_REQUEST_HASH) && visible.some(request => request.id === hash.slice(CUSTOMER_REQUEST_HASH.length))
-  const [seenReveal, setSeenReveal] = useState<{ hash: string; count: number }>()
-  if (seenReveal?.hash !== hash || seenReveal.count !== visible.length) {
-    setSeenReveal({ hash, count: visible.length })
+  const navigation = JSON.stringify([useLocation().key, issueId, hash])
+  const [seenReveal, setSeenReveal] = useState<{ navigation: string; found: boolean }>()
+  if (seenReveal?.navigation !== navigation || (!seenReveal.found && hashRevealsRequest)) {
+    setSeenReveal({ navigation, found: hashRevealsRequest })
     if (hashRevealsRequest) setOpenState(true)
   }
   useEffect(() => {
-    if (!hashRevealsRequest) return
+    if (!seenReveal?.found) return
     try { localStorage.setItem(OPEN_KEY, 'open') } catch { /* storage unavailable */ }
     requestAnimationFrame(() => document.getElementById(hash)?.scrollIntoView({ block: 'center' }))
-  }, [hash, visible.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hash, seenReveal])
 
   const changed = (request: CustomerRequest) => {
     setOverlay(current => ({ upserts: new Map(current.upserts).set(request.id, request), removed: current.removed }))

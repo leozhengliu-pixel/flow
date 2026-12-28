@@ -1,3 +1,5 @@
+import { useLocation } from 'react-router-dom'
+import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { toast } from '@/lib/toast'
@@ -50,6 +52,7 @@ export function EmbeddedCustomerNeedRow({ data, group, variant, issueFor, defaul
   const hasAdditional = additional.length > 0
   const singleEmpty = !primary.body.trim() && !hasAdditional && !primary.attachments?.length
   const [expanded, setExpanded] = useState(defaultExpanded)
+  useResetOnChange([useLocation().key, defaultExpanded], () => { if (defaultExpanded) setExpanded(true) })
   const [editingId, setEditingId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
