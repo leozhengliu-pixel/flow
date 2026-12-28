@@ -98,6 +98,17 @@ type TeamMembershipChangeResult struct {
 	Kept    *domain.TeamMemberKept
 }
 
+type individualMembershipSQLKey struct{}
+
+// WithIndividualMembershipSQLForTesting selects the original statement order
+// for comparisons through the same request and transaction boundaries.
+func WithIndividualMembershipSQLForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, individualMembershipSQLKey{}, true)
+}
+
 type teamMembershipWriteHookKey struct{}
 
 // WithTeamMembershipWriteHookForTesting runs hook in every membership change

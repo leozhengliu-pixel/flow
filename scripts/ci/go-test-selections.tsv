@@ -648,6 +648,8 @@ dialect	./cmd/server	TestDirectCommentBaseline
 dialect	./cmd/server	TestDirectoriesDuringPeerLag
 dialect	./cmd/server	TestDirectoryAppMemberDuringPeerLag
 dialect	./cmd/server	TestDirectoryMembersCost
+dialect	./cmd/server	TestDirectoryMembersDifferential
+dialect	./cmd/server	TestDirectoryMembersStatements
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
@@ -2206,6 +2208,8 @@ dialect	./cmd/server	TestTeamChannelOnlyReceiver
 dialect	./cmd/server	TestTeamCreateMembershipRace
 dialect	./cmd/server	TestTeamCreateSubTeamMembershipRace
 dialect	./cmd/server	TestTeamHandlerDifferential
+dialect	./cmd/server	TestTeamJoinDifferential
+dialect	./cmd/server	TestTeamJoinStatements
 dialect	./cmd/server	TestTeamLabelAggregateClosure
 dialect	./cmd/server	TestTeamLabelCreationBoundaries
 dialect	./cmd/server	TestTeamLabelCreationDifferential
