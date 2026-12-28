@@ -154,6 +154,25 @@ describe('Customers page (the reference app CustomersPage)', () => {
     expect(screen.getByPlaceholderText('Customer name')).toHaveValue('Acme')
   })
 
+  it('keeps customer status unchanged while confirming Chinese composition', async () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const user = userEvent.setup()
+    const { onUpdate } = renderDirectory(customerData({ customerStatuses: [statuses[0], { ...statuses[1], name: '暂停' }] }))
+    const trigger = within(rowFor('Acme')).getByText('Active').closest('button')!
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    const input = screen.getByRole('textbox', { name: '更改客户状态…' })
+    expect(input).toHaveFocus()
+    fireEvent.change(input, { target: { value: '暂' } })
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(onUpdate).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+    expect(input).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(customers[0], { status: statuses[1].id })
+  })
+
   it.each([
     { field: 'owner', query: 'amma', change: { ownerId: teammate.id } },
     { field: 'status', query: 'urn', change: { status: 'st-churned' } },

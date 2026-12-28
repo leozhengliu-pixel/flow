@@ -191,6 +191,7 @@ export function FlowMenuSearch({ value, onChange, placeholder, onChoose, transla
   const text = useLabel(placeholder, translate)
   return <div className="flow-menu__search">
     <input aria-label={text} autoComplete="off" placeholder={text} spellCheck={false} value={value} onChange={event => onChange(event.target.value)} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return event.stopPropagation()
       if (event.key === 'Escape' || (event.key === 'ArrowLeft' && !value)) return
       event.stopPropagation()
       if (!value && onChoose?.(event.key)) { event.preventDefault(); return }

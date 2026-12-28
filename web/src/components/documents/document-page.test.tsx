@@ -733,6 +733,25 @@ describe('DocumentPage header', () => {
     expect(menuRows()).not.toContain('Delete')
   })
 
+  it('keeps phone document history closed while confirming Chinese composition', async () => {
+    layout.phone = true
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const user = userEvent.setup()
+    renderPage()
+    const trigger = screen.getByRole('button', { name: '文档选项' })
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    const input = screen.getByRole('textbox', { name: '命令菜单' })
+    fireEvent.change(input, { target: { value: '历史' } })
+    expect(menuRows()).toEqual(['Show document history'])
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(screen.queryByRole('dialog', { name: 'History dialog' })).toBeNull()
+    fireEvent.keyDown(input, { key: 'ArrowUp', isComposing: true })
+    expect(input).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog', { name: 'History dialog' })).toBeVisible()
+  })
+
   it('focuses the phone document command filter on keyboard open', async () => {
     layout.phone = true
     const user = userEvent.setup()
