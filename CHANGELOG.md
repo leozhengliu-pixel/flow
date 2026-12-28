@@ -113,7 +113,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Document sharing and inline mentions respect workspace suspensions when opening a document directly.
 - After a reorder, the list keeps rows visible at the page break if the last page comes back short while the previous page is loading.
 - Saved views and other paged issue lists reuse unchanged visible rows during live refreshes.
-- When a page boundary shifts, the list keeps selections on rows that remain on the same page and drops missing rows after checking the page again.
+- When a row moves between visible pages, the list keeps its selection and open menu. Removed rows disappear immediately.
 - In a two-page group, lists and boards refill the last page after repeated moves from that page to the front.
 - Member bylines handle fresh lists, including empty ones, without getting stuck in a redraw loop.
 - Adding or removing a rating changes only that chat reply. Chat keeps your latest choice as a new answer arrives and leaves later replies visible.

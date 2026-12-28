@@ -2173,6 +2173,39 @@ describe('manual order across page boundaries', () => {
     expect(menu).toBeInTheDocument()
   })
 
+  it.each([0, 500, 'retry'] as const)('keeps a checked row and its menu moving back to page one (predecessor %s)', async delay => {
+    viewport.realRows = true
+    const { next, edit, server, prune } = mount('list', 210, false, new Set(['100']))
+    await advance()
+    next()
+    await advance()
+    fireEvent.click(screen.getByText('Page boundary'))
+    const row = screen.getByText('Row 100').closest('a')!
+    fireEvent.contextMenu(row)
+    const menu = screen.getByRole('menu')
+    const read = vi.mocked(listIssueRecords).getMockImplementation()!
+    let retry = delay === 'retry'
+    vi.mocked(listIssueRecords).mockImplementation(async (...args) => {
+      const cursor = args[0]?.cursor
+      if (!cursor && retry) { retry = false; throw new ApiError('Busy', 503) }
+      await new Promise(resolve => setTimeout(resolve, cursor ? 100 : delay === 'retry' ? 0 : delay))
+      return read(...args)
+    })
+    const moved = { ...server.rows[100], version: 2, sortOrder: 98.5 }
+    server.rows.splice(100, 1)
+    server.rows.splice(99, 0, moved)
+    edit(moved)
+    await advance(80)
+    await advance(300)
+    expect.soft(row).toBeInTheDocument()
+    await tick(1500)
+    expect(screen.getByText('Row 100').compareDocumentPosition(screen.getByText('Row 99'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(prune.mock.calls).toEqual([])
+    expect(screen.getByText('Row 100').closest('a')).toBe(row)
+    expect(within(row).getByRole('checkbox', { hidden: true })).toBeChecked()
+    expect(menu).toBeInTheDocument()
+  })
+
   it('prunes an explicit removal while the adjacent page is pending', async () => {
     const { next, move, prune } = mount('list', 110, false, new Set(['99']))
     await advance()
