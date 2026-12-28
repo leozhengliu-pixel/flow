@@ -6,10 +6,13 @@
  */
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { CalendarDays, Check, Search, X } from 'lucide-react'
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
+import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 
 import { openCommandMenu, useRegisterCommandContext } from '@/components/command/command-context'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useRowInput } from '@/components/initiatives/use-row-input'
+import { useCurrentTimeMs } from '@/hooks/use-current-time'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
+import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import { resourceWindowDocuments } from '@/lib/resource-window-adapters'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { DocumentGlyph, DocumentIconPicker } from '@/components/documents/document-icon'
@@ -132,8 +135,14 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
     for (const item of resources) pins.set(item.id, item)
     return { ...data, teamPinnedResources: [...pins.values()] }
   }, [data, resources])
-  const reload = useCallback(async () => { await Promise.all([onReload(), onReloadResources()]) }, [onReload, onReloadResources])
-  const ctx = useMemo<DocumentActionContext>(() => ({ data: actionData, reload, navigate: onNavigate, t }), [actionData, onNavigate, reload, t])
+  const reload = useStableCallback(async () => { await Promise.all([onReload(), onReloadResources()]) })
+  const navigate = useStableCallback(onNavigate)
+  const ctx = useMemo<DocumentActionContext>(() => ({ data: actionData, reload, navigate, t }), [actionData, navigate, reload, t])
+  // Closed rows use the workspace link and owner directory. Both menus need the full current workspace.
+  const users = useRowInput(data.users)
+  const rowTeam = useRowInput(team)
+  const rowCtx = useDepsSnapshot([data.workspace.id, data.workspace.urlKey, users, navigate, reload, t], () => ctx)
+  useCurrentTimeMs(properties.has('created') || properties.has('updated') ? 60_000 : 0)
 
   const query = search.trim().toLocaleLowerCase()
   const visible = useMemo(() => {
@@ -305,20 +314,19 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
 
   const renderEntry = (_: number, entry: Entry) => {
     if (entry.kind === 'group') return renderGroup(entry.group)
-    return <DocumentRow
+    return <DocumentRowInputs
       active={activeId === entry.document.id}
-      created={visibleProperties.has('created')}
-      ctx={ctx}
+      created={visibleProperties.has('created') ? formatRelative(entry.document.createdAt) : undefined}
+      ctx={rowCtx}
+      menuCtx={ctx}
       document={entry.document}
       formatDate={formatDate}
-      formatRelative={formatRelative}
       onActive={setActiveId}
-      onNavigate={onNavigate}
       onToggle={toggleSelected}
       owner={visibleProperties.has('owner')}
       selected={selected.includes(entry.document.id)}
-      team={team}
-      updated={visibleProperties.has('updated')}
+      team={rowTeam}
+      updated={visibleProperties.has('updated') ? formatRelative(entry.document.updatedAt) : undefined}
     />
   }
 
@@ -368,23 +376,33 @@ export function TeamDocuments({ creating, data, documents, onNavigate, onNew, on
   )
 }
 
-function DocumentRow({ active, created, ctx, document, formatDate, formatRelative, onActive, onNavigate, onToggle, owner: showOwner, selected, team, updated }: {
+interface DocumentRowProps {
   active: boolean
-  created: boolean
+  created?: string
   ctx: DocumentActionContext
   document: FlowDocument
   formatDate: (value: string, options?: Intl.DateTimeFormatOptions) => string
-  formatRelative: (value: string) => string
   onActive: (id: string) => void
-  onNavigate: (path: string) => void
   onToggle: (id: string, checked?: boolean) => void
   owner: boolean
   selected: boolean
   team: Team
-  updated: boolean
+  updated?: string
+}
+
+function DocumentRowInputs({ menuCtx, ...props }: DocumentRowProps & { menuCtx: DocumentActionContext }) {
+  const [contextOpen, setContextOpen] = useState(false)
+  const [dropdownOpen, setDropdownOpen] = useState(false)
+  const document = useRowInput(props.document)
+  return <DocumentRow {...props} document={document} ctx={contextOpen || dropdownOpen ? menuCtx : props.ctx}
+    onContextOpen={setContextOpen} onDropdownOpen={setDropdownOpen}/>
+}
+
+const DocumentRow = memo(function DocumentRow({ active, created, ctx, document, formatDate, onActive, onContextOpen, onDropdownOpen, onToggle, owner: showOwner, selected, team, updated }: DocumentRowProps & {
+  onContextOpen: (open: boolean) => void
+  onDropdownOpen: (open: boolean) => void
 }) {
-  const { t } = ctx
-  const { data } = ctx
+  const { t, data } = ctx
   const phone = usePhoneLayout()
   const owner = documentOwner(document, data.users)
   const href = documentPath(data.workspace.urlKey, document)
@@ -395,10 +413,10 @@ function DocumentRow({ active, created, ctx, document, formatDate, formatRelativ
     if ((event.target as HTMLElement).closest('button,input,label')) { event.preventDefault(); return }
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    onNavigate(href)
+    ctx.navigate(href)
   }
   const title = documentDisplayTitle(document, t)
-  return <DocumentRowMenu ctx={ctx} document={document} team={team}>
+  return <DocumentRowMenu ctx={ctx} document={document} team={team} onOpenChange={onContextOpen}>
     <a className="team-docs-row" data-active={active || undefined} data-document-id={document.id} data-flow-menu-row data-selected={selected} href={href} onClick={open} onFocus={() => onActive(document.id)}>
       <div className="team-docs-row-inner">
       <FlowTooltip label={t('Select document')} shortcut="X">
@@ -408,14 +426,14 @@ function DocumentRow({ active, created, ctx, document, formatDate, formatRelativ
         </label>
       </FlowTooltip>
       <span className="team-docs-title">{phone ? <DocumentGlyph document={document}/> : <DocumentIconPicker document={document} onChange={visual => void setDocumentVisual(ctx, document, visual)} triggerClassName="team-docs-icon"/>}<strong data-i18n-ignore={document.title.trim() ? true : undefined}>{title}</strong></span>
-      {created && <time className="team-docs-date is-created" dateTime={document.createdAt} title={fullDate(document.createdAt)}>{formatRelative(document.createdAt)}</time>}
-      {updated && <time className="team-docs-date" dateTime={document.updatedAt} title={fullDate(document.updatedAt)}>{formatRelative(document.updatedAt)}</time>}
+      {created !== undefined && <time className="team-docs-date is-created" dateTime={document.createdAt} title={fullDate(document.createdAt)}>{created}</time>}
+      {updated !== undefined && <time className="team-docs-date" dateTime={document.updatedAt} title={fullDate(document.updatedAt)}>{updated}</time>}
       {showOwner && <span className="team-docs-owner-cell">
         <DocumentOwnerPicker ctx={ctx} document={document} triggerClassName="team-docs-owner" ariaLabel={`${t('Change owner')}: ${owner ? owner.displayName || owner.name : t('No owner')}`} trigger={owner
           ? <><UserAvatar avatarUrl={owner.avatarUrl} className="team-docs-avatar" color={avatarColor(owner.id)} name={owner.displayName || owner.name}/><i data-i18n-ignore>{owner.displayName || owner.name}</i></>
           : <i className="is-empty">{t('No owner')}</i>}/>
       </span>}
-      <DropdownMenu.Root>
+      <DropdownMenu.Root onOpenChange={onDropdownOpen}>
         <DropdownMenu.Trigger asChild><button aria-label={t('Open menu')} className="team-docs-more" type="button"><MoreIcon/></button></DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <FlowDropdownMenuContent align="end" label={t('Document actions')}>
@@ -426,7 +444,7 @@ function DocumentRow({ active, created, ctx, document, formatDate, formatRelativ
       </div>
     </a>
   </DocumentRowMenu>
-}
+})
 
 const GROUPING_OPTIONS: DocumentGrouping[] = ['none', 'owner', 'cycle', 'project', 'recency']
 const ORDERING_OPTIONS: DocumentOrdering[] = ['owner', 'updated', 'created', 'name', 'project']
