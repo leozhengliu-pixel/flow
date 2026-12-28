@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -552,4 +553,124 @@ func TestReplacementMetadataLockOrder(t *testing.T) {
 		}
 		return lockRows(t.Context(), peer, "SELECT id FROM issue_records WHERE workspace_key=? AND id=? FOR UPDATE NOWAIT", ws, issue.ID)
 	}, write)
+}
+
+// Hold a full cooldown rollover just before its issue scan. A second store's
+// scoped tick must wait on the first cycle, before it can select any issues.
+func TestSettingsRepairRolloverOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, now := f.data.Workspace.URLKey, utcDay(time.Now().UTC())
+	from, to := "a-source", "b-target"
+	if err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), ws, "test.seed", "", nil, func(d *domain.Bootstrap) error {
+		team := d.Teams[0]
+		d.CycleSettings = map[string]domain.CycleSettings{team.ID: {Enabled: true, AutoCreate: true, AutoMigrate: true, CooldownWeeks: 1, UpcomingCount: 1, DurationWeeks: 1}}
+		d.Cycles = []domain.Cycle{
+			{ID: from, TeamID: team.ID, Number: 1, Status: "current", StartsAt: now.AddDate(0, 0, -7), EndsAt: now.AddDate(0, 0, -1)},
+			{ID: to, TeamID: team.ID, Number: 2, Status: "upcoming", StartsAt: now.AddDate(0, 0, 7), EndsAt: now.AddDate(0, 0, 13)},
+		}
+		d.Issues = []domain.Issue{{ID: "open", Identifier: "ROLL-1", Number: 1, Title: "Open", Version: 1, Team: team, State: d.States[0], Creator: d.Viewer, CycleID: &from, CreatedAt: now.AddDate(0, 0, -3), UpdatedAt: now}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	full := scaleIssuePersistenceView(t, f, true, false)
+	peer := scaleIssuePersistenceView(t, f, true, false)
+	ctx, cancel := context.WithTimeout(ContextWithCycleScheduleMaintenance(scaleResourceOutputContext(t), now), 30*time.Second)
+	defer cancel()
+	ctx = WithMutationScope(ctx, MutationScope{Resolve: func(d domain.Bootstrap) MutationScope {
+		return MutationScope{Retires: []RecordKey{{"cycles", to}, {"cycles", from}}, IssueColumns: []IssueColumnScope{{Column: "cycle_id", Values: []string{from, to}}}}
+	}})
+	move := func(d *domain.Bootstrap) (string, error) {
+		d.Cycles[0].Status = "completed"
+		d.Cycles[0].UpdatedAt = now
+		d.Issues[0].CycleID, d.Issues[0].UpdatedAt = &to, now
+		return "", nil
+	}
+	run := func(ctx context.Context) error {
+		return full.mutateBoundedScopedImageFull(ctx, ws, "cycle.updated", nil, cycleScheduleImageProfile{}, move)
+	}
+	isBatch := func(q string, args []any) bool {
+		return strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.HasSuffix(q, " FOR UPDATE") && len(args) == 4 && args[1] == "cycles" && args[2] == from && args[3] == to
+	}
+	bad := WithSQLStatementArgsObserverForTesting(WithExpectedAuthzEpoch(ctx, "stale"), func(q string, args []any) {
+		if isBatch(q, args) || strings.Contains(q, "FROM issue_records ") && strings.HasSuffix(q, " FOR UPDATE") {
+			t.Error("row locks before epoch check")
+		}
+	})
+	if err := run(bad); !errors.Is(err, ErrResourceAccessChanged) {
+		t.Fatalf("stale epoch: %v", err)
+	}
+	if f.dialect == "sqlite" {
+		if err := run(ctx); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		wait := fixtureLockWait(t, ctx, full)
+		held, release, done, other := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var firstErr, secondErr error
+		var batches, scans int
+		first := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if isBatch(q, args) {
+				batches++
+			}
+			if strings.HasPrefix(q, "SELECT id FROM issue_records ") && strings.HasSuffix(q, " FOR UPDATE") {
+				scans++
+				if batches != 1 {
+					t.Errorf("issue scan after %d cycle batches", batches)
+				}
+				if scans == 1 {
+					close(held)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+			}
+		})
+		go func() { defer close(done); firstErr = run(first) }()
+		select {
+		case <-held:
+		case <-done:
+			t.Fatalf("rollover returned before issue scan: %v", firstErr)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+		waiting := make(chan struct{})
+		var once sync.Once
+		second := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			if isBatch(q, args) {
+				once.Do(func() { close(waiting) })
+			}
+			if strings.Contains(q, "FROM issue_records ") {
+				select {
+				case <-release:
+				default:
+					t.Error("peer passed the cycle locks before release")
+				}
+			}
+		})
+		go func() {
+			defer close(other)
+			secondErr = peer.mutateBoundedScopedImage(second, ws, "cycle.updated", nil, cycleScheduleImageProfile{}, func(*domain.Bootstrap) (string, error) { return "", ErrNoMutation })
+		}()
+		func() {
+			defer func() { close(release); <-done; <-other }()
+			select {
+			case <-waiting:
+			case <-other:
+				t.Fatalf("peer returned before cycle lock: %v", secondErr)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if !wait(other) {
+				t.Fatal("no wait between the two stores")
+			}
+		}()
+		if firstErr != nil || secondErr != nil || batches != 1 || scans != 1 {
+			t.Fatalf("full=%v scoped=%v batches=%d scans=%d", firstErr, secondErr, batches, scans)
+		}
+	}
+	if issue, err := full.IssueRecord(t.Context(), ws, "open"); err != nil || optionalString(issue.CycleID) != to {
+		t.Fatalf("cycle=%q err=%v", optionalString(issue.CycleID), err)
+	}
 }

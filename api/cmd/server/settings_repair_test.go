@@ -469,12 +469,15 @@ func TestSettingsRepairRollover(t *testing.T) {
 					}
 				}
 				var interleaved atomic.Bool
-				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
-					lock := strings.Contains(q, "FROM workspace_metadata_records") && slices.Contains(args, any("planning-next"))
-					if full {
-						lock = strings.HasPrefix(q, "SELECT id FROM issue_records ") && !strings.Contains(q, "cycle_id")
+				var transactions, missing atomic.Int64
+				ctx := store.WithSQLTransactionCountForTesting(t.Context(), &transactions)
+				ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+					lock := settingsRepairCycleBatch(q, args) && slices.Contains(args, any("planning-next"))
+					if full && interleaved.Load() && transactions.Load() == missing.Load() && strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "FOR UPDATE") {
+						t.Error("missing target attempt reached issue locks")
 					}
-					if remove && cfg.Driver != "sqlite" && lock && strings.HasSuffix(q, " FOR UPDATE") && interleaved.CompareAndSwap(false, true) {
+					if remove && cfg.Driver != "sqlite" && lock && interleaved.CompareAndSwap(false, true) {
+						missing.Store(transactions.Load())
 						inherit()
 					}
 				})
@@ -498,7 +501,11 @@ func TestSettingsRepairRollover(t *testing.T) {
 	}
 }
 
-func settingsRepairFullRollover(t *testing.T, ctx context.Context, ticker *server, ws string, now time.Time) {
+func settingsRepairCycleBatch(q string, args []any) bool {
+	return strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.Contains(q, "record_key IN (") && strings.HasSuffix(q, " FOR UPDATE") && len(args) > 2 && args[1] == "cycles"
+}
+
+func settingsRepairFullRollover(t *testing.T, ctx context.Context, ticker *server, ws string, now time.Time, teams ...string) {
 	t.Helper()
 	ctx, closeOutputs := beginIndependentMetadataOutputReads(ctx)
 	defer closeOutputs()
@@ -509,7 +516,12 @@ func settingsRepairFullRollover(t *testing.T, ctx context.Context, ticker *serve
 		return scope
 	}})
 	if err := ticker.store.MutateWorkspace(ctx, ws, "cycles.automatically_maintained", "cycles", nil, func(data *domain.Bootstrap) error {
-		advanceCycleSchedule(data, "planning", now)
+		if len(teams) == 0 {
+			teams = []string{"planning"}
+		}
+		for _, team := range teams {
+			advanceCycleSchedule(data, team, now)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -583,20 +595,23 @@ func settingsRepairRolloverSQL(t *testing.T, n int, inline, existing bool) int64
 	var afterLock atomic.Bool
 	ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
 		total.Add(1)
-		lock := strings.Contains(q, "field='cycles' AND record_key=? FOR UPDATE NOWAIT")
+		if strings.Contains(q, "field='cycles' AND record_key=?") {
+			t.Error("individual query for a covered cycle")
+		}
+		lock := settingsRepairCycleBatch(q, args)
 		if afterLock.Swap(lock) && strings.HasPrefix(q, "SELECT workspace_id,") && strings.Contains(q, "cycles") {
 			shapes.Add(1)
 		}
 		if lock {
 			locks.Add(1)
-			if len(args) != 2 || args[1] != target {
+			if !slices.Contains(args[2:], any("planning-now")) || existing && !slices.Contains(args[2:], any(target)) || len(args) != 3 && !existing || len(args) != 4 && existing {
 				t.Error("unexpected cycle target")
 			}
 		}
 	})
 	settingsRepairFullRollover(t, ctx, ticker, ws, now)
 	var wantLocks, wantShapes int64
-	if existing && cfg.Driver != "sqlite" {
+	if cfg.Driver != "sqlite" {
 		wantLocks = 1
 		if inline {
 			wantShapes = 1
@@ -614,4 +629,89 @@ func settingsRepairRolloverSQL(t *testing.T, n int, inline, existing bool) int64
 		t.Fatalf("moved=%d target=%q err=%v", moved, id, rows.Err())
 	}
 	return total.Load()
+}
+
+func TestSettingsRepairRolloverBatches(t *testing.T) {
+	for _, perTeam := range []int{1, 65} {
+		t.Run(fmt.Sprintf("perTeam=%d", perTeam), func(t *testing.T) {
+			cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+			f := settingsRepairFixture(t, cfg, true, false)
+			ws, now := f.data.Workspace.URLKey, cycleDay(time.Now().UTC())
+			var teams, want []string
+			if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.rollover", "", nil, func(d *domain.Bootstrap) error {
+				d.Cycles, d.Issues, teams, want = nil, nil, nil, nil
+				// Reverse team order. Source and destination pairs span two 200-key batches.
+				for i := 4; i >= 0; i-- {
+					id := fmt.Sprintf("R%d", i)
+					team := domain.Team{ID: id, Key: id, Name: id}
+					teams = append(teams, id)
+					d.Teams = append(d.Teams, team)
+					d.TeamSettings[id] = teamCascadeSettings(id, "")
+					d.CycleSettings[id] = domain.CycleSettings{Enabled: true, AutoCreate: true, AutoMigrate: true, DurationWeeks: 1, CooldownWeeks: 1, UpcomingCount: 1}
+					state := domain.WorkflowState{ID: id + "-open", TeamID: id, Type: "unstarted", Default: true}
+					d.States = append(d.States, state)
+					for j := range 51 {
+						status := "upcoming"
+						if j == 0 {
+							status = "current"
+						}
+						key := fmt.Sprintf("%s-%02d", id, j)
+						start := now.AddDate(0, 0, 14*j-7)
+						d.Cycles = append(d.Cycles, domain.Cycle{ID: key, TeamID: id, Number: j + 1, Status: status, StartsAt: start, EndsAt: start.AddDate(0, 0, 6), CreatedAt: now, UpdatedAt: now})
+						want = append(want, key)
+					}
+					from := id + "-00"
+					for j := range perTeam {
+						key := fmt.Sprintf("%s-%d", id, j+1)
+						d.Issues = append(d.Issues, domain.Issue{ID: key, Identifier: key, Number: 1 + len(d.Issues), Version: 1, Title: key, Team: team, State: state, CycleID: &from, Creator: d.Viewer, CreatedAt: now.AddDate(0, 0, -10), UpdatedAt: now})
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(want)
+			var got []string
+			var batches, issueLocks int
+			ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if strings.Contains(q, "field='cycles' AND record_key=?") {
+					t.Error("unexpected individual cycle query")
+				}
+				if settingsRepairCycleBatch(q, args) {
+					if issueLocks != 0 || !strings.Contains(q, "ORDER BY record_key") || len(args)-2 > 200 {
+						t.Error("late, unordered or oversized cycle batch")
+					}
+					batches++
+					for _, id := range args[2:] {
+						got = append(got, id.(string))
+					}
+				}
+				if strings.Contains(q, "FROM issue_records ") && strings.Contains(q, "FOR UPDATE") {
+					if !slices.Equal(got, want) {
+						t.Errorf("issue lock after %d of %d sorted cycles", len(got), len(want))
+					}
+					issueLocks++
+				}
+			})
+			settingsRepairFullRollover(t, ctx, &server{store: f.repository}, ws, now, teams...)
+			if cfg.Driver != "sqlite" && (batches != 2 || issueLocks == 0 || !slices.Equal(got, want)) {
+				t.Fatalf("batches=%d cycles=%d issue locks=%d", batches, len(got), issueLocks)
+			}
+			db := &scaleDatabase{config: cfg}
+			defer db.sqlDB(t).Close()
+			rows := db.query(t, "SELECT team_id,cycle_id,COUNT(*) FROM issue_records WHERE workspace_key=? GROUP BY team_id,cycle_id ORDER BY team_id", ws)
+			defer rows.Close()
+			slices.Sort(teams)
+			for _, team := range teams {
+				var id, cycle string
+				var count int
+				if !rows.Next() || rows.Scan(&id, &cycle, &count) != nil || team != id || cycle != team+"-01" || count != perTeam {
+					t.Fatalf("team=%s cycle=%s issues=%d err=%v", id, cycle, count, rows.Err())
+				}
+			}
+			if rows.Next() || rows.Err() != nil {
+				t.Fatal("unexpected rollover rows", rows.Err())
+			}
+		})
+	}
 }
