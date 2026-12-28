@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.
 - Long label menus scroll to the highlighted label when you use the keyboard.
 - In the label menu, the arrow keys follow the visible rows and Enter opens the highlighted group.
+- The sidebar redraws less often during startup, presence updates and live issue edits.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.

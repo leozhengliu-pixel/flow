@@ -36,6 +36,7 @@ import { useCurrentTime } from "@/hooks/use-current-time";
 import {
   useEffect,
   createContext,
+  memo,
   useContext,
   useMemo,
   useRef,
@@ -114,7 +115,7 @@ import {
   loopsPath,
   teamTriagePath,
 } from "@/lib/app-routes";
-import { useTriageCounts } from "@/components/triage/use-triage-count";
+import { triageSummary, useTriageCounts } from "@/components/triage/use-triage-count";
 import { useIssuesById } from "@/components/issue/use-issues-by-id";
 import { AgentCursorGlyph } from '@/components/ui/agent-glyph'
 import { useI18n } from "@/i18n/i18n";
@@ -183,7 +184,34 @@ export type PageId =
 
 const SidebarRouteContext = createContext<string | undefined>(undefined);
 
-export function Sidebar({
+function sameFields<T extends object>(a: T, b: T) {
+  const keys = Object.keys(a) as (keyof T)[];
+  return keys.length === Object.keys(b).length && keys.every(key => Object.hasOwn(b, key) && Object.is(a[key], b[key]));
+}
+
+function sameSidebarData(a: BootstrapData, b: BootstrapData) {
+  if (a === b) return true;
+  const { issues: left, userSettings: previous, issueCollectionRevision: oldRevision, ...before } = a;
+  const { issues: right, userSettings: current, issueCollectionRevision: revision, ...after } = b;
+  if (!sameFields(before, after) || previous[a.viewer.id]?.codeReviewsEnabled !== current[b.viewer.id]?.codeReviewsEnabled) return false;
+  if (left === right && oldRevision === revision) return true;
+  // Only starred issues and triage badges read issue records in the sidebar.
+  const ids = new Set(a.favorites?.filter(f => f.userId === a.viewer.id && f.resourceType === 'issue').map(f => f.resourceId));
+  const starred = (issues: Issue[]) => issues.filter(issue => ids.has(issue.id) || ids.has(issue.identifier));
+  if (ids.size && !sameFields(starred(left), starred(right))) return false;
+  const enabled = a.teams.filter(team => !team.retiredAt && a.teamSettings[team.id]?.triageEnabled);
+  if (!enabled.length) return true;
+  const joined = new Set(a.teamMembers.filter(member => member.userId === a.viewer.id).map(member => member.teamId));
+  const teamKey = enabled.filter(team => joined.has(team.id)).map(team => team.id).join(',');
+  if (!teamKey) return true;
+  if (a.issueCollectionPaged && oldRevision !== revision) return false;
+  const summary = (issues: Issue[]) => triageSummary(issues, a.teamSettings, teamKey, Boolean(a.issueCollectionPaged));
+  const oldCounts = summary(left), newCounts = summary(right);
+  // A snooze may have ended since the old count was rendered.
+  return !oldCounts.expired && oldCounts.signature === newCounts.signature && sameFields(Object.fromEntries(oldCounts.local), Object.fromEntries(newCounts.local));
+}
+
+export const Sidebar = memo(function Sidebar({
   localIssues,
   account,
   data,
@@ -926,7 +954,7 @@ export function Sidebar({
       />
     </>
   );
-}
+}, ({ data: a, ...prev }, { data: b, ...next }) => sameFields(prev, next) && sameSidebarData(a, b));
 
 function favoriteItemKey(item: FavoriteDescriptor) {
   return favoriteResourceKey(item.favorite.resourceType, item.favorite.resourceId, item.favorite.tab);

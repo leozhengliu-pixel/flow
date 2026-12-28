@@ -119,6 +119,19 @@ describe('useTriageCounts', () => {
     expect(api.listIssueRecordGroups).toHaveBeenCalledTimes(2)
   })
 
+  it('starts with no stale count when triage is re-enabled after a reset', async () => {
+    const workspace = data({ issueCollectionPaged: true })
+    api.listIssueRecordGroups.mockResolvedValueOnce({ groups: [{ value: 'team-1', count: 5 }] })
+      .mockResolvedValue({ groups: [{ value: 'team-1', count: 2 }] })
+    const { result, rerender } = renderHook(current => useTriageCounts(current, teams), { initialProps: workspace })
+    await waitFor(() => expect(result.current.get('team-1')).toBe(5))
+    rerender({ ...workspace, teamSettings: {} })
+    act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', force: true } })) })
+    rerender(workspace)
+    expect(result.current.size).toBe(0)
+    await waitFor(() => expect(result.current.get('team-1')).toBe(2))
+  })
+
   it('drops an in-flight count from a previous viewer', async () => {
     const workspace = data({ issueCollectionPaged: true })
     let finish!: (response: { groups: { value: string; count: number }[] }) => void
