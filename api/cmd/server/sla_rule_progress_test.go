@@ -135,3 +135,17 @@ func TestSLARuleProgressCost(t *testing.T) {
 			m.driver, n, m.wall, m.statements, m.rows, m.sql, m.wait, m.server, m.held)
 	}
 }
+
+func TestSLARuleProgressStatements(t *testing.T) {
+	rec := resourceRecorder(t)
+	for _, tc := range []struct{ size, match int }{{10, 0}, {1001, 0}, {1001, 1000}} {
+		t.Run(fmt.Sprintf("%d/match-%d", tc.size, tc.match), func(t *testing.T) {
+			s := sampleSLARuleProgress(t, rec, tc.size, tc.match)
+			for _, group := range []string{"priority", "start", "issues", "activities"} {
+				if s.statements[group] != 1 {
+					t.Errorf("want one %s query, got statements=%v rows=%v", group, s.statements, s.rows)
+				}
+			}
+		})
+	}
+}

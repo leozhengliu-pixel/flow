@@ -1754,6 +1754,7 @@ dialect	./cmd/server	TestSCIMOverlongValuesAreInvalidValue
 dialect	./cmd/server	TestSCIMPutKeepsActive
 dialect	./cmd/server	TestSCIMUserAdministratorHandover
 dialect	./cmd/server	TestSLARuleProgressCost
+dialect	./cmd/server	TestSLARuleProgressStatements
 dialect	./cmd/server	TestSLARuleWriteDifferential
 dialect	./cmd/server	TestSLARuleWriteRenamedLabel
 dialect	./cmd/server	TestSLARuleWritesSkipUnrelatedRows
@@ -5007,6 +5008,7 @@ dialect	./internal/store	TestScopedInlineCancellation
 dialect	./internal/store	TestScopedInlineReadOnlyOccurrence
 dialect	./internal/store	TestScopedInlineWarmReload
 dialect	./internal/store	TestScopedIssuePointRefreshOutsideLocks
+dialect	./internal/store	TestScopedProjectProgressDifferential
 dialect	./internal/store	TestScopedReadWindows
 dialect	./internal/store	TestScopedWriteWithLostCommitAnswer
 dialect	./internal/store	TestScopedWriterBehindPeerReloadsOffLock
