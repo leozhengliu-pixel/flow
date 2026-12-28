@@ -8,6 +8,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import * as api from '@/lib/api'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { I18nProvider } from '@/i18n/i18n'
+import { linkRemoteIssues } from '@/store/apply-realtime-patch'
 import { backlog, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
@@ -276,4 +277,47 @@ it('clears the first-page split preview when a drill refresh is refused', async 
   })
   expect(await screen.findByText('Could not load insights')).toBeVisible()
   expect(screen.queryByText('Preview TST-1')).toBeNull()
+})
+
+it('refreshes the hidden total with the paged list for remote edits and immediately for local edits', async () => {
+  localStorage.setItem('workspace:issue-explorer:workspace:all:filters', JSON.stringify([
+    { id: 'p', field: 'priority', fieldLabel: 'Priority', operator: 'is', value: '2', valueLabel: 'High' },
+  ]))
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: [] })
+  let total = 1
+  const records = vi.spyOn(api, 'listIssueRecords').mockImplementation(async () => ({ items: [], hasMore: false, total }))
+  const totals = () => records.mock.calls.filter(([query]) => query?.includeTotal).length
+  let issues: BootstrapData['issues'] = []
+  vi.useFakeTimers()
+  try {
+    const refresh = showPage('workspace', makeBootstrap({ issueCollectionPaged: true, issues, issueSlas: [], teamSettings: {} }), {})
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await advance(0)
+    expect(screen.getByText('1 issue')).toBeVisible()
+    for (let i = 0; i < 4; i++) {
+      const next = [makeIssue({ id: String(i), priority: 2 })]
+      linkRemoteIssues(issues, next)
+      issues = next
+      total++
+      refresh({ issues })
+      await advance(1000)
+    }
+    expect(totals()).toBe(groups.mock.calls.length)
+    await advance(1100)
+    expect(groups).toHaveBeenCalledTimes(3)
+    expect(totals()).toBe(3)
+    expect(screen.getByText('5 issues')).toBeVisible()
+    // An issue outside the filter changes only the base count.
+    const hidden = [makeIssue({ id: 'outside', priority: 1 })]
+    linkRemoteIssues(issues, hidden)
+    total++
+    refresh({ issues: hidden })
+    await advance(3000)
+    expect(groups).toHaveBeenCalledTimes(3)
+    expect(screen.getByText('6 issues')).toBeVisible()
+    total++
+    refresh({ issues: [makeIssue({ priority: 1 })] })
+    await advance(0)
+    expect(screen.getByText('7 issues')).toBeVisible()
+  } finally { vi.useRealTimers() }
 })

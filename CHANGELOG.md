@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Filtered issue lists refresh the hidden issue count with the list during bursts of teammate edits.
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
 - My Issues clears the split preview when an Insights drill can no longer show the selected issue.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.

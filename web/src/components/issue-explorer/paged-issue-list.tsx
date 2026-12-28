@@ -60,11 +60,12 @@ async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, sign
 /** One loaded identifier per team key and digit count: the column is sized from these. */
 const EMPTY_IDENTIFIERS: ReadonlyMap<string, string> = new Map()
 
-export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
+export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGroupCollapsedChange, onCreateIssue, onOpenIssueRecord, onTotalChange, readBaseTotal, onLoadedIssuesChange, onGroupSummariesChange, layout = 'list', groupOrder, onMoveIssueRecord, hiddenGroupIds = [], emptyGroups = [], showEmptyGroups = true, onHideGroup, onShowGroup, nestedSubIssues = false, keyboardPreview = false, ...rowProps }: Omit<MyIssuesListProps, 'groups' | 'onOpenIssue'> & {
   data: BootstrapData
   query: IssueQueryInput
   onOpenIssueRecord: (issue: Issue, sequence?: string[], cursor?: IssueNavigationCursor) => void
   onTotalChange?: (count: number) => void
+  readBaseTotal?: (signal: AbortSignal) => Promise<void>
   onPruneIssue?: (id: string) => void
   onLoadedIssuesChange?: (issues: Issue[]) => void
   onGroupSummariesChange?: (groups: IssueGroupSummary[]) => void
@@ -269,6 +270,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       const [result, totals] = await Promise.all([
         part('groups', () => listIssueRecordGroups(initialQuery, request.abort.signal, workspaceKey).catch(checkRefusal)),
         separateTotal ? part('total', () => listIssueRecordGroups({ ...initialQuery, groupBy: 'none', nested: false }, request.abort.signal, workspaceKey).catch(checkRefusal)) : undefined,
+        readBaseTotal && part('base', () => readBaseTotal(request.abort.signal)),
       ])
       if (request.abort.signal.aborted) return
       haveCounts = true
@@ -318,7 +320,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
         settle(request)
       })
     return () => { request.retryTimer?.abort(); request.abort.abort() }
-  }, [readController, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
+  }, [readBaseTotal, readController, signature, retry, cache, cachedState, loadingRef, updateGroups, workspaceKey, settle, readFailed])
   const [mounted] = useState(() => new Set<{ id: string }>())
   const invalidateSelection = useLatestRef((target?: string | Issue, removed = false) => {
     const { selectedIds, onSelectIssue } = rowProps
@@ -452,6 +454,12 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     selectionVersions.current.clear()
     // Bootstrap's bounded detail cache can evict unrelated entities. Its absence
     // alone is not a deletion; explicit deletion events invalidate the query.
+    // An excluded issue can change the unfiltered count. Never replace a queued list refresh.
+    if (readBaseTotal && (!foreign || !refresh && !edits.current.pending())) {
+      const read = () => { if (active.current) void readBaseTotal(active.current.abort.signal) }
+      if (foreign) edits.current.changed(read)
+      else read()
+    }
     if (refresh && foreign) {
       pointsPending.current ||= estimatesChanged
       edits.current.changed(() => requestRefresh(80, false))
@@ -464,7 +472,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     // Publish loaded rows and their actions while the server checks order and membership.
     // oxlint-disable-next-line react/set-state-in-effect -- the effect patches the imperative page cache (an external store) from the new bootstrap rows; the revision bump is its change notification and cannot be derived during render
     if (updated || (!refresh && estimatesChanged)) { recordsRef.current?.(cache.records()); setRevision(value => value + 1); if (estimatesChanged && !pointsPending.current) setEstimateRevision(value => value + 1) }
-  }, [cache, data.issues, invalidateSelection, requestRefresh, rowProps.selectedIds])
+  }, [cache, data.issues, invalidateSelection, readBaseTotal, requestRefresh, rowProps.selectedIds])
   const acceptPage = useCallback((request: ListRequest, group: string, index: number, cursor: string | undefined,
     { page, removed }: Awaited<ReturnType<typeof fetchIssuePage>>, refreshed?: boolean) => {
     request.removals.delete(removed)
