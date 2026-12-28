@@ -99,7 +99,7 @@ export function ActivityTimeline({
     return user === comment.user && botActor === comment.botActor ? comment : { ...comment, user, botActor }
   })
   const printing = useEditorPrinting()
-  const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, comments.map(comment => `${comment.id}:${comment.version}`).join(','), viewerId)
+  const commentActions = useCommentActions(parentType === 'issue' ? parentId : undefined, records, viewerId)
   const now = useCurrentTimeMs(30_000)
   const agentCommentIds = useAgentCommentThreadIds()
   const standaloneSessions = useStandaloneAgentSessions()
