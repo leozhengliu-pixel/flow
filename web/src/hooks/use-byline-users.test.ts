@@ -31,3 +31,26 @@ it('keeps application and member attribution separate', () => {
     expect(result.current(rows[1]).displayName).toBe('Current app')
   } finally { setLiveApplicationIdentities([]) }
 })
+
+it.each([true, false])('accepts fresh rows on every render (empty: %s)', empty => {
+  const users = [teammate]
+  const row = { id: 'post', user: teammate }
+  const view = renderHook(() => {
+    const author = useBylineUsers(empty ? [] : [structuredClone(row)], users, item => item.user)
+    return author(row)
+  })
+  const first = view.result.current
+  view.rerender()
+  expect(view.result.current).toBe(first)
+})
+
+it('keeps a deleted byline anonymous across fresh records and directory removal', () => {
+  const row = { id: 'post', user: teammate }
+  const view = renderHook(({ rows, users }) => useBylineUsers(rows, users, item => item.user), {
+    initialProps: { rows: [row], users: [teammate] },
+  })
+  view.rerender({ rows: [row], users: [{ ...teammate, deleted: true }] })
+  expect(view.result.current(row).deleted).toBe(true)
+  view.rerender({ rows: [structuredClone(row)], users: [] })
+  expect(view.result.current(row).deleted).toBe(true)
+})

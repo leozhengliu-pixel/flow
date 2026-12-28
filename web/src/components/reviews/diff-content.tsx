@@ -128,6 +128,7 @@ export const DiffLineCell = memo(function DiffLineCell({
 export function DiffInlineComposer({
   line,
   side = "RIGHT",
+  inputRef,
   readDraft,
   onBodyChange,
   busy,
@@ -136,6 +137,7 @@ export function DiffInlineComposer({
 }: {
   line: number;
   side?: ReviewCommentSide;
+  inputRef: React.RefCallback<HTMLTextAreaElement>;
   readDraft: () => string;
   onBodyChange: (value: string) => void;
   busy: boolean;
@@ -153,7 +155,7 @@ export function DiffInlineComposer({
       }}
     >
       <textarea
-        autoFocus
+        ref={inputRef}
         aria-label={t("Inline comment")}
         aria-description={`${t(side === "LEFT" ? "Comment on removed line" : "Comment on line")} ${line}`}
         value={body}

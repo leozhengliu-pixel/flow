@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useState } from 'react'
 import type { User } from '@/types/flow'
 import { liveActorUser } from '@/lib/actor-attribution'
 
@@ -25,7 +25,12 @@ export function useBylineUsers<T extends { id: string }>(rows: T[], users: User[
     }))
     return { rows, directory, entries }
   }
-  const [seen, setSeen] = useState(() => resolve())
-  if (seen.rows !== rows || seen.directory !== directory) setSeen(resolve(seen.entries))
+  const [cache] = useState(() => {
+    let committed: ReturnType<typeof resolve> | undefined
+    return { read: () => committed, commit: (next: ReturnType<typeof resolve>) => { committed = next } }
+  })
+  const previous = cache.read()
+  const seen = previous?.rows === rows && previous.directory === directory ? previous : resolve(previous?.entries)
+  useLayoutEffect(() => cache.commit(seen), [cache, seen])
   return (row: T) => seen.entries.get(row.id)?.author ?? read(row)
 }

@@ -3,7 +3,24 @@ import { confirmAction } from "@/components/ui/action-dialog-service";
 import { useI18n } from "@/i18n/i18n";
 import type { DiffCommentTarget } from "./diff-content";
 
-type Draft = { target: DiffCommentTarget; body: { current: string }; busy: boolean };
+export function createDraft(target: DiffCommentTarget) {
+  const body = { current: "" };
+  let selection: [number, number, HTMLTextAreaElement["selectionDirection"]] | undefined;
+  let focused = false;
+  const inputRef = (input: HTMLTextAreaElement | null) => {
+    if (!input) return;
+    if (!selection) input.focus();
+    else if (focused && document.activeElement === document.body) input.focus({ preventScroll: true });
+    if (selection) input.setSelectionRange(...selection);
+    return () => {
+      selection = [input.selectionStart, input.selectionEnd, input.selectionDirection];
+      focused = document.activeElement === input;
+    };
+  };
+  return { target, body, busy: false, inputRef, setBody: (value: string) => { body.current = value; } };
+}
+
+type Draft = ReturnType<typeof createDraft>;
 
 export function useDraftStore() {
   const [drafts, setDrafts] = useState(() => new Map<string, Draft>());

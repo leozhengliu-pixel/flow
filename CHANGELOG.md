@@ -10,6 +10,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Rows on both sides of a page boundary stay visible while the list refreshes after a reorder.
 - Selected issues stay selected when a teammate moves another issue across a page boundary.
 - Grouped lists and boards keep the last page visible when teammates repeatedly move issues to the front.
+- Member bylines handle fresh lists, including empty ones, without getting stuck in a redraw loop.
+- Chat keeps ratings you add or remove while a new answer is arriving.
+- Inline review comments keep their text and selection while a diff reloads or is unavailable. Sending waits for the line to be confirmed.
 - Milestone badges in issue lists turn overdue at local midnight even when time in status is hidden.
 - Large issue scopes load in pages of up to 500 issues, halving requests for full pages.
 - Issue lists size the identifier column when rows first appear after loading, an error or an empty result.

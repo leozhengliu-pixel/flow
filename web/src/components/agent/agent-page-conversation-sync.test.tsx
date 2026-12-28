@@ -479,3 +479,44 @@ it('removes only the requested rating from a newer shared session', async () => 
   expect(local).not.toHaveBeenCalled()
   expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(1)
 })
+
+it.each([
+  { remove: false, first: true },
+  { remove: true, first: true },
+  { remove: false, first: false },
+])('keeps feedback through a new reply (remove: $remove, feedback saved first: $first)', async ({ remove, first }) => {
+  const saved = remove ? ratedChat('a1') : chat()
+  const updated = remove ? chat() : ratedChat('a1')
+  const asked = chat({ updatedAt: at(4), messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })
+  const done = chat({ updatedAt: at(5), messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] })
+  const shared = vi.fn()
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void, progress!: () => void, rate!: () => void
+  streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => new Promise<void>(resolve => {
+    emit({ type: 'session.started', session: asked, messageId: 'a3' })
+    progress = () => emit({ type: 'text.delta', messageId: 'a3', delta: 'Working' })
+    finish = () => { emit({ type: 'session.completed', session: done }); resolve() }
+  }))
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => { rate = () => resolve(updated) }))
+  render(page(makeBootstrap({ agentSessions: [saved] }), 'chat', shared))
+  await screen.findByText('The dates are set.')
+  const user = userEvent.setup()
+  await user.type(screen.getByRole('textbox', { name: /Send a message/ }), 'Next')
+  await user.click(screen.getByRole('button', { name: 'Send message' }))
+  await screen.findByText('Thinking…')
+  const row = () => within(screen.getByText('Here is the release plan.').closest('article')!)
+  await user.click(row().getByRole('button', { name: remove ? 'Remove feedback' : 'This was helpful' }))
+  const choice = () => row().queryByRole('button', { name: remove ? 'This was helpful' : 'Remove feedback' })
+  if (first) {
+    await act(async () => rate())
+    expect(choice()).toBeVisible()
+    act(progress)
+    await screen.findByText('Working')
+    expect.soft(choice()).toBeInTheDocument()
+  }
+  await act(async () => finish())
+  if (!first) await act(async () => rate())
+  expect(await screen.findByText('Done')).toBeVisible()
+  expect.soft(choice()).toBeInTheDocument()
+  expect(shared.mock.calls.at(-1)?.[1].messages).toEqual([...updated.messages, ...done.messages.slice(4)])
+})

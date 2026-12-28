@@ -1,6 +1,6 @@
 import { InboxAppPage } from "@/components/inbox/inbox-app-page";
 import { DiffView } from "./diff-view";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { onTestFinished } from "vitest";
 import * as dialogs from "@/components/ui/action-dialog-service";
@@ -1366,3 +1366,77 @@ it.each(["RIGHT", "LEFT"])("keeps a draft for copying when only the opposite sid
   fireEvent.click(screen.getByText("restore hunk"));
   expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
 });
+
+it.each(["computing", "too large", "error", "collapse", "focus elsewhere", "filter", "same patch"])(
+  "keeps the inline selection through a diff change (%s)", async mode => {
+    const [file, otherFile] = changedFiles(2);
+    const item: CodeReview = { ...review, id: mode, events: [{
+      id: "other", type: "commented", body: "Another file", path: otherFile.path, line: 8, actor: teammate, createdAt: review.createdAt,
+    }] };
+    let change!: (next: CodeReview["files"][number]) => void;
+    function Host() {
+      const [current, set] = useState<CodeReview["files"][number]>(file);
+      useLayoutEffect(() => { change = set; }, []);
+      return <DiffView review={{ ...item, files: [current, { ...otherFile, patch: "@@ -8 +8 @@\n-before\n+after" }] }} onReload={vi.fn()}/>;
+    }
+    mountDraftPage(<Host/>);
+    await typeDraft();
+    const box = () => screen.getByLabelText("Inline comment") as HTMLTextAreaElement;
+    const original = box();
+    original.focus();
+    original.setSelectionRange(2, 5, "backward");
+    const checkDraft = () => {
+      expect(screen.queryByText("File no longer in this diff")).toBeNull();
+      expect(blocksUnload()).toBe(true);
+      const input = box();
+      expect(input.closest("[data-diff-file]")).toHaveAttribute("data-diff-file", file.path);
+      expect(input).toHaveValue("Keep this");
+      expect([input.selectionStart, input.selectionEnd, input.selectionDirection]).toEqual([2, 5, "backward"]);
+      if (mode !== "focus elsewhere") expect(input).toHaveFocus();
+    };
+    if (mode === "filter") {
+      fireEvent.click(screen.getByRole("button", { name: /^Comments/ }));
+      expect(screen.queryByLabelText("Inline comment")).toBeNull();
+      expect(screen.queryByText("File no longer in this diff")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "All" }));
+    } else if (mode === "collapse" || mode === "focus elsewhere") {
+      fireEvent.click(screen.getAllByLabelText("Collapse file contents")[0]);
+      expect(screen.queryByLabelText("Inline comment")).toBeNull();
+      const other = screen.getByLabelText("Display options");
+      if (mode === "focus elsewhere") other.focus();
+      fireEvent.click(screen.getByLabelText("Expand file contents"));
+      if (mode === "focus elsewhere") expect(other).toHaveFocus();
+    } else if (mode === "same patch") {
+      await act(async () => change({ ...file }));
+      expect(box()).toBe(original);
+    } else {
+      const { DiffComputer } = await import("@/lib/diff-computer");
+      const compute = DiffComputer.prototype.computeFileDiff;
+      let release!: () => void;
+      const hold = new Promise<void>(resolve => { release = resolve; });
+      const spy = vi.spyOn(DiffComputer.prototype, "computeFileDiff").mockImplementation(async function* (this: InstanceType<typeof DiffComputer>, ...args) {
+        if (mode === "error") throw new Error("unavailable");
+        if (mode === "computing") await hold;
+        yield* compute.apply(this, args);
+      });
+      try {
+        await act(async () => change(mode === "too large" ? { ...file, patch: "", patchUnavailable: true }
+          : { ...file, patch: file.patch.replace("id = 0", "id = 3") }));
+        expect(spy).toHaveBeenCalled();
+        if (mode === "too large") expect(screen.getByText("This diff is too large to display")).toBeVisible();
+        if (mode === "error") expect(screen.getByText("Diff compute failed")).toBeVisible();
+        checkDraft();
+        api.commentOnReview.mockClear();
+        expect(screen.getByRole("button", { name: "Comment" })).toBeDisabled();
+        fireEvent.keyDown(box(), { key: "Enter", ctrlKey: true });
+        expect(api.commentOnReview).not.toHaveBeenCalled();
+      } finally {
+        await act(async () => release());
+        spy.mockRestore();
+      }
+      if (mode !== "computing") await act(async () => change(file));
+    }
+    checkDraft();
+    expect(screen.getByRole("button", { name: "Comment" })).toBeEnabled();
+  },
+);

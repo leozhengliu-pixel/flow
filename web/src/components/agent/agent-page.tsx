@@ -52,6 +52,7 @@ import { AgentStaleLabel } from './agent-stale-reply'
 import { clearLiveAgentSession, liveAgentSession, setLiveAgentSession, useLiveAgentSessionsVersion } from './agent-live-sessions'
 import { AGENT_CHAT_GONE_NOTICE, agentShownParts, useAgentApprovalAnswer, useAgentReplyFollow } from './use-agent-reply-follow'
 import { agentSessionDetailNotice, useAgentSessionDetail } from './use-agent-session-detail'
+import { sameJsonValue } from '@/lib/same-json-value'
 import { agentSessionNeedsDetail, mergeAgentSession, mergeAgentSessions } from '@/lib/agent-session-merge'
 import { AgentElicitation } from './agent-elicitation';
 import { AgentElicitationResponseQueue } from './agent-elicitation-response-queue';
@@ -260,10 +261,12 @@ export function AgentPage({
     writeInputToEditor(editorRef, value);
   };
   const latestChat = useLatestRef(current);
+  const streamFeedback = useRef<((session: AgentSession, id: string) => void) | null>(null);
   const mergeSessionChange = (next: AgentSession, ratedMessageId?: string) => {
     if (ratedMessageId && (!mountedRef.current || latestChat.current?.id !== next.id)) return;
     setSessions(list => list.map(item => item.id === next.id ? mergeAgentSession(item, next, ratedMessageId) : item));
     if (!ratedMessageId) return onSessionChange(next.id, next);
+    streamFeedback.current?.(next, ratedMessageId);
     if (onMessageFeedback) return onMessageFeedback(next, ratedMessageId);
     const { messagesOmitted, needsDetailRefresh, ...full } = mergeAgentSession(latestChat.current, next, ratedMessageId);
     if (!messagesOmitted && !needsDetailRefresh) onSessionChange(next.id, full);
@@ -305,6 +308,18 @@ export function AgentPage({
     // Picking a question's option shows it as the chosen pill straight away, not as a message bubble.
     setPending(optimisticAgentTurn(current, message, retrying ? retryOf!.id : editingId, retrying ? retryOf!.mentions : mentions, answer, retrying ? retryOf!.attachments : attachments.length ? attachments.map(({ name, type, size }) => ({ name, contentType: type, size })) : current?.messages.find((item) => item.id === editingId)?.attachments));
     let streamed = current, started = false, failedInChat = false;
+    // Deltas extend the in-memory turn. A full snapshot may predate a rating or its removal.
+    const ratings = new Map<string, AgentMessage["feedback"]>();
+    const recordFeedback = (session: AgentSession, id: string) => {
+      if (streamed?.id !== session.id) return;
+      const reply = session.messages.find(item => item.id === id);
+      if (!reply) return;
+      ratings.set(id, reply.feedback);
+      streamed = mergeAgentSession(streamed, session, id);
+      if (started) setLiveAgentSession(streamed);
+      else setPending(turn => turn?.id === session.id ? mergeAgentSession(turn, session, id) : turn);
+    };
+    streamFeedback.current = recordFeedback;
     let coalescer: ReturnType<typeof createAgentStreamEventCoalescer> | undefined;
     try {
       // Files go with the message for the server to keep; a retry resends the text alone and the server keeps its files.
@@ -312,6 +327,16 @@ export function AgentPage({
       const controller = new AbortController();
       streamAbortRef.current = controller;
       const handleEvent = (event: AgentStreamEvent) => {
+          if (event.session && event.session.id === streamed?.id && ratings.size) {
+            const messages = event.session.messages.map(item => {
+              if (!ratings.has(item.id)) return item;
+              const feedback = ratings.get(item.id);
+              if (!sameJsonValue(item.feedback, feedback)) return { ...item, feedback };
+              ratings.delete(item.id);
+              return item;
+            });
+            event = { ...event, session: { ...event.session, messages } };
+          }
           // The server saved the failed turn with its error; show the same row now instead of only a banner.
           if (event.type === "error" && streamed && started) {
             failedInChat = true;
@@ -331,6 +356,7 @@ export function AgentPage({
             if (mountedRef.current) onNavigate(agentPath(data.workspace.urlKey, next.slugId));
           }
           if (event.type === "session.completed") {
+            if (streamFeedback.current === recordFeedback) streamFeedback.current = null;
             // The completion event contains the final answer. Stop the live chrome now;
             // the request can finish persisting metadata/title work in the background.
             setBusy(false);
@@ -397,6 +423,7 @@ export function AgentPage({
       );
     } finally {
       coalescer?.flush();
+      if (streamFeedback.current === recordFeedback) streamFeedback.current = null;
       clearLiveAgentSession(streamed?.id);
 	  streamAbortRef.current = undefined;
       setBusy(false);
