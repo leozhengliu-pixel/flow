@@ -309,6 +309,15 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 			var elapsed [samples]time.Duration
 			for sample, cost := range measurements {
 				elapsed[sample] = cost.elapsed
+				if cost.statements == 0 {
+					t.Errorf("%s sample %d with %d projects observed no SQL", step, sample+1, size)
+				}
+				if cost.resident != 1 || cost.fallbacks != 0 {
+					t.Errorf("%s sample %d with %d projects: resident writes %d, fallbacks %d", step, sample+1, size, cost.resident, cost.fallbacks)
+				}
+				if cost.imageBuilt != 0 {
+					t.Errorf("%s sample %d built the workspace image %d times with %d projects", step, sample+1, cost.imageBuilt, size)
+				}
 			}
 			slices.Sort(elapsed[:])
 			medians[index] = elapsed[samples/2]
@@ -317,17 +326,9 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 				size, cost.statements, medians[index].Round(time.Millisecond), cost.reads.SpoolReads, cost.reads.SpoolBytes, cost.reads.DecodedBytes, cost.imageBuilt, cost.resident, cost.fallbacks)
 		}
 		t.Logf("%s%s", step, line.String())
-		for index, size := range sizes {
+		for index := 1; index < len(sizes); index++ {
+			size := sizes[index]
 			for sample, cost := range results[index][step] {
-				if cost.resident != 1 || cost.fallbacks != 0 {
-					t.Errorf("%s sample %d with %d projects: resident writes %d, fallbacks %d", step, sample+1, size, cost.resident, cost.fallbacks)
-				}
-				if cost.imageBuilt != 0 {
-					t.Errorf("%s sample %d built the workspace image %d times with %d projects", step, sample+1, cost.imageBuilt, size)
-				}
-				if index == 0 {
-					continue
-				}
 				small := results[0][step][sample]
 				if cost.statements != small.statements {
 					t.Errorf("%s sample %d issued %d SQL statements with %d projects, %d with %d", step, sample+1, cost.statements, size, small.statements, sizes[0])

@@ -245,6 +245,12 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 			var elapsed [samples]time.Duration
 			for sample, c := range measurements {
 				elapsed[sample] = c.elapsed
+				if c.statements == 0 || c.written == 0 {
+					t.Errorf("%s sample %d with %d projects observed %d statements and %d written bytes", step, sample+1, size, c.statements, c.written)
+				}
+				if c.made != 1 || c.fallbacks != 0 || c.images != 0 {
+					t.Errorf("%s sample %d with %d projects: point writes %d, fallbacks %d, image builds %d", step, sample+1, size, c.made, c.fallbacks, c.images)
+				}
 			}
 			slices.Sort(elapsed[:])
 			medians[index] = elapsed[samples/2]
@@ -253,14 +259,9 @@ func TestScaleDocumentPointWriteBudget(t *testing.T) {
 				size, c.statements, c.written, c.read, c.decoded, medians[index].Round(time.Millisecond))
 		}
 		t.Logf("%s%s", step, line.String())
-		for index, size := range sizes {
+		for index := 1; index < len(sizes); index++ {
+			size := sizes[index]
 			for sample, c := range results[index][step] {
-				if c.made != 1 || c.fallbacks != 0 || c.images != 0 {
-					t.Errorf("%s sample %d with %d projects: point writes %d, fallbacks %d, image builds %d", step, sample+1, size, c.made, c.fallbacks, c.images)
-				}
-				if index == 0 {
-					continue
-				}
 				small := results[0][step][sample]
 				if c.statements != small.statements {
 					t.Errorf("%s sample %d issued %d SQL statements with %d projects, %d with %d", step, sample+1, c.statements, size, small.statements, sizes[0])
