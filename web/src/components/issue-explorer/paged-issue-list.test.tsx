@@ -178,7 +178,7 @@ describe('server-backed issue groups', () => {
     fireEvent.drop(target, { dataTransfer })
     fireEvent.dragEnd(source)
     expect(source).toHaveAttribute('aria-grabbed', 'false')
-    expect(move).toHaveBeenCalledWith({ ...first, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [] }, { stateId: started.id, sortOrder: 3.5 })
+    expect(move).toHaveBeenCalledWith({ ...first, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [viewer.id] }, { stateId: started.id, sortOrder: 3.5 })
   })
 
   it.each([['s','Status','Ready'], ['a','Assignee','Ari'], ['l','Labels','Berry'], ['p','Priority','High']])('opens the current board menu with %s and ArrowRight', async (key, menu, option) => {

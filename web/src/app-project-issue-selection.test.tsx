@@ -171,10 +171,13 @@ async function openProject(failRead = false, holdRead?: Promise<void>, holdPatch
       if (filter?.field === 'id') return Response.json({ items: issues.filter(issue => filter.values.includes(issue.id)).map(issue => ({ ...issue, isSummary: true })), hasMore: false })
       if (mode.startsWith('large')) return Response.json({ items: pages.map(row => ({ ...row, isSummary: true })), hasMore: false })
       if (mode === 'hundred') return Response.json({ items: pages, hasMore: false })
-      const index = Number(searchParams.get('cursor'))
+      // A cursor still points past the same issue after a preceding row is removed.
+      const cursor = Number(searchParams.get('cursor'))
+      const index = pages.findIndex(row => row.number > cursor)
+      if (index < 0) return Response.json({ items: [], hasMore: false })
       if (nested && !index) return Response.json({ items: [pages[0]], descendants: [pages[1]], hasMore: true, nextCursor: '2' })
       return Response.json({ items: [{ ...pages[index], isSummary: true, subscriberIds: [] }],
-        hasMore: index < issues.length - 1, nextCursor: index < issues.length - 1 ? String(index + 1) : undefined })
+        hasMore: index < pages.length - 1, nextCursor: index < pages.length - 1 ? String(pages[index].number) : undefined })
     }
     const issue = issues.find(row => path === records + '/' + row.id)
     if (issue && init.method === 'PATCH') {
