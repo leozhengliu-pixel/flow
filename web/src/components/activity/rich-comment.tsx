@@ -8,10 +8,13 @@ import { ORDERED_LIST_MARKER_PATTERN } from '@tiptap/extension-list'
 import { EditorContent, useEditor, type Editor, type JSONContent } from '@tiptap/react'
 import { ClipboardOrigin, withClipboardMarker } from '@/components/editor/clipboard-origin'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
+import { flowTableKit } from '@/components/editor/table'
 import { LinkBehavior } from '@/components/editor/link-behavior'
 import { EmbedNode } from '@/components/editor/embeds/embed-extension'
 import { MentionChipNode } from '@/components/editor/mentions/mention-chip-extension'
 import { useMentionConversion } from '@/components/editor/mentions/use-mention-conversion'
+import { DescriptionCallout } from '@/components/issue/editor/callout-extension'
+import { DescriptionDiagram } from '@/components/issue/editor/diagram-extension'
 import { DescriptionImage } from '@/components/issue/editor/image-extension'
 import { DescriptionFile, DescriptionVideo } from '@/components/issue/editor/file-extension'
 import { structuredBlocks } from '@/components/issue/editor/structured-blocks'
@@ -112,7 +115,12 @@ export function RichComment({ body, data, version, immediate = false }: CommentP
   const editor = useEditor({
     immediatelyRender: immediate,
     editable: false,
-    extensions: [FlowStarterKit.configure({ link: { openOnClick: false, autolink: true, linkOnPaste: true } }), LinkBehavior, ClipboardOrigin, editorMarkdown(), MathBlock, MentionChipNode, EmbedNode, DescriptionImage, DescriptionFile.configure({ preview: false }), DescriptionVideo, ...structuredBlocks],
+    extensions: [
+      FlowStarterKit.configure({ link: { openOnClick: false, autolink: true, linkOnPaste: true } }),
+      LinkBehavior, ClipboardOrigin, editorMarkdown(), MathBlock, MentionChipNode, EmbedNode,
+      DescriptionImage, DescriptionFile.configure({ preview: false }), DescriptionVideo,
+      DescriptionCallout, DescriptionDiagram.configure({ previewOnly: true }), ...flowTableKit, ...structuredBlocks,
+    ],
     content: initial.content,
     contentType: initial.contentType,
     editorProps: { attributes: { role: 'document', 'aria-label': t('Comment') } },

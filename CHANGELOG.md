@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved comments and the issue loading preview show tables, callouts and diagrams along with the surrounding text.
 - You can expand and collapse sections in saved comments with the mouse.
 - File and image menus in comments close when someone replaces or removes the attachment.
 - A finished agent reply no longer closes a menu you opened on the Agent page.
