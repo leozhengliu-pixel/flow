@@ -606,3 +606,27 @@ it('keeps template rows out of settings search and opens the latest edit from th
     expect(open).toHaveBeenCalledWith(updated)
   } finally { dates.mockRestore() }
 })
+
+it('accepts a routed identifier rename and follows the next team without a second write', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'en-US')
+  const input = props()
+  const team = input.data.teams[0]
+  const save = vi.spyOn(api, 'updateStructuredTeamSettings').mockResolvedValue({ timezone: 'Etc/UTC', estimateType: 'notUsed' } as never)
+  onTestFinished(() => save.mockRestore())
+  const page = (key: string) => {
+    const data = { ...input.data, teams: [{ ...team, key }], teamMembers: [], teamSettings: {}, emailIntakeAddresses: [] }
+    return <MemoryRouter><I18nProvider><SettingsPage {...input} data={data} page="team" teamKey={key} teamSection="general"/></I18nProvider></MemoryRouter>
+  }
+  const { rerender } = render(page('ABC'))
+  const identifier = await screen.findByLabelText('Identifier')
+  identifier.focus()
+  fireEvent.change(identifier, { target: { value: 'DEF' } })
+  identifier.blur()
+  await waitFor(() => expect(input.onReload).toHaveBeenCalledOnce())
+  rerender(page('DEF'))
+  const renamed = screen.getByLabelText('Identifier')
+  expect(renamed).toHaveValue('DEF')
+  renamed.focus()
+  renamed.blur()
+  expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { identifier: 'DEF' })
+})

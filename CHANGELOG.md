@@ -2418,6 +2418,25 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - The project target date picker keeps your place in the month list when the saved date stays the same.
 - Project progress stays visible while ordinary issue updates refresh the chart.
 - An open status preview keeps the previous history until the updated issue history arrives and clears it when access changes.
+- Restoring a team or role group name while a save is pending now sends the restored name and leaves unchanged groups alone.
+- Leaving a settings page sends the last blurred edit before you reopen the field and save another change.
+- Saving a team status refreshes workspace data even when a newer read supplies the status list.
+- A second blur after saving a channel or project prompt now follows the next update, including a cleared channel.
+- Saving identity provider groups preserves updates to other names and follows each saved name separately.
+- Settings finishes saving edits after you leave a field and navigate to another page in the same workspace.
+- Members checks the selected people and teams again before confirming an action and explains when the selection needs review.
+- Team notification switches stay disabled until the channel name is saved and nonempty.
+- Team status counts and sorting recover after a successful refresh, and older reads no longer undo a rename.
+- Saving identity provider groups updates only edited mappings. Clearing a name removes its mapping.
+- Settings text fields keep later edits through earlier replies. Leaving a field unchanged no longer repeats a save.
+- Team notifications keep the channel name you are typing when another team setting changes.
+- The team project update prompt keeps newer text when an earlier save finishes.
+- The team identifier field keeps your edits when team settings refresh.
+- Members keeps eligible selections and the open invitation draft when permissions refresh, and checks available teams before sending.
+- Team issue statuses now share refresh requests during bursts of issue edits.
+- Team issue statuses keep the loaded counts and focused links while the same team’s workflow refreshes.
+- Identity provider group mappings keep unsaved names when a different mapping changes.
+- Welcome message and Coding tools keep your typing when an earlier save finishes or a teammate edits another field.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
 - After removing the last label, Escape returns keyboard focus to the issue row or board card.
 - Release Issues keeps the saved labels visible while the release refreshes.

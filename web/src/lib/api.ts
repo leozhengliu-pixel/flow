@@ -873,7 +873,9 @@ export async function updateWorkspacePreferences(
   const headers = new Headers(init.headers);
   if (workspaceKey) headers.set('X-Workspace-Key', workspaceKey);
   const settings = await request<WorkspaceSettings>('/api/workspace/preferences', { ...init, headers });
-  window.dispatchEvent(new CustomEvent('flow:workspace-preferences-updated', { detail: { workspaceKey, settings } }));
+  const [field, other] = Object.keys(input);
+  const groups = !other && (field === 'scimTeamGroupMapping' || field === 'scimRoleGroups') ? { field, keys: Object.keys(input[field] ?? {}) } : undefined;
+  window.dispatchEvent(new CustomEvent('flow:workspace-preferences-updated', { detail: { workspaceKey, settings, groups } }));
   return settings;
 }
 export function fetchWorkspacePreferences(workspaceKey: string): Promise<WorkspaceSettings> {

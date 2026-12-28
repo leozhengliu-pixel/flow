@@ -1,3 +1,6 @@
+import { useLatestRef } from "@/hooks/use-latest-ref";
+import { SettingsTeamScope, useSettingsText } from "./use-settings-text";
+import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
 import { abortableDelay } from '@/lib/api-client'
@@ -8,6 +11,7 @@ import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { useIssueQueryRefresh } from '@/hooks/use-issue-record-groups';
 import { ISSUE_STATUS_COLORS } from '@/lib/status-default-colors'
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -87,7 +91,7 @@ import type {
   WorkflowState,
   WorkflowStateType,
 } from "@/types/flow";
-import { newTeamPath, settingsPath, teamHomePath, teamLoopsPath, type SettingsPageId, type TeamSettingsSection } from "@/lib/app-routes";
+import { newTeamPath, parseAppRoute, settingsPath, teamHomePath, teamLoopsPath, type SettingsPageId, type TeamSettingsSection } from "@/lib/app-routes";
 import './desktop-settings.css';
 import './team-hub.css';
 import './mobile-team-settings.css';
@@ -319,10 +323,17 @@ export function TeamWorkflowSettings({
   const { t } = useI18n();
   const chat = useChatPlatform(data);
   const chatCopy = chatTeamNotificationsCopy(chat.platform);
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id, team.id]);
+  const latest = useLatestRef({ scope, key: team.key });
+  const sameTeam = () => {
+    const route = parseAppRoute(location.pathname);
+    return latest.current.scope === scope && (!("teamKey" in route) || !route.teamKey || route.teamKey.toLowerCase() === latest.current.key.toLowerCase());
+  };
   if (section === "statuses")
     return (
       <StatusesSettings
-        key={team.id}
+        key={JSON.stringify([data.workspace.id, data.viewer.id, data.viewerRole, data.sync?.authzEpoch, team.id,
+          data.teamSettings?.[team.id]?.inheritWorkflowStatuses ? data.teamSettings[team.id].parentTeamId : null])}
         data={data}
         team={team}
         onBack={() => onNavigate("overview")}
@@ -419,14 +430,16 @@ export function TeamWorkflowSettings({
         <TeamAgentConnectorsSettings data={data} team={team} onReload={onReload} />
       )}
       {Content && (
-        <Content
-          key={section === "general" ? team.id : undefined}
-          data={data}
-          team={team}
-          onReload={onReload}
-          subPath={subPath}
-          onNavigateSubPath={(next) => onNavigate(section, next)}
-        />
+        <SettingsTeamScope.Provider value={sameTeam}>
+          <Content
+            key={["general", "ai-updates"].includes(section) ? scope : undefined}
+            data={data}
+            team={team}
+            onReload={onReload}
+            subPath={subPath}
+            onNavigateSubPath={(next) => onNavigate(section, next)}
+          />
+        </SettingsTeamScope.Provider>
       )}
     </>
   );
@@ -487,7 +500,9 @@ function useTeamSettings(
           JSON.stringify(persisted[key as keyof TeamSettings]),
       ),
     ) as Partial<TeamSettings>;
-    if (!Object.keys(changed).length) return;
+    if (Object.keys(changed).length) await saveText(changed);
+  };
+  const saveText = async (changed: Partial<TeamSettings>) => {
     const previous = settings;
     setSettings({ ...settings, ...changed });
     try {
@@ -498,9 +513,10 @@ function useTeamSettings(
     } catch (error) {
       setSettings(previous);
       toast.error(t(message(error)));
+      return false;
     }
   };
-  return { settings, setSettings, save };
+  return { settings, save, saveText };
 }
 
 function TeamOverview({
@@ -837,7 +853,6 @@ function GeneralSettings({
   const initial =
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
   const [settings, setSettings] = useState(initial);
-  const [identifier, setIdentifier] = useState(team.key);
   const [icon, setIcon] = useState(team.icon || "Team");
   const [color, setColor] = useState(team.color);
   useResetOnChange(
@@ -847,13 +862,11 @@ function GeneralSettings({
       team.color,
       team.icon,
       team.id,
-      team.key,
     ],
     () => {
       setSettings(
         data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states),
       );
-      setIdentifier(team.key);
       setIcon(team.icon || "Team");
       setColor(team.color);
     },
@@ -865,15 +878,12 @@ function GeneralSettings({
     return saved;
   };
   const save = async (
-    patch: Partial<TeamSettings> & { identifier?: string },
+    patch: Partial<TeamSettings>,
   ) => {
     const persisted = data.teamSettings?.[team.id] ?? initial;
     const changed = Object.fromEntries(
       Object.entries(patch).filter(([key, value]) =>
-        key === "identifier"
-          ? !Object.is(value, team.key)
-          : JSON.stringify(value) !==
-            JSON.stringify(persisted[key as keyof TeamSettings]),
+        JSON.stringify(value) !== JSON.stringify(persisted[key as keyof TeamSettings]),
       ),
     ) as Partial<TeamSettings> & { identifier?: string };
     if (!Object.keys(changed).length) return;
@@ -883,6 +893,7 @@ function GeneralSettings({
     toast.error(message(error));
     throw error;
   };
+  const identifier = useSettingsText(team.key, team.id, value => writeSettings({ identifier: value }).catch(error => { toast.error(message(error)); return false }));
   const saveVisual = async ({
     icon: nextIcon,
     color: nextColor,
@@ -926,16 +937,8 @@ function GeneralSettings({
         <InputRow
           title="Identifier"
           description="Used in issue IDs"
-          value={identifier}
-          onChange={(value) =>
-            setIdentifier(
-              value
-                .toUpperCase()
-                .replace(/[^A-Z0-9]/g, "")
-                .slice(0, 5),
-            )
-          }
-          onCommit={(value) => save({ identifier: value })}
+          {...identifier}
+          onChange={value => identifier.onChange(value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5))}
         />
       </TeamSection>
       <TeamSection
@@ -1440,11 +1443,14 @@ function SlackSettings({
   const { t } = useI18n();
   const navigate = useNavigate();
   const chat = useChatPlatform(data);
-  const { settings, setSettings, save } = useTeamSettings(data, team, onReload);
+  const { settings, save, saveText } = useTeamSettings(data, team, onReload);
   const slack = data.integrationConnections.find(
     (item) =>
       item.provider.toLowerCase() === "slack" && item.status === "connected",
   );
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id, team.id, slack?.id, chat.provider]);
+  const channel = useSettingsText(data.teamSettings?.[team.id]?.slackChannelName ?? "", scope, value => saveText({ slackChannelName: value }), true);
+  const connected = Boolean(slack && channel.confirmed && channel.value.trim());
   const choices = [
     ["projectUpdates", "New project update is posted"],
     ["issueCreated", "An issue is added to the team"],
@@ -1462,11 +1468,7 @@ function SlackSettings({
           <InputRow
             title="Connect a Slack channel"
             description="Connect a channel to broadcast notifications from this team, for example #engineering"
-            value={settings.slackChannelName ?? ""}
-            onChange={(value) =>
-              setSettings((current) => ({ ...current, slackChannelName: value }))
-            }
-            onCommit={(value) => save({ slackChannelName: value })}
+            {...channel}
           />
         ) : (
           <TeamRow
@@ -1485,7 +1487,7 @@ function SlackSettings({
         )}
       </TeamSection>
       <>
-        <TeamSection title="Notifications" disabled={!slack || !settings.slackChannelName}>
+        <TeamSection title="Notifications" disabled={!connected}>
           {choices.map(([key, label]) => (
             <ToggleRow
               key={key}
@@ -1496,13 +1498,13 @@ function SlackSettings({
                   : settings.slackNotifications[key] ?? false
               }
               onChange={(value) =>
-                save({
+                connected ? save({
                   slackNotifications: {
                     ...settings.slackNotifications,
                     [key]: value,
                     ...(key === "issueCompleted" ? { issueCanceled: value } : {}),
                   },
-                })
+                }) : undefined
               }
             />
           ))}
@@ -2509,23 +2511,17 @@ function ProjectUpdatePromptSettings({
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const { settings, setSettings, save } = useTeamSettings(data, team, onReload);
+  const { saveText } = useTeamSettings(data, team, onReload);
+  const prompt = useSettingsText(data.teamSettings?.[team.id]?.projectUpdatePrompt ?? "", team.id, value => saveText({ projectUpdatePrompt: value }), true);
   return (
     <TeamSection>
       <textarea
         className="team-prompt-textarea"
         aria-label={t("Project update prompt")}
         placeholder={t("Optional guidance...")}
-        value={settings.projectUpdatePrompt}
-        onChange={(event) =>
-          setSettings({
-            ...settings,
-            projectUpdatePrompt: event.target.value,
-          })
-        }
-        onBlur={() =>
-          void save({ projectUpdatePrompt: settings.projectUpdatePrompt })
-        }
+        value={prompt.value}
+        onChange={event => prompt.onChange(event.target.value)}
+        onBlur={prompt.onBlur}
       />
     </TeamSection>
   );
@@ -2772,42 +2768,55 @@ function StatusesSettings({
   const [loading, setLoading] = useState(!inherited);
   const [loadError, setLoadError] = useState<string>();
   const [loadRetry, setLoadRetry] = useState(0);
-  // Every change of the inputs restarts the load: inherited statuses are read straight from the data, others are fetched.
+  const [edits] = useState(() => accessReadWindow(1000))
+  const [readData, setReadData] = useState(data)
+  useEffect(() => () => edits.cancel(), [edits])
+  useEffect(() => { if (!inherited && data !== readData) edits.changed(() => setReadData(data)) }, [edits, data, inherited, readData])
   useResetOnChange([data, inherited, team.id, loadRetry], () => {
     setLoadError(undefined);
     if (inherited) {
       setStates(teamWorkflowStates(data, team.id));
       setCounts({});
       setLoading(false);
-    } else {
+    } else if (loadError) {
       setLoading(true);
     }
   });
+  const request = useRef(0)
+  const reading = useRef<AbortController | undefined>(undefined)
+  useEffect(() => () => { request.current++; reading.current?.abort() }, [])
+  const readStatuses = useCallback(async () => {
+    const number = ++request.current, generation = lastReorder.current
+    const current = () => number === request.current && generation === lastReorder.current && !pending.current.length
+    reading.current?.abort()
+    const controller = reading.current = new AbortController()
+    try {
+      const deadline = abortableDelay(30_000, controller.signal).then(() => { throw new Error('Issue read timed out') })
+      const load = Promise.all([fetchWorkflowStates(team.id), listIssueRecordGroups({
+        teamId: team.id, includeSubTeams: false, groupBy: 'status', archived: 'all',
+      }, controller.signal)])
+      const [next, usage] = await Promise.race([load, deadline])
+      if (!current()) return
+      setStates(next)
+      setCounts(Object.fromEntries(usage.groups.map(group => [group.value, group.count])))
+      setLoadError(undefined)
+    } catch (error) {
+      if (!current()) return
+      if (readRefused(error)) { setStates([]); setCounts({}); setDeleting(null); setEditing(null); setCreateType(null) }
+      setLoadError(message(error))
+    } finally {
+      controller.abort()
+      if (current()) setLoading(false)
+    }
+  }, [team.id])
   useEffect(() => {
-    if (inherited) return;
-    const generation = lastReorder.current;
-    let active=true;
-    const controller=new AbortController();
-    const deadline = abortableDelay(30_000, controller.signal).then(() => { throw new Error('Issue read timed out') })
-    const load = Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'},controller.signal)])
-    void Promise.race([load, deadline])
-      .then(([next,usage])=>{if(active && generation === lastReorder.current && !pending.current.length){setStates(next);setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])))}})
-      .catch(error=>{if(active && generation === lastReorder.current && !pending.current.length)setLoadError(message(error))})
-      .finally(()=>{controller.abort();if(active)setLoading(false)});
-    return ()=>{active=false;controller.abort()};
-  }, [data, inherited, team.id, loadRetry]);
+    if (!inherited) void readStatuses()
+  }, [readData, inherited, readStatuses, loadRetry])
   const reload = async () => {
     if (inherited) {
       setStates(teamWorkflowStates(data, team.id));
       setCounts({});
-      await onReload();
-      return;
-    }
-    const generation = lastReorder.current;
-    const [next,usage]=await Promise.all([fetchWorkflowStates(team.id),listIssueRecordGroups({teamId:team.id,includeSubTeams:false,groupBy:'status',archived:'all'})]);
-    if (generation !== lastReorder.current || pending.current.length) return;
-    setStates(next);
-    setCounts(Object.fromEntries(usage.groups.map(group=>[group.value,group.count])));
+    } else await readStatuses();
     await onReload();
   };
   const run = async (action: () => Promise<unknown>) => {
@@ -3592,29 +3601,23 @@ function InputRow({
   description,
   value,
   onChange,
-  onCommit,
+  onBlur,
 }: {
   title: string;
   description?: string;
   value: string;
   onChange: (value: string) => void;
-  onCommit: (value: string) => void | Promise<void>;
+  onBlur: () => void;
 }) {
   const { t } = useI18n();
-  const initialOnFocus = useRef(value);
   return (
     <TeamRow title={title} description={description}>
       <input
         aria-label={t(title)}
         className="settings-input"
         value={value}
-        onFocus={() => {
-          initialOnFocus.current = value;
-        }}
         onChange={(event) => onChange(event.target.value)}
-        onBlur={() => {
-          if (value !== initialOnFocus.current) void onCommit(value);
-        }}
+        onBlur={onBlur}
       />
     </TeamRow>
   );
