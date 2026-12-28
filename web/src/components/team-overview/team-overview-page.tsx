@@ -773,9 +773,9 @@ export function TeamOverviewPage({
                 />
               </div>
             </section>
-            {parentTeam && <section className="team-home-hierarchy"><span>{t('Parent team')}</span><a title={hierarchy.path(parentTeam.id)} href={teamHomePath(data.workspace.urlKey, parentTeam.key)} onClick={event => {event.preventDefault(); onNavigate(teamHomePath(data.workspace.urlKey, parentTeam.key));}}><TeamIcon team={parentTeam} size={18}/><span data-i18n-ignore>{parentTeam.name}</span></a></section>}
+            {parentTeam && <section className="team-home-hierarchy"><span>{t('Parent team')}</span><a data-i18n-ignore-attributes title={hierarchy.path(parentTeam.id)} href={teamHomePath(data.workspace.urlKey, parentTeam.key)} onClick={event => {event.preventDefault(); onNavigate(teamHomePath(data.workspace.urlKey, parentTeam.key));}}><TeamIcon team={parentTeam} size={18}/><span data-i18n-ignore>{parentTeam.name}</span></a></section>}
             <section className="team-home-hierarchy"><span>{t('Sub-teams')}</span>
-              {childTeams.map(child => <a className="team-home-subteam" key={child.id} href={teamHomePath(data.workspace.urlKey, child.key)} onClick={event => {event.preventDefault(); onNavigate(teamHomePath(data.workspace.urlKey, child.key));}}><TeamIcon team={child} size={18}/><span>{child.name}</span></a>)}
+              {childTeams.map(child => <a className="team-home-subteam" key={child.id} href={teamHomePath(data.workspace.urlKey, child.key)} onClick={event => {event.preventDefault(); onNavigate(teamHomePath(data.workspace.urlKey, child.key));}}><TeamIcon team={child} size={18}/><span data-i18n-ignore>{child.name}</span></a>)}
               {(data.viewerRole === 'admin' || data.viewerRole === 'owner') && !hierarchy.parentError('', team.id) && <button type="button" onClick={() => onNavigate(`${newTeamPath(data.workspace.urlKey)}?parentTeamId=${encodeURIComponent(team.id)}`)}><Plus size={16}/>{t('Create sub-team')}</button>}
             </section>
           </aside>
