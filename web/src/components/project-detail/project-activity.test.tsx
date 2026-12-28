@@ -400,33 +400,6 @@ describe('ProjectActivity', () => {
       expect(apiMocks.createDraft).not.toHaveBeenCalled()
     })
 
-    it.each(['', 'New text'])('keeps the reopened composer separate from the posted draft (%s)', async edit => {
-      apiMocks.deleteDraft.mockClear()
-      const first = open()
-      first.submit()
-      first.unmount()
-      const second = open()
-      if (edit) write(edit)
-      await first.finish(true)
-      expect.soft(field()).toHaveTextContent(edit || /^$/)
-      if (!edit) write('')
-      second.unmount()
-      expect(apiMocks.deleteDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.any(String))
-      expect(apiMocks.updateDraft).not.toHaveBeenCalled()
-      expect(apiMocks.createDraft).toHaveBeenCalledTimes(edit ? 1 : 0)
-      if (edit) expect(apiMocks.createDraft).toHaveBeenCalledWith(expect.objectContaining({ type, body: edit }), expect.any(String))
-    })
-
-    it('restores a refused post in the reopened empty composer', async () => {
-      const first = open()
-      first.submit()
-      first.unmount()
-      open()
-      await first.finish(false)
-      expect(field()).toHaveTextContent('Submitted')
-      expect(apiMocks.updateDraft).toHaveBeenCalledExactlyOnceWith(draft.id, expect.objectContaining({ type, body: 'Submitted' }), expect.any(String))
-    })
-
     it.each([true, false])('flushes on leaving and keeps newer typing after reopening (post succeeds %s)', async success => {
       const first = open()
       first.submit()

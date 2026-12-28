@@ -63,24 +63,13 @@ export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, dr
     comment: composerDraftAutosave('comment', 'project', project.id, workspaceId, parentDrafts.comment),
     project_update: composerDraftAutosave('project_update', 'project', project.id, workspaceId, parentDrafts.project_update),
   }))
-  const initialDraft = draftAutosaves[draftType].latest ?? (draftAutosaves[draftType].hasPendingPost || serverDraftId(selectedDraft) ? undefined : selectedDraft)
+  const initialDraft = draftAutosaves[draftType].latest ?? (serverDraftId(selectedDraft) ? undefined : selectedDraft)
   const [body, setBody] = useState(initialDraft?.body ?? '')
   const latestBody = useLatestRef(body)
   const latestDraftType = useLatestRef(draftType)
   const [commentData,setCommentData]=useState<Record<string,unknown>|undefined>(initialDraft?.metadata?.bodyData as Record<string,unknown>|undefined)
   const [health, setHealth] = useState<Project['health']>(typeof initialDraft?.metadata?.health === 'string' ? initialDraft.metadata.health as Project['health'] : project.health === 'noUpdate' ? 'onTrack' : project.health)
   const [saving, setSaving] = useState(false)
-  useLayoutEffect(() => {
-    const autosave = draftAutosaves[draftType]
-    if (saving || body || !autosave.hasPendingPost) return
-    const show = (draft: NonNullable<typeof autosave.latest>) => {
-      setBody(draft.body)
-      setCommentData(draft.metadata?.bodyData as typeof commentData)
-      if (draft.metadata?.health) setHealth(draft.metadata.health as Project['health'])
-    }
-    autosave.restored.add(show)
-    return () => { autosave.restored.delete(show) }
-  }, [body, draftAutosaves, draftType, saving])
   const [files, setFiles] = useState<File[]>([])
   const fileRef = useRef<HTMLInputElement>(null)
   const [deleteTarget, setDeleteTarget] = useState<ProjectUpdate>()
@@ -208,7 +197,7 @@ export function ProjectActivity({ targetedUpdateId: linkedUpdate, activities, dr
     const pending = posting.current?.edit.type === nextType ? posting.current.edit : undefined
     const autosave = pending ? draftAutosaves[nextType] : composerDraftAutosave(nextType, 'project', project.id, workspaceId, saved)
     if (autosave !== draftAutosaves[nextType]) setDraftAutosaves(current => ({ ...current, [nextType]: autosave }))
-    const nextDraft = pending ?? autosave.latest ?? (autosave.hasPendingPost || serverDraftId(saved) ? undefined : readComposerDraft(nextType, project.id, workspaceId))
+    const nextDraft = pending ?? autosave.latest ?? (serverDraftId(saved) ? undefined : readComposerDraft(nextType, project.id, workspaceId))
     setComposerMode(next)
     setEditorKey(key => key + 1)
     setBody(nextDraft?.body ?? '')
