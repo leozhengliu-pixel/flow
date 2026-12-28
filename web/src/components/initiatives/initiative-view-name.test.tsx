@@ -28,13 +28,13 @@ it('refreshes the untouched initiative view name and saves continued typing', as
   await waitFor(() => expect(save).toHaveBeenCalledWith(data.savedViews[0].id, expect.objectContaining({ name: 'Again here' })))
 })
 
-function viewEditor() {
+function viewEditor(route: Partial<Parameters<typeof InitiativeDetailPage>[0]> = {}) {
   const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const save = vi.fn().mockResolvedValue(undefined)
   const page = (name: string, description = 'Old', color = '#123456', id = data.savedViews[0].id) => {
     const savedViews = !name ? [] : [{ ...data.savedViews[0], id, name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
-    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save, ...route } as unknown as Parameters<typeof InitiativeDetailPage>[0]
     return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
   }
   const { rerender } = render(page('Original'))
@@ -243,6 +243,34 @@ it.for([true, false])('keeps initiative fields read only during save, rename %s'
   expect(description).not.toHaveAttribute('readonly')
   expect(save).toHaveBeenCalledOnce()
   expect(save.mock.calls[0].at(-1)).toMatchObject({ name: 'First' })
+})
+
+it.for(['new', 'view'] as const)('keeps the next initiative %s open after a late duplicate', async (tab, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  let finish!: () => void
+  const route = {
+    tab: 'view' as 'view' | 'new', viewId: 'first', onOpenView: vi.fn(),
+    onCreateSavedView: vi.fn(),
+  }
+  const { page, rerender, user, data } = viewEditor(route)
+  route.onCreateSavedView.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(data.savedViews[0]) }))
+  rerender(page('Original', undefined, undefined, 'first'))
+  Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
+  fireEvent.contextMenu(screen.getByRole('link', { name: 'Original' }), { clientX: 40, clientY: 40 })
+  await user.click(await screen.findByRole('menuitem', { name: /Duplicate…/ }))
+  expect(route.onCreateSavedView).toHaveBeenCalledOnce()
+  route.tab = tab
+  route.viewId = 'second'
+  rerender(page('Next', undefined, undefined, 'second'))
+  Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
+  if (tab === 'new') await user.type(screen.getByLabelText('All projects'), 'Latest')
+  await act(async () => finish())
+  if (tab === 'new') {
+    expect(screen.getByLabelText('All projects')).toHaveValue('Latest')
+    expect(screen.getByLabelText('All projects')).toHaveFocus()
+  } else expect(screen.getByRole('link', { name: 'Next' })).toHaveAttribute('aria-current', 'page')
+  expect(route.onOpenView).not.toHaveBeenCalled()
 })
 
 it('leaves the new initiative view in place when an earlier create succeeds', async ({ onTestFinished }) => {

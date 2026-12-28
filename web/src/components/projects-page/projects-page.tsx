@@ -838,17 +838,18 @@ export function ProjectsPage({
   const openedSettings = useDepsSnapshot([viewEditor, savedView?.id], () => ({ filters: savedViewSnapshot().filters, display: view.state.display }))
   const saveView = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
     if (viewSaving) return
+    const visit = editVisit.current
     setViewSaving(true)
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: owner and resource stay; scope moves only through "Save to".
         const snapshot = savedViewSnapshot()
-        const visit = editVisit.current
         await onUpdateSavedView(savedView.id, savedViewEdits({ ...savedView, display: { properties: DEFAULT_PROJECTS_DISPLAY.properties, ...savedView.display } }, openedSettings, { ...snapshot, name, description, ...visual }, target === initialSaveTarget ? undefined : target))
         if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
         const destination = target ?? initialSaveTarget
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
+        if (visit !== editVisit.current) return
         removeDraftFilters(draftFiltersKey)
         onNavigateSavedView?.(created)
       }

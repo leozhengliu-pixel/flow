@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- When a view finishes creating or copying, you stay on the view or draft you’ve since opened.
 - Changing a column in a shared issue view keeps your other column choices personal.
 - Saved project views keep their own grouping and follow shared changes until you choose a personal display.
 - Collapsing a status on the project timeline leaves the same status under other teams open.

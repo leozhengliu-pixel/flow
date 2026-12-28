@@ -188,7 +188,7 @@ export function InitiativeDetailPage(props: Props) {
   const storedViews = useMemo(() => props.savedViews.filter(view => savedViewMatchesInitiative(view, initiative.id)).map(initiativeViewFromSavedView), [initiative.id, props.savedViews])
   const [editingViewId, setEditingViewId] = useState<string>()
   const editVisit = useRef(0)
-  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId, initiative.id, tab])
+  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId, initiative.id, tab, props.viewId])
   const editingView = storedViews.find(view => view.id === editingViewId)
   if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
@@ -222,8 +222,7 @@ export function InitiativeDetailPage(props: Props) {
   }
   const duplicateStoredView = async (view: InitiativeStoredView) => {
     const name = `${view.name} copy`
-    const created = await props.onCreateSavedView(initiativeViewMutation(initiative.id, { ...view, favorite: false, name, slugId: undefined }))
-    props.onOpenView(initiativeViewFromSavedView(created).slugId)
+    await createStoredView({ ...view, favorite: false, name, slugId: undefined })
   }
   const deleteStoredView = async (view: InitiativeStoredView) => {
     await props.onDeleteSavedView(view)

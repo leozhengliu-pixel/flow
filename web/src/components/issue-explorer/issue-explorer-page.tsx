@@ -601,6 +601,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const saveViewEditor = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
     if (viewSaving || refreshing) return
     const generation = refreshGeneration.current
+    const visit = editVisit.current
     setViewSaving(true)
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
@@ -609,7 +610,6 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const draft = { ...savedViewSnapshot(), name, description, ...visual }
         const shared = { ...savedView, display: { ...savedView.display, properties: [...viewDefault.properties] } }
         const patch = savedViewEdits(shared, opened, draft, target === initialSaveTarget ? undefined : target)
-        const visit = editVisit.current
         await onUpdateSavedView(savedView.id, patch)
         if (visit !== editVisit.current) return
         if (patch.display && personalViewKey) {
@@ -622,7 +622,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const origin = window.location.pathname
         setPendingView({ name, ...visual })
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
-        if (generation !== refreshGeneration.current) return
+        if (generation !== refreshGeneration.current || visit !== editVisit.current) return
         if (onNavigateSavedView && window.location.pathname === origin) {
           startTransition(() => {
             onNavigateSavedView(created)

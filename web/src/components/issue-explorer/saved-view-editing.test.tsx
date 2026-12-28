@@ -5,7 +5,7 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
-import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
+import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath, workspaceViewsNewPath } from '@/lib/app-routes'
 import { makeBootstrap, makeIssue, project, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
@@ -183,6 +183,43 @@ describe('editing a saved view', () => {
       expect(update).toHaveBeenCalledExactlyOnceWith('view-1', {
         display: { ordering, [direction]: 'desc', properties, showEmptyGroups: true },
       })
+    })
+
+    it('keeps the next draft on the same route after a late create', async ({ onTestFinished }) => {
+      const user = userEvent.setup()
+      const { data, savedView } = setup({ resource })
+      const path = workspaceViewsNewPath(data.workspace.urlKey, resource)
+      const key = 'flow:projects:draft-filters:workspace:workspace'
+      const filters = JSON.stringify([{ ...urgent, values: [{ id: 'urgent', label: 'Urgent' }] }])
+      onTestFinished(() => sessionStorage.removeItem(key))
+      let finish!: () => void
+      const create = vi.fn(() => new Promise<SavedView>(resolve => { finish = () => resolve(savedView) }))
+      const navigate = vi.fn(() => history.pushState(null, '', '/saved'))
+      const props = { creatingView: true, onCreateSavedView: create, onNavigateSavedView: navigate }
+      const start = () => {
+        history.pushState(null, '', path)
+        return render(resource === 'issues' ? page(data, props) : <I18nProvider>
+          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
+        </I18nProvider>)
+      }
+      const first = start()
+      await user.type(screen.getByLabelText('View name'), 'First{Enter}')
+      expect(create).toHaveBeenCalledOnce()
+      first.unmount()
+      history.pushState(null, '', '/workspace/views')
+      if (resource === 'projects') sessionStorage.setItem(key, filters)
+      start()
+      const name = screen.getByLabelText('View name')
+      await user.type(name, 'Latest')
+      await act(async () => finish())
+      expect(name).toHaveFocus()
+      expect(name).toHaveValue('Latest')
+      if (resource === 'projects') {
+        expect(screen.getByRole('button', { name: 'Priority values' })).toBeVisible()
+        expect.soft(sessionStorage.getItem(key)).toBe(filters)
+      }
+      expect.soft(location.pathname).toBe(path)
+      expect(navigate).not.toHaveBeenCalled()
     })
 
     it.each(['view-2', 'view-1'])('keeps the new editor on %s focused when a previous save completes', async next => {
