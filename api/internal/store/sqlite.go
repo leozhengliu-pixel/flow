@@ -2671,7 +2671,7 @@ func (s *SQLiteStore) persistWorkspaceTx(ctx context.Context, tx *sqlTx, workspa
 	data.NotificationDeliveries = nil
 	if base != nil {
 		if before != nil && event != nil && event.Type == "cycles.automatically_maintained" {
-			tx.rolloverAdded = data.Cycles[len(before.Cycles):]
+			tx.rolloverAdded = data.Cycles[min(len(before.Cycles), len(data.Cycles)):]
 		}
 		if before != nil && tx.dialect != "sqlite" {
 			if err := lockReplacementMetadata(ctx, tx, workspaceKey, *before, data, base); err != nil {
