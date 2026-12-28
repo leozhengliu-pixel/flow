@@ -7342,6 +7342,9 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
             data={data}
             onNavigate={navigateTo}
             onOpenSidebar={() => setMobileSidebarOpen(true)}
+            onMessageFeedback={(next, messageId) => setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
+                ? { ...current, agentSessions: current.agentSessions.map(item => item.id === next.id ? mergeAgentSession(item, next, messageId) : item) }
+                : current)}
             onSessionChange={(id, session) =>
               setData(current => current?.workspace.id === data.workspace.id && current.viewer.id === data.viewer.id
                 ? withAgentSession(current, id, session && mergeAgentSession(current.agentSessions?.find(item => item.id === id), session))
@@ -8870,13 +8873,13 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
               new Set(current).add(toolbarAgentSession.id),
             )
           }
-          onSessionChange={(next) =>
+          onSessionChange={(next, ratedMessageId) =>
             setData((current) =>
               current
                 ? {
                     ...current,
                     agentSessions: current.agentSessions.map((item) =>
-                      item.id === next.id ? next : item,
+                      item.id === next.id ? ratedMessageId ? mergeAgentSession(item, next, ratedMessageId) : next : item,
                     ),
                   }
                 : current,

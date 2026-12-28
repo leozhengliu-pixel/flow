@@ -1,3 +1,4 @@
+import { mergeAgentSession } from '@/lib/agent-session-merge'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FileText, Lightbulb } from 'lucide-react'
 import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
@@ -84,7 +85,7 @@ export function AgentChatPanel({
   /** Escape hides the chat, keeping its draft (the reference app's floating chat); without it Escape closes like the X. */
   onHide?: () => void
   onOpenFullPage?: (session?: AgentSession) => void
-  onSessionChange?: (session: AgentSession) => void
+  onSessionChange?: (session: AgentSession, ratedMessageId?: string) => void
   /** The chat was deleted (the host drops it from its lists). */
   onSessionDeleted?: (id: string) => void
   /** Undo on the "Chat deleted" toast brought the chat back; the host lists it again and reopens it. */
@@ -503,11 +504,19 @@ export function AgentChatPanel({
 
   const send = useStableCallback(submit)
   const closeChat = useStableCallback(close)
+  const latestChat = useRef(shownSession)
+  useEffect(() => { latestChat.current = open ? shownSession : undefined }, [open, shownSession])
   const historyActions = useMemo(() => ({
     onRetry: target => void send(target?.content ?? retryMessage.current, undefined, target ?? session?.messages.findLast(item => item.role === 'user')),
     onSendSuggestion: message => void send(message),
     onAnswer: (part, choice) => void send(choice.label, { partId: part.id, value: choice.value }),
-    onSessionChange: next => { setSession(next); setMessages(next.messages); onSessionChange?.(next) },
+    onSessionChange: (next, ratedMessageId?: string) => {
+      if (ratedMessageId && latestChat.current?.id !== next.id) return
+      const updated = ratedMessageId ? mergeAgentSession(latestChat.current, next, ratedMessageId) : next
+      latestChat.current = updated
+      setSession(updated); setMessages(updated.messages)
+      onSessionChange?.(updated, ratedMessageId)
+    },
     renderMessageAttachment: message => {
       const draft = drafts[message.id]
       if (!draft) return <ChatCodingSessionCards message={message} data={data}/>

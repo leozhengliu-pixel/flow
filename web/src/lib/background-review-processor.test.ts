@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   BackgroundReviewProcessor,
@@ -136,4 +136,43 @@ describe("BackgroundReviewProcessor (LS-0097)", () => {
     }
     expect(processor.areAllDiffsReady(review, "basic")).toBe(true);
   });
+});
+
+it("shares unchanged patches and refreshes a ready diff for a same-length edit after the first hunk", async () => {
+  const computer = new DiffComputer();
+  const runs = vi.spyOn(computer, "computeFileDiff");
+  const processor = BackgroundReviewProcessor.initialize({ computer });
+  const file = makeFile("a.ts", "@@ -1 +1 @@\n " + "context".repeat(12) + "\n@@ -2 +2 @@\n-old\n+new");
+  const review = makeReview([file]);
+  await Promise.all([file, { ...file }].map(item => processor.ensureFileProcessed(review, item)));
+  await processor.ensureFileProcessed(review, { ...file });
+  expect(runs).toHaveBeenCalledTimes(1);
+  const edited = makeReview([{ ...file, patch: file.patch!.replace("+2", "+8") }]);
+  expect(processor.areAllDiffsReady(edited)).toBe(false);
+  const next = await processor.ensureFileProcessed(edited, edited.files[0]);
+  expect(next.commentableLines.modified).toEqual([1, 8]);
+  await processor.prefetchReview(edited, { variants: ["basic"] }).promise;
+  expect(runs).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the new patch when a prior structural diff finishes last", async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const old = makeReview([makeFile("a.ts", "@@ -2 +2 @@\n-old\n+new")]);
+  const next = makeReview([makeFile("a.ts", "@@ -8 +8 @@\n-old\n+new")]);
+  const processor = BackgroundReviewProcessor.initialize({
+    computer: new DiffComputer(),
+    contentResolver: async ({ review }) => { if (review === old) await held; return undefined; },
+  });
+  const first = processor.prefetchReview(old, { variants: ["structural"] });
+  const second = processor.prefetchReview(next, { variants: ["structural"] });
+  const ready = () => processor.getComputedDiff(next.id, "a.ts", "structural")?.commentableLines.modified;
+  try {
+    await vi.waitFor(() => expect(ready()).toEqual([8]));
+  } finally {
+    release();
+    await Promise.all([first.promise, second.promise]);
+  }
+  expect(ready()).toEqual([8]);
+  expect(processor.getReviewDiffs(next.id)).toHaveLength(1);
 });

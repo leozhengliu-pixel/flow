@@ -1339,3 +1339,30 @@ it("keeps the review draft protected across Inbox filters in the same workspace"
   expect(ask).toHaveBeenCalledOnce();
   expect(screen.getByLabelText("Inline comment")).toHaveValue("Keep this");
 });
+
+it.each(["RIGHT", "LEFT"])("keeps a draft for copying when only the opposite side still has line 2 (%s)", async side => {
+  const file = changedFiles(1)[0];
+  const patch = (side === "RIGHT" ? "@@ -2 +8 @@" : "@@ -8 +2 @@") + "\n-before\n+after";
+  function Remote() {
+    const [current, set] = useState(file);
+    return <>
+      <button onClick={() => set({ ...file, patch })}>replace hunk</button>
+      <button onClick={() => set(file)}>restore hunk</button>
+      <DiffView review={{ ...review, files: [current] }} onReload={vi.fn()}/>
+    </>;
+  }
+  mountDraftPage(<Remote/>);
+  fireEvent.click(await screen.findByLabelText(side === "RIGHT" ? "Comment on line 2" : "Comment on removed line 2"));
+  fireEvent.change(screen.getByLabelText("Inline comment"), { target: { value: "Keep this" } });
+  api.commentOnReview.mockReset().mockResolvedValue(review);
+  await act(async () => { fireEvent.click(screen.getByText("replace hunk")); });
+  const composer = screen.queryByLabelText("Inline comment");
+  if (composer) fireEvent.keyDown(composer, { key: "Enter", ctrlKey: true });
+  expect(api.commentOnReview).not.toHaveBeenCalled();
+  expect(screen.getByText("File no longer in this diff")).toBeVisible();
+  expect(screen.getByText("Keep this")).toBeVisible();
+  expect(screen.getByLabelText(side === "RIGHT" ? "Comment on line 8" : "Comment on removed line 8")).toBeVisible();
+  expect(blocksUnload()).toBe(true);
+  fireEvent.click(screen.getByText("restore hunk"));
+  expect(await screen.findByLabelText("Inline comment")).toHaveValue("Keep this");
+});

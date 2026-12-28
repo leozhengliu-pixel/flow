@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap } from '@/test/fixtures'
+import { mergeAgentSession } from '@/lib/agent-session-merge'
 import type { AgentMessage, AgentSession, BootstrapData } from '@/types/flow'
 
 const api = vi.hoisted(() => ({
@@ -393,4 +394,88 @@ it('late feedback does not hide a newer reply', async () => {
   expect(await screen.findByText('Newer reply')).toBeVisible()
   await act(async () => finish())
   expect(screen.getByText('Newer reply')).toBeVisible()
+})
+
+function ratedChat(...ids: string[]) {
+  const saved = chat()
+  saved.messages = saved.messages.map(item => ids.includes(item.id)
+    ? { ...item, feedback: { rating: 'positive', updatedAt: at(30) } } : item)
+  return saved
+}
+
+it('applies tied feedback responses to just the rated reply, including the shared chat', async () => {
+  const saved = chat()
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ ...ratedChat('a1'), title: 'Old title' })
+  })).mockResolvedValueOnce(ratedChat('a1', 'a2'))
+  const shared = vi.fn()
+  render(page(makeBootstrap({ agentSessions: [saved] }), 'chat', shared))
+  await screen.findByText('The dates are set.')
+  const user = userEvent.setup()
+  for (const text of ['Here is the release plan.', 'The dates are set.']) {
+    await user.click(within(screen.getByText(text).closest('article')!).getByRole('button', { name: 'This was helpful' }))
+  }
+  expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(2)
+  await act(async () => finish())
+  expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(2)
+  expect(shared.mock.calls.at(-1)?.[1]).toEqual(ratedChat('a1', 'a2'))
+})
+
+it.each([true, false])('ignores a superseded feedback response when removing first is %s', async removeFirst => {
+  const saved = removeFirst ? ratedChat('a1') : chat()
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve(removeFirst ? chat() : ratedChat('a1'))
+  })).mockResolvedValueOnce(saved)
+  const shared = vi.fn()
+  render(page(makeBootstrap({ agentSessions: [saved] }), 'chat', shared))
+  const row = within((await screen.findByText('Here is the release plan.')).closest('article')!)
+  const user = userEvent.setup()
+  for (const remove of [removeFirst, !removeFirst]) {
+    await user.click(row.getByRole('button', { name: remove ? 'Remove feedback' : 'This was helpful' }))
+  }
+  expect(api.updateAgentMessageFeedback).toHaveBeenCalledTimes(2)
+  shared.mockClear()
+  await act(async () => finish())
+  expect(shared).not.toHaveBeenCalled()
+  expect(row.getByRole('button', { name: removeFirst ? 'Remove feedback' : 'This was helpful' })).toBeVisible()
+})
+
+it('ignores a rating after switching chats', async () => {
+  const saved = chat()
+  const other = chat({ id: 'other', slugId: 'other', messages: [message('a1', 'assistant', 'Other reply', 4)] })
+  const data = makeBootstrap({ agentSessions: [saved, other] })
+  api.getAgentSession.mockImplementation(async id => id === other.id ? other : saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(ratedChat('a1')) }))
+  const shared = vi.fn()
+  const view = render(page(data, 'chat', shared))
+  await userEvent.click((await screen.findAllByRole('button', { name: 'This was helpful' }))[0])
+  view.rerender(page(data, 'other', shared))
+  expect(await screen.findByText('Other reply')).toBeVisible()
+  shared.mockClear()
+  await act(async () => finish())
+  expect(shared).not.toHaveBeenCalled()
+  expect(screen.getByText('Other reply')).toBeVisible()
+})
+
+it('removes only the requested rating from a newer shared session', async () => {
+  const saved = ratedChat('a1', 'a2')
+  const data = makeBootstrap({ agentSessions: [saved] })
+  api.getAgentSession.mockResolvedValue(saved)
+  api.updateAgentMessageFeedback.mockResolvedValueOnce(chat())
+  const local = vi.fn()
+  const newer = { ...saved, title: 'Current title', updatedAt: at(40) }
+  let shared = newer
+  render(<I18nProvider><AgentPage chatSlug="chat" data={data} onNavigate={vi.fn()} onOpenSidebar={vi.fn()}
+    onSessionChange={local} onMessageFeedback={(next, id) => { shared = mergeAgentSession(shared, next, id) }}/>
+  </I18nProvider>)
+  const first = within((await screen.findByText('Here is the release plan.')).closest('article')!)
+  await userEvent.click(first.getByRole('button', { name: 'Remove feedback' }))
+  expect(shared).toEqual({ ...newer, messages: ratedChat('a2').messages })
+  expect(local).not.toHaveBeenCalled()
+  expect(screen.getAllByRole('button', { name: 'Remove feedback' })).toHaveLength(1)
 })
