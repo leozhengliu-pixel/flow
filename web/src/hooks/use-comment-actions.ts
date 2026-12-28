@@ -18,7 +18,11 @@ export function useCommentActions(issueId: string | undefined, comments: Comment
     const edits = accessReadWindow(910, { quiet: 1100, maximum: 2500 }), listeners = new AbortController()
     let previous: Comment[] = []
     let active: AbortController | undefined
+    let missed = false
+    const resume = () => { if (missed && !active && document.visibilityState === 'visible') void load() }
     const load = async (remote = false) => {
+      if (remote && (active || document.visibilityState === 'hidden')) { missed = true; return }
+      missed = false
       if (!remote) edits.cancel()
       active?.abort()
       if (!issueId || !previous.length) return
@@ -32,19 +36,21 @@ export function useCommentActions(issueId: string | undefined, comments: Comment
           setActions(current => next.map(item => pending.current.has(item.id) || version !== revision.current && item.status === 'pending'
             ? current.find(action => action.id === item.id) ?? item : item))
         }
-      } catch {
+      } catch (error) {
+        if (!controller.signal.aborted && document.visibilityState === 'hidden' && error instanceof DOMException && error.name === 'AbortError') missed = true
         if (!controller.signal.aborted && version === revision.current) {
           setLoadedScope(scope)
           setActions([])
         }
       }
+      if (!controller.signal.aborted) { active = undefined; resume() }
     }
     update.current = rows => {
       const before = previous; previous = rows
       const intact = before.length <= rows.length && before.every((c, i) => c.id === rows[i].id && c.version === rows[i].version)
       if (intact && before.length === rows.length) return
       if (!intact || !before.length || rows.slice(before.length).some(c => !c.user.id || c.user.id === viewerId)) return void load()
-      edits.changed(() => { if (document.visibilityState === 'visible') void load(true) })
+      edits.changed(() => void load(true), document.visibilityState === 'hidden')
     }
     const changed = (event: Event) => { const id = (event as CustomEvent<string | null | undefined>).detail; if (id === undefined || id === null || id === issueId) void load() }
     window.addEventListener(COMMENT_ACTIONS_CHANGED, changed, listeners)
@@ -52,7 +58,7 @@ export function useCommentActions(issueId: string | undefined, comments: Comment
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (detail.reconnect && detail.workspaceKey === currentWorkspaceKey()) void load()
     }, listeners)
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void load() }, listeners)
+    document.addEventListener('visibilitychange', resume, listeners)
     return () => { active?.abort(); edits.cancel(); listeners.abort() }
   }, [issueId, viewerId, scope])
   useEffect(() => { update.current?.(comments) }, [comments, scope])
