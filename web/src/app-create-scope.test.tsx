@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, Link, MemoryRouter, RouterProvider, useBlocker, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
+import { CommandMenu } from '@/components/command/command-menu'
 import * as streams from '@/lib/agent-stream'
 import * as api from '@/lib/api'
 import { CommandMenu } from '@/components/command/command-menu'
@@ -346,9 +347,11 @@ it.each(['Go to My issues', 'Create new issue…', 'Ask Flow'])('runs %s from th
   realComposer = true
   try {
     await act(async () => { render(<MemoryRouter initialEntries={['/workspace/settings/account/preferences']}><I18nProvider><App/></I18nProvider></MemoryRouter>) })
+    const requests = vi.spyOn(globalThis, 'fetch')
     expect(screen.getByText('Preferences')).toBeVisible()
     fireEvent.keyDown(document.body, { metaKey: true, key: 'k' })
     expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toHaveFocus()
+    expect(requests).not.toHaveBeenCalled()
     expect(screen.queryByLabelText('Command context')).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole('option', { name: new RegExp(action) })) })
     expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
@@ -406,6 +409,10 @@ it('keeps the edited issue and attachment through a failed Projects load and ret
     act(() => { title.editor.commands.setContent('Edited note') })
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type=file]')!, { target: { files: [file] } })
     expect(screen.getByText(file.name)).toBeVisible()
+    await act(async () => { await vi.dynamicImportSettled() })
+    const description = screen.getByLabelText('Issue description') as typeof title
+    act(() => { description.editor.commands.setContent('Edited description') })
+    const requests = vi.spyOn(globalThis, 'fetch')
     offline = true
     await act(async () => { fireEvent.click(screen.getByText('Projects')) })
     for (let attempt = 0; attempt < 2; attempt++) await act(async () => { await vi.advanceTimersByTimeAsync(400) })
@@ -422,6 +429,8 @@ it('keeps the edited issue and attachment through a failed Projects load and ret
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })) })
     expect(screen.queryByText('Unable to load workspace')).toBeNull()
     expect(screen.queryByLabelText('Command menu', { selector: 'input' })).toBeNull()
+    expect(requests.mock.calls.filter(([url]) => url === '/api/issue-records/bootstrap')).toHaveLength(4)
+    expect(screen.getByLabelText('Issue description')).toHaveTextContent('Edited description')
     expect.soft(screen.getByLabelText('Issue title')).toHaveTextContent('Edited note')
     expect(screen.queryByText(file.name)).toBeVisible()
   } finally { realComposer = false; vi.useRealTimers() }
