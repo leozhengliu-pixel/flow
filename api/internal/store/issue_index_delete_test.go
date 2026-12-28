@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -353,6 +354,10 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 			}
 			t.Fatal("expected a composite key search of the target")
 		}
+		if f.dialect == "postgres" && table == "issue_subscriber_records" {
+			checkPostgresSubscriberDeletePlan(t, ctx, tx, ws, q, args)
+			return
+		}
 		plan := scaleAssertServerPlan(t, f.SQLiteStore, tx, q, args, index)
 		if f.dialect == "mysql" {
 			var parts []any
@@ -414,6 +419,73 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 	err = lock(values[1].(string), values[arity].(string))
 	if code := DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
 		t.Fatalf("expected selected row locked, got %v", err)
+	}
+}
+
+func checkPostgresSubscriberDeletePlan(t *testing.T, ctx context.Context, tx *sqlTx, ws, q string, args []any) {
+	t.Helper()
+	// ANALYZE reports rows discarded by filters. Undo its delete and locks
+	// before the writer runs the statement for the peer lock checks.
+	if _, err := tx.ExecContext(ctx, "SAVEPOINT subscriber_plan"); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := tx.QueryRowContext(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+q, args...).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT subscriber_plan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "RELEASE SAVEPOINT subscriber_plan"); err != nil {
+		t.Fatal(err)
+	}
+	var plan any
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	t.Log(string(raw))
+
+	// The two indexes order the same three equalities differently. Match
+	// each scan against a complete bound tuple, including under BitmapOr.
+	want := make(map[[3]string]bool)
+	for key := range slices.Chunk(args, 3) {
+		if len(key) != 3 || key[0] != ws {
+			t.Fatalf("unexpected subscriber key: %v", key)
+		}
+		want[[3]string{
+			"issue_id = " + postgresQuote(key[1].(string)),
+			"user_id = " + postgresQuote(key[2].(string)),
+			"workspace_key = " + postgresQuote(ws),
+		}] = true
+	}
+	normalize := strings.NewReplacer("::text", "", "::character varying", "", "(", "", ")", "")
+	visitPlanNodes(plan, func(node map[string]any) {
+		kind, _ := node["Node Type"].(string)
+		if strings.Contains(kind, "Seq Scan") || strings.Contains(kind, "Sort") || node["Relation Name"] == "workspace_metadata_records" {
+			t.Fatalf("unexpected %s on %v", kind, node["Relation Name"])
+		}
+		removed, _ := node["Rows Removed by Filter"].(float64)
+		rechecked, _ := node["Rows Removed by Index Recheck"].(float64)
+		if removed != 0 || rechecked != 0 {
+			t.Fatalf("%s discarded rows: filter=%g recheck=%g", kind, removed, rechecked)
+		}
+		index, ok := node["Index Name"].(string)
+		if !ok && !strings.Contains(kind, "Index") {
+			return
+		}
+		if index != "issue_subscriber_records_pkey" && index != "issue_subscribers_user_idx" {
+			t.Fatalf("unexpected subscriber index %q on %s", index, kind)
+		}
+		cond, _ := node["Index Cond"].(string)
+		terms := strings.Split(normalize.Replace(cond), " AND ")
+		slices.Sort(terms)
+		if len(terms) != 3 || !want[[3]string(terms)] {
+			t.Fatalf("expected a full subscriber key, got %s: %s", index, cond)
+		}
+		delete(want, [3]string(terms))
+	})
+	if len(want) != 0 {
+		t.Fatalf("missing index lookups for %d subscriber keys", len(want))
 	}
 }
 
