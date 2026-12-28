@@ -358,3 +358,16 @@ it.for(['Community', 'idea', 'rocket'])('preserves a project named %s in Chinese
   render(<I18nProvider><ProjectsDataView layout="board" groups={[{ id: 'all-projects', name: 'All projects', projects: [{ ...project, name }] }]}/></I18nProvider>)
   expect(screen.getByText(name).closest('a')).toHaveAccessibleName(name)
 })
+
+it.for([['all-projects', '所有项目'], ['label-personal', 'All projects']])('names visible and hidden project columns by group identity for %s', async ([id, title], { onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const user = userEvent.setup()
+  const { container } = render(<I18nProvider><ProjectsDataView layout="board" groups={[{ id, name: 'All projects', projects: [project] }]}/></I18nProvider>)
+  const column = container.querySelector('.lp-project-board__column')
+  expect.soft(column).toHaveAccessibleName(title)
+  expect.soft(column?.querySelector('strong')).toHaveTextContent(title)
+  await user.click(screen.getAllByRole('button', { name: '打开菜单' })[0])
+  await user.click(screen.getByRole('menuitem', { name: '隐藏列' }))
+  expect(container.querySelector('.lp-project-board__hidden-row')).toHaveTextContent(title)
+})

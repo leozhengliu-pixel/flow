@@ -7,7 +7,7 @@ import { currencySymbol } from '@/lib/customer-settings'
 import type { FeatureSettings } from '@/types/flow'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ChevronDown, MoreHorizontal } from 'lucide-react'
-import { useMemo, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react'
+import { useId, useMemo, useState, type ChangeEvent, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactElement } from 'react'
 import { useCurrentTimeMs } from '@/hooks/use-current-time'
 import { VirtualColumnList } from '@/components/ui/virtual-column-list'
 import { CalendarIcon, NoAssigneeIcon } from '@/components/issue/issue-icons'
@@ -316,7 +316,7 @@ export function ProjectsDataView({
         <div className="lp-project-board__hidden-list">
           {hiddenGroups.map(group => <button className="lp-project-board__hidden-row" key={group.id} onClick={() => setHiddenGroupIds(current => current.filter(id => id !== group.id))} type="button">
             <ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} name={group.name} propertyOptions={propertyOptions}/>
-            <span data-i18n-ignore>{group.name}</span>
+            <ProjectGroupName groupId={group.id} name={group.name} propertyOptions={propertyOptions}/>
             <small>{projectCount(group)}</small>
           </button>)}
         </div>
@@ -611,10 +611,11 @@ function ProjectBoardColumn({ group, manualOrdering, onCreateProject, onDropProj
   visible: Set<string>
 }) {
   const [dragOver, setDragOver] = useState(false)
+  const titleId = useId()
   const card = (subgroupId?: string) => (project: ProjectPageItem) => <ProjectBoardCard focusKey={JSON.stringify([group.id, subgroupId, project.id])} key={project.id} manualOrdering={manualOrdering} onKeyboardMove={direction => onKeyboardMove(project, direction)} onOpen={onOpenProject} onOpenIssues={onOpenProjectIssues} onOpenUpdates={onOpenProjectUpdates} onProjectAction={onProjectAction} onProjectVisualChange={onProjectVisualChange} onPropertyChange={onPropertyChange} project={project} projectMenu={projectMenu} propertyOptions={propertyOptions} labelGroupProperties={labelGroupProperties} selected={selectedIds.includes(project.id)} showStatus={showStatus} visible={visible} />
-  return <section aria-label={group.name} className="lp-project-board__column" data-drop-target={dragOver || undefined} onDragEnter={event => { if (event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) setDragOver(true) }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false) }} onDragOver={event => { if (event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' } }} onDrop={event => { const projectId = event.dataTransfer.getData(PROJECT_DRAG_TYPE); if (projectId) { event.preventDefault(); onDropProject(projectId) } setDragOver(false) }}>
+  return <section aria-labelledby={titleId} className="lp-project-board__column" data-drop-target={dragOver || undefined} onDragEnter={event => { if (event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) setDragOver(true) }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false) }} onDragOver={event => { if (event.dataTransfer.types.includes(PROJECT_DRAG_TYPE)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' } }} onDrop={event => { const projectId = event.dataTransfer.getData(PROJECT_DRAG_TYPE); if (projectId) { event.preventDefault(); onDropProject(projectId) } setDragOver(false) }}>
     <header data-label-color={group.labelColor ? true : undefined}>
-      <span className="lp-project-board__heading"><ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} name={group.name} propertyOptions={propertyOptions}/><ProjectGroupName as="strong" name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/><span aria-label="Project count" className="lp-project-board__count">{projectCount(group)}</span></span>
+      <span className="lp-project-board__heading"><ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} name={group.name} propertyOptions={propertyOptions}/><ProjectGroupName as="strong" titleId={titleId} groupId={group.id} name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/><span aria-label="Project count" className="lp-project-board__count">{projectCount(group)}</span></span>
       <span className="lp-project-board__actions">
         <DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="Open menu" className="lp-project-board__menu" type="button"><MoreHorizontal size={16}/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" align="end" className="lp-project-board__group-menu" sideOffset={4}><DropdownMenu.Item onSelect={onSelectAll}>Select all in column</DropdownMenu.Item><DropdownMenu.Item onSelect={onHide}>Hide column</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root>
         <button aria-label="Create new project" className="lp-project-board__create" onClick={() => onCreateProject?.(projectCreateStatus(group.name, !showStatus, propertyOptions))} type="button"><PlusIcon height={14} width={14} /></button>
@@ -787,16 +788,19 @@ function ProjectLabelDot({ color }: { color: string }) {
 }
 
 /** Generated group names (empty buckets, status types) translate; other names are data. */
-const GENERATED_GROUP_NAMES = new Set(['All projects', 'No label', 'No other label', 'No customer', 'No lead team', 'No initiative', 'Backlog', 'Planned', 'Started', 'Paused', 'Completed', 'Canceled'])
+const EMPTY_GROUP_IDS = new Set(['label-none', 'labelgroup-none', 'customer-none', 'leadteam-none', 'initiative-none', 'lead-none', 'member-none', 'start-none', 'target-none', 'team-none', 'priority-none'])
+const GENERATED_GROUP_NAMES = new Set(['No label', 'No other label', 'No customer', 'No lead team', 'No initiative', 'Backlog', 'Planned', 'Started', 'Paused', 'Completed', 'Canceled'])
 
 /**
  * A group named after a project status reads like the status picker (default names have a Chinese entry); leads, labels and the like are data.
  * A label in a label group is headed "Group › Label".
  */
-function ProjectGroupName({ as: Tag = 'span', name, prefix, propertyOptions }: { as?: 'span' | 'strong', name: string, prefix?: string, propertyOptions?: ProjectPropertyOptions }) {
+function ProjectGroupName({ as: Tag = 'span', titleId, groupId, name, prefix, propertyOptions }: { as?: 'span' | 'strong', titleId?: string, groupId?: string, name: string, prefix?: string, propertyOptions?: ProjectPropertyOptions }) {
   const { t } = useI18n()
-  const isStatus = !prefix && ((propertyOptions?.status ?? PROPERTY_OPTIONS.status).some(option => option.value.toLocaleLowerCase() === name.toLocaleLowerCase()) || GENERATED_GROUP_NAMES.has(name))
-  const title = <Tag data-i18n-ignore={isStatus ? undefined : true}>{isStatus ? t(name) : name}</Tag>
+  const generated = groupId === 'all-projects' || groupId?.startsWith('statustype-') || (groupId && EMPTY_GROUP_IDS.has(groupId))
+  const status = (!groupId || groupId.startsWith('status-')) && (propertyOptions?.status ?? PROPERTY_OPTIONS.status).some(option => option.value.toLocaleLowerCase() === name.toLocaleLowerCase())
+  const translate = !prefix && (generated || status || (!groupId && GENERATED_GROUP_NAMES.has(name)))
+  const title = <Tag id={titleId} data-i18n-ignore>{translate ? t(name) : name}</Tag>
   if (!prefix) return title
   return <><span className="lp-project-group__prefix" data-i18n-ignore>{prefix}</span><GroupPathChevron className="lp-project-group__path-chevron"/>{title}</>
 }
