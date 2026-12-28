@@ -1368,3 +1368,13 @@ testLocalizedStyle('draft controls and description', async t => {
   expect(dialog).toHaveAttribute('aria-label', t('Create issue'))
   expect(getComputedStyle(dialog.querySelector('.description-editor p')!).color).toBe('var(--composer-text)')
 })
+
+it('uses the shared status names when creating an issue', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  mount({ initialTeamId: 'team-custom', initialStateId: 'cus-review' })
+  const trigger = screen.getByRole('combobox', { name: '更改状态' })
+  expect.soft(trigger).toHaveTextContent('Review')
+  await userEvent.click(trigger)
+  expect(screen.queryByRole('option', { name: /Review/ })).toBeInTheDocument()
+})

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { ProjectsFilterBar } from './projects-filter-bar'
 import { createProjectFilter } from './projects-filter-model'
@@ -102,4 +102,54 @@ it('keeps the selected project filter description and tooltip in Chinese', ({ on
   const chip = container.querySelector('button[aria-description]')
   expect.soft(chip).toHaveAttribute('aria-description', 'T-Shirt')
   expect(chip).toHaveAttribute('title', 'T-Shirt')
+})
+
+it('localizes built-in project status filters and keeps custom names', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const user = userEvent.setup()
+  const onAddFilter = vi.fn()
+  const statuses = [{ id: 'b', label: 'Backlog', statusType: 'backlog' }, { id: 'r', label: 'Review', statusType: 'started' }]
+  const { container } = render(<I18nProvider><ProjectsPageSurface activeViewId="all" views={[]} filterOptions={{ Status: statuses }} onAddFilter={onAddFilter}/></I18nProvider>)
+  await user.click(screen.getByRole('button', { name: '添加筛选条件' }))
+  await user.click(screen.getByText('状态'))
+  const labels = () => [...container.querySelectorAll('.lp-projects-filter__value-label')].map(el => el.textContent)
+  expect.soft(labels()).toEqual(['待规划', 'Review'])
+  for (const value of ['Backlog', '待规划']) {
+    fireEvent.change(container.querySelector('.lp-projects-filter__nested input')!, { target: { value } })
+    expect.soft(labels()).toEqual(['待规划'])
+  }
+  await user.click(container.querySelector('.lp-projects-filter__value-label')!)
+  expect(onAddFilter).toHaveBeenCalledWith('Status', statuses[0])
+})
+
+it.each([
+  ['priority', 'Priority', 'Urgent', '紧急'],
+  ['health', 'Health', 'On track', '进展正常'],
+  ['status', 'Status', 'Backlog', '待规划'],
+] as const)('localizes applied %s values and descriptions', (field, fieldLabel, label, translated) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const option = { id: 'value', label, statusType: 'backlog' }
+  const filter = createProjectFilter(field, fieldLabel, option)
+  const { container } = render(<I18nProvider><ProjectsFilterBar filters={[filter]} options={{ [field]: [option] }} onAdd={vi.fn()} onChange={vi.fn()} onClear={vi.fn()} onRemove={vi.fn()}/></I18nProvider>)
+  const chip = container.querySelector('button[aria-description]')!
+  expect.soft(chip).toHaveAttribute('aria-description', translated)
+  expect.soft(chip).toHaveAttribute('title', translated)
+  expect.soft(chip).toHaveTextContent(translated)
+  fireEvent.click(chip)
+  for (const value of [label, translated]) {
+    fireEvent.change(screen.getByRole('textbox'), { target: { value } })
+    expect.soft(screen.getByRole('option')).toHaveTextContent(translated)
+  }
+})
+
+it('localizes lead counts while keeping names', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const user = userEvent.setup()
+  const { container } = render(<I18nProvider><ProjectsPageSurface activeViewId="all" views={[]} filterOptions={{ Lead: [{ id: 'a', label: 'Review', count: 1 }, { id: 'b', label: 'Retired', count: 2 }] }}/></I18nProvider>)
+  await user.click(screen.getByRole('button', { name: '添加筛选条件' }))
+  await user.click(screen.getByText('负责人'))
+  expect(container.querySelector('.lp-projects-filter__people')).toHaveTextContent(/Review.*1 个项目.*Retired.*2 个项目/)
 })

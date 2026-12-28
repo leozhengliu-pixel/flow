@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import * as Popover from '@radix-ui/react-popover'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { IssueActionGlyph } from '@/components/issue/issue-action-glyphs'
@@ -42,7 +43,7 @@ function RelationHoverRow({ id, kind }: { id: string; kind: IssueRelationKind })
     <span className={styles.relationHoverDivider} aria-hidden="true"/>
     <span className={styles.relationHoverStatus}>
       <StatusIcon state={{ id: issue.state.id, name: issue.state.name, type: issue.state.type, color: issue.state.color }} size={14}/>
-      <span data-i18n-ignore>{issue.state.name}</span>
+      <StatusName state={issue.state}/>
     </span>
   </div>
 }

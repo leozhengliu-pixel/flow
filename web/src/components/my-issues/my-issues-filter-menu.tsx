@@ -1,3 +1,4 @@
+import { isBuiltInStatusOption } from '@/components/filter/status-option'
 import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { WindowedRows } from '@/components/ui/windowed-rows'
@@ -496,7 +497,7 @@ function isCategoryList(field: MyIssuesFilterKey, options: MyIssuesFilterOption[
 }
 /** Labels Flow defines (presets, "No …", categories) are translated; names users typed are not. */
 function isSystemOption(field: MyIssuesFilterKey, option: MyIssuesFilterOption) {
-  return !option.id || option.id === '*' || option.id.endsWith(':*') || option.id.endsWith(':') || Boolean(option.children?.length) || Boolean(option.numberInput) || option.kind === 'priority' || option.kind === 'projectPriority' || option.label === 'Current user' || field === 'relations' || field === 'dates' || field === 'agentSession' || valueRowKind(field, option) !== 'check'
+  return isBuiltInStatusOption(option) || !option.id || option.id === '*' || option.id.endsWith(':*') || option.id.endsWith(':') || Boolean(option.children?.length) || Boolean(option.numberInput) || option.kind === 'priority' || option.kind === 'projectPriority' || option.currentUser || option.kind === 'currentUser' || field === 'relations' || field === 'dates' || field === 'agentSession' || valueRowKind(field, option) !== 'check'
 }
 
 function FilterValueItems({ windowed, listId, activeId, field, isSelected = () => false, layer, onActive = () => {}, onChoose, options }: { windowed: boolean; listId?: string; activeId?: string; field: MyIssuesFilterKey; isSelected?: (id: string) => boolean; layer: number; onActive?: (id: string) => void; onChoose: (option: MyIssuesFilterOption) => void; options: MyIssuesFilterOption[] }) {
@@ -670,7 +671,7 @@ export function OptionMark({ field, option }: { field: MyIssuesFilterKey; option
   if(kind==='projectPriority')return <PriorityIcon aria-label={undefined} priority={option.priority??0} size={14}/>
   if(kind==='projectLabels')return option.color?<i className={styles.optionMark} style={{backgroundColor:option.color}}/>:<ProjectPropertyCategoryIcon kind="labels"/>
   if(kind==='projectLeadCategory')return <ProjectPropertyCategoryIcon kind="lead"/>
-  if(kind==='projectLead'){const leadId=option.id.startsWith('project-lead:')?option.id.slice(13):option.id;return leadId&&option.label!=='Current user'?<OptionAvatar option={option}/>:<NoAssigneeIcon size={14}/>}
+  if(kind==='projectLead'){const leadId=option.id.startsWith('project-lead:')?option.id.slice(13):option.id;return leadId&&!option.currentUser?<OptionAvatar option={option}/>:<NoAssigneeIcon size={14}/>}
   if(kind==='projectMilestone'||kind==='projectMilestoneCategory')return <ProjectPropertyCategoryIcon kind="milestone"/>
   if(kind==='customerNameCategory'||kind==='customerCountCategory')return <CustomerGlyph/>
   if(kind==='customerImportantCountCategory')return <ImportantCustomerGlyph/>
@@ -679,7 +680,7 @@ export function OptionMark({ field, option }: { field: MyIssuesFilterKey; option
   if(kind==='customerTierCategory')return <CustomerTierIcon/>
   if(kind==='customerRevenueCategory')return <CustomerRevenueGlyph/>
   if(kind==='customerSizeCategory')return <CustomerSizeGlyph/>
-  if(kind==='customerOwner'){const ownerId=option.id.startsWith('customer-owner:')?option.id.slice(15):option.id;if(!ownerId)return <NoAssigneeIcon size={14}/>;if(option.label==='Current user')return <CustomerOwnerGlyph size={14}/>;return <OptionAvatar option={option}/>}
+  if(kind==='customerOwner'){const ownerId=option.id.startsWith('customer-owner:')?option.id.slice(15):option.id;if(!ownerId)return <NoAssigneeIcon size={14}/>;if(option.currentUser)return <CustomerOwnerGlyph size={14}/>;return <OptionAvatar option={option}/>}
   if(kind==='customerStatus')return <CustomerStatusIcon color={option.color}/>
   if(kind==='customerTier')return <CustomerTierIcon size={14}/>
   if(kind==='customerName')return <CustomerLogoPile size={14} customers={option.id==='customer:'?[]:[{id:option.id,name:option.label,logoUrl:option.avatarUrl}]} appendNoCustomer={option.id==='customer:'}/>

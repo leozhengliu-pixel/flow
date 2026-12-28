@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import { firstById } from '@/lib/first-by-id'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import { canChoosePerson } from '@/components/projects-page/project-people'
@@ -165,7 +166,7 @@ export function ProjectAssociationPicker({ children, initiative, projects, onUpd
     <Popover.Trigger asChild>{children ?? <button className="li-icon-button ui-pill" aria-label={label} type="button"><span>+</span></button>}</Popover.Trigger>
     <Popover.Portal><Popover.Content data-flow-motion="floating" align="end" className="li-project-picker" collisionPadding={8} sideOffset={4} onOpenAutoFocus={event => event.preventDefault()}>
       <label><Search size={14}/><input ref={searchInputRef}autoFocus aria-label="Search projects…" placeholder="Search projects…" value={command.query} onChange={event=>command.onQueryChange(event.target.value)} onKeyDown={command.onKeyDown}/></label>
-      <div role="listbox" aria-multiselectable="true" onKeyDown={command.onKeyDown}>{command.filteredOptions.map(option=>{const project=projects.find(item=>item.id===option.id)!;return <button aria-checked={command.isSelected(option.id)} aria-selected={command.activeId===option.id} key={option.id} onPointerMove={()=>command.setActiveId(option.id)} onFocus={()=>command.setActiveId(option.id)} onClick={()=>command.choose(option)} role="option" type="button"><span className="li-picker-checkbox">{command.isSelected(option.id)&&<CheckboxMark/>}</span><span className="li-project-icon" style={{color:project.color}}><FolderKanban size={14}/></span><span><strong data-i18n-ignore>{project.name}</strong><small data-i18n-ignore>{project.summary||project.status.name}</small></span></button>})}{!command.filteredOptions.length&&<p>No projects found</p>}</div>
+      <div role="listbox" aria-multiselectable="true" onKeyDown={command.onKeyDown}>{command.filteredOptions.map(option=>{const project=projects.find(item=>item.id===option.id)!;return <button aria-checked={command.isSelected(option.id)} aria-selected={command.activeId===option.id} key={option.id} onPointerMove={()=>command.setActiveId(option.id)} onFocus={()=>command.setActiveId(option.id)} onClick={()=>command.choose(option)} role="option" type="button"><span className="li-picker-checkbox">{command.isSelected(option.id)&&<CheckboxMark/>}</span><span className="li-project-icon" style={{color:project.color}}><FolderKanban size={14}/></span><span><strong data-i18n-ignore>{project.name}</strong><small data-i18n-ignore>{project.summary||<StatusName projectStatus={project.status}/>}</small></span></button>})}{!command.filteredOptions.length&&<p>No projects found</p>}</div>
     </Popover.Content></Popover.Portal>
   </Popover.Root>
 }

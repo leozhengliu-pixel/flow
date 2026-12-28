@@ -31,7 +31,7 @@ export function StatusPicker({ value, states, onChange, hoverHistory, triage = f
   const t = useOptionalTranslate()
   const displayName = triage ? t(TRIAGE_STATUS.name) : workflowStateName(value, t)
   // The phone sheet lists the reference's static command-menu glyphs, as the composer's status sheet does.
-  const options = [...states].sort((left,right)=>(left.position??0)-(right.position??0)).map((state, index) => ({ id: state.id, label: workflowStateName(state, t), i18nIgnore: true, icon: phone ? <ComposerStatusGlyph state={state}/> : <StatusIcon state={state}/>, shortcut: String(index + 1) }))
+  const options = [...states].sort((left,right)=>(left.position??0)-(right.position??0)).map((state, index) => ({ id: state.id, label: state.name, labelContent: workflowStateName(state, t), i18nIgnore: true, icon: phone ? <ComposerStatusGlyph state={state}/> : <StatusIcon state={state}/>, shortcut: String(index + 1) }))
   return <div className="core-property-picker"><PropertyMenu
     label="Status"
     value={displayName}

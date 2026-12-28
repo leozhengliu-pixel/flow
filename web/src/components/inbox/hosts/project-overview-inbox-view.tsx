@@ -1,6 +1,7 @@
 /**
  * LS-0482 ProjectOverviewInboxView — notification detail hosts project overview.
  */
+import { StatusName } from '@/components/property/status-name'
 import type { Project, ProjectUpdate, Team } from '@/types/flow'
 
 import { MentionBody } from '@/components/editor/mentions/mention-body'
@@ -54,7 +55,7 @@ export function ProjectOverviewInboxView({
           <dt>Status</dt>
           <dd>
             <span className="flow-inbox-host__status-dot" style={{ background: project.status.color }} />
-            {project.status.name}
+            <StatusName projectStatus={project.status}/>
           </dd>
         </div>
         <div>

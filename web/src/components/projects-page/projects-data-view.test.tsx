@@ -394,3 +394,31 @@ it('keeps a custom project status name in Chinese columns and controls', ({ onTe
   expect.soft(container.querySelector('.lp-project-board__column')).toHaveAccessibleName(name)
   expect(container.querySelector('[data-property="status"]')).toHaveAccessibleName(name)
 })
+
+it('localizes only built-in project statuses in row actions', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const status = [{ label: 'Backlog', value: 'Backlog', statusType: 'backlog' }, { label: 'Review', value: 'Review', statusType: 'started' }]
+  const onPropertyChange = vi.fn()
+  render(<I18nProvider><ProjectsDataView groups={[{ id: 'all', name: '', projects: [project] }]} propertyOptions={{ status }} onPropertyChange={onPropertyChange}/></I18nProvider>)
+  fireEvent.contextMenu(screen.getByRole('row', { name: project.name }), { clientX: 40, clientY: 40 })
+  const menu = screen.getByRole('menu')
+  fireEvent.keyDown(menu, { key: 'p', code: 'KeyP' })
+  fireEvent.keyDown(menu, { key: 's', code: 'KeyS' })
+  const choices = await screen.findByRole('menu', { name: '状态' })
+  expect.soft(choices).toHaveTextContent('Review')
+  for (const value of ['待规划', 'Backlog']) {
+    fireEvent.change(choices.querySelector('input')!, { target: { value } })
+    expect.soft(choices).toHaveTextContent('待规划')
+  }
+  fireEvent.click(screen.getByRole('menuitem', { name: /待规划/ }))
+  expect(onPropertyChange).toHaveBeenCalledWith(expect.objectContaining({ id: project.id }), 'status', 'Backlog')
+})
+
+it('localizes both timeline heading parts', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const groups = [{ id: 'priority-urgent', name: 'Urgent', projects: [project], subgroups: [{ id: 'health-on-track', name: 'On track', projects: [project] }] }]
+  const { container } = render(<I18nProvider><ProjectsDataView layout="timeline" grouping="Priority" groups={groups}/></I18nProvider>)
+  expect(container.querySelector('.lp-project-timeline__group')).toHaveTextContent('紧急 / 进展正常')
+})

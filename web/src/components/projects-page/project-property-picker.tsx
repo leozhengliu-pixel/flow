@@ -1,3 +1,4 @@
+import { isBuiltInProjectStatus } from '@/lib/project-status'
 import { useExitPresence } from '@/components/ui/motion'
 import { useState, type ReactNode } from 'react'
 import { PriorityIcon, ProjectStatusIcon } from '@/components/issue/issue-icons'
@@ -43,6 +44,7 @@ export function ProjectPropertyPicker({ buttonClassName = '', children, label, o
   const present = useExitPresence(open)
   if (property === 'lead') return <PersonPicker deferMenu onOpenChange={setOpen} ariaLabel={label} label="Lead" emptyTriggerLabel="Lead" emptyOptionLabel="No lead" emptyOptionShortcut="0" selectedId={value} trigger={children} triggerClassName={`lp-project-property-trigger ${buttonClassName}`} surfaceClassName={styles.command} searchPlaceholder={copy.placeholder} searchShortcut="P, then A" onChange={onChange}
     people={orderProjectPropertyOptions(options, property, value, present).filter(option=>option.value).map(option=>({...directoryPerson(directory.users,option.value),id:option.value,label:option.label,avatarUrl:option.avatarUrl ?? directory.users.get(option.value)?.avatarUrl,groupLabel:option.group}))}/>
+  const selected = options.find(option => option.value === value)
   const menuOptions = (present: boolean): PropertyOption[] => !present ? [] : options.map(option => ({
     id: option.value,
     label: option.label,
@@ -51,7 +53,7 @@ export function ProjectPropertyPicker({ buttonClassName = '', children, label, o
     groupId: option.group,
     groupLabel: option.group,
     icon: <ProjectPropertyOptionIcon option={option} property={property}/>,
-    i18nIgnore: property === 'status',
+    i18nIgnore: property === 'status' && !isBuiltInProjectStatus(option.label, option.statusType),
   }))
   return <PropertyMenu
     align={property === 'status' ? 'end' : 'start'}
@@ -65,8 +67,8 @@ export function ProjectPropertyPicker({ buttonClassName = '', children, label, o
     surfaceClassName={styles.command}
     trigger={children}
     triggerClassName={`lp-project-property-trigger ${buttonClassName}`}
-    value={options.find(option => option.value === value)?.label}
-    valueIsEntityName={property === 'status' && Boolean(value)}
+    value={selected?.label}
+    valueIsEntityName={property === 'status' && Boolean(value) && !isBuiltInProjectStatus(selected?.label ?? value, selected?.statusType)}
   />
 }
 

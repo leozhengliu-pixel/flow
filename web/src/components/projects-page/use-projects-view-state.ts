@@ -186,7 +186,7 @@ export function groupProjectsForView(projects: ProjectPageItem[], state: Project
       subgroups: makeGroups(orderedProjects, display.subGrouping, includeEmptyRows, projectStatuses, { ...context, labelGroupId: subLabelGroupId }).map(subgroup => ({
         ...subgroup,
         // Under a real label, the sub-level's empty bucket is "No other label" (the reference); under "No label" it stays "No label".
-        ...(inLabelGroup(group) && LABEL_LEVELS.has(display.subGrouping) && subgroup.name === 'No label' ? { name: 'No other label' } : {}),
+        ...(inLabelGroup(group) && LABEL_LEVELS.has(display.subGrouping) && !inLabelGroup(subgroup) ? { name: 'No other label' } : {}),
         projects: orderProjects(subgroup.projects, state.display.ordering, state.display.orderingDirection, projectStatuses, relevanceViewer),
       })),
     }

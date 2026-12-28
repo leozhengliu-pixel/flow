@@ -3,14 +3,18 @@ import { statusGroupId } from '@/lib/status-groups'
 
 export type WorkflowData = Pick<BootstrapData, 'states'> & Partial<Pick<BootstrapData, 'teamSettings'>>
 
-export function workflowStateName(state: { id: string; type: string; name: string }, t: (source: string) => string) {
+export function isBuiltInWorkflowState(state: { id?: string; type: string; name: string }) {
   const { id, type, name } = state
-  const builtIn = (type === 'backlog' && (name === 'Backlog' || (id === 'triage' && name === 'Triage')))
+  return (type === 'backlog' && name === 'Backlog')
+    || (id === 'triage' && name === 'Triage' && (type === 'backlog' || type === 'triage'))
     || (type === 'unstarted' && name === 'Todo')
     || (type === 'started' && (name === 'In Progress' || name === 'In progress'))
     || (type === 'completed' && name === 'Done')
     || (type === 'canceled' && (name === 'Canceled' || name === 'Duplicate'))
-  return builtIn ? t(name) : name
+}
+
+export function workflowStateName(state: { id?: string; type: string; name: string }, t: (source: string) => string) {
+  return isBuiltInWorkflowState(state) ? t(state.name) : state.name
 }
 
 /**

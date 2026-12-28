@@ -184,6 +184,20 @@ describe('context-aware command menu', () => {
     ]))
   })
 
+  it('uses the shared status names in issue commands', async () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const states = [...data.states, { ...data.states[1], id: 'custom', name: 'Review' }]
+    const { user } = setup({ kind: 'issues', source: 'detail', issues: [first], onUpdate: vi.fn() }, {}, { ...data, states })
+    await user.click(screen.getByRole('option', { name: /更改状态/ }))
+    expect(screen.queryByRole('option', { name: /Review/ })).toBeInTheDocument()
+    for (const query of ['Backlog', '待规划']) {
+      await user.clear(input())
+      await user.type(input(), query)
+      expect(screen.queryByRole('option', { name: /待规划/ })).toBeInTheDocument()
+    }
+  })
+
   it('opens a nested status page and applies the picked state through the surface handler', async () => {
     const onUpdate = vi.fn().mockResolvedValue(undefined)
     const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'detail', issues: [first], onUpdate })

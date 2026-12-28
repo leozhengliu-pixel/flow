@@ -20,7 +20,8 @@ import type { DescriptionSnapshot } from '@/components/issue/editor/editor-conte
 import { DueDateCommand } from '@/components/issue/due-date-picker'
 import { labelTeamScopeIds, labelsForResource, toggleGroupedLabelIds } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
-import { teamSubIssueState, teamWorkflowStates } from '@/lib/team-workflow'
+import { useOptionalTranslate } from '@/i18n/i18n'
+import { isBuiltInWorkflowState, teamSubIssueState, teamWorkflowStates, workflowStateName } from '@/lib/team-workflow'
 import { ExistingDraftDiscardDialog } from '@/components/create-issue/create-issue-dialog'
 
 export interface SubIssueInput {
@@ -39,6 +40,7 @@ export interface SubIssueInput {
 
 export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: Issue; data: BootstrapData; onCancel: () => void; onCreate: (input: SubIssueInput) => Promise<void> }) {
   const teamStates = useMemo(() => teamWorkflowStates(data, parent.team.id), [data, parent.team.id])
+  const t = useOptionalTranslate()
   const defaultState = teamSubIssueState(data, parent.team.id, teamStates) ?? parent.state
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState<DescriptionSnapshot | null>(null)
@@ -83,7 +85,7 @@ export function SubIssueEditor({ parent, data, onCancel, onCreate }: { parent: I
   }
   return <form className="sub-issue-editor" onSubmit={event => { event.preventDefault(); void submit() }}>
     <div className="sub-issue-title-row">
-      <PropertyMenu ariaLabel={`Change status. ${state.name} is selected`} compact label="Status" value={state.name} selectedId={stateId} icon={<StatusIcon state={state}/>} options={teamStates.map(item => ({ id: item.id, label: item.name, icon: <StatusIcon state={item}/> }))} onChange={setStateId} trigger={<StatusIcon state={state} size={14}/>} triggerClassName="sub-issue-status-trigger"/>
+      <PropertyMenu ariaLabel={t('Change status. {name} is selected').replace('{name}', () => workflowStateName(state, t))} compact label="Status" value={state.name} selectedId={stateId} icon={<StatusIcon state={state}/>} options={teamStates.map(item => ({ id: item.id, label: item.name, i18nIgnore: !isBuiltInWorkflowState(item), icon: <StatusIcon state={item}/> }))} onChange={setStateId} trigger={<StatusIcon state={state} size={14}/>} triggerClassName="sub-issue-status-trigger"/>
       <IssueTitleEditor readOnly={saving} autoFocus value={title} onChange={setTitle} onEnter={() => focusEditorStart(descriptionEditorRef.current)} onSubmit={() => void submit()} className="sub-issue-title-editor"/>
     </div>
     <IssueDescriptionEditor readOnly={saving} users={data.users} value={description?.markdown ?? ''} state={description?.documentJSON} onChange={setDescription} onSubmit={() => void submit()} className="sub-issue-description-editor" editorRef={editor => { descriptionEditorRef.current = editor }}/>

@@ -180,6 +180,14 @@ describe('project label groupings', () => {
     expect(groups({ grouping: 'Label', layout: 'board' })[0].name).toBe('No label')
   })
 
+  it('keeps a real No label subgroup under another label', () => {
+    const renamed = new Map(labels)
+    renamed.set('small', { ...labels.get('small')!, name: 'No label' })
+    const display = state({ grouping: 'Label group', subGrouping: 'Label group', layout: 'list', labelGroupId: 'stage', subLabelGroupId: 'size', showEmptyGroups: false })
+    const result = groupProjectsForView(projects, display, statuses, undefined, { ...context, labels: renamed })
+    expect(result.find(group => group.name === 'Beta')?.subgroups?.[0].name).toBe('No label')
+  })
+
   it('groups by the chosen label group, keeping the group name before each label', () => {
     const byGroup = groups({ grouping: 'Label group', layout: 'list', labelGroupId: 'stage' })
     expect(byGroup.map(group => [group.labelPrefix, group.name, group.projects.map(item => item.id)])).toEqual([
