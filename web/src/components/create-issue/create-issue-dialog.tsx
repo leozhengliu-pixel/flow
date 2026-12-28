@@ -907,7 +907,10 @@ function DraftDialogFrame({ children, description, descriptionId, savePrompt = f
         }}
         onCloseAutoFocus={() => {
           const previous = previousFocus.current
-          if (document.activeElement === document.body && previous?.isConnected && !previous.closest('[role="dialog"][data-state="closed"]')) {
+          const composer = previous?.closest('[role="dialog"]')
+          // The outer focus trap can select the composer itself while this prompt closes.
+          const unclaimed = document.activeElement === document.body || document.activeElement === composer
+          if (unclaimed && previous?.isConnected && composer?.getAttribute('data-state') !== 'closed') {
             previous.focus({ preventScroll: true })
           }
         }}

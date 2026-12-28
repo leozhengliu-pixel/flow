@@ -151,6 +151,28 @@ it('continues typing after clicking outside Save to drafts', async () => {
   expect(onOpenChange).not.toHaveBeenCalled()
 })
 
+it('returns to the title when the composer itself received focus while the draft prompt closed', async () => {
+  const user = userEvent.setup()
+  mount()
+  await settle()
+  const title = screen.getByLabelText('Issue title')
+  const composer = title.closest<HTMLElement>('[role="dialog"]')!
+  await user.keyboard('First part{Escape}')
+  const confirmation = screen.getByRole('dialog', { name: 'Save to drafts?' })
+  const received = vi.spyOn(composer, 'focus')
+  // The focus trap selects the composer when content disappears inside it before the prompt returns focus.
+  const removed = new MutationObserver(() => {
+    if (confirmation.isConnected) return
+    removed.disconnect()
+    composer.focus()
+  })
+  removed.observe(document.body, { childList: true, subtree: true })
+  await user.click(confirmation.previousElementSibling!)
+  expect(received).toHaveBeenCalledOnce()
+  expect(confirmation).not.toBeInTheDocument()
+  await waitFor(() => expect(title).toHaveFocus())
+})
+
 it('leaves the title alone when discarding closes the composer', async () => {
   const user = userEvent.setup()
   const view = mount({ onOpenChange: open => { if (!open) view.unmount() } })

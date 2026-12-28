@@ -154,8 +154,11 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
   const [error, setError] = useState<string>()
   const [pageErrors, setPageErrors] = useState(new Map<string, { message: string; onRetry: () => void }>())
   const [loading, setLoading] = useState(() => cachedState.groups.length === 0)
+  const [menuRangeReady, setMenuRangeReady] = useState(false)
+  if (loading && menuRangeReady) setMenuRangeReady(false)
   const { moves: menus } = useReloadMenus(JSON.stringify([viewerId, workspaceKey, data.workspace.id, query, layout]), loading, id => {
-    // Visible placeholders start their reads before the reload transfer retires.
+    // The virtual list measures its first range before visible placeholders start their reads.
+    if (layout === 'list' && !menuRangeReady && !error && groups.some(group => group.count)) return true
     const [group] = JSON.parse(id)
     const key = cache.readKey(group, 0)
     return !cache.peek(group, 0) && !pageErrors.has(key) && !!active.current?.pending.has(key)
@@ -968,7 +971,8 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
           mutationError={rowProps.mutationErrors?.get(issue.id)} onOpen={target => openPageIssue(target.id, page!, group, listGroups.filter(item => item.count > 0 && !collapsed(item)))}
           onPropertyChange={rowProps.onPropertyChange} onSelect={rowProps.onSelectIssue} onContextAction={rowProps.onContextAction} onRetryMutation={rowProps.onRetryMutation}/>
     }
-    const listProps = { id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
+    const rangeChanged = menus.size && !menuRangeReady ? () => setMenuRangeReady(true) : undefined
+    const listProps = { rangeChanged, id: listId, className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList
       ? <Virtuoso {...listProps} totalCount={counts[0]} computeItemKey={index => itemKey(listGroups[0].value, index)} itemContent={index => renderRow(index, 0)}/>
       : <GroupedVirtuoso {...listProps} groupCounts={counts} computeItemKey={index => {

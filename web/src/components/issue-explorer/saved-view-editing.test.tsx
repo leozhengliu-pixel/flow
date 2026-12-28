@@ -221,6 +221,34 @@ describe('editing a saved view', () => {
       expect(screen.getByText('Type').closest('[role="combobox"]')).toBeVisible()
     })
 
+    it.each(['grouping', 'subGrouping'])('keeps a personal %s private after discarding a label group', async level => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const display = { grouping: issues ? 'team' : 'Team', [level]: issues ? 'status' : 'Status', properties: [] }
+      localStorage.setItem(key, JSON.stringify({ ...display, [level]: issues ? 'priority' : 'Priority' }))
+      const open = async (changes: Partial<SavedView> = {}) => {
+        const card = editor({ display, ...changes }, [{ name: 'Stage', id: 'stage', color: '#123456', createdAt: '', resourceType: issues ? 'issue' : 'project' }])
+        await user.click(within(card.name.closest('section')!).getByRole('button', { name: 'Display options' }))
+        return card
+      }
+      const control = () => within(screen.getByText(level === 'grouping' ? 'Grouping' : 'Sub-grouping').parentElement!).getByRole('combobox')
+      const { name, update, unmount } = await open()
+      expect(control()).toHaveTextContent('Priority')
+      for (const option of ['Label group', 'Priority']) {
+        await user.click(control())
+        await user.click(screen.getByRole('option', { name: option }))
+      }
+      await user.keyboard('{Escape}')
+      fireEvent.change(name, { target: { value: 'Renamed' } })
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: 'Renamed' })
+      unmount()
+      localStorage.removeItem(key)
+      await open(update.mock.calls[0][1])
+      expect(control()).toHaveTextContent('Status')
+    })
+
     it('saves the personal sort field when reversing its direction', async () => {
       const user = userEvent.setup()
       const issues = resource === 'issues'
@@ -548,6 +576,76 @@ describe('editing a saved view', () => {
         viewer.unmount()
       }
     })
+
+  it.each([false, true])('reconciles the personal display after leaving during Save, replaced %s', async replaced => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { grouping: 'status', properties: [] } })
+    const url = workspaceSavedViewPath(data.workspace.urlKey, savedView.id)
+    let release!: (view: SavedView) => void
+    const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+    const saved = { ...savedView, display: { ...savedView.display, properties: ['priority'] } }
+    function RoutedView() {
+      const { pathname } = useLocation()
+      const navigate = useNavigate()
+      if (pathname === '/') return <Link to={url}>Reopen view</Link>
+      if (pathname === url) return page(data, { savedView: { ...saved, display: { ...saved.display, grouping: 'assignee' } } })
+      return <><Link to="/">Leave editor</Link>{page(data, {
+        savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: () => void navigate(url),
+      })}</>
+    }
+    render(<MemoryRouter initialEntries={[url + '/edit']}><RoutedView/></MemoryRouter>)
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { display: saved.display })
+    await user.click(screen.getByText('Leave editor'))
+    const replacement = JSON.stringify({ grouping: 'priority' })
+    if (replaced) localStorage.setItem(key, replacement)
+    await act(async () => release(saved))
+    expect(screen.getByText('Reopen view')).toBeVisible()
+    expect(localStorage.getItem(key)).toBe(replaced ? replacement : null)
+    await user.click(screen.getByText('Reopen view'))
+    await open()
+    expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent(replaced ? 'Priority' : 'Assignee')
+    expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+  })
+
+  it.each(['reset', 'replacement'])("respects another tab's %s when a display save completes", async change => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { layout: 'list', properties: [] } })
+    localStorage.setItem(key, JSON.stringify({ layout: 'board' }))
+    let release!: (view: SavedView) => void
+    const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+    const finish = vi.fn()
+    const editor = render(page(data, { savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: finish }))
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const display = { ...savedView.display, properties: ['priority'] }
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { display })
+    const other = render(page(data, { savedView }))
+    await user.click(within(other.container).getByRole('button', { name: 'Display options' }))
+    await user.click(screen.getByRole('button', { name: /^Reset/ }))
+    other.unmount()
+    if (change === 'replacement') localStorage.setItem(key, JSON.stringify({ grouping: 'assignee' }))
+    const expected = localStorage.getItem(key)
+    if (change === 'reset') expect(expected).toBeNull()
+    await act(async () => release({ ...savedView, display }))
+    expect(finish).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBe(expected)
+    editor.unmount()
+    render(page(data, { savedView: { ...savedView, display } }))
+    await open()
+    expect(screen.getByRole('tab', { name: 'List' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+    if (change === 'replacement') expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent('Assignee')
+  })
 
   it('keeps newer display options while changing layout', async () => {
     const user = userEvent.setup()

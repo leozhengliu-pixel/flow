@@ -21,6 +21,8 @@ function displayEdits(opened: SavedView['display'] = {}, draft: SavedView['displ
   const pairs = [['ordering', direction], ['grouping', 'labelGroupId'], ['subGrouping', 'subLabelGroupId']]
   for (const key of Object.keys({ ...opened, ...draft })) {
     if (JSON.stringify(opened[key]) === JSON.stringify(draft[key])) continue
+    const level = key === 'labelGroupId' ? 'grouping' : key === 'subLabelGroupId' ? 'subGrouping' : undefined
+    if (level && draft[level] !== 'labelGroup' && draft[level] !== 'Label group') continue
     for (const field of pairs.find(pair => pair.includes(key)) ?? [key]) changes[field] = draft[field]
   }
   return changes
