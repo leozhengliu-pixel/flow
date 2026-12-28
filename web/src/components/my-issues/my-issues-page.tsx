@@ -247,12 +247,15 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const listGroups = useMemo(() => displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [displayedGroups, controller.display.hiddenGroupIds])
   const splitRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   const [resumeDrill, setResumeDrill] = useState<string>()
+  const forcedEvent = useRef<string>(undefined)
   useEffect(() => {
     if (!data.issueCollectionPaged) return
     const invalidate = (event: Event) => {
-      const { workspaceKey, force, reconnect, removedIssueIds } = (event as CustomEvent<IssueQueryInvalidation>).detail
+      const { workspaceKey, force, reconnect, removedIssueIds, eventId } = (event as CustomEvent<IssueQueryInvalidation>).detail
       if (workspaceKey !== workspaceSlug) return
       const removed = removedIssueIds?.includes(previewIssueId ?? resumeDrill ?? '')
+      if (force && eventId && forcedEvent.current === eventId && !removed) return
+      if (force) forcedEvent.current = eventId
       // Outside a drill the mounted preview verifies visibility on reconnect.
       if (!removed && (!force || reconnect && !drillSnapshot)) return
       setResumeDrill(reconnect && !removed ? previewIssueId ?? resumeDrill : undefined)

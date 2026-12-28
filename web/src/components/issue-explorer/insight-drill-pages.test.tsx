@@ -332,9 +332,12 @@ it.each(['refusal', 'removal', 'reconnect'])('checks the Assigned preview after 
     vi.mocked(api.listIssueRecords).mockRejectedValue(new api.ApiError('Denied', 403))
     vi.mocked(api.listIssueRecordGroups).mockRejectedValue(new api.ApiError('Denied', 403))
   }
-  const detail = { workspaceKey: 'workspace', ...(reason === 'removal' ? { removedIssueIds: [matches[0].id] } : { force: true, reconnect: true }) }
+  const detail = { workspaceKey: 'workspace', eventId: 'sync', ...(reason === 'removal' ? { removedIssueIds: [matches[0].id] } : { force: true, reconnect: true }) }
   await refreshDrill(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail })))
   if (reason === 'reconnect') {
+    expect(screen.getByText('Preview TST-2')).toBeVisible()
+    // Applying the event repeats its ID after the announcement.
+    await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { ...detail, reconnect: undefined, appliedEventId: 'sync' } })) })
     expect(screen.getByText('Preview TST-2')).toBeVisible()
     fireEvent.keyDown(document.body, { key: 'k' })
     expect(await screen.findByText('Preview TST-1')).toBeVisible()
