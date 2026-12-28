@@ -110,6 +110,11 @@ func TestProjectOrderWindows(t *testing.T) {
 						q.Display.Ordering, q.Display.OrderingDirection = tc.Ordering, direction
 						t.Run(locale+"/"+tc.Ordering+"/"+direction, func(t *testing.T) {
 							check(t, q, want)
+							if tc.Ordering == "Target date" {
+								hidden := q
+								hidden.Display.SubGrouping = "Start date"
+								check(t, hidden, want)
+							}
 							if tc.Ordering != "Health updated" {
 								q.Display.Grouping, q.Display.GroupOrder = tc.Ordering, direction
 								check(t, q, want)

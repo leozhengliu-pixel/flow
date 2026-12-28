@@ -706,6 +706,7 @@ export function ProjectsPage({
     })
   }, [extraFilters, handoffScope, insightFilter, insightMode, projectFilters, projectWindow.client, projectWindow.enabled, sidebarOpen, view.state.selectedIds])
   const { properties: _properties, timelineZoom: _timelineZoom, ...queryDisplay } = view.state.display
+  if (queryDisplay.grouping === 'No grouping') queryDisplay.subGrouping = 'No grouping'
   const localizedDates = [queryDisplay.ordering, queryDisplay.grouping, queryDisplay.subGrouping].some(value => value === 'Start date' || value === 'Target date')
   const nextWindowQuery: ServerWindowQuery = { schema: 1, display: queryDisplay, leadTeamId: scopeTeamId, insight: insightFilter, locale: navigator.language, ...(localizedDates ? { dateLocale: document.documentElement.dataset.locale === 'zh-CN' ? 'zh-CN' : 'en' } : {}) }
   if (projectWindow.enabled && JSON.stringify(windowQuery) !== JSON.stringify(nextWindowQuery)) setWindowQuery(nextWindowQuery)

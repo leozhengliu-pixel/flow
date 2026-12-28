@@ -174,7 +174,7 @@ export function groupProjectsForView(projects: ProjectPageItem[], state: Project
   const subLabelGroupId = display.subLabelGroupId ?? defaultSubLabelGroupId({ grouping: display.grouping === 'Label group' ? 'labelGroup' : display.grouping, labelGroupId: primaryGroupId }, choices)
   // Two label-group levels are allowed when they bucket by different groups.
   const sameLevel = display.subGrouping === display.grouping && !(display.grouping === 'Label group' && subLabelGroupId !== primaryGroupId)
-  const shouldSubgroup = display.subGrouping !== 'No grouping' && !sameLevel
+  const shouldSubgroup = display.grouping !== 'No grouping' && display.subGrouping !== 'No grouping' && !sameLevel
   const includeEmptyRows = board ? Boolean(display.showEmptyRows) : display.showEmptyGroups
 
   return primary.map(group => {

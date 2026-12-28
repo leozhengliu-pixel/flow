@@ -415,6 +415,9 @@ noCustomers:
 			page.Insights["health"] = append(page.Insights["health"], row)
 		}
 	}
+	if query.Display.Grouping == "" || query.Display.Grouping == "No grouping" {
+		query.Display.SubGrouping = ""
+	}
 	groups := scaleProjectGroups(projects, query.Display.Grouping, query.Display.ShowEmptyGroups, data, query)
 	if query.Display.GroupOrder == "desc" {
 		slices.Reverse(groups)

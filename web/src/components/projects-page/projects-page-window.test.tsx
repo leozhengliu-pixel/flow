@@ -123,6 +123,26 @@ describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
 })
 
 describe('ProjectsPage integration', () => {
+  it.each(['local', 'window'])('ignores a hidden start subgroup in the %s timeline', async mode => {
+    const june = { ...project, id: 'june', startDate: '2026-01-01', targetDate: '2026-06-30' }
+    const march = { ...project, id: 'march', startDate: '2026-02-01', targetDate: '2026-03-31' }
+    const data = mode === 'local' ? makeBootstrap({ projects: [june, march] }) : scope().data
+    const savedView: SavedView = {
+      id: 'ungrouped', name: 'Ungrouped', description: '', scope: 'personal', view: 'all', filters: [],
+      display: { ...DEFAULT_PROJECTS_DISPLAY, layout: 'timeline', grouping: 'No grouping', subGrouping: 'Start date', ordering: 'Target date' },
+      createdAt: '', updatedAt: '',
+    }
+    api.listProjectRecords.mockResolvedValue({ items: [march, june], total: 2, hasMore: false })
+    render(page(data, data.projects, { savedView }))
+    if (mode === 'window') {
+      await waitFor(() => expect(api.readQueryWindow).toHaveBeenCalledTimes(1))
+      expect(api.readQueryWindow.mock.calls[0][2].display.subGrouping).toBe('No grouping')
+    }
+    await waitFor(() => expect(captured.data!.loading).toBe(false))
+    expect(captured.data!.groups[0].subgroups).toBeUndefined()
+    expect(ids()).toEqual(['march', 'june'])
+  })
+
   it('appends exactly the next directory page when capability negotiation falls back', async () => {
     const data = makeBootstrap({ projects: [] })
     const mounted = render(page(data))
