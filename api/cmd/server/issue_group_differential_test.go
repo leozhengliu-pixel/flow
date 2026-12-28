@@ -182,3 +182,78 @@ func TestTemplateCreateDifferential(t *testing.T) {
 		})
 	}
 }
+
+func TestFamilyCloseDifferential(t *testing.T) {
+	t.Run("statements", func(t *testing.T) { checkIssueGroupStatements(t, "family") })
+	t.Run("refusals", func(t *testing.T) {
+		f := scaleIssueUpdateSetup(t)
+		for _, test := range []struct {
+			id      string
+			version int
+			cancel  bool
+			status  int
+		}{
+			{f.visible.ID, 99, false, http.StatusConflict},
+			{"missing-parent", 1, false, http.StatusNotFound},
+			{f.hidden.ID, 1, false, http.StatusNotFound},
+			{f.visible.ID, 1, true, http.StatusRequestTimeout},
+		} {
+			checkIssueGroupRefusal(t, f, test.status, func(s *server) *httptest.ResponseRecorder {
+				return f.patch(s, f.principals[2].user, nil, test.id, map[string]any{"stateId": "state_done", "expectedVersion": test.version}, test.cancel)
+			})
+		}
+	})
+	t.Run("mixed", func(t *testing.T) {
+		p := newIssueUpdatePeers(t)
+		db := replayLimitDB(t, &scaleDatabase{config: p.config})
+		defer db.Close()
+		run := func(side string, handler http.Handler) []any {
+			parent := "parent-" + side
+			p.column = "todo"
+			p.seed(t, "edit-team", [2]string{parent}, [2]string{"first-" + side, parent}, [2]string{"last-" + side, parent})
+			p.column = "done"
+			p.seed(t, "edit-team", [2]string{"closed-" + side, parent})
+			w := p.patch(t, handler, p.admin, parent, `{"stateId":"edit-team-done","expectedVersion":1}`, nil)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s HTTP %d", side, w.Code)
+			}
+			event, ok := p.edited.Load(parent)
+			if !ok {
+				t.Fatal("missing family event")
+			}
+			args := event.([]any)
+			got := []any{comparableEdit(t, side, argumentBytes(args[3])), comparableEdit(t, side, argumentBytes(args[4]))}
+			for _, prefix := range []string{"parent", "first", "last", "closed"} {
+				id := prefix + "-" + side
+				var raw, history []byte
+				if err := db.QueryRow("SELECT i.data,h.data FROM issue_records i JOIN workspace_content_records h ON h.workspace_key=i.workspace_key AND h.resource_id=i.id AND h.kind='issue_field_history' WHERE i.workspace_key=? AND i.id=?", p.workspace, id).Scan(&raw, &history); err != nil {
+					t.Fatal(err)
+				}
+				var row domain.Issue
+				var checkpoint struct {
+					Version int64
+					Fields  map[string]int64
+				}
+				want := int64(2)
+				if prefix == "closed" {
+					want = 1
+				}
+				if json.Unmarshal(raw, &row) != nil || row.Version != want || row.State.Type != "completed" || json.Unmarshal(history, &checkpoint) != nil || checkpoint.Version != want || want == 2 && checkpoint.Fields["stateId"] != 2 {
+					t.Fatalf("%s version=%d history=%d state=%s", id, row.Version, checkpoint.Version, row.State.Type)
+				}
+				values := comparableEdit(t, side, raw).(map[string]any)
+				// Each parent enters above the previous completed row.
+				if prefix == "parent" {
+					delete(values, "sortOrder")
+				}
+				got = append(got, values, checkpoint)
+			}
+			return got
+		}
+		want := run("installed", p.host.Config.Handler)
+		got := run("snapshot", p.peer)
+		if !reflect.DeepEqual(got, want) || p.refreshes.Load() != 0 {
+			t.Fatalf("family differs on peer, refreshes=%d: %v", p.refreshes.Load(), editDifferences("", got, want))
+		}
+	})
+}

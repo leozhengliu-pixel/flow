@@ -830,9 +830,38 @@ func (w *issueRowWrite) apply(ctx context.Context, stopWorkRetry func()) error {
 	}
 
 	writeCtx := withIssueRecordWriteAdmission(ctx, s)
+	// Only a status transition with distinct, unchanged locked preimages
+	// can prepare history without another issue lock after the epoch.
+	group := len(changed) > 1 && w.input.StateID != nil && tx.expectedEpoch == nil && prior.writes == tx.metadataWrites &&
+		reflect.DeepEqual(w.input, domain.IssueUpdateInput{StateID: w.input.StateID, ExpectedVersion: w.input.ExpectedVersion})
+	if group {
+		seen := make(map[string]bool, len(changed))
+		for _, issue := range changed {
+			old := previous[issue.ID]
+			if seen[issue.ID] || old.ID != issue.ID || len(locked[issue.ID]) == 0 || len(locked[issue.ID]) > 64<<10 ||
+				issue.Version != old.Version+1 || old.State.ID == issue.State.ID || issue.State.Type != "completed" && issue.State.Type != "canceled" {
+				group = false
+				break
+			}
+			seen[issue.ID] = true
+		}
+	}
+	if group {
+		prepared := context.WithValue(writeCtx, legacyIssueHistoryPreparedKey{}, true)
+		for part := range slices.Chunk(changed, 100) {
+			if err := s.recordIssueFieldHistory(writeCtx, tx, w.workspace, part, locked); err != nil {
+				return err
+			}
+			if _, err := s.writeIssueRecordBatch(prepared, tx, w.workspace, part, metadata, locked); err != nil {
+				return err
+			}
+		}
+	}
 	for _, issue := range changed {
-		if err := s.writeIssueRecordLocked(writeCtx, tx, w.workspace, issue, prior, metadata); err != nil {
-			return err
+		if !group {
+			if err := s.writeIssueRecordLocked(writeCtx, tx, w.workspace, issue, prior, metadata); err != nil {
+				return err
+			}
 		}
 		w.written = append(w.written, issue.ID)
 		if issue.ID != w.id && issue.Version != previous[issue.ID].Version {
