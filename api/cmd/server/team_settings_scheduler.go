@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -68,34 +69,59 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 		}
 		cutoff := now.AddDate(0, -group.months, 0)
 		const teamsPerPage = 5
-		for start, splitUntil := 0, 0; start < len(teamIDs); {
-			batch := teamIDs[start:min(start+teamsPerPage, len(teamIDs))]
-			if start < splitUntil {
-				batch = batch[:1]
-			}
-			query := store.IssueRecordQuery{Workspace: key, TeamIDs: batch, Limit: 100 * len(batch), Sort: "updatedAt", Direction: "asc", Filter: store.IssueFilter{And: []store.IssueFilter{status, {Field: "updatedAt", Operator: "before", Values: []string{cutoff.Format(time.RFC3339)}}}}}
-			page, err := s.store.QueryIssueRecords(ctx, query)
-			if err != nil {
-				return err
-			}
-			if page.HasMore && len(batch) > 1 {
-				splitUntil = start + len(batch)
-				continue
-			}
-			start += len(batch)
-			// Each callback checks its own mutation inputs.
+		for batch := range slices.Chunk(teamIDs, teamsPerPage) {
 			var perTeam [teamsPerPage]struct {
 				count int
 				scope store.IssueMutationScope
 			}
-			for _, candidate := range page.Items {
-				team := domain.Team{ID: candidate.Team.ID}
-				i := slices.Index(batch, team.ID)
-				if i < 0 || perTeam[i].count >= 100 {
-					continue
+			type candidateKey struct {
+				ID, team string
+				Version  int64
+				updated  time.Time
+			}
+			var candidates []candidateKey
+			seen := map[string]bool{}
+			collect := func(teams []string) (bool, error) {
+				query := store.IssueRecordQuery{Workspace: key, TeamIDs: teams, Limit: 100 * len(teams), Summary: true, Sort: "updatedAt", Direction: "asc", Filter: store.IssueFilter{And: []store.IssueFilter{status, {Field: "updatedAt", Operator: "before", Values: []string{cutoff.Format(time.RFC3339)}}}}}
+				for {
+					page, err := s.store.QueryIssueRecords(ctx, query)
+					for _, row := range page.Items {
+						i := slices.Index(batch, row.Team.ID)
+						if i < 0 || perTeam[i].count >= 100 || seen[row.ID] {
+							continue
+						}
+						seen[row.ID] = true
+						perTeam[i].count++
+						candidates = append(candidates, candidateKey{row.ID, row.Team.ID, row.Version, row.UpdatedAt})
+					}
+					// A summary page can reach its byte limit before its row limit.
+					query.Limit -= len(page.Items)
+					if err != nil || !page.HasMore || query.Limit == 0 {
+						return page.HasMore, err
+					}
+					query.Cursor = page.NextCursor
 				}
+			}
+			if more, err := collect(batch); err != nil {
+				return err
+			} else if more && len(batch) > 1 {
+				shared := len(candidates)
+				for i, id := range batch {
+					if perTeam[i].count < 100 {
+						if _, err := collect([]string{id}); err != nil {
+							return err
+						}
+					}
+				}
+				slices.SortFunc(candidates[shared:], func(a, b candidateKey) int {
+					return cmp.Or(a.updated.Compare(b.updated), cmp.Compare(a.ID, b.ID))
+				})
+			}
+			for _, candidate := range candidates {
+				team := domain.Team{ID: candidate.team}
+				i := slices.Index(batch, team.ID)
 				entry := &perTeam[i]
-				if entry.count == 0 {
+				if !entry.scope.ReuseLockedTarget {
 					if mode == "archive" {
 						entry.scope = store.ScheduledIssueArchiveScope(team.ID, now)
 					} else {
@@ -103,7 +129,6 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 					}
 					entry.scope.ReuseLockedTarget = true
 				}
-				entry.count++
 				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, entry.scope, func(data *domain.Bootstrap, issue *domain.Issue) error {
 					if issue.Team.ID != team.ID || issue.ArchivedAt != nil {
 						return store.ErrNoMutation
