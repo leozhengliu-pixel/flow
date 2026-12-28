@@ -7,42 +7,37 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Bulk issue changes use fewer database statements while saving updates for sync.
-- Deleting a label or label group reads matching projects and other references in batches.
-- Deleting a widely used label updates matching projects in fewer database calls.
-- Editing or deleting a comment takes fewer database calls in threads with many replies.
-- Posting and editing comments make fewer database calls when many people have unread notifications.
-- Team sync and previews use fewer database queries when a team has many sub-teams.
-- Removing subscribers or labels from issues in bulk takes fewer database calls.
-- Issue lists load less data when project descriptions or member profiles are long.
-- Issue edits can wait up to two seconds for recent API key activity to appear.
-- Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.
-- You can still see suspended leads and owners on existing work, but you can’t choose them for new assignments.
-- When cycles roll over, open issues move to the next available cycle.
-- When a team starts using its parent’s cycles, issues lose links to removed cycles.
-- Project progress charts update faster when you change the start date.
-- CSV imports finish sooner in large workspaces, hold up other edits for less time and refresh outdated progress charts.
-- Flow loads less data when you save or discard a draft in a large workspace.
-- Triage keeps suggestions for issues and projects restored before cleanup.
-- Moving an issue out of triage to another team is faster in workspaces with many documents.
-- Older status changes show the status type when it’s available from the team or shared workflow.
-- Stop keeps an open chat canceled through startup, approval and late replies. Actions already underway can finish.
-- When a worker takes over a thread, progress updates and replies come from the current run.
-- Agent chat reports a missing answer and still shows completed tool results and answered connector questions.
-- Agent runs retry temporary startup failures and show an error if the session can’t start.
-- During a temporary read failure, affected requests return HTTP 503 and queued work can try again.
-- The API returns HTTP 408 when a client cancels an issue deletion or team membership change before it’s saved.
+- CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
+- Saving or discarding a draft takes less work in large workspaces.
+- Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
+- Automatic rollover can check the next cycle once for many issues and save their activity in batches.
+- When you change a project’s start date, Flow recalculates progress in one pass through each issue’s status and estimate history.
+- Flow reuses the member directory when checking the people on a new or edited project.
+- Team sync checks sub-team memberships in batches when previewing or applying removals.
 - Offline sync checks issue versions together when loading a page or refreshing a batch.
-- Creating or editing a project checks everyone on its member list in one directory read.
-- Opening, editing or running a loop reports a read failure when its details or team access are unavailable. Canceled lookups return HTTP 408.
-- Passkey listing and verification use one workspace at a time, keeping only matching keys for the request.
-- Issue, project and initiative notifications keep moving when an unrelated team’s authorization cannot be read.
-- Coding follow-ups reach the session without an approval check. Invited members can answer coding approvals. Membership is checked again after saving the reply.
-- Agent chat retries temporary reply read failures, including when a run pauses for approval.
-- Project and status deletions that exceed the transaction limit return HTTP 413 and explain how to move issues before retrying.
-- Deleting a project now archives and unlinks its issues in batches while preserving their milestone links for restore.
-- Deleting a workflow status now moves issues to its replacement in batches, including issues on teams that inherit the workflow.
-- Automatic cycle rollover groups new activity records and journal cleanup into fewer database writes.
+- Issue lists can skip long project descriptions and member profiles they don’t display.
+- You can page through larger lists of projects and initiatives within the same memory limit.
+- Project lead and initiative owner menus omit suspended members from new choices.
+- Triage keeps suggestions for issues and active projects restored before cleanup.
+- Moving an issue from triage to another team takes less time in workspaces with many documents.
+- Issue history fills in missing status types from the team or shared workflow when available.
+- Issue edits can wait up to two seconds for recent API key activity to appear.
+- Comment edits and deletions load replies in groups. Posting or editing a comment checks unread notifications in batches.
+- Deleting a label or label group reads references in batches and can update many projects together.
+- Removing labels or subscribers in bulk can take fewer database calls. Flow also clears temporary sync records in batches after large updates.
+- Deleting a project archives and unlinks its issues in batches. Flow saves their milestone links so it can restore them with the project.
+- Deleting a workflow status moves issues to its replacement in batches, including on teams that inherit the workflow.
+- Flow can refuse a project or status deletion earlier if it exceeds the transaction limit. The HTTP 413 response confirms nothing changed and suggests moving linked issues before retrying.
+- The API returns HTTP 408 for an issue deletion or team membership change when it confirms you canceled before the change was saved.
+- If account settings, passkeys, loop details or run counts are temporarily unavailable, the API can return HTTP 503 with retry advice.
+- Flow checks passkeys one workspace at a time and keeps only matching keys.
+- Chat notifications skip unrelated teams and projects. When required data is temporarily unavailable, affected notifications and triage jobs stay queued for retry.
+- Members who join by invitation can answer coding approvals right away. Flow checks membership again after saving the reply. Ordinary follow-ups skip the approval check.
+- Chat checks for Stop during startup, after saving an approval and when a late reply arrives. Actions already underway can finish.
+- When a worker takes over a thread, Flow checks that progress updates come from the current worker.
+- Agent chat keeps completed tool results and answered connector questions even without a final message. It reports a missing answer if the agent delivered neither text nor results.
+- Agent workers can retry temporary startup errors and report when they can’t start a session.
+- Chat retries temporary errors loading a reply, including while waiting for approval. An unavailable reply no longer blocks recovery of other expired runs.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
@@ -2229,8 +2224,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
-- Loop list and detail requests return a retryable error when run data is temporarily unavailable.
-- Expired chat runs keep recovering when earlier replies cannot be read.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.
 - Let the integration retry admission test reach its rollback check on loaded CI runners.
