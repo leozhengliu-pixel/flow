@@ -3907,8 +3907,14 @@ func parseImportFile(filename string, reader io.Reader) (string, []string, []map
 }
 
 func (s *server) previewImport(w http.ResponseWriter, r *http.Request) {
+	const sizeHint = "Upload a file of 20 MiB or less."
 	r.Body = http.MaxBytesReader(w, r.Body, 21<<20)
 	if err := r.ParseMultipartForm(21 << 20); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, sizeHint)
+			return
+		}
 		writeError(w, http.StatusBadRequest, "invalid import file")
 		return
 	}
@@ -3921,6 +3927,10 @@ func (s *server) previewImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if header.Size > 20<<20 {
+		writeAPIError(w, http.StatusRequestEntityTooLarge, apiErrorInvalidInput, sizeHint)
+		return
+	}
 	format, headers, rows, err := parseImportFile(header.Filename, file)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "could not parse import file")
@@ -3938,7 +3948,18 @@ func (s *server) previewImport(w http.ResponseWriter, r *http.Request) {
 		appendAudit(data, "previewed", "import", created.ID, map[string]any{"filename": created.Filename, "rows": len(rows)})
 		return created.ID, nil
 	})
-	respondMutation(w, err, http.StatusCreated, created)
+	if err == nil {
+		_, searchChars := s.store.ImportWriteLimits()
+		s.importSizes.remember(created, searchChars)
+	}
+	respondBudgetedMutation(w, err, http.StatusCreated, created, importSizeAdvice(len(rows)))
+}
+
+func importSizeAdvice(rows int) string {
+	if rows == 1 {
+		return "Shorten the row and upload it again."
+	}
+	return "Upload a smaller file."
 }
 
 const importTimeout = 30 * time.Minute
@@ -3982,6 +4003,7 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	workspace := workspaceKey(r)
 	var job domain.ImportJob
+	advice := "Simplify the column mapping and try again."
 	err = s.store.MutateWorkspace(r.Context(), workspace, "import.queued", id, input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.ImportJobs, func(item domain.ImportJob) bool { return item.ID == id && item.UserID == data.Viewer.ID })
 		if index < 0 {
@@ -3993,17 +4015,24 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 		if data.ImportJobs[index].Status == "completed" || data.ImportJobs[index].Status == "running" {
 			return errInvalid
 		}
+		job = data.ImportJobs[index]
+		limit, _ := s.store.ImportWriteLimits()
+		if s.importSizes.exceeds(job, input, limit) {
+			advice = importSizeAdvice(job.RowsTotal)
+			return store.ErrTransactionWriteBudget
+		}
 		data.ImportJobs[index].Status = "running"
 		data.ImportJobs[index].Mapping = input.Mapping
 		data.ImportJobs[index].TeamID = input.TeamID
 		data.ImportJobs[index].Progress = 0
 		data.ImportJobs[index].Error = ""
+		data.ImportJobs[index].SuggestedRows = 0
 		data.ImportJobs[index].UpdatedAt = time.Now().UTC()
 		job = data.ImportJobs[index]
 		return nil
 	})
 	if err != nil {
-		respondMutation(w, err, http.StatusBadRequest, nil)
+		respondBudgetedMutation(w, err, http.StatusBadRequest, nil, advice)
 		return
 	}
 	release = !s.goBackground(func(context.Context) {
@@ -4020,6 +4049,7 @@ func (s *server) commitImport(w http.ResponseWriter, r *http.Request) {
 func (s *server) commitImportSync(ctx context.Context, workspace, id string, input importCommitInput, started time.Time) {
 	ctx, timing := s.telemetry.BeginJob(ctx, "import")
 	defer timing.End()
+	var single, skipped, linked bool
 	err := s.store.MutateWorkspace(ctx, workspace, "import.committed", id, input, func(data *domain.Bootstrap) error {
 		index := slices.IndexFunc(data.ImportJobs, func(item domain.ImportJob) bool { return item.ID == id && item.UserID == data.Viewer.ID })
 		if index < 0 {
@@ -4213,6 +4243,7 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 				data.Issues[parentIndex].SubIssueIDs = append(data.Issues[parentIndex].SubIssueIDs, issueID)
 			}
 		}
+		single, skipped, linked = len(job.Rows) == 1, job.Imported < len(job.Rows), len(pendingParents) != 0
 		job.Status = "completed"
 		if job.Imported == 0 && len(job.Errors) > 0 {
 			job.Status = "failed"
@@ -4236,7 +4267,19 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 		return nil
 	})
 	if err != nil {
-		failure := err.Error()
+		failure := "The import could not finish."
+		if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) {
+			switch {
+			case linked:
+				failure = "These linked issues exceed the transaction limit. Upload a smaller, self-contained file."
+			case skipped:
+				failure = "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."
+			case single:
+				failure = "This row exceeds the transaction limit. Shorten the row and upload it again."
+			default:
+				failure = "This import exceeds the transaction limit. No issues were imported. Upload a smaller file."
+			}
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -4251,6 +4294,7 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 			}
 			data.ImportJobs[index].Status = "failed"
 			data.ImportJobs[index].Error = failure
+			data.ImportJobs[index].SuggestedRows = 0
 			data.ImportJobs[index].UpdatedAt = time.Now().UTC()
 			return nil
 		})

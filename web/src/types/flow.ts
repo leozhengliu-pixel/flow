@@ -2372,6 +2372,8 @@ export interface ImportJob {
   updatedAt: string;
   progress?: number;
   error?: string;
+  rowsTotal?: number;
+  suggestedRows?: number;
   retryCount?: number;
   teamId?: UUID;
 }

@@ -146,6 +146,7 @@ type server struct {
 	agentApprovals                 map[string]*agentApproval
 	agentElicitations              map[string]*agentElicitation
 	importSlots                    chan struct{}
+	importSizes                    importSizeCache
 	// Loop run execution: budgets (nil reads FLOW_LOOP_* variables), the
 	// runs executing in this process and the lease owner name.
 	loopRunLimits         atomic.Pointer[loopRunLimits]
