@@ -8840,6 +8840,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
                 : undefined
         }
         open={floatingAgentOpen}
+        focusComposer={createOpen && aboveIssue === "agent"}
         onSessionChange={(next) => setClosedAgentSessionIds((current) => new Set(current).add(next.id))}
         onSessionDeleted={removeAgentSession}
         onSessionRestored={restoreAgentSessionInUi}

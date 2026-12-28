@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Ask Flow focuses the message field when opened from New issue.
 - Issue counts and their drill-down lists follow live changes to issues.
 - Printing uses Light colors and restores the selected theme afterward.
 - Printed issue discussions omit empty reply prompts.

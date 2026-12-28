@@ -112,6 +112,7 @@ for (const [command, field] of [
   ['Create new initiative', 'Initiative name'],
   ['Create new customer…', 'Name'],
   ['Create new issue…', 'Issue title'],
+  ['Ask Flow', 'Send a message to Flow Agent'],
 ]) {
   test(`${command} returns focus and text to the previous issue dialog`, async ({ page, request, workspaceKey }) => {
     const headers = { 'X-Workspace-Key': workspaceKey }
