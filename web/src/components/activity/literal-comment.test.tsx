@@ -1,5 +1,5 @@
 import { Editor } from '@tiptap/core'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -136,4 +136,42 @@ it('checks joined text and every paragraph before using the literal view', () =>
 it('uses one host around the plain document for both text and saved paragraphs', () => {
   const { container } = render(<><ActivityComment body="Plain"/><ActivityComment body="" data={doc('Update')}/></>)
   expect(container.querySelectorAll(':scope > div > [role=document] > p')).toHaveLength(2)
+})
+
+it.each([
+  ['First.', 'Last.'], ['مرحبا بالعالم؟', 'التالي.'],
+])('selects just the triple-clicked paragraph and copies its marked HTML for %s', (first, last) => {
+  for (const props of [{ body: first + '\n\n' + last }, { body: '', data: doc(first, '', last) }]) {
+    const view = render(<ActivityComment {...props}/>)
+    const selection = document.getSelection()!
+    const paragraphs = view.container.querySelectorAll('p')
+    for (const p of paragraphs) {
+      const range = document.createRange()
+      range.selectNodeContents(paragraphs[0])
+      range.setEndAfter(paragraphs[1])
+      selection.removeAllRanges()
+      selection.addRange(range)
+      fireEvent.mouseDown(p, { button: 0, detail: 3 })
+      expect(selection.toString()).toBe(p.textContent)
+      const board = new Map<string, string>()
+      const taken = !fireEvent.copy(p, { clipboardData: { setData: board.set.bind(board) } })
+      expect(taken).toBe(Boolean(p.textContent))
+      if (taken) {
+        expect(board.get('text/plain')).toBe(p.textContent)
+        expect(board.get('text/html')).toBe(`<span data-flow-doc=""></span><p data-pm-slice="1 1 []">${p.textContent}</p>`)
+      }
+    }
+    selection.removeAllRanges()
+    view.unmount()
+  }
+})
+
+it('leaves word-only body selection and copying to the browser', () => {
+  const { container } = render(<ActivityComment body="Simple words"/>)
+  const p = container.querySelector('p')!
+  const selection = document.getSelection()!
+  selection.selectAllChildren(p)
+  expect(fireEvent.mouseDown(p, { button: 0, detail: 3 })).toBe(true)
+  expect(fireEvent.copy(p, { clipboardData: { setData: vi.fn() } })).toBe(true)
+  selection.removeAllRanges()
 })

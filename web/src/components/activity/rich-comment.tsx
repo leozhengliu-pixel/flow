@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { documentSourceToDoc } from '@/components/documents/document-json-doc'
 import { DocumentBlocks } from '@/components/documents/document-json-view'
@@ -70,6 +70,18 @@ function paragraphs({ body, data }: CommentProps) {
   return result
 }
 
+// Match the editor's text selection without including the next paragraph boundary.
+function selectParagraph(event: MouseEvent<HTMLDivElement>) {
+  if (event.button !== 0 || event.detail !== 3 || !(event.target instanceof Element)) return
+  const paragraph = event.target.closest('p')
+  if (!paragraph || !event.currentTarget.contains(paragraph)) return
+  event.preventDefault()
+  const text = paragraph.firstChild
+  const selection = paragraph.ownerDocument.getSelection()
+  if (text instanceof Text) selection?.setBaseAndExtent(text, 0, text, text.length)
+  else selection?.collapse(paragraph, 0)
+}
+
 // Preserve the editor's open paragraph slice for selections within one comment.
 function copyParagraphs(event: ClipboardEvent<HTMLDivElement>) {
   const selection = event.currentTarget.ownerDocument.getSelection()
@@ -94,7 +106,9 @@ export function ActivityComment(props: CommentProps) {
   const { body, data } = props
   const lines = paragraphs(props)
   if (lines?.every(literalText)) {
-    return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror" onCopy={copyParagraphs}>
+    const native = !data && words.test(body)
+    return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror"
+      onMouseDown={native ? undefined : selectParagraph} onCopy={native ? undefined : copyParagraphs}>
       {lines.map((line, i) => <p key={i}>{line || <br className="ProseMirror-trailingBreak"/>}</p>)}
     </div></div>
   }
