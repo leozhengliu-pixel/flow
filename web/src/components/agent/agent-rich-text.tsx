@@ -1,3 +1,4 @@
+import { useOptionalTranslate } from '@/i18n/i18n'
 import { useEffect } from 'react'
 import { editorMarkdown } from '@/components/editor/editor-markdown'
 import { EditorContent, useEditor } from '@tiptap/react'
@@ -25,13 +26,14 @@ const UserMessageLink = Link.extend({
 })
 
 export function AgentRichText({ ariaLabel = 'AI message', className = 'agent-rich-text', content: text, autoLinkEmails = true }: { ariaLabel?: string; className?: string; content: string | undefined; /** User prompts keep plain email addresses as text, like the reference app. */ autoLinkEmails?: boolean }) {
+  const t = useOptionalTranslate()
   // An activity can arrive without a body (an action or an empty reply): show nothing rather than fail.
   const content = text ?? ''
   // Allow sentence punctuation only at word ends. Leave all ordered list markers to the editor.
   if (!listPrefix.test(content) && /^[\p{L}\p{N}]+(?:[,.!?]? [\p{L}\p{N}]+)*[,.!?]?$/u.test(content)) {
-    return <div><div contentEditable={false} role="document" aria-label={ariaLabel} translate="no" className={`tiptap ProseMirror ${className} ${styles.richText}`}><p>{content}</p></div></div>
+    return <div><div contentEditable={false} role="document" aria-label={t(ariaLabel)} translate="no" className={`tiptap ProseMirror ${className} ${styles.richText}`}><p>{content}</p></div></div>
   }
-  return <MessageEditor ariaLabel={ariaLabel} className={className} content={content} autoLinkEmails={autoLinkEmails}/>
+  return <MessageEditor ariaLabel={t(ariaLabel)} className={className} content={content} autoLinkEmails={autoLinkEmails}/>
 }
 
 export function MessageEditor({ ariaLabel, className, content, autoLinkEmails }: { ariaLabel: string; className: string; content: string; autoLinkEmails: boolean }) {

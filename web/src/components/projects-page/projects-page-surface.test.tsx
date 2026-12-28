@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
+import { ProjectsFilterBar } from './projects-filter-bar'
+import { createProjectFilter } from './projects-filter-model'
 import { ProjectsPageSurface } from './projects-page-surface'
 
 beforeEach(() => localStorage.setItem('flow:locale', 'en-US'))
@@ -67,4 +69,37 @@ it('keeps filter options driven by workspace data', () => {
   fireEvent.click(within(values).getByRole('option', { name: 'Custom workflow' }))
   expect(onAddFilter).toHaveBeenCalledWith('Status', { id: 'custom', label: 'Custom workflow' })
   expect(screen.queryByRole('dialog', { name: 'Project filters' })).not.toBeInTheDocument()
+})
+
+it('renders the title and project filters in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><ProjectsPageSurface activeViewId="all" views={[]}/></I18nProvider>)
+  await userEvent.setup().click(screen.getByRole('button', { name: '添加筛选条件' }))
+  expect.soft(screen.queryByText('标题和摘要')).toBeInTheDocument()
+  expect(screen.queryByText('特定项目')).toBeInTheDocument()
+})
+
+it('keeps saved view and specific project names and titles in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const user = userEvent.setup()
+  const { container } = render(<I18nProvider><ProjectsPageSurface activeViewId="v" views={[{ id: 'v', label: 'Retired', kind: 'saved' }]}
+    filterOptions={{ 'Specific project': [{ id: 'p', label: 'T-Shirt' }] }}/></I18nProvider>)
+  expect.soft(container.querySelector('.lp-projects__view')).toHaveTextContent('Retired')
+  await user.click(screen.getByRole('button', { name: '添加筛选条件' }))
+  await user.click(screen.getByText('特定项目'))
+  const label = container.querySelector('.lp-projects-filter__value-label')
+  expect.soft(label).toHaveTextContent('T-Shirt')
+  expect(label).toHaveAttribute('title', 'T-Shirt')
+})
+
+it('keeps the selected project filter description and tooltip in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const filter = createProjectFilter('project', 'Specific project', { id: 'p', label: 'T-Shirt' })
+  const { container } = render(<I18nProvider><ProjectsFilterBar filters={[filter]} options={{}} onAdd={vi.fn()} onChange={vi.fn()} onClear={vi.fn()} onRemove={vi.fn()}/></I18nProvider>)
+  const chip = container.querySelector('button[aria-description]')
+  expect.soft(chip).toHaveAttribute('aria-description', 'T-Shirt')
+  expect(chip).toHaveAttribute('title', 'T-Shirt')
 })

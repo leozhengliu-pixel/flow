@@ -477,7 +477,7 @@ export function PropertyMenu({ label, triggerId, value, icon, options: sourceOpt
       if (!trigger.isConnected && document.activeElement === document.body) row.focus({ preventScroll: true })
     })
   }
-  const triggerButton = <button ref={kind === 'labels' ? labelTrigger : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
+  const triggerButton = <button ref={kind === 'labels' ? labelTrigger : undefined} type="button" disabled={disabled} data-property={label.toLowerCase()} data-empty={selected.every(id => !id)} role={triggerRole === 'combobox' ? 'combobox' : undefined} className={triggerClassName ?? (compact ? 'mini-property-trigger' : 'property-row')} data-i18n-ignore-attributes={valueIsEntityName && ariaLabel === value ? true : undefined} aria-label={ariaLabel ?? `Change ${label}. Current value is ${value || 'none'}`} aria-haspopup="dialog" aria-expanded={open} data-state={open ? 'open' : 'closed'} onKeyDown={event => {
     // Escape can arrive before focus moves from the trigger into the menu.
     if (onPreviewEnd && open && event.key === 'Escape') setHoverOpen(true)
     if (triggerRole === 'combobox' && event.key === 'ArrowDown' && !event.nativeEvent.isComposing) {

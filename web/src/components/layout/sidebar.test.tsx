@@ -607,3 +607,31 @@ describe('mounted sidebar updates', () => {
     expect(updateFavorite).toHaveBeenCalledWith('issue', favorite.resourceId, { folderId: folder.id, position: 0 })
   })
 })
+
+it('names the unread badge and community link in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const data = sidebarData({})
+  render(sidebarTree({ ...data, teams: [{ ...data.teams[0], name: 'Community' }], inboxUnreadCount: 4 }))
+  expect.soft(screen.queryByRole('button', { name: 'Community' })).toBeInTheDocument()
+  expect.soft(screen.queryByLabelText('4 条未读')).toBeInTheDocument()
+  await userEvent.setup().click(screen.getByRole('button', { name: '打开帮助菜单' }))
+  expect(screen.getByText('社区')).toBeVisible()
+})
+
+it.for(['zh-CN', 'en-US'])('distinguishes inbox, review and draft badges in %s', (locale, { onTestFinished }) => {
+  localStorage.setItem('flow:locale', locale)
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const draft = { id: 'draft', userId: viewer.id, type: 'issue', title: '草稿', body: '', createdAt: '', updatedAt: '' }
+  render(sidebarTree({ ...sidebarData({}), reviewCount: 4, inboxUnreadCount: 2, drafts: [draft] }))
+  const names = locale === 'zh-CN' ? ['2 条未读', '4 个评审', '1 份草稿'] : ['2 unread', '4 reviews', '1 draft']
+  expect([...document.querySelectorAll('.nav-unread')].map(badge => badge.getAttribute('aria-label'))).toEqual(names)
+})
+
+it('keeps the active team name in Chinese navigation', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const data = sidebarData({})
+  const { container } = render(sidebarTree({ ...data, teams: [{ ...data.teams[0], name: 'Retired' }] }))
+  expect(container.querySelector('.team-title')).toHaveAccessibleName('Retired')
+})

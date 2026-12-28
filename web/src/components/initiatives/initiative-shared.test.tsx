@@ -189,3 +189,10 @@ testLocalizedStyle('initiative owner and target glyphs', t => {
   expect(getComputedStyle(owner).width).toBe('18px')
   expect(getComputedStyle(target).color).toBe('var(--issue-muted)')
 })
+
+it('names the draft initiative owner picker in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><InitiativeProperties only="owner" users={[viewer]} initiative={{ ...initiative, id: 'draft', status: 'active' }} onUpdate={vi.fn()}/></I18nProvider>)
+  expect(screen.getByRole('combobox', { name: '更改目标所有者' })).toBeVisible()
+})

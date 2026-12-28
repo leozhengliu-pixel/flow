@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -63,4 +64,10 @@ describe('InitiativePageChrome (LS-0311)', () => {
     expect(onUpdates).toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: /agent/i })).not.toBeInTheDocument()
   })
+})
+
+it('keeps copy button spacing independent of the phone header language', () => {
+  const css = readFileSync('src/components/initiatives/initiative-detail-mobile.css', 'utf8')
+  const rule = css.match(/([^{}]+)\{[^{}]*flex-basis: 28px; margin-right: 2px; margin-left: -2px;[^{}]*\}/)
+  expect(rule?.[1]).toContain('.li-detail-copy')
 })

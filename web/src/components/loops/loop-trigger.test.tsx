@@ -179,3 +179,20 @@ describe('loop model', () => {
     expect(compactAge('2026-06-29T12:00:00Z', now)).toBe('3mo')
   })
 })
+
+it('shows schedule times in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderTrigger({ triggerType: 'schedule', config: { interval: 1, unit: 'day', time: '23:00' } })
+  expect(screen.getByRole('combobox', { name: '时间' })).toHaveTextContent('23:00')
+})
+
+it('uses the Chinese schedule date and calendar headings', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const { view } = renderTrigger({ triggerType: 'schedule', config: { startDate: '2027-01-04', unit: 'week', weekdays: ['mon'] } })
+  const button = view.container.querySelector('.loops-date-control')!
+  expect.soft(button).toHaveTextContent('2027 年 1 月 4 日')
+  await userEvent.click(button)
+  expect(document.querySelector('.date-time-weekdays')).toHaveTextContent(/^[日一二三四五六]{7}$/)
+})

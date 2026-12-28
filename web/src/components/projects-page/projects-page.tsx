@@ -1,7 +1,7 @@
 import { focusNextFrame, watchReloadFocus } from '@/components/ui/focus-next-frame'
 import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { ProjectUpdateDates } from '@/lib/entity-updates'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -24,7 +24,7 @@ import { projectPeopleChoices } from './project-people'
 import { ProjectsDataView, type ProjectAction, type ProjectPageItem, type ProjectProperty, type ProjectPropertyOptions } from './projects-data-view'
 import { ProjectsPageSurface } from './projects-page-surface'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, type ProjectsDisplaySettings } from './projects-display-model'
+import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, projectsDisplayEqual, type ProjectsDisplaySettings } from './projects-display-model'
 import { ProjectsInsightsSidebar, type ProjectInsightFilter, type ProjectInsightMode } from './projects-insights-sidebar'
 import { projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
 import { ProjectsFilterBar } from './projects-filter-bar'
@@ -250,7 +250,7 @@ export function ProjectsPage({
   const handoffScope = `${workspaceKey}:${viewerId ?? viewer?.id ?? ''}:${scopeTeamId ?? 'workspace'}:${sourceView?.id ?? 'all'}`
   const handoff = useMemo(() => readProjectWindowHandoff(handoffScope), [handoffScope])
   const draftFiltersKey = `flow:projects:draft-filters:${workspaceKey}:${scopeTeamId ?? 'workspace'}`
-  const [projectFilters, setProjectFilters] = useState<ProjectFilter[]>(() => { const params=new URLSearchParams(location.search),fallback:ProjectFilter[]=[];const label=labelsForResource(labels,'project',labelGroups).find(item=>item.id===params.get('label'));if(label)fallback.push({id:`labels-url-${label.id}`,field:'labels',fieldLabel:'Labels',operator:'is',values:[{id:label.id,label:label.name,color:label.color}]});const status=projectStatuses.find(item=>item.id===params.get('status'));if(status)fallback.push({id:`status-url-${status.id}`,field:'status',fieldLabel:'Status',operator:'is',values:[{id:status.name,label:status.name,color:status.color}]});return handoff?.filters ?? projectFiltersFromSavedView(sourceView,fallback.length?fallback:creatingView?readDraftFilters(draftFiltersKey):[]) })
+  const [projectFilters, writeProjectFilters] = useState<ProjectFilter[]>(() => { const params=new URLSearchParams(location.search),fallback:ProjectFilter[]=[];const label=labelsForResource(labels,'project',labelGroups).find(item=>item.id===params.get('label'));if(label)fallback.push({id:`labels-url-${label.id}`,field:'labels',fieldLabel:'Labels',operator:'is',values:[{id:label.id,label:label.name,color:label.color}]});const status=projectStatuses.find(item=>item.id===params.get('status'));if(status)fallback.push({id:`status-url-${status.id}`,field:'status',fieldLabel:'Status',operator:'is',values:[{id:status.name,label:status.name,color:status.color}]});return handoff?.filters ?? projectFiltersFromSavedView(sourceView,fallback.length?fallback:creatingView?readDraftFilters(draftFiltersKey):[]) })
   // The reference app: filters added on a saved view (outside edit mode) are temporary — the band with Clear / Save ⌄.
   const [extraFilters, setExtraFilters] = useState<ProjectFilter[]>(handoff?.extraFilters ?? [])
   const bandActive = Boolean(savedView && !editingView)
@@ -742,6 +742,9 @@ export function ProjectsPage({
   const editVisit = useRef(0)
   useLayoutEffect(() => () => { editVisit.current++ }, [viewEditor, savedView?.id])
   const [viewSaving, setViewSaving] = useState(false)
+  const setProjectFilters = useStableCallback((next: Parameters<typeof writeProjectFilters>[0]) => {
+    if (!viewSaving) writeProjectFilters(next)
+  })
   useEffect(() => { const onKey = (event: KeyboardEvent) => { if (!event.altKey || event.metaKey || event.ctrlKey || event.key.toLowerCase() !== 'v' || savedView || creatingView || viewEditor || (event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable=true],[role=textbox]')) return; event.preventDefault(); setViewEditor('create') }; addEventListener('keydown', onKey); return () => removeEventListener('keydown', onKey) }, [creatingView, savedView, viewEditor])
   const projectById = useMemo(() => new Map(projectCollection.map(project => [project.id, project])), [projectCollection])
   const projectLabelGroupNames = useMemo(() => new Map(projectLabelGroups.map(group => [group.id, group.name])), [projectLabelGroups])
@@ -968,6 +971,7 @@ export function ProjectsPage({
       options={filterOptions}
       customerOptions={customerOptions}
     /> : <ProjectsFilterBar
+      inert={viewSaving}
       filters={projectFilters}
       onAdd={() => { if (!viewSaving) openFilter() }}
       onChange={next => setProjectFilters(current => current.map(filter => filter.id === next.id ? next : filter))}
@@ -1035,7 +1039,9 @@ export function ProjectsPage({
       actions={actions}
       ariaLabel={viewEditor === 'edit' ? 'Edit project view' : 'New project view'}
       mode={viewEditor}
-      settingsChanged={() => Object.keys(displayEdits(openedSettings.display, view.state.display, 'orderingDirection')).length > 0 || JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters)}
+      settingsChanged={() => JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters) ||
+        view.state.display.timelineZoom !== openedSettings.display.timelineZoom ||
+        (!projectsDisplayEqual(view.state.display, openedSettings.display) && Object.keys(displayEdits(openedSettings.display, view.state.display, 'orderingDirection')).length > 0)}
       initialName={viewEditor === 'edit' ? savedView?.name : duplicateFrom?.name ?? ''}
       namePlaceholder="All projects"
       initialDescription={viewEditor === 'edit' ? savedView?.description : duplicateFrom?.description ?? ''}
@@ -1096,7 +1102,7 @@ export function ProjectsPage({
           onCreateReminder: onCreateProjectReminder,
         } : undefined}
       /></ProjectWindowTimelineContext.Provider></div>
-      {sidebarOpen && <ProjectsInsightsSidebar activeFilter={insightFilter} mode={insightMode} onChangeFilter={setInsightFilter} onChangeMode={setInsightMode} projects={leadScopedItems} rows={projectWindow.enabled ? projectWindow.metadata?.insights : undefined} />}
+      {sidebarOpen && <ProjectsInsightsSidebar activeFilter={insightFilter} mode={insightMode} onChangeFilter={filter => { if (!viewSaving) setInsightFilter(filter) }} onChangeMode={setInsightMode} projects={leadScopedItems} rows={projectWindow.enabled ? projectWindow.metadata?.insights : undefined} />}
     </div>
     {projectWindow.enabled && <ProjectWindowPager page={projectWindow.page} loading={projectWindow.loading} onPage={index => { void projectWindow.load(index) }}/ >}
     {scheduleProjectId && projectById.get(scheduleProjectId) && onUpdateProject && <ProjectUpdateScheduleDialog

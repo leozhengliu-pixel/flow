@@ -182,3 +182,11 @@ it.each(['Last', ''])('sends the waiting coding prompt %j before a reopened edit
   expect.soft(save.mock.calls.map(([patch]) => patch.codingPromptTemplate)).toEqual(['First', last, 'Newest'])
   expect(stored).toBe('Newest')
 })
+
+it('shows the custom tool description and prompt hint in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><MemoryRouter><CodingToolsSettingsPage data={makeBootstrap()} onBack={vi.fn()} onReload={vi.fn()}/></MemoryRouter></I18nProvider>)
+  expect(screen.getByText('使用自定义链接打开网页版编码工具')).toBeVisible()
+  expect(screen.getByLabelText('提示词模板')).toHaveAttribute('placeholder', '处理 Flow 事项 {{issue.identifier}}：\n\n建议的分支名称：{{issue.branchName}}\n\n{{context}}')
+})

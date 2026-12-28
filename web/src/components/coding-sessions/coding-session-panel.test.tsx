@@ -424,3 +424,11 @@ describe('coding session view (live)', () => {
     window.removeEventListener(CODING_SESSION_EVENT, listener)
   })
 })
+
+it('renders automatic model selection in session details in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderPanel(makeSession({ modelSelection: 'auto', model: undefined }))
+  await userEvent.setup().click(screen.getByRole('button', { name: '会话详情' }))
+  expect(screen.getByText('自动')).toBeVisible()
+})

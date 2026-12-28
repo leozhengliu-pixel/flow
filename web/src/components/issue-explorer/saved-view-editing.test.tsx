@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import * as dialogs from '@/components/ui/action-dialog-service'
+import { toast } from '@/lib/toast'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
@@ -11,6 +13,7 @@ import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath, workspace
 import { makeBootstrap, makeIssue, project, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
 import { IssueExplorerPage, type IssueExplorerPageProps } from './issue-explorer-page'
+import { displayEdits } from './saved-view-edits'
 import { decodeFiltersParam, encodeFiltersParam } from './advanced-filter'
 
 class TestResizeObserver { observe() {} unobserve() {} disconnect() {} }
@@ -332,6 +335,53 @@ describe('editing a saved view', () => {
       expect(navigate).not.toHaveBeenCalled()
     })
 
+    it.each([false, true])('opens the created view only in the submitting editor visit, left %s', async left => {
+      const user = userEvent.setup()
+      const { data, savedView } = setup({ resource })
+      const projects = resource === 'projects'
+      const path = projects ? projectsSavedViewPath : workspaceSavedViewPath
+      const newView = workspaceViewsNewPath(data.workspace.urlKey, resource)
+      const next = projects ? path(data.workspace.urlKey, savedView.id) + '/edit' : newView
+      const created = { ...savedView, id: 'created', name: 'First' }
+      const key = 'flow:projects:draft-filters:workspace:workspace'
+      onTestFinished(() => sessionStorage.removeItem(key))
+      let release!: (view: SavedView) => void
+      const create = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+      function RoutedView() {
+        const { pathname } = useLocation()
+        const navigate = useNavigate()
+        if (pathname === '/') return <Link to={next}>Next draft</Link>
+        if (pathname === path(data.workspace.urlKey, created.id)) return <h1>Created view</h1>
+        const props = {
+          creatingView: pathname === newView, editingView: pathname !== newView, savedView: pathname === newView ? undefined : savedView,
+          onCreateSavedView: create, onNavigateSavedView: (view: SavedView) => void navigate(path(data.workspace.urlKey, view.id)),
+        }
+        return <><Link to="/">Leave editor</Link>{projects ? <I18nProvider>
+          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data}
+            onNavigateAllViews={() => void navigate('/')} {...props}/>
+        </I18nProvider> : page(data, props)}</>
+      }
+      render(<MemoryRouter initialEntries={[newView]}><RoutedView/></MemoryRouter>)
+      await user.type(screen.getByLabelText('View name'), 'First')
+      await user.click(screen.getByRole('button', { name: 'Create view' }))
+      expect(create).toHaveBeenCalledOnce()
+      if (left) {
+        await user.click(projects ? screen.getByRole('button', { name: 'Cancel' }) : screen.getByText('Leave editor'))
+        await user.click(screen.getByText('Next draft'))
+        const name = screen.getByLabelText('View name')
+        await user.clear(name)
+        await user.type(name, 'Second')
+        if (projects) sessionStorage.setItem(key, '[]')
+      }
+      await act(async () => release(created))
+      if (!left) expect(await screen.findByRole('heading', { name: 'Created view' })).toBeVisible()
+      else {
+        expect(screen.getByLabelText('View name')).toHaveValue('Second')
+        expect(screen.getByLabelText('View name')).toHaveFocus()
+        if (projects) expect(sessionStorage.getItem(key)).toBe('[]')
+      }
+    })
+
     it.each(['view-2', 'view-1'])('keeps the new editor on %s focused when a previous save completes', async next => {
       const user = userEvent.setup()
       const { data, savedView } = setup({ resource })
@@ -445,6 +495,79 @@ describe('editing a saved view', () => {
       ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
   })
 
+  it.each(['Clear all filters', 'Remove Lead filter', 'Lead operator'])('locks project filters during Save and releases %s after refusal', async action => {
+    const user = userEvent.setup()
+    const lead = { id: 'lead', field: 'lead', fieldLabel: 'Lead', operator: 'is', values: [{ id: teammate.id, label: teammate.displayName }] }
+    const { data, savedView } = setup({ resource: 'projects', filters: [lead] })
+    let refuse!: () => void
+    const update = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockRejectedValue(new Error('Refused'))
+    render(<I18nProvider><ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey}
+      customerData={data} savedView={savedView} editingView onUpdateSavedView={update}/></I18nProvider>)
+    fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'Renamed' } })
+    const save = () => user.click(screen.getByRole('button', { name: 'Save' }))
+    const bar = () => screen.getByLabelText('Applied project filters')
+    const change = async () => {
+      fireEvent.click(within(bar()).getByRole('button', { name: action }))
+      if (action === 'Lead operator') fireEvent.click(await screen.findByRole('menuitemradio', { name: 'is not' }))
+    }
+    await save()
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+    expect.soft(bar().closest('[inert]')).not.toBeNull()
+    await change()
+    await act(async () => refuse())
+    await save()
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+    expect(bar().closest('[inert]')).toBeNull()
+    await change()
+    await save()
+    expect(update.mock.calls[2][1].filters).toEqual(action === 'Lead operator' ? [{ ...lead, operator: 'isNot' }] : [])
+  })
+
+  it.each(['pending', 'confirming'])('keeps a personal insight until Create succeeds (%s)', async mode => {
+    const user = userEvent.setup()
+    const { data, savedView } = setup()
+    const key = 'flow:saved-view:__new-view:insights'
+    localStorage.setItem(key + '-intro', 'dismissed')
+    let refuse!: () => void, complete!: (view: SavedView) => void, confirm!: (value: boolean) => void
+    const create = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockReturnValueOnce(new Promise<SavedView>(resolve => { complete = resolve }))
+    const ask = vi.spyOn(dialogs, 'confirmAction').mockResolvedValue(true)
+    const success = vi.spyOn(toast, 'success').mockReturnValue('success')
+    onTestFinished(() => { ask.mockRestore(); success.mockRestore() })
+    render(<MemoryRouter>{page(data, { creatingView: true, onCreateSavedView: create })}</MemoryRouter>)
+    const submit = () => user.click(screen.getByRole('button', { name: 'Create view' }))
+    const publish = () => screen.getByRole('button', { name: 'Save current insight' })
+    if (mode === 'pending') await submit()
+    await user.click(screen.getByRole('button', { name: /^Open insights$/i }))
+    await user.click(screen.getByRole('button', { name: 'Slice' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Assignee' }))
+    const personal = localStorage.getItem(key)
+    expect(JSON.parse(personal!)).toMatchObject({ slice: 'assignee' })
+    if (mode === 'confirming') {
+      ask.mockReturnValueOnce(new Promise<boolean>(resolve => { confirm = resolve }))
+      await user.click(publish())
+      await submit()
+      await act(async () => confirm(true))
+    } else {
+      expect.soft(publish()).toBeDisabled()
+      await user.click(publish())
+      expect.soft(ask).not.toHaveBeenCalled()
+    }
+    expect.soft(success).not.toHaveBeenCalled()
+    expect(localStorage.getItem(key)).toBe(personal)
+    await act(async () => refuse())
+    expect(publish()).toBeEnabled()
+    await user.click(publish())
+    expect(localStorage.getItem(key)).toBe(personal)
+    expect(success).not.toHaveBeenCalled()
+    await submit()
+    expect(create.mock.calls[1][0].insights).toMatchObject({ slice: 'assignee' })
+    await act(async () => complete({ ...savedView, ...create.mock.calls[1][0] }))
+    expect(localStorage.getItem(key)).toBeNull()
+  })
+
   it.each(['bucket', 'bucket wide', 'clear', 'F', 'Shift+V'])('locks %s outside the draft until a refused save releases it', async action => {
     const media = window.matchMedia.bind(window)
     const desktop = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY || (action === 'bucket wide' && query === '(min-width: 801px)') }))
@@ -541,6 +664,70 @@ describe('editing a saved view', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     expect(update).not.toHaveBeenCalled()
     expect(finish).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['orderDirection', ['orderCompletedByRecency', 'showSubIssues', 'showEmptyGroups', 'showEmptyRows', 'nestedSubIssues', 'showTriageIssues', 'showArchived', 'showSubTeamIssues']],
+    ['orderingDirection', ['showEmptyGroups', 'showEmptyRows', 'onlyLeadTeamProjects']],
+  ] as const)('compares every display switch for %s with an unset switch', (direction, switches) => {
+    for (const key of switches) {
+      expect(displayEdits({}, { [key]: false }, direction)).toEqual({})
+      expect(displayEdits({ [key]: false }, {}, direction)).toEqual({})
+      expect(displayEdits({}, { [key]: true }, direction)).toEqual({ [key]: true })
+      expect(displayEdits({ [key]: true }, { [key]: false }, direction)).toEqual({ [key]: false })
+    }
+  })
+
+  it.each([false, true])('keeps shared empty project rows after undoing the personal toggle, rename %s', async rename => {
+    const user = userEvent.setup()
+    const display = { layout: 'board', grouping: 'Status', subGrouping: 'Team', properties: [] }
+    localStorage.setItem('flow:projects:view:workspace:workspace:view-1', JSON.stringify(display))
+    const { data, savedView } = setup({ resource: 'projects', display: { ...display, showEmptyRows: true } })
+    const update = vi.fn().mockResolvedValue(savedView)
+    render(<I18nProvider><ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey}
+      customerData={data} savedView={savedView} editingView onUpdateSavedView={update}/></I18nProvider>)
+    const name = screen.getByLabelText('View name')
+    await user.click(within(name.closest('section')!).getByRole('button', { name: 'Display options' }))
+    const rows = screen.getByRole('checkbox', { name: 'Show empty rows' })
+    expect(rows).not.toBeChecked()
+    await user.click(rows)
+    expect(rows).toBeChecked()
+    await user.click(rows)
+    expect(rows).not.toBeChecked()
+    await user.keyboard('{Escape}')
+    if (rename) fireEvent.change(name, { target: { value: 'Renamed' } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    if (rename) expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+    else expect(update).not.toHaveBeenCalled()
+    expect(name).not.toBeInTheDocument()
+  })
+
+  it.each(['unchanged', 'rename', 'property'])('keeps restored hidden board columns personal on %s', async edit => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const display = { layout: 'board', grouping: 'priority', properties: [], hiddenGroupIds: [] }
+    const { data, savedView } = setup({ display })
+    const hiddenGroupIds = ['priority-2', 'priority-4']
+    localStorage.setItem(key, JSON.stringify({ hiddenGroupIds }))
+    const update = vi.fn().mockResolvedValue(savedView)
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    const hidden = screen.getByRole('region', { name: 'Hidden columns' })
+    await user.click(within(hidden).getByRole('button', { name: /High/ }))
+    const column = screen.getByRole('listitem', { name: 'High' })
+    await user.click(within(column).getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Hide column' }))
+    expect(JSON.parse(localStorage.getItem(key)!).hiddenGroupIds).toEqual([...hiddenGroupIds].reverse())
+    if (edit === 'rename') fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'New' } })
+    if (edit === 'property') {
+      await user.click(screen.getByRole('button', { name: 'Display options' }))
+      await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+      await user.keyboard('{Escape}')
+    }
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    if (edit === 'unchanged') expect(update).not.toHaveBeenCalled()
+    else expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, edit === 'rename' ? { name: 'New' } : { display: { ...display, properties: ['priority'] } })
+    expect(screen.queryByLabelText('View name')).toBeNull()
+    expect(new Set(JSON.parse(localStorage.getItem(key)!).hiddenGroupIds)).toEqual(new Set(hiddenGroupIds))
   })
 
   it.each([true, false])('keeps only untouched personal display settings after saving Priority, personal board %s', async board => {

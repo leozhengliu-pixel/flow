@@ -20,7 +20,7 @@ import { issuePageHierarchy, nestedIssuePage, nestedPageLines, offsetIndex, type
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
-import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
+import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, issueGroupLabel, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
 import { pagedGroupFilter, pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
 import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssueListCache, type IssueListGroup } from './paged-issue-list-cache'
 import { ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
@@ -937,11 +937,11 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       }
       const options = rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }
       return <BoardPickerProvider value={options}><div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
-        {visibleBoardGroups.map(group => {
+        {visibleBoardGroups.map((group, index) => {
           const groupData = descriptor(group)
-          const columnLabel = groupData.translatableLabel ? translate(groupData.label) : groupData.label
-          return <VisibleIssueColumn key={group.value} label={columnLabel}>
-          <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
+          const titleId = `${id}-column-${index}`
+          return <VisibleIssueColumn key={group.value} titleId={titleId} label={issueGroupLabel(groupData, translate)} generated={groupData.translatableLabel}>
+          <IssueBoardGroupHeader titleId={titleId} group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
           <div className={boardStyles.cards} data-virtualized={group.count > 0 || undefined} style={{ display: 'flex', flexDirection: 'column' }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
             {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} computeItemKey={index => itemKey(group.value, index)} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
@@ -1027,7 +1027,7 @@ function LastContent({ content, loading, epoch }: { content: ReactNode; loading:
     loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
 }
 
-function VisibleIssueColumn({ label, children }: { label: string; children: ReactNode }) {
+function VisibleIssueColumn({ label, titleId, generated, children }: { label: string; titleId: string; generated?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   useLayoutEffect(() => {
@@ -1042,7 +1042,7 @@ function VisibleIssueColumn({ label, children }: { label: string; children: Reac
     observer.observe(column)
     return () => observer.disconnect()
   }, [])
-  return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={label} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>
+  return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={generated ? label : undefined} aria-labelledby={titleId} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong id={titleId} data-i18n-ignore>{label}</strong></header>}</section>
 }
 
 function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, mode: 'rows' | 'points' | 'filter' = 'rows') {

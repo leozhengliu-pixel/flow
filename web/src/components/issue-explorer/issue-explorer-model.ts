@@ -1,3 +1,4 @@
+import { pullRequestSummary } from '@/components/issues-split-view/issue-widget-adornments.model'
 import { sameJsonValue } from '@/lib/same-json-value'
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
@@ -165,7 +166,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     hasLinks: (issue.attachments?.length??0) > 0,
     linkCount: issue.attachments?.length ?? 0,
     pullRequestCount: issuePullRequests.length,
-    pullRequestLifecycle: resolveExplorerPullRequestLifecycle(issuePullRequests),
+    ...pullRequestSummary(issuePullRequests),
     blockedByCount: (issue.relations ?? []).filter(relation => relation.type === 'blocked_by').length,
     blockingCount: (issue.relations ?? []).filter(relation => relation.type === 'blocks').length,
     blockedByIds: (issue.relations ?? []).filter(relation => relation.type === 'blocked_by').map(relation => relation.relatedIssueId),
@@ -188,20 +189,6 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     ...issueHierarchyFields(issue, issues, issuesById, data),
     sortOrder: issue.sortOrder,
   }
-}
-
-
-function resolveExplorerPullRequestLifecycle(
-  reviews: Array<{ status: string; draft?: boolean }>,
-): MyIssuesRowData['pullRequestLifecycle'] {
-  if (!reviews.length) return undefined
-  const statuses = reviews.map(review =>
-    review.draft && review.status === 'open' ? 'draft' : review.status,
-  ) as NonNullable<MyIssuesRowData['pullRequestLifecycle']>[]
-  for (const status of ['merged', 'closed', 'approved', 'inReview', 'open', 'draft'] as const) {
-    if (statuses.includes(status)) return status
-  }
-  return statuses[0]
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */

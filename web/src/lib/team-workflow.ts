@@ -3,6 +3,16 @@ import { statusGroupId } from '@/lib/status-groups'
 
 export type WorkflowData = Pick<BootstrapData, 'states'> & Partial<Pick<BootstrapData, 'teamSettings'>>
 
+export function workflowStateName(state: { id: string; type: string; name: string }, t: (source: string) => string) {
+  const { id, type, name } = state
+  const builtIn = (type === 'backlog' && (name === 'Backlog' || (id === 'triage' && name === 'Triage')))
+    || (type === 'unstarted' && name === 'Todo')
+    || (type === 'started' && (name === 'In Progress' || name === 'In progress'))
+    || (type === 'completed' && name === 'Done')
+    || (type === 'canceled' && (name === 'Canceled' || name === 'Duplicate'))
+  return builtIn ? t(name) : name
+}
+
 /**
  * The team's effective workflow: a team that inherits its parent's statuses uses the
  * parent's workflow, a team with its own statuses uses those, and any other team uses

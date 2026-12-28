@@ -9,7 +9,7 @@ import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { FlowTooltip } from '@/components/ui/tooltip'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import type { MyIssuesDisplayOptions, MyIssuesGrouping, MyIssuesOrdering, MyIssuesProperty } from './my-issues-surface'
-import { GROUPING_LABELS, ORDERING_LABELS, chooseLabelGroup, defaultOrderDirection, defaultSubLabelGroupId, type LabelGroupOption } from '@/components/issue-explorer/issue-grouping'
+import { issueGroupLabel, type IssueGroupSummary, GROUPING_LABELS, ORDERING_LABELS, chooseLabelGroup, defaultOrderDirection, defaultSubLabelGroupId, type LabelGroupOption } from '@/components/issue-explorer/issue-grouping'
 import styles from './my-issues-display-menu.module.css'
 
 export interface MyIssuesDisplayMenuProps {
@@ -29,7 +29,7 @@ export interface MyIssuesDisplayMenuProps {
   /** Surfaces without an issue preview pane cannot offer the split layout. */
   hideSplit?: boolean
   /** Current groups for the Group ordering panel (the reference app ViewOptionsGroupsPanel): hide / show each group. */
-  groups?: { id: string; label: string; count: number }[]
+  groups?: IssueGroupSummary[]
   /** Parent labels offered by the "Label group" grouping; the grouping is hidden without any. */
   labelGroupOptions?: LabelGroupOption[]
   /** Footer actions (the reference app "Reset to view default" / "Save as default for view"). */
@@ -252,8 +252,8 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
             {groups.map(group => {
               const hidden = options.hiddenGroupIds.includes(group.id)
               // Generated group names (Focus buckets, default statuses) translate like the list headers; other names are data.
-              const groupLabel = t(group.label)
-              return <button key={group.id} type="button" className={styles.groupToggle} data-hidden={hidden || undefined} aria-pressed={!hidden} aria-label={`${hidden ? t('Show group') : t('Hide group')} ${groupLabel}`} onClick={() => change({ hiddenGroupIds: hidden ? options.hiddenGroupIds.filter(id => id !== group.id) : [...options.hiddenGroupIds, group.id] })}>
+              const groupLabel = issueGroupLabel(group, t)
+              return <button key={group.id} type="button" data-i18n-ignore className={styles.groupToggle} data-hidden={hidden || undefined} aria-pressed={!hidden} aria-label={`${hidden ? t('Show group') : t('Hide group')} ${groupLabel}`} onClick={() => change({ hiddenGroupIds: hidden ? options.hiddenGroupIds.filter(id => id !== group.id) : [...options.hiddenGroupIds, group.id] })}>
                 {hidden ? <EyeOff size={13}/> : <Eye size={13}/>}<span data-i18n-ignore>{groupLabel}</span><small>{group.count}</small>
               </button>
             })}
