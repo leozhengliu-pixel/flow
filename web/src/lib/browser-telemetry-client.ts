@@ -1,3 +1,4 @@
+import { fetchKeepalive } from './keepalive'
 import { onCLS, onINP, onLCP, onTTFB } from 'web-vitals'
 import { parseAppRoute } from './app-routes'
 import type { BrowserMeasurement } from './browser-telemetry'
@@ -90,7 +91,7 @@ export function startBrowserTelemetry(endpoint: '/api/telemetry', onStop: () => 
         dropped = 0
       }
       // The same-origin intake authenticates with the existing session.
-      void fetch(endpoint, {
+      void fetchKeepalive(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(rows),

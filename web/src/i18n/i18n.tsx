@@ -1,6 +1,7 @@
 /* oxlint-disable react/only-export-components -- locale hooks and components share one provider contract. */
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import { ClientStorage } from '@/lib/client-storage'
 import { SelectControl } from '@/components/ui/select-control'
 
 import { initialLocale, LOCALE_STORAGE_KEY, type AppLocale } from './locale'
@@ -39,7 +40,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   const [dictionaryReady, setDictionaryReady] = useState(isChineseDictionaryLoaded)
   const setLocale = useCallback((next: AppLocale) => {
     const apply = () => {
-      localStorage.setItem(LOCALE_STORAGE_KEY, next)
+      ClientStorage.setString(LOCALE_STORAGE_KEY, next)
       setLocaleState(next)
     }
     // Switch only once the Chinese dictionary has arrived so the UI never shows a half-translated state.
