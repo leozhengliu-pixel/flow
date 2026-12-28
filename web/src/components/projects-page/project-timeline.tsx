@@ -72,6 +72,7 @@ export type ProjectTimelineProps = {
   renderCells?: (project: ProjectPageItem) => ReactNode
   renderGroupIcon?: (group: ProjectDataGroup) => ReactNode
   /** A group's title (a label's "Group › Label", translated generated names); its plain name otherwise. */
+  groupTitle?: (group: ProjectDataGroup) => string
   renderGroupName?: (group: ProjectDataGroup) => ReactNode
   groupCount?: (group: ProjectDataGroup) => number
   /**
@@ -105,7 +106,7 @@ function usePhoneTimeline() {
   return useSyncExternalStore(subscribePhoneTimeline, () => window.matchMedia(PHONE_TIMELINE_QUERY).matches, () => false)
 }
 
-export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange, onOpenProject, onOpenMilestone, onProjectVisualChange, onUpdateProject, onUpdateMilestone, onCreateDependency, renderCells, renderGroupIcon, renderGroupName, renderGroupHeader, groupCount, today: todayProp }: ProjectTimelineProps) {
+export function ProjectTimeline({ groups, groupTitle, grouping, zoom: zoomProp, onZoomChange, onOpenProject, onOpenMilestone, onProjectVisualChange, onUpdateProject, onUpdateMilestone, onCreateDependency, renderCells, renderGroupIcon, renderGroupName, renderGroupHeader, groupCount, today: todayProp }: ProjectTimelineProps) {
   const globalDates = useContext(ProjectWindowTimelineContext)
   const { t, locale } = useI18n()
   const phone = usePhoneTimeline()
@@ -139,7 +140,7 @@ export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange
   const todayLabel = useMemo(() => today.toLocaleDateString(locale, { month: 'short', day: 'numeric' }), [locale, today])
 
   const rows = useMemo(() => {
-    const flat = groups.flatMap(group => group.subgroups?.length ? group.subgroups.map(subgroup => ({ ...subgroup, path: `${group.id}:${subgroup.id}`, name: `${group.name} / ${subgroup.name}` })) : [{ ...group, path: group.id }])
+    const flat = groups.flatMap(group => group.subgroups?.length ? group.subgroups.map(subgroup => ({ ...subgroup, path: `${group.id}:${subgroup.id}`, name: `${groupTitle?.(group) ?? group.name} / ${groupTitle?.(subgroup) ?? subgroup.name}` })) : [{ ...group, path: group.id }])
     const output: Row[] = []
     const byKey = new Map<string, number>()
     const projectRows: number[] = []
@@ -162,7 +163,7 @@ export function ProjectTimeline({ groups, grouping, zoom: zoomProp, onZoomChange
       }
     }
     return { rows: output, height: y, byKey, projectRows, projectOrder }
-  }, [groups, grouping, GROUP_ROW_HEIGHT, renderGroupHeader, collapsedGroups])
+  }, [groups, groupTitle, grouping, GROUP_ROW_HEIGHT, renderGroupHeader, collapsedGroups])
 
   const dateBounds = useMemo(() => timelineDateBounds((function* () {
     for (const value of globalDates ?? []) {

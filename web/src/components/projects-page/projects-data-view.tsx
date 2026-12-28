@@ -1,3 +1,4 @@
+import { defaultProjectStatuses, isBuiltInProjectStatus } from '@/lib/project-status'
 import { ScopedFlowTooltip } from '@/components/ui/tooltip'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { GroupPathChevron } from '@/components/my-issues/my-issues-list'
@@ -175,13 +176,7 @@ const PROPERTY_OPTIONS: Record<ProjectProperty, ProjectPropertyOption[]> = {
     { label: 'End of this month', value: 'month' },
     { label: 'Custom…', value: 'custom' },
   ],
-  status: [
-    { label: 'Backlog', shortcut: '1', statusType: 'backlog', value: 'Backlog' },
-    { label: 'Planned', shortcut: '2', statusType: 'planned', value: 'Planned' },
-    { label: 'In Progress', shortcut: '3', statusType: 'started', value: 'In Progress' },
-    { label: 'Completed', shortcut: '4', statusType: 'completed', value: 'Completed' },
-    { label: 'Canceled', shortcut: '5', statusType: 'canceled', value: 'Canceled' },
-  ],
+  status: defaultProjectStatuses,
 }
 
 type ProjectListEntry =
@@ -328,7 +323,7 @@ export function ProjectsDataView({
 
   const renderTimelineCells = (project: ProjectPageItem) => <ProjectTimelineCells onOpenUpdates={onOpenProjectUpdates} onPropertyChange={onPropertyChange} project={project} propertyOptions={propertyOptions} visible={visible}/>
 
-  if (layout === 'timeline') return <div className="lp-project-timeline-shell"><ProjectTimeline grouping={grouping} groupCount={projectCount} groups={groups} onCreateDependency={onCreateProjectDependency} onOpenMilestone={onOpenMilestone} onOpenProject={onOpenProject} onProjectVisualChange={onProjectVisualChange} onUpdateMilestone={onUpdateMilestone} onUpdateProject={onUpdateProject} onZoomChange={onTimelineZoomChange} renderCells={renderTimelineCells} renderGroupName={group => <ProjectGroupName groupId={group.id} name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/>} renderGroupIcon={group => <ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} compact name={group.name} propertyOptions={propertyOptions}/>} renderGroupHeader={grouping === 'No grouping' ? undefined : (group, { collapsed, onToggle }) => <ProjectGroupHeader groupId={group.id} collapsed={collapsed} color={group.color} bare={group.bare} count={projectCount(group)} labelColor={group.labelColor} labelPrefix={group.labelPrefix} name={group.name} onCreate={() => onCreateProject?.(projectCreateStatus(group.name, grouping === 'Status', propertyOptions))} onToggle={onToggle} propertyOptions={propertyOptions}/>} zoom={timelineZoom}/>{hasMore && <button className="lp-project-timeline__load-more" disabled={loadingMore} onClick={onLoadMore} type="button">{loadingMore ? 'Loading…' : 'Load more projects'}</button>}</div>
+  if (layout === 'timeline') return <div className="lp-project-timeline-shell"><ProjectTimeline groupTitle={group => projectGroupTitle(group.id, group.name, t, propertyOptions)} grouping={grouping} groupCount={projectCount} groups={groups} onCreateDependency={onCreateProjectDependency} onOpenMilestone={onOpenMilestone} onOpenProject={onOpenProject} onProjectVisualChange={onProjectVisualChange} onUpdateMilestone={onUpdateMilestone} onUpdateProject={onUpdateProject} onZoomChange={onTimelineZoomChange} renderCells={renderTimelineCells} renderGroupName={group => <ProjectGroupName groupId={group.id} name={group.name} prefix={group.labelPrefix} propertyOptions={propertyOptions}/>} renderGroupIcon={group => <ProjectGroupStatus color={group.color} labelColor={group.labelColor} bare={group.bare} compact name={group.name} propertyOptions={propertyOptions}/>} renderGroupHeader={grouping === 'No grouping' ? undefined : (group, { collapsed, onToggle }) => <ProjectGroupHeader groupId={group.id} collapsed={collapsed} color={group.color} bare={group.bare} count={projectCount(group)} labelColor={group.labelColor} labelPrefix={group.labelPrefix} name={group.name} onCreate={() => onCreateProject?.(projectCreateStatus(group.name, grouping === 'Status', propertyOptions))} onToggle={onToggle} propertyOptions={propertyOptions}/>} zoom={timelineZoom}/>{hasMore && <button className="lp-project-timeline__load-more" disabled={loadingMore} onClick={onLoadMore} type="button">{loadingMore ? 'Loading…' : 'Load more projects'}</button>}</div>
 
   const customerSettings = groups.flatMap(group => [...group.projects, ...(group.subgroups ?? []).flatMap(subgroup => subgroup.projects)]).find(project => project.customerSettings)?.customerSettings
   const renderProject = (project: ProjectPageItem, focusKey: string) => <ProjectListRow
@@ -799,7 +794,7 @@ function projectGroupTitle(id: string, name: string, t: (source: string) => stri
   if (id === 'all-projects' || EMPTY_GROUP_IDS.has(id) || /^(statustype|priority|health)-/.test(id)) return t(name)
   if (id.startsWith('status-')) {
     const status = options?.status?.find(option => option.value === name)
-    if (PROPERTY_OPTIONS.status.some(option => option.value.toLowerCase() === name.toLowerCase() && (!status || status.statusType === option.statusType))) return t(name)
+    if (isBuiltInProjectStatus(name, status?.statusType)) return t(name)
   }
   return name
 }
