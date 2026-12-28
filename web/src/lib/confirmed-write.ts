@@ -74,21 +74,25 @@ export function updatedMilestone(held: ProjectMilestone | undefined, milestone: 
   return held && isOlderTimestamp(milestone.updatedAt, held.updatedAt) ? held : milestone
 }
 
-/**
- * An edited project as the answer names it. The server leaves its teams and
- * links out of the answer when it could not read them again; the sent or the
- * held ones then stay.
- */
-export function updatedProject(held: Project, project: Project, sent: SentProjectLinks): Project {
+export function updatedMilestones(held: Project, project: Project) {
   // Milestone saves update the child independently of the held project timestamp.
   let milestones = project.milestones
   if (held.milestones?.length && milestones?.length) {
     const saved = new Map(held.milestones.map(item => [item.id, item]))
     milestones = milestones.map(item => updatedMilestone(saved.get(item.id), item))
   }
+  return milestones
+}
+
+/**
+ * An edited project as the answer names it. The server leaves its teams and
+ * links out of the answer when it could not read them again; the sent or the
+ * held ones then stay.
+ */
+export function updatedProject(held: Project, project: Project, sent: SentProjectLinks): Project {
   return {
     ...project,
-    milestones,
+    milestones: updatedMilestones(held, project),
     teamIds: project.teamIds ?? sent.teamIds ?? held.teamIds,
     initiatives: project.initiatives ?? sent.initiatives ?? held.initiatives,
     dependencyIds: project.dependencyIds ?? sentDependencyIds(sent) ?? held.dependencyIds,

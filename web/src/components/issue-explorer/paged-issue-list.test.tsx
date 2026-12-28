@@ -1331,21 +1331,26 @@ describe('server-backed issue groups', () => {
     const view = (issues: ReturnType<typeof makeIssue>[]) => <I18nProvider><PagedIssueList data={{ ...data, issues }} query={{ groupBy: 'status' }} onOpenIssueRecord={vi.fn()}/></I18nProvider>
     const { rerender } = render(view([]))
     expect(listIssueRecords).toHaveBeenCalledTimes(1)
-    // Three writers' issues arrive over realtime while the slow first page is still in flight.
-    for (let index = 0; index < 3; index++) {
-      rerender(view(Array.from({ length: index + 1 }, (_, item) => makeIssue({ id: `issue-live-${item}`, title: `Live write ${item}` }))))
-      await act(() => new Promise(resolve => setTimeout(resolve, 120)))
-    }
-    expect(signals[0].aborted).toBe(false)
-    expect(listIssueRecords).toHaveBeenCalledTimes(1)
-    await act(async () => resolveFirst({ items: [first], hasMore: false, total: -1 }))
-    expect(await screen.findByRole('button', { name: 'First row' })).toBeVisible()
-    // The writes that arrived meanwhile are applied by one follow-up refresh, which keeps the loaded rows on screen.
-    expect(await screen.findByRole('button', { name: 'Live write 2' })).toBeVisible()
-    expect(screen.getByRole('button', { name: 'First row' })).toBeVisible()
-    // The first page and one in-place re-fetch of it: nothing was started over.
-    expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
-    expect(listIssueRecords).toHaveBeenCalledTimes(2)
+    vi.useFakeTimers()
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    try {
+      // Three writers' issues arrive over realtime while the slow first page is still in flight.
+      for (let index = 0; index < 3; index++) {
+        rerender(view(Array.from({ length: index + 1 }, (_, item) => makeIssue({ id: `issue-live-${item}`, title: `Live write ${item}` }))))
+        await advance(120)
+      }
+      expect(signals[0].aborted).toBe(false)
+      expect(listIssueRecords).toHaveBeenCalledTimes(1)
+      await act(async () => resolveFirst({ items: [first], hasMore: false, total: -1 }))
+      expect(screen.getByRole('button', { name: 'First row' })).toBeVisible()
+      // The writes that arrived meanwhile are applied by one follow-up refresh, which keeps the loaded rows on screen.
+      await advance(80)
+      expect(screen.getByRole('button', { name: 'Live write 2' })).toBeVisible()
+      expect(screen.getByRole('button', { name: 'First row' })).toBeVisible()
+      // The first page and one in-place re-fetch of it: nothing was started over.
+      expect(listIssueRecordGroups).toHaveBeenCalledTimes(2)
+      expect(listIssueRecords).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
   })
 
   it('still abandons a first load when permissions change during it', async () => {

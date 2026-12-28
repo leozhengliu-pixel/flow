@@ -3,9 +3,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, useLocation, useNavigate } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ProjectsPage } from '@/components/projects-page/projects-page'
 import { I18nProvider } from '@/i18n/i18n'
+import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
 import { parseAppRoute, projectsSavedViewPath, workspaceSavedViewPath } from '@/lib/app-routes'
 import { makeBootstrap, makeIssue, project, teammate } from '@/test/fixtures'
 import type { BootstrapData, SavedView, SavedViewMutationInput } from '@/types/flow'
@@ -203,6 +204,59 @@ describe('editing a saved view', () => {
       expect(screen.getByText('Type').closest('[role="combobox"]')).toBeVisible()
     })
 
+    it.each([['grouping', true], ['grouping', false], ['subGrouping', true], ['subGrouping', false]] as const)('keeps a personal %s private after discarding a label group, rename %s', async (level, rename) => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const display = { grouping: issues ? 'team' : 'Team', [level]: issues ? 'status' : 'Status', properties: [] }
+      localStorage.setItem(key, JSON.stringify({ ...display, [level]: issues ? 'priority' : 'Priority' }))
+      const open = async (changes: Partial<SavedView> = {}) => {
+        const card = editor({ display, ...changes }, [{ name: 'Stage', id: 'stage', color: '#123456', createdAt: '', resourceType: issues ? 'issue' : 'project' }])
+        await user.click(within(card.name.closest('section')!).getByRole('button', { name: 'Display options' }))
+        return card
+      }
+      const control = () => within(screen.getByText(level === 'grouping' ? 'Grouping' : 'Sub-grouping').parentElement!).getByRole('combobox')
+      const { name, update, unmount } = await open()
+      expect(control()).toHaveTextContent('Priority')
+      for (const option of ['Label group', 'Priority']) {
+        await user.click(control())
+        await user.click(screen.getByRole('option', { name: option }))
+      }
+      await user.keyboard('{Escape}')
+      if (!rename) {
+        await user.click(screen.getByRole('button', { name: 'Save' }))
+        expect(update).not.toHaveBeenCalled()
+        expect(name).not.toBeInTheDocument()
+        return
+      }
+      fireEvent.change(name, { target: { value: 'Renamed' } })
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: 'Renamed' })
+      unmount()
+      localStorage.removeItem(key)
+      await open(update.mock.calls[0][1])
+      expect(control()).toHaveTextContent('Status')
+    })
+
+    it.each(['Renamed', ''])('keeps restored personal columns when saving "%s" after a shared change', async value => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const properties = issues ? ['priority', 'assignee'] : ['Priority', 'Lead']
+      localStorage.setItem(key, JSON.stringify({ properties }))
+      const { name, update, receive } = editor({ display: { properties: [issues ? 'status' : 'Status'] } })
+      await user.click(within(name.closest('section')!).getByRole('button', { name: 'Display options' }))
+      for (const pressed of [true, false]) await user.click(screen.getByRole('button', { name: 'Priority', pressed }))
+      await user.keyboard('{Escape}')
+      fireEvent.change(name, { target: { value } })
+      receive({ display: { properties: [issues ? 'labels' : 'Labels'] } })
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      if (value) expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { name: value })
+      else expect(update).not.toHaveBeenCalled()
+      expect(name).not.toBeInTheDocument()
+      expect(new Set(JSON.parse(localStorage.getItem(key)!).properties)).toEqual(new Set(properties))
+    })
+
     it('saves the personal sort field when reversing its direction', async () => {
       const user = userEvent.setup()
       const issues = resource === 'issues'
@@ -336,6 +390,46 @@ describe('editing a saved view', () => {
       ? { icon: 'Rocket', color: '#654321' } : { icon: 'Automation', color: '#f2c94c' })
   })
 
+  it.each(['bucket', 'bucket wide', 'clear', 'F', 'Shift+V'])('locks %s outside the draft until a refused save releases it', async action => {
+    const media = window.matchMedia.bind(window)
+    const desktop = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...media(query), matches: query === DESKTOP_LAYOUT_QUERY || (action === 'bucket wide' && query === '(min-width: 801px)') }))
+    onTestFinished(() => { desktop.mockRestore() })
+    const { data, savedView } = setup({ filters: [urgent] })
+    if (action === 'clear') data.issues = data.issues.filter(issue => issue.priority !== 1)
+    let refuse!: () => void
+    const update = vi.fn().mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error('Refused')) }))
+      .mockRejectedValue(new Error('Refused'))
+    render(page(data, { savedView, editingView: true, onUpdateSavedView: update }))
+    fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'Renamed' } })
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    const button = () => action.startsWith('bucket') ? within(screen.getByRole('tabpanel', { name: 'Assignees' })).getByRole('button')
+      : screen.getByRole('button', { name: 'Clear Filters' })
+    const key = () => fireEvent.keyDown(document.body, action === 'F' ? { key: 'f' } : { key: 'V', shiftKey: true })
+    const shortcut = action === 'F' || action === 'Shift+V'
+    save()
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+    if (shortcut) expect(key()).toBe(true)
+    else {
+      const control = button()
+      fireEvent.click(control)
+      expect.soft(control).toBeDisabled()
+    }
+    await act(async () => refuse())
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(update.mock.calls[1]).toEqual(update.mock.calls[0])
+    if (shortcut) {
+      expect(key()).toBe(false)
+      if (action === 'F') expect(await screen.findByRole('option', { name: 'Priority' })).toBeVisible()
+      else expect(await screen.findByRole('combobox', { name: 'Grouping' })).toBeVisible()
+    } else {
+      expect(button()).toBeEnabled()
+      fireEvent.click(button())
+      if (action.startsWith('bucket')) expect(screen.getByRole('button', { name: 'Assignee values' })).toBeVisible()
+      else expect(screen.getByText('High one')).toBeVisible()
+    }
+  })
+
   it('locks the clear filters shortcut until a refused save releases the draft', async () => {
     const { data, savedView } = setup({ filters: [urgent] })
     let refuse!: () => void
@@ -425,6 +519,114 @@ describe('editing a saved view', () => {
     expect(JSON.parse(localStorage.getItem(key) ?? 'null')).toEqual(board ? { layout: 'board' } : null)
     localStorage.removeItem(key)
     await reopen('List')
+  })
+
+  it.each([false, true])('reconciles the personal display after leaving during Save, replaced %s', async replaced => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { grouping: 'status', properties: [] } })
+    const url = workspaceSavedViewPath(data.workspace.urlKey, savedView.id)
+    let release!: (view: SavedView) => void
+    const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+    const saved = { ...savedView, display: { ...savedView.display, properties: ['priority'] } }
+    function RoutedView() {
+      const { pathname } = useLocation()
+      const navigate = useNavigate()
+      if (pathname === '/') return <Link to={url}>Reopen view</Link>
+      if (pathname === url) return page(data, { savedView: { ...saved, display: { ...saved.display, grouping: 'assignee' } } })
+      return <><Link to="/">Leave editor</Link>{page(data, {
+        savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: () => void navigate(url),
+      })}</>
+    }
+    render(<MemoryRouter initialEntries={[url + '/edit']}><RoutedView/></MemoryRouter>)
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { display: saved.display })
+    await user.click(screen.getByText('Leave editor'))
+    const replacement = JSON.stringify({ grouping: 'priority' })
+    if (replaced) localStorage.setItem(key, replacement)
+    await act(async () => release(saved))
+    expect(screen.getByText('Reopen view')).toBeVisible()
+    expect(localStorage.getItem(key)).toBe(replaced ? replacement : null)
+    await user.click(screen.getByText('Reopen view'))
+    await open()
+    expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent(replaced ? 'Priority' : 'Assignee')
+    expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+  })
+
+  it.each(['reset', 'replacement'])("respects another tab's %s when a display save completes", async change => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { layout: 'list', properties: [] } })
+    localStorage.setItem(key, JSON.stringify({ layout: 'board' }))
+    let release!: (view: SavedView) => void
+    const update = vi.fn(() => new Promise<SavedView>(resolve => { release = resolve }))
+    const finish = vi.fn()
+    const editor = render(page(data, { savedView, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: finish }))
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.keyboard('{Escape}')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    const display = { ...savedView.display, properties: ['priority'] }
+    expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { display })
+    const other = render(page(data, { savedView }))
+    await user.click(within(other.container).getByRole('button', { name: 'Display options' }))
+    await user.click(screen.getByRole('button', { name: /^Reset/ }))
+    other.unmount()
+    if (change === 'replacement') localStorage.setItem(key, JSON.stringify({ grouping: 'assignee' }))
+    const expected = localStorage.getItem(key)
+    if (change === 'reset') expect(expected).toBeNull()
+    await act(async () => release({ ...savedView, display }))
+    expect(finish).toHaveBeenCalledOnce()
+    expect(localStorage.getItem(key)).toBe(expected)
+    editor.unmount()
+    render(page(data, { savedView: { ...savedView, display } }))
+    await open()
+    expect(screen.getByRole('tab', { name: 'List' })).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+    if (change === 'replacement') expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent('Assignee')
+  })
+
+  it.each([true, false])('checks the submitted personal display when a default finishes, later edit %s', async edited => {
+    const user = userEvent.setup()
+    const key = 'workspace:issue-explorer:view:view-1:display'
+    const { data, savedView } = setup({ scope: 'workspace', display: { grouping: 'status', properties: [] } })
+    let release!: (view: SavedView) => void
+    const update = vi.fn().mockReturnValueOnce(new Promise<SavedView>(resolve => { release = resolve })).mockResolvedValue(savedView)
+    const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+    const first = render(page(data, { savedView, onUpdateSavedView: update }))
+    await open()
+    await user.click(screen.getByRole('button', { name: 'Priority', pressed: false }))
+    await user.click(screen.getByRole('button', { name: 'Save as default for view' }))
+    const submitted = { ...savedView, ...update.mock.calls[0][1] }
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual(submitted.display)
+    first.unmount()
+    if (edited) {
+      const other = render(page(data, { savedView: submitted }))
+      await open()
+      await user.click(screen.getByRole('combobox', { name: 'Grouping' }))
+      await user.click(screen.getByRole('option', { name: 'Assignee' }))
+      other.unmount()
+      const editor = render(page(data, { savedView: submitted, editingView: true, onUpdateSavedView: update }))
+      await open()
+      await user.click(screen.getByRole('button', { name: 'Status', pressed: false }))
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledTimes(2)
+      expect(JSON.parse(localStorage.getItem(key)!)).toEqual({ grouping: 'assignee' })
+      editor.unmount()
+    }
+    await act(async () => release(submitted))
+    expect(JSON.parse(localStorage.getItem(key) ?? 'null')).toEqual(edited ? { grouping: 'assignee' } : null)
+    render(page(data, { savedView: { ...savedView, ...update.mock.lastCall![1] } }))
+    await open()
+    expect(screen.getByRole('combobox', { name: 'Grouping' })).toHaveTextContent(edited ? 'Assignee' : 'Status')
+    expect(screen.getByRole('button', { name: 'Priority', pressed: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Status', pressed: edited })).toBeVisible()
   })
 
   it('keeps newer display options while changing layout', async () => {

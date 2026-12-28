@@ -17,14 +17,14 @@ import { customerFilterOptions } from '@/components/issue-explorer/issue-explore
 import type { ProjectCustomerFilterChoice } from './project-customer-filter'
 import { currentProjectMilestone, type indexMilestoneIssueProgress } from '@/components/issue/milestone-progress'
 import { useMilestoneIssueProgress } from '@/components/issue/use-milestone-issue-progress'
-import { savedViewEdits } from '@/components/issue-explorer/saved-view-edits'
+import { displayEdits, savedViewEdits } from '@/components/issue-explorer/saved-view-edits'
 import { SavedViewEditor, SavedViewMenu, type SavedViewTarget } from '@/components/issue-explorer/saved-view-editor'
 import { NewProjectDialog, type NewProjectDraft, type NewProjectMilestoneDraft } from './new-project-dialog'
 import { projectPeopleChoices } from './project-people'
 import { ProjectsDataView, type ProjectAction, type ProjectPageItem, type ProjectProperty, type ProjectPropertyOptions } from './projects-data-view'
 import { ProjectsPageSurface } from './projects-page-surface'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
-import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, projectsDisplayEqual, type ProjectsDisplaySettings } from './projects-display-model'
+import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, type ProjectsDisplaySettings } from './projects-display-model'
 import { ProjectsInsightsSidebar, type ProjectInsightFilter, type ProjectInsightMode } from './projects-insights-sidebar'
 import { projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
 import { ProjectsFilterBar } from './projects-filter-bar'
@@ -1034,7 +1034,7 @@ export function ProjectsPage({
       actions={actions}
       ariaLabel={viewEditor === 'edit' ? 'Edit project view' : 'New project view'}
       mode={viewEditor}
-      settingsChanged={() => !projectsDisplayEqual(view.state.display, openedSettings.display) || view.state.display.timelineZoom !== openedSettings.display.timelineZoom || JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters)}
+      settingsChanged={() => Object.keys(displayEdits(openedSettings.display, view.state.display, 'orderingDirection')).length > 0 || JSON.stringify(savedViewSnapshot().filters) !== JSON.stringify(openedSettings.filters)}
       initialName={viewEditor === 'edit' ? savedView?.name : duplicateFrom?.name ?? ''}
       namePlaceholder="All projects"
       initialDescription={viewEditor === 'edit' ? savedView?.description : duplicateFrom?.description ?? ''}

@@ -240,15 +240,22 @@ it.each([true, false])('reads the summary again when a refresh is announced arou
   const announce = (detail: object) => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, {
     detail: { workspaceKey: data.workspace.urlKey, ...detail },
   }))
-  act(() => { announce({ force: true, eventId: '12' }) })
-  await waitFor(() => expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true'))
-  act(() => {
-    if (removal) announce({ removedIssueIds: ['gone'] })
-    announce({ force: true, eventId: '12' })
-  })
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 400)) })
-  expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true')
-  expect(read).toHaveBeenCalledTimes(removal ? 2 : 1)
+  vi.useFakeTimers()
+  try {
+    act(() => { announce({ force: true, eventId: '12' }) })
+    await advanceSummary()
+    expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true')
+    expect(read).toHaveBeenCalledOnce()
+    act(() => {
+      if (removal) announce({ removedIssueIds: ['gone'] })
+      announce({ force: true, eventId: '12' })
+    })
+    for (const delay of [300, 1100]) {
+      await advanceSummary(delay)
+      expect(screen.getByRole('tabpanel')).not.toHaveAttribute('aria-busy', 'true')
+      expect(read).toHaveBeenCalledTimes(removal ? 2 : 1)
+    }
+  } finally { vi.useRealTimers() }
 })
 
 it.each(['revision', 'new force'])('reads groups and estimates once when a %s covers a removal', async mode => {

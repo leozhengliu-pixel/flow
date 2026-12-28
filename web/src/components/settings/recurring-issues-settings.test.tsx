@@ -1,3 +1,4 @@
+import { controlAnimationFrames } from '@/test/animation-frames'
 import { ApiError } from '@/lib/api-client'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
@@ -145,10 +146,13 @@ describe('recurring issues settings', () => {
       expect(other).toHaveFocus()
       if (mode === 'blurred') other.blur()
     }
+    const flush = mode === 'row' || mode === 'actions' ? undefined : controlAnimationFrames()
     await act(async () => finish())
-    await screen.findByText('Returned')
-    await act(async () => { await new Promise(requestAnimationFrame) })
-    expect(mode === 'moved' ? other : mode === 'removed' || mode === 'blurred' ? document.body : control('Returned')).toHaveFocus()
+    if (flush) {
+      await screen.findByText('Returned')
+      flush()
+      expect(mode === 'moved' ? other : document.body).toHaveFocus()
+    } else await waitFor(() => expect(control('Returned')).toHaveFocus())
   })
 
   it('retries a busy recurring issue refresh', async () => {
