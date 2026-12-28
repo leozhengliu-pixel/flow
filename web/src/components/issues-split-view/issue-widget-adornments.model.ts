@@ -4,6 +4,7 @@ export type PullRequestLifecycle = 'open' | 'inReview' | 'approved' | 'merged' |
 
 export interface IssueWidgetAdornmentsModel {
   pullRequestLifecycle?: PullRequestLifecycle
+  mixedPullRequestStates?: boolean
   pullRequestCount: number
   blockedByCount: number
   blockingCount: number
@@ -16,15 +17,16 @@ export interface IssueWidgetAdornmentsModel {
 export function resolvePullRequestLifecycle(
   reviews: Array<Pick<CodeReview, 'status' | 'draft'>>,
 ): PullRequestLifecycle | undefined {
-  if (!reviews.length) return undefined
-  const statuses = reviews.map((review) =>
-    review.draft && review.status === 'open' ? ('draft' as const) : review.status,
-  )
+  return pullRequestSummary(reviews).pullRequestLifecycle
+}
+
+export function pullRequestSummary(reviews: Array<Pick<CodeReview, 'status' | 'draft'>>) {
+  if (!reviews.length) return { pullRequestLifecycle: undefined }
+  const statuses = reviews.map(review => review.draft && review.status === 'open' ? 'draft' as const : review.status)
   const rank: PullRequestLifecycle[] = ['merged', 'closed', 'approved', 'inReview', 'open', 'draft']
-  for (const status of rank) {
-    if (statuses.includes(status)) return status
-  }
-  return statuses[0]
+  const pullRequestLifecycle = rank.find(status => statuses.includes(status)) ?? statuses[0]
+  const mixed = statuses.some(status => status !== pullRequestLifecycle)
+  return { pullRequestLifecycle, ...(mixed && { mixedPullRequestStates: true }) }
 }
 
 export function countRelationTypes(relationTypes: string[] | undefined, type: string) {
@@ -38,7 +40,7 @@ export function buildIssueWidgetAdornments(input: {
 }): IssueWidgetAdornmentsModel {
   const reviews = input.reviews ?? []
   return {
-    pullRequestLifecycle: resolvePullRequestLifecycle(reviews),
+    ...pullRequestSummary(reviews),
     pullRequestCount: input.pullRequestCount ?? reviews.length,
     blockedByCount: countRelationTypes(input.relationTypes, 'blocked_by'),
     blockingCount: countRelationTypes(input.relationTypes, 'blocks'),

@@ -181,6 +181,7 @@ export interface MyIssuesRowData {
   linkCount?: number
   pullRequestCount?: number
   /** LS-0359 — dominant linked PR lifecycle for row chrome. */
+  mixedPullRequestStates?: boolean
   pullRequestLifecycle?: 'open' | 'inReview' | 'approved' | 'merged' | 'closed' | 'draft'
   blockedByCount?: number
   blockingCount?: number
@@ -553,6 +554,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
             {displayProperties.has('pullRequests') || issue.blockedByCount || issue.blockingCount ? <IssueWidgetAdornments
               showPullRequests={displayProperties.has('pullRequests')}
               pullRequestLifecycle={issue.pullRequestLifecycle}
+              mixedPullRequestStates={issue.mixedPullRequestStates}
               pullRequestCount={issue.pullRequestCount ?? 0}
               blockedByCount={issue.blockedByCount ?? 0}
               blockingCount={issue.blockingCount ?? 0}

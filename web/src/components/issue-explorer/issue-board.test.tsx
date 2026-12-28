@@ -340,3 +340,14 @@ it('preserves custom workflow names across columns and swimlanes in Chinese', ({
   expect.soft(screen.getByRole('region')).toHaveAccessibleName('Review')
   expect(screen.getByRole('group', { name: 'Review' })).toHaveAttribute('data-board-cell')
 })
+
+it.for(['open', 'merged'] as const)('uses linked wording for open and mixed pull requests starting with %s', (status, { onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const issue = makeIssue()
+  const reviews = [status, 'open'].map((value, id) => ({ id: String(id), status: value, issueIds: [issue.id] }))
+  const item = issueToExplorerRow(issue, 'workspace', [issue], makeBootstrap({ reviews: reviews as never }))
+  render(<I18nProvider><IssueBoard groups={[{ id: 'all', label: 'All issues', issues: [item] }]}
+    properties={new Set(['pullRequests'])} selectedIds={new Set()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()} onMove={vi.fn()}/></I18nProvider>)
+  expect(screen.queryByTitle('2 个关联的拉取请求')).toHaveAttribute('aria-label', '2 个关联的拉取请求')
+})

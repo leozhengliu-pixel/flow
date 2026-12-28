@@ -9,10 +9,7 @@ function prLabel(lifecycle: PullRequestLifecycle | undefined, count: number) {
   if (lifecycle === 'merged') return count === 1 ? 'Merged PR' : '{count} merged PRs'
   if (lifecycle === 'closed') return count === 1 ? 'Closed PR' : '{count} closed PRs'
   if (lifecycle === 'draft') return count === 1 ? 'Draft PR' : '{count} draft PRs'
-  if (lifecycle === 'approved' || lifecycle === 'inReview') {
-    return count === 1 ? 'Linked PR' : '{count} linked PRs'
-  }
-  return count === 1 ? 'Linked PR' : `${count} pull requests`
+  return count === 1 ? 'Linked PR' : '{count} linked PRs'
 }
 
 function PrIcon({ lifecycle }: { lifecycle?: PullRequestLifecycle }) {
@@ -26,6 +23,7 @@ function PrIcon({ lifecycle }: { lifecycle?: PullRequestLifecycle }) {
  */
 export function IssueWidgetAdornments({
   pullRequestLifecycle,
+  mixedPullRequestStates,
   pullRequestCount,
   blockedByCount,
   blockingCount,
@@ -40,7 +38,7 @@ export function IssueWidgetAdornments({
   const showBlocking = blockingCount > 0
   if (!showPr && !showBlocked && !showBlocking) return null
 
-  const label = showPr ? t(prLabel(pullRequestLifecycle, pullRequestCount)).replace('{count}', () => String(pullRequestCount)) : undefined
+  const label = showPr ? t(prLabel(mixedPullRequestStates ? undefined : pullRequestLifecycle, pullRequestCount)).replace('{count}', () => String(pullRequestCount)) : undefined
   return (
     <span className={styles.adornments} data-issue-widget-adornments="">
       {showPr ? (
