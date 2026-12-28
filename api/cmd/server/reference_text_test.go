@@ -238,6 +238,10 @@ func TestReferenceTextCost(t *testing.T) {
 func TestReferenceTextStatements(t *testing.T) {
 	referenceTextRequests(t, 0, func(name string, n int, counts map[string]int) {
 		switch name {
+		case "/api/loops":
+			if n == 50 && (counts["issues"] != 1 || counts["id probes"] != 0) || n == 1 && (counts["issues"] > 2 || counts["id probes"] > 1) {
+				t.Errorf("%s size=%d statements=%v", name, n, counts)
+			}
 		case "/api/agent/sessions":
 			// Message validation and prompt building each select the references afresh.
 			wantMembers := 0
@@ -254,6 +258,67 @@ func TestReferenceTextStatements(t *testing.T) {
 func TestReferenceTextDifferential(t *testing.T) {
 	useProductionAggregateLookups(t)
 	f := seedReferenceLists(t, 52, 4, 8)
+	ctx := workspaceFixtureContext(store.ContextWithActor(t.Context(), f.data.Viewer))
+	ws, team := f.data.Workspace, f.data.Teams[0]
+	label := func(n int) string { return fmt.Sprintf("%s-%d", team.Key, n) }
+	hidden := domain.Team{ID: "text-private", Key: "HID", Private: true}
+	at := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+	extra := []domain.Issue{
+		{ID: label(3), Identifier: label(53), Number: 53, Team: hidden, Title: "Shadow"},
+		{ID: "text-moved", Identifier: label(54), PreviousIdentifiers: []string{label(99)}, Number: 54, Team: team, Title: "Moved"},
+		{ID: "text-large", Identifier: label(55), Number: 55, Team: team, Title: "Wide", Description: strings.Repeat("w", store.MetadataRecordPageMaxBytes+1)},
+		{ID: "text-archived", Identifier: label(56), Number: 56, Team: team, Title: "Archived", ArchivedAt: &at},
+	}
+	for i := range extra {
+		item := &extra[i]
+		item.Version, item.State, item.Creator, item.CreatedAt, item.UpdatedAt = 5, f.data.States[0], f.data.Viewer, at, at
+	}
+	if err := f.repository.ImportIssues(ctx, ws.URLKey, extra); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := f.repository.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
+		t.Fatalf("prepare: %v", err)
+	}
+	if err := f.repository.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() []string {
+		var result []string
+		for _, query := range []string{
+			"SELECT id,version FROM issue_records WHERE workspace_key=? ORDER BY id",
+			"SELECT id,data FROM workspace_content_records WHERE workspace_key=? AND kind='issue_field_history' ORDER BY id",
+			"SELECT record_key,version FROM record_versions WHERE workspace_key=? AND field='issues' ORDER BY record_key",
+			"SELECT scope_id,total FROM issue_scope_counts WHERE workspace_key=? ORDER BY scope_type,scope_id,state_id,state_type,priority,archived",
+			"SELECT id,event_type FROM domain_events WHERE workspace_id=? ORDER BY id",
+		} {
+			key := ws.URLKey
+			if strings.Contains(query, "domain_events") {
+				key = ws.ID
+			}
+			rows, err := f.db.Query(query, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var key, value string
+				if err := rows.Scan(&key, &value); err != nil {
+					t.Fatal(err)
+				}
+				result = append(result, key, value)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return result
+	}
+	before := snapshot()
+	defer func() {
+		if !slices.Equal(snapshot(), before) {
+			t.Error("reference reads changed issue versions, history, counts or events")
+		}
+	}()
 	policy := f.data
 	policy.Viewer, policy.ViewerRole = f.viewer, "guest"
 	policy.Users, policy.Projects = nil, nil
@@ -308,6 +373,34 @@ func TestReferenceTextDifferential(t *testing.T) {
 		again, _ := read(sel)
 		if !reflect.DeepEqual(again.Projects, projects) {
 			t.Fatal("duplicate project changed the result")
+		}
+	}
+
+	query := store.IssueRecordQuery{Workspace: ws.URLKey, Access: &store.IssueRecordAccess{WorkspaceID: ws.ID, UserID: f.viewer.ID, VisibleTeamIDs: []string{team.ID}}, TeamIDs: []string{"ignored"}, Archived: "false"}
+	known := []domain.Issue{{Identifier: label(4)}}
+	many := make([]string, 52)
+	for i := range many {
+		many[i] = label(52 - i)
+	}
+	for _, teams := range [][]string{nil, {}, {team.ID}} {
+		query.AllowedTeamIDs = teams
+		for _, body := range []string{"ordinary", label(1), strings.Join(many, " "), strings.Join([]string{label(4), label(54), strings.ToLower(label(1)), label(99), label(3), label(2), label(53), label(56), label(55), label(1), "/issue/" + label(88)}, " ")} {
+			want := []domain.Issue{}
+			for _, key := range mentionIssueReferences(&policy, body) {
+				if strings.EqualFold(key, label(4)) {
+					continue
+				}
+				if item, err := f.repository.AuthorizedIssueRecord(ctx, query, key); err == nil && strings.EqualFold(item.Identifier, key) {
+					want = append(want, item)
+				}
+			}
+			got := f.service.mentionReferencedIssues(ctx, query, &policy, known, body)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("markdown matches differ, got %d want %d", len(got), len(want))
+			}
+			if body == strings.Join(many, " ") && teams == nil && len(got) != 48 {
+				t.Fatalf("unexpected cap, known or shadowed keys: %d", len(got))
+			}
 		}
 	}
 }

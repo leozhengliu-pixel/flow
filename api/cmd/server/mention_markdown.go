@@ -798,11 +798,14 @@ var mentionIssuePath = regexp.MustCompile(`/issue/([^/?#\s)\]>]+)`)
 // already hold. Bounded by mentionIssueReferences' cap; never scans issues.
 func (s *server) mentionReferencedIssues(ctx context.Context, query store.IssueRecordQuery, data *domain.Bootstrap, known []domain.Issue, markdowns ...string) []domain.Issue {
 	issues := []domain.Issue{}
-	for _, identifier := range mentionIssueReferences(data, markdowns...) {
-		if slices.ContainsFunc(known, func(issue domain.Issue) bool { return strings.EqualFold(issue.Identifier, identifier) }) {
-			continue
-		}
-		if issue, err := s.store.AuthorizedIssueRecord(ctx, query, identifier); err == nil && strings.EqualFold(issue.Identifier, identifier) {
+	identifiers := slices.DeleteFunc(mentionIssueReferences(data, markdowns...), func(id string) bool {
+		return slices.ContainsFunc(known, func(issue domain.Issue) bool { return strings.EqualFold(issue.Identifier, id) })
+	})
+	grouped := s.store.TextIssueRecords(ctx, query, identifiers, true)
+	for _, identifier := range identifiers {
+		if issue := grouped[identifier]; issue != nil && strings.EqualFold(issue.Identifier, identifier) {
+			issues = append(issues, *issue)
+		} else if issue, err := s.store.AuthorizedIssueRecord(ctx, query, identifier); err == nil && strings.EqualFold(issue.Identifier, identifier) {
 			issues = append(issues, issue)
 		}
 	}

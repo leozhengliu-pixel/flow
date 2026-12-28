@@ -456,7 +456,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Stage accounting retains only durations and a fixed source label, never the reader or policy.
 		// Issue detail compares the request's existing SQL reader, workspace
 		// and stamp. It neither installs nor retains the borrowed snapshot.
-		"issue_detail_read.go": "af1a43a8cf2999555ee7a2fd8d401606bed9292b5b65979bc497073576f6bb26",
+		"issue_detail_read.go": "011b6fe44c4eb31a5b938d0cf3f01b3c0cc4a88853bf32842a3531614507b495",
 		// Project detail retains its source before the stamp. The snapshot
 		// releases it at transaction end. The detail owner takes a separate
 		// reference only after checking the stamp and live project count.
