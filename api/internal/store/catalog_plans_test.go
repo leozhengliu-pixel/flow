@@ -163,6 +163,11 @@ func scaleAssertPlan(t *testing.T, s *SQLiteStore, statement string, args []any,
 		t.Log(plan)
 		return
 	}
+	scaleAssertServerPlan(t, s, s.db, statement, args, index)
+}
+
+func scaleAssertServerPlan(t *testing.T, s *SQLiteStore, reader metadataRowReader, statement string, args []any, index string) any {
+	t.Helper()
 	prefix := "EXPLAIN (FORMAT JSON) "
 	if s.dialect == "mysql" {
 		prefix = "EXPLAIN FORMAT=JSON "
@@ -175,7 +180,7 @@ func scaleAssertPlan(t *testing.T, s *SQLiteStore, statement string, args []any,
 		defer s.db.ExecContext(t.Context(), `SET optimizer_trace='enabled=off'`)
 	}
 	var raw []byte
-	if err := s.db.QueryRowContext(t.Context(), prefix+statement, args...).Scan(&raw); err != nil {
+	if err := reader.QueryRowContext(t.Context(), prefix+statement, args...).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	var plan any
@@ -204,6 +209,7 @@ func scaleAssertPlan(t *testing.T, s *SQLiteStore, statement string, args []any,
 		t.Fatalf("index=%s used=%t sorted=%t canonical=%t plan=%s", index, usedIndex, sorted, canonical, raw)
 	}
 	t.Log(string(raw))
+	return plan
 }
 
 func scaleLogMySQLIndexChoice(t *testing.T, s *SQLiteStore) {

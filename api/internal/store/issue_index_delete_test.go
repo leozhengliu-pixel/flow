@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 )
@@ -238,13 +239,13 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 		}
 	})
 	if f.dialect == "mysql" {
+		t.Run("packet limits", func(t *testing.T) { checkIndexDeletePackets(t, f) })
 		t.Run("application permission capture", func(t *testing.T) { checkIndexPermissionCapture(t, f) })
 	}
 	if f.dialect == "sqlite" {
 		t.Run("attachment promotion", checkIndexDeletePromotion)
-	} else {
-		t.Run("plans", func(t *testing.T) { checkIndexDeletePlan(t, f) })
 	}
+	t.Run("plans", func(t *testing.T) { checkIndexDeletePlan(t, f) })
 }
 
 // Explain the delete emitted by the writer and take independent point locks
@@ -269,66 +270,163 @@ func checkIndexDeletePlan(t *testing.T, f scaleFixture) {
 			t.Fatal(err)
 		}
 	}
-	analysis, index := "ANALYZE issue_subscriber_records", "issue_subscriber_records_pkey"
+	tables := []string{"issue_subscriber_records"}
+	analyze := "ANALYZE "
 	if f.dialect == "mysql" {
-		analysis, index = "ANALYZE TABLE issue_subscriber_records", "PRIMARY"
+		analyze = "ANALYZE TABLE "
+		tables = append(tables, "issue_permission_records")
+		if _, err := f.db.ExecContext(ctx, `INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role)
+			SELECT workspace_key,issue_id,'user',user_id,'viewer' FROM issue_subscriber_records
+			WHERE workspace_key=? AND (issue_id BETWEEN 'plan-10000' AND 'plan-14999' OR issue_id='popular')`, ws); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := f.db.ExecContext(ctx, analysis); err != nil {
+	for _, table := range tables {
+		if _, err := f.db.ExecContext(ctx, analyze+table); err != nil {
+			t.Fatal(err)
+		}
+		for _, width := range []int{2, 200} {
+			for _, shape := range []string{"many issues", "one issue"} {
+				var ids []string
+				var keep, neighbours [][]string
+				for i := range width {
+					ids = append(ids, issue(10001+i*2))
+				}
+				for _, i := range []int{10000, 10000 + width, 10000 + 2*width} {
+					neighbours = append(neighbours, []string{issue(i), user(i % 800)})
+				}
+				if shape == "one issue" {
+					ids = []string{"popular"}
+					for i := range 800 {
+						if i%2 == 0 || i >= 2*width {
+							keep = append(keep, []string{"popular", user(i)})
+						}
+					}
+					neighbours = [][]string{keep[0], keep[width/2], keep[width]}
+				}
+				run := func(t *testing.T, opts *sql.TxOptions) {
+					checkIndexDeleteRange(t, f, opts, table, width, ids, keep, neighbours)
+				}
+				name := fmt.Sprintf("%s/%s/%d", table, shape, width)
+				t.Run(name+"/write", func(t *testing.T) { run(t, f.recordTxOptions()) })
+				if f.dialect != "sqlite" {
+					t.Run(name+"/repeatable", func(t *testing.T) { run(t, &sql.TxOptions{Isolation: sql.LevelRepeatableRead}) })
+				}
+			}
+		}
+	}
+}
+
+func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, table string, width int, ids []string, keep, neighbours [][]string) {
+	ws := f.data.Workspace.URLKey
+	columns := []string{"issue_id", "user_id"}
+	arity := 2
+	if table == "issue_permission_records" {
+		columns = []string{"issue_id", "subject_type", "subject_id", "role"}
+		arity = 3
+		keep = slices.Clone(keep)
+		for i, r := range keep {
+			keep[i] = []string{r[0], "user", r[1], "viewer"}
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	tx, err := f.db.BeginTx(ctx, opts)
+	if err != nil {
 		t.Fatal(err)
 	}
-	for _, shape := range []string{"many issues", "one issue"} {
-		t.Run(shape, func(t *testing.T) {
-			var ids []string
-			var keep, neighbours [][]string
-			for i := range 200 {
-				ids = append(ids, issue(10001+i*2))
+	defer tx.Rollback()
+	var peer *sqlTx
+	lockQuery := "SELECT 1 FROM " + table + " WHERE workspace_key=? AND issue_id=? AND " + columns[arity-1] + "=?"
+	if arity == 3 {
+		lockQuery += " AND subject_type='user'"
+	}
+	lock := func(id, subject string) error {
+		var n int
+		return peer.QueryRowContext(ctx, lockQuery+" FOR UPDATE NOWAIT", ws, id, subject).Scan(&n)
+	}
+	if f.dialect != "sqlite" {
+		peer, err = f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Rollback()
+		if err := lock(neighbours[0][0], neighbours[0][1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var statement, capture string
+	var values, captured []any
+	observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if strings.HasPrefix(q, "DELETE FROM "+table+" ") {
+			if statement != "" {
+				t.Error("expected one group")
 			}
-			for _, i := range []int{10000, 10200, 10400} {
-				neighbours = append(neighbours, []string{issue(i), user(i % 800)})
+			statement, values = q, slices.Clone(args)
+		}
+		if strings.Contains(q, " FROM issue_permission_records WHERE ") && strings.HasSuffix(q, " FOR UPDATE") {
+			capture, captured = q, slices.Clone(args)
+		}
+	})
+	if err := syncIssueIndexRows(observe, tx, ws, table, columns, arity, ids, keep); err != nil {
+		t.Fatal(err)
+	}
+	if len(values) != width*(arity+1) {
+		t.Fatalf("delete binds=%d", len(values))
+	}
+	if f.dialect == "sqlite" {
+		lines, err := sharedLookupRead(ctx, tx, "EXPLAIN QUERY PLAN "+statement, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Log(lines)
+		for _, line := range lines {
+			if strings.HasPrefix(line, "SEARCH "+table+" ") && strings.Contains(line, "workspace_key=?") &&
+				strings.Contains(line, "issue_id=?") && strings.Contains(line, "user_id=?") {
+				return
 			}
-			if shape == "one issue" {
-				ids = []string{"popular"}
-				for i := range 800 {
-					if i%2 == 0 || i >= 400 {
-						keep = append(keep, []string{"popular", user(i)})
-					}
-				}
-				neighbours = [][]string{keep[0], keep[100], keep[200]}
-			}
-			tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback()
-			var statement string
-			var values []any
-			observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-				if strings.HasPrefix(q, "DELETE FROM issue_subscriber_records ") {
-					if statement != "" {
-						t.Error("expected one group")
-					}
-					statement, values = q, slices.Clone(args)
+		}
+		t.Fatal("expected a composite key search of the target")
+	}
+	index := table + "_pkey"
+	if f.dialect == "mysql" {
+		index = "PRIMARY"
+	}
+	explain := func(q string, args []any) {
+		t.Helper()
+		plan := scaleAssertServerPlan(t, f.SQLiteStore, tx, q, args, index)
+		if f.dialect == "mysql" {
+			var parts []any
+			visitPlanNodes(plan, func(node map[string]any) {
+				if node["table_name"] == table && node["key"] == index {
+					parts, _ = node["used_key_parts"].([]any)
 				}
 			})
-			if err := syncIssueIndexRows(observe, tx, ws, "issue_subscriber_records", []string{"issue_id", "user_id"}, 2, ids, keep); err != nil {
-				t.Fatal(err)
+			if len(parts) != arity+1 {
+				t.Fatalf("expected full primary key for %s, got %v", table, parts)
 			}
-			if len(values) != 600 {
-				t.Fatalf("delete binds=%d", len(values))
-			}
-			scaleAssertPlan(t, f.SQLiteStore, statement, values, index)
-			peer, err := f.db.BeginTx(ctx, f.recordTxOptions())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer peer.Rollback()
-			for _, r := range neighbours {
-				var n int
-				if err := peer.QueryRowContext(ctx, "SELECT 1 FROM issue_subscriber_records WHERE workspace_key=? AND issue_id=? AND user_id=? FOR UPDATE NOWAIT", ws, r[0], r[1]).Scan(&n); err != nil || n != 1 {
-					t.Fatalf("neighbour %v: %v", r, err)
-				}
-			}
-		})
+		}
+	}
+	explain(statement, values)
+	if arity == 3 {
+		if capture == "" || !reflect.DeepEqual(captured, values) {
+			t.Fatal("permission pre-read did not lock the delete tuples")
+		}
+		explain(capture, captured)
+	}
+	for _, r := range neighbours {
+		if err := lock(r[0], r[1]); err != nil {
+			t.Fatalf("neighbour %v: %v", r, err)
+		}
+	}
+	if arity == 2 {
+		if _, err := peer.ExecContext(ctx, "INSERT INTO issue_subscriber_records(workspace_key,issue_id,user_id) VALUES(?,?,?)", ws, neighbours[1][0], neighbours[1][1]+"-gap"); err != nil {
+			t.Fatalf("gap insert: %v", err)
+		}
+	}
+	err = lock(values[1].(string), values[arity].(string))
+	if code := DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
+		t.Fatalf("expected selected row locked, got %v", err)
 	}
 }
 
@@ -580,5 +678,74 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 	tuple := bulk("(workspace_key,issue_id,subject_type,subject_id) IN ((?,?,?,?),(?,?,?,?)) AND role='viewer'", ws.URLKey, "one", "user", "x", ws.URLKey, "two", "user", "x")
 	if tuple != ordinary {
 		t.Fatalf("unrelated permission deletes: epoch steps %d and %d", tuple, ordinary)
+	}
+}
+
+func checkIndexDeletePackets(t *testing.T, f scaleFixture) {
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	syncRows := func(ctx context.Context, ids []string, rows [][]string) {
+		t.Helper()
+		if err := syncIssueIndexRows(ctx, tx, ws, "issue_subscriber_records", []string{"issue_id", "user_id"}, 2, ids, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var ids []string
+	for i := range 250 {
+		ids = append(ids, fmt.Sprintf("%03d", i)+strings.Repeat("i", 157))
+	}
+	var seed [][]string
+	for i := range 200 {
+		seed = append(seed, []string{"packet", fmt.Sprintf("%03d", i) + strings.Repeat("'", 97)})
+	}
+	// Seed in small pages before simulating cached session packet limits.
+	for _, batch := range slices.Chunk(seed, 20) {
+		var args []any
+		for _, r := range batch {
+			args = append(args, ws, r[0], r[1])
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO issue_subscriber_records(workspace_key,issue_id,user_id) VALUES "+strings.Repeat("(?,?,?),", len(batch)-1)+"(?,?,?)", args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reads, probes, deletes, keys int
+	work := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		switch {
+		case strings.HasPrefix(q, "SELECT issue_id,user_id FROM issue_subscriber_records "):
+			reads++
+			if reads == 1 && len(args) != len(ids)+1 {
+				t.Errorf("owner binds=%d", len(args))
+			}
+		case q == "SELECT @@SESSION.max_allowed_packet":
+			probes++
+		case strings.HasPrefix(q, "DELETE FROM issue_subscriber_records "):
+			deletes++
+			keys += len(args) / 3
+		}
+	})
+	tx.importPacket = 64 << 10
+	syncRows(work, ids, nil)
+	if reads != 1 || deletes != 0 || probes != 0 {
+		t.Fatalf("unchanged read=%d deletes=%d probes=%d", reads, deletes, probes)
+	}
+	tx.importPacket = 16 << 10
+	syncRows(work, []string{"packet"}, nil)
+	if deletes != len(seed) || keys != len(seed) || probes != 0 {
+		t.Fatalf("small packet deletes=%d keys=%d probes=%d", deletes, keys, probes)
+	}
+	tx.importPacket = 0
+	for _, n := range []int{1, 2, 2} {
+		syncRows(ctx, []string{"packet"}, seed[:n])
+		syncRows(work, []string{"packet"}, nil)
+		if n == 1 && probes != 0 {
+			t.Fatal("point delete queried the packet limit")
+		}
+	}
+	if probes != 1 || keys != len(seed)+5 {
+		t.Fatalf("session probes=%d keys=%d", probes, keys)
 	}
 }

@@ -193,8 +193,14 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 	if len(previous) > 0 {
 		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(columns[:keyColumns], "=? AND ") + "=?"
 		keys := slices.SortedFunc(maps.Values(previous), slices.Compare[[]string])
-		limit := 200
-		if testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil {
+		limit, point := 200, testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil
+		if len(keys) > 1 && !point {
+			if err := tx.readImportPacket(ctx); err != nil {
+				return err
+			}
+		}
+		// Leave room for escaped keys and the derived journal rows.
+		if point || tx.dialect == "mysql" && tx.importPacket < 1<<20 {
 			limit = 1
 		}
 		for len(keys) > 0 {
@@ -226,8 +232,7 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 			if _, err := tx.ExecContext(execCtx, query, args...); err != nil {
 				return err
 			}
-			// Exec must see the original first-write state before we charge
-			// the remaining point statement text.
+			// Charge the remaining point SQL after Exec checks first-write errors.
 			if err := tx.admitStatementWriteBytes(n*len(single) - len(query)); err != nil {
 				return err
 			}
