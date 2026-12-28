@@ -191,5 +191,5 @@ export const BulkActionBar = lazyPage(
 export const CreateIssueDialog = lazyPage(
   () => import("@/components/create-issue/create-issue-dialog"),
   "CreateIssueDialog",
-  { mountPreloaded: true },
+  { emptyWhileLoading: true, loadingEscape: ({ open, onOpenChange }) => open ? () => onOpenChange(false) : undefined },
 );
