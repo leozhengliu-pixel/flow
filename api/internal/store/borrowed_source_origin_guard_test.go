@@ -285,8 +285,8 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/triage_suggestions.go":              "6a98d0ba4d99cb8ed416371a6c4a0e233f4a5a4ddb045db29ffb58fc00ec05d9",
 		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
-		"content_records.go":                                  "102f0048b55b52d63b4fd0fc62c0b0133e780c044cfc12ee545799e6d72c3175",
-		"database.go":                                         "df524b8bcde862f38035fe5e33114a33d0e96725cde97d884306026290cc762f",
+		"content_records.go":                                  "5a7969e4763466f5e20efff5449a21a23e411ef85f1a4290028aca5392c29469",
+		"database.go":                                         "af732ab2c0135f569a077102a44441146baeba8023488c7254f1fa751af323fa",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
 		"metadata_delta.go":                                   "57c454baa12a1beffb40a301fb12030b3647bdbca6fb2e97d1beb1af50230824",
@@ -334,7 +334,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "227dae8abdd13eb50a1e1e008cac4513b3f8411c70bede5c6096d7932dd351e5",
-		"cycle_schedule_write.go":        "4a08f8a3d8f573a20a7a10a4cf87c6877153742109e9c8453f22c787f9b5e505",
+		"cycle_schedule_write.go":        "322f3433ffa53fb5b8975d11941a381ef07bce01f2bb6398a00c329763ac4f9d",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

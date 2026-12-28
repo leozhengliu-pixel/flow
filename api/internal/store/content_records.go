@@ -778,24 +778,37 @@ func syncContentRecords[T any](ctx context.Context, tx *sqlTx, workspace, kind s
 
 var plainContentKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,191}$`)
 
-// Cycle links use only the activity ID. Check both images across all
-// resource chunks, including removed history and physical key aliases.
-func (tx *sqlTx) freshRolloverActivities(before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) map[string]string {
+// Cycle links use the activity ID alone. Check both images across all chunks.
+func (tx *sqlTx) prepareRolloverActivities(ctx context.Context, s *SQLiteStore, before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) func() {
+	tx.rolloverActivities = map[string]string{}
+	work := 1024 * (1 + len(loaded))
+	images := []map[string][]domain.ActivityEvent{before, after}
+	for _, image := range images {
+		for issue, history := range image {
+			if _, ok := loaded[issue]; tx.dialect == "mysql" && (!ok || !plainContentKey.MatchString(issue)) {
+				return func() {}
+			}
+			for _, event := range history {
+				if tx.dialect == "mysql" && !plainContentKey.MatchString(event.ID) {
+					return func() {}
+				}
+				work += 320 + 8*len(event.ID)
+			}
+		}
+	}
+	_, release, err := s.tryMetadataWork(ctx, work, true)
+	if err != nil {
+		return func() {}
+	}
 	fold := func(id string) string { return strings.ToUpper(strings.ToLower(strings.TrimSpace(StripNUL(id)))) }
 	issues, ids := map[string]int{}, map[string]int{}
 	for issue := range loaded {
 		issues[fold(issue)]++
 	}
 	tx.rolloverStored = map[contentRecordKey]bool{}
-	for i, image := range []map[string][]domain.ActivityEvent{before, after} {
+	for i, image := range images {
 		for issue, history := range image {
-			if _, ok := loaded[issue]; tx.dialect == "mysql" && (!ok || !plainContentKey.MatchString(issue)) {
-				return map[string]string{}
-			}
 			for _, event := range history {
-				if tx.dialect == "mysql" && !plainContentKey.MatchString(event.ID) {
-					return map[string]string{}
-				}
 				if i == 0 {
 					tx.rolloverStored[contentRecordKey{issue, event.ID}] = true
 				}
@@ -803,7 +816,6 @@ func (tx *sqlTx) freshRolloverActivities(before, after map[string][]domain.Activ
 			}
 		}
 	}
-	fresh := map[string]string{}
 	for issue, history := range after {
 		old := before[issue]
 		if _, ok := loaded[issue]; !ok || len(history) != len(old)+1 || len(old) > 0 && !reflect.DeepEqual(old, history[:len(old)]) {
@@ -812,10 +824,10 @@ func (tx *sqlTx) freshRolloverActivities(before, after map[string][]domain.Activ
 		event := history[len(old)]
 		if event.UpdatedAt == nil && plainContentKey.MatchString(issue) && plainContentKey.MatchString(event.ID) &&
 			issues[fold(issue)] == 1 && ids[fold(event.ID)] == 1 {
-			fresh[issue] = event.ID
+			tx.rolloverActivities[issue] = event.ID
 		}
 	}
-	return fresh
+	return release
 }
 
 // Check the whole kind before queuing any rows. Cycle links use the activity
@@ -896,14 +908,12 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			return err
 		}
 		previous[k] = sha256.Sum256(raw)
-		if rollover {
+		if rollover && tx.rolloverStored[k] {
 			storedRows[k.resource]++
-			if !tx.rolloverStored[k] {
-				delete(tx.rolloverActivities, k.resource)
-				if tx.dialect == "mysql" {
-					clear(tx.rolloverActivities)
-				}
-			}
+		} else if rollover && tx.dialect == "mysql" {
+			clear(tx.rolloverActivities)
+		} else if rollover {
+			delete(tx.rolloverActivities, k.resource)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -915,18 +925,16 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 	batch, release := issueContentPage(ctx, rollover && len(tx.rolloverActivities) > 0 || kind == "activity" && tx.batchIssueJournal)
 	defer release()
 	if batch != nil {
-		if rollover && batch.limit > 1 && tx.dialect == "mysql" && len(tx.rolloverActivities) > 1 {
+		if !rollover {
+			resources = slices.Values(sortedKeys(items))
+		} else if batch.limit > 1 && tx.dialect == "mysql" && len(tx.rolloverActivities) > 1 {
 			if err := tx.readImportPacket(ctx); err != nil {
 				return err
-			}
-			if tx.importPacket < 4<<20 {
+			} else if tx.importPacket < 4<<20 {
 				clear(tx.rolloverActivities)
 			}
 		}
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
-		if !rollover {
-			resources = slices.Values(sortedKeys(items))
-		}
 	}
 	var imports *issueContentBatch
 	if store, ok := ctx.Value(importContentKey{}).(*SQLiteStore); ok && base != nil && batch == nil && len(items) > 1 {
