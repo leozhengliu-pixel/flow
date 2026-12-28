@@ -148,6 +148,39 @@ async function openPage(tab: 'issues' | 'overview', triageAndEstimates = false, 
   return { data, rows, server, complete, counts, history, summary, groups, records, badge, triage, points, deliver, issueEvent, worker, stream }
 }
 
+it('combines live project totals, catches up on return and counts own edits immediately', async () => {
+  const { server, counts, summary, deliver, issueEvent } = await openPage('overview')
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const change = (version: number, actorId = teammate.id) => {
+    server.done++
+    return deliver({ ...issueEvent, id: String(50 + version), actorId, payload: { entity: { ...issueEvent.payload.entity, version } } })
+  }
+  for (let i = 2; i < 22; i++) {
+    await change(i)
+    await advance(420)
+    if (i === 8) expect(counts[summary]).toBeGreaterThan(1)
+  }
+  await advance(2500)
+  expect(counts[summary]).toBeLessThanOrEqual(6)
+  expect(stats()).toHaveTextContent('Completed120')
+  const before = counts[summary]
+  visibility.mockReturnValue('hidden')
+  await change(22)
+  await advance(3500)
+  await change(23)
+  expect(counts[summary]).toBe(before)
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(100)
+  expect(stats()).toHaveTextContent('Completed122')
+  expect(counts[summary]).toBe(before + 1)
+  await change(24)
+  await change(25, viewer.id)
+  expect(stats()).toHaveTextContent('Completed124')
+  await advance(3000)
+  expect(counts[summary]).toBe(before + 2)
+})
+
 it('refreshes inline history when paged status totals change without a worker announcement', async () => {
   const { server, complete, counts, history, deliver, issueEvent } = await openPage('overview')
   complete()
