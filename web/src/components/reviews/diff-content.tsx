@@ -3,7 +3,7 @@
  * inline code comment composer for one file of DiffView.
  */
 import { ArrowUp, ArrowUpToLine, MessageSquarePlus, Minus, X } from "lucide-react";
-import { Fragment, memo, type ReactNode, type UIEvent, useMemo } from "react";
+import { Fragment, memo, type ReactNode, type UIEvent, useMemo, useState } from "react";
 
 import { ReviewCode } from "@/components/reviews/review-code";
 import type { DiffHunk, DiffLine } from "@/lib/diff-computer";
@@ -128,27 +128,28 @@ export const DiffLineCell = memo(function DiffLineCell({
 export function DiffInlineComposer({
   line,
   side = "RIGHT",
-  body,
-  busy,
+  readDraft,
   onBodyChange,
+  busy,
   onCancel,
   onSubmit,
 }: {
   line: number;
   side?: ReviewCommentSide;
-  body: string;
-  busy: boolean;
+  readDraft: () => string;
   onBodyChange: (value: string) => void;
+  busy: boolean;
   onCancel: () => void;
-  onSubmit: () => void;
+  onSubmit: (body: string) => void;
 }) {
   const { t } = useI18n();
+  const [body, setBody] = useState(readDraft);
   return (
     <form
       className="review-inline-comment"
       onSubmit={(event) => {
         event.preventDefault();
-        onSubmit();
+        onSubmit(body);
       }}
     >
       <textarea
@@ -156,12 +157,15 @@ export function DiffInlineComposer({
         aria-label={t("Inline comment")}
         aria-description={`${t(side === "LEFT" ? "Comment on removed line" : "Comment on line")} ${line}`}
         value={body}
-        onChange={(event) => onBodyChange(event.target.value)}
+        onChange={(event) => {
+          onBodyChange(event.target.value);
+          setBody(event.target.value);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Escape") onCancel();
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            onSubmit();
+            onSubmit(body);
           }
         }}
         placeholder={t("Leave a code comment...")}

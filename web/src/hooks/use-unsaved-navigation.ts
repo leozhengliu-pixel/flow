@@ -3,11 +3,12 @@ import { useBeforeUnload, useBlocker } from 'react-router-dom'
 import { useLatestRef } from './use-latest-ref'
 
 /** Keep router links and native Back/Forward behind the editor's discard dialog. */
-export function useUnsavedNavigation(dirty: boolean, confirm: () => Promise<boolean>) {
+export function useUnsavedNavigation(dirty: boolean | (() => boolean), confirm: () => Promise<boolean>) {
   const allowed = useRef(false)
   const pending = useRef(false)
   const ask = useLatestRef(confirm)
-  const blocker = useBlocker(useCallback(() => dirty && !allowed.current, [dirty]))
+  const shouldBlock = useCallback(() => !allowed.current && (typeof dirty === 'function' ? dirty() : dirty), [dirty])
+  const blocker = useBlocker(shouldBlock)
   useEffect(() => {
     if (blocker.state !== 'blocked' || pending.current) return
     pending.current = true
@@ -17,9 +18,9 @@ export function useUnsavedNavigation(dirty: boolean, confirm: () => Promise<bool
     }).finally(() => { pending.current = false })
   }, [blocker, ask])
   useBeforeUnload(useCallback(event => {
-    if (!dirty || allowed.current) return
+    if (!shouldBlock()) return
     event.preventDefault()
     event.returnValue = ''
-  }, [dirty]))
+  }, [shouldBlock]))
   return () => { allowed.current = true }
 }
