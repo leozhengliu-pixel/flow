@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Cycle rollover rechecks the next cycle before moving open issues.
 - Project progress charts reuse each issue’s history across sample dates when the start date changes.
 - Enabling inherited cycles clears references to removed cycles and checks concurrent issue assignments.
 - CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.

@@ -148,9 +148,10 @@ func (b issueCreateSession) readWorkflowVersions(ctx context.Context, reader met
 	return versions, rows.Err()
 }
 
-// Full replacements compare one issue at a time against its locked row.
+// Full rollover checks existing targets exclusively and owns the periods it appends.
 func lockReplacedIssueCycle(ctx context.Context, tx *sqlTx, workspace string, before, after *string) error {
-	if id := optionalString(after); tx.dialect != "sqlite" && id != "" && id != optionalString(before) {
+	if id := optionalString(after); tx.dialect != "sqlite" && id != "" && id != optionalString(before) &&
+		!slices.ContainsFunc(tx.rolloverAdded, func(c domain.Cycle) bool { return c.ID == id }) {
 		return lockWorkflowTarget(ctx, tx, workspace, "cycles", id)
 	}
 	return nil
@@ -179,7 +180,7 @@ func lockCallbackCycles(ctx context.Context, tx *sqlTx, workspace string, explic
 // Check the selected state or cycle without waiting on a writer that may
 // itself need our authorization epoch.
 func lockWorkflowTarget(ctx context.Context, tx *sqlTx, workspace, field, id string) error {
-	lock := fenceLock(tx, false)
+	lock := fenceLock(tx, tx.rolloverAdded != nil)
 	if lock != "" {
 		lock += " NOWAIT"
 	}

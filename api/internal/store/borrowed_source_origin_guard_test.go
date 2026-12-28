@@ -286,7 +286,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/settings_features.go":               "899b588eab1ef78b2938f3bf3d48234831c48478f00c9ed0706bfc741ebeb676",
 		"authz_epoch.go":                                      "8c18fc55753c76f8ee137a92f48a5c0671524d6a57a9e29f5e00dd8dfb876216",
 		"content_records.go":                                  "ffcde06819fd6dceca89a5b6582dd68bbdfa7e752c9d21055b576d522b0f0282",
-		"database.go":                                         "13dbb2b0dfd9f79d37835d7737d825d1b1e4c7d58a482a74db94cdc17046a67c",
+		"database.go":                                         "405cdc128035707d8720157c2e58390fc66c6485bce80425e144ddfc20470c05",
 		"issue_access_metadata.go":                            "3bff61ab1d87740b8b0c23f4b5a5adcb4067f6ed73289f9d0b31a160bb1c3c9a",
 		"metadata_decode.go":                                  "13f0e29cef1975f429494f0d0a90187b72e8f52cb79b9c473e0a78ef3c131106",
 		"metadata_delta.go":                                   "4fe6a020987504c63b12cd7a476b71418eb76ed734b4821120828f9a23ab5bbd",
@@ -334,7 +334,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// No new origin, scope filter or carrier.
 		"collaboration_document_read.go": "ed7765a054725b8cd30871d46e3c349e4589d531f453fa244ba12c1a366b7c08",
 		"collection_snapshot.go":         "227dae8abdd13eb50a1e1e008cac4513b3f8411c70bede5c6096d7932dd351e5",
-		"cycle_schedule_write.go":        "c52104f5bea7bfdb47b72e5292df75f0ab73ae8d2620abd4316b63167f5b8bfb",
+		"cycle_schedule_write.go":        "4cc411b2fe085ae81e8573aa87aa91b18ef0697500585205f9180043d7ab30ba",
 		// Re-audited: a notification also carries its projectId and the updates
 		// it names and its creation, archive and deletion times, read by the same
 		// two column reads. An issue also carries its team's id, one more column

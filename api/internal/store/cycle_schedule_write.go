@@ -182,7 +182,7 @@ func (r *scopedImageAttempt) persistenceInputs(ctx context.Context, source *meta
 	return data, err
 }
 
-func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, owner *ResourceRead) ([]string, error) {
+func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, owner *ResourceRead, rollover bool) ([]string, error) {
 	checked := scope
 	checked.IssueIDs, checked.Resources, checked.IssueColumns, checked.Retires = nil, nil, nil, nil
 	if !reflect.DeepEqual(checked, MutationScope{}) {
@@ -194,7 +194,7 @@ func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, worksp
 	if err := owner.reserve(ctx, uint64(len(scope.IssueIDs))*256+64<<10); err != nil {
 		return nil, err
 	}
-	if _, err := lockRecordRows(ctx, tx, workspace, scope.Retires, true); err != nil {
+	if err := lockScopeRows(ctx, tx, workspace, scope.Retires, rollover); err != nil {
 		return nil, err
 	}
 	direct := slices.Clone(scope.IssueIDs)
@@ -612,7 +612,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}); ok {
 			ids, err = selector.selectIssueIDs(ctx, tx, workspace, direct, attempt.owner)
 		} else {
-			ids, err = s.scopedImageIssueIDs(ctx, tx, workspace, direct, attempt.owner)
+			ids, err = s.scopedImageIssueIDs(ctx, tx, workspace, direct, attempt.owner, profile.kind() == scopedImageCycleSchedule)
 		}
 		if err != nil {
 			return err
@@ -1771,6 +1771,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err
 			}
+		}
+		if profile.kind() == scopedImageCycleSchedule {
+			tx.rolloverAdded = attempt.data.Cycles[len(attempt.before.Cycles):]
 		}
 		base.checkNumber = base.loaded["issue"] && len(attempt.data.Issues) > len(attempt.before.Issues)
 		baseStamp, err := issueImageStamp(ctx, tx, workspace, base)

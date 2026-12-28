@@ -19,7 +19,7 @@ func (h *legacyRecordIssueHistory) appendFrame(ctx context.Context, tx *sqlTx, w
 		return err
 	}
 	_, scoped := mutationScopeFromContext(ctx)
-	if _, rollover := cycleScheduleMaintenance(ctx); !rollover && (scoped || issueAttachmentMutation(ctx)) {
+	if scoped || issueAttachmentMutation(ctx) {
 		if err := lockReplacedIssueCycle(ctx, tx, workspace, before.CycleID, issue.CycleID); err != nil {
 			return err
 		}

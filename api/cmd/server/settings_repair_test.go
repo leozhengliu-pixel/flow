@@ -429,3 +429,84 @@ func settingsRepairAfterProbe(t *testing.T, ctx context.Context, assign func(con
 	}
 	return code
 }
+
+func TestSettingsRepairRollover(t *testing.T) {
+	for _, full := range []bool{false, true} {
+		for _, remove := range []bool{true, false} {
+			t.Run(fmt.Sprintf("full=%t/remove=%t", full, remove), func(t *testing.T) {
+				cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+				f := settingsRepairFixture(t, cfg, true, false)
+				ws := f.data.Workspace.URLKey
+				now := cycleDay(time.Now().UTC())
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.rollover", "", nil, func(d *domain.Bootstrap) error {
+					parent := d.TeamSettings["planning"].ParentTeamID
+					settings := domain.CycleSettings{Enabled: true, AutoCreate: true, AutoMigrate: true, DurationWeeks: 1, CooldownWeeks: 1, UpcomingCount: 1}
+					d.CycleSettings[parent], d.CycleSettings["planning"] = settings, settings
+					a := domain.Cycle{TeamID: "planning", ID: "planning-now", Status: "current", Number: 1,
+						StartsAt: now.AddDate(0, 0, -7), EndsAt: now.AddDate(0, 0, -1), CreatedAt: now, UpdatedAt: now}
+					match := a
+					match.ID, match.TeamID = "parent-now", parent
+					d.Cycles = []domain.Cycle{{ID: "first", TeamID: parent, Status: "completed"}, match, a}
+					if remove {
+						d.Cycles = append(d.Cycles, domain.Cycle{TeamID: "planning", ID: "planning-next", Status: "upcoming", Number: 2,
+							StartsAt: now.AddDate(0, 0, 7), EndsAt: now.AddDate(0, 0, 13), CreatedAt: now, UpdatedAt: now})
+					}
+					d.Cycles = append(d.Cycles, domain.Cycle{ID: "last", TeamID: parent, Status: "completed"})
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				ticker := &server{store: openScaleServerTestStore(t, cfg)}
+				inherit := func() {
+					if code := settingsRepairRequest(t.Context(), f, f.host.Config.Handler, http.MethodPatch, "/api/teams/planning/settings", `{"inheritCycles":true}`); code != 200 {
+						t.Fatal("inherit", code)
+					}
+				}
+				if remove && cfg.Driver == "sqlite" {
+					inherit()
+					if err := ticker.store.ReloadWorkspace(t.Context(), ws); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var interleaved atomic.Bool
+				ctx := store.WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+					lock := strings.Contains(q, "FROM workspace_metadata_records") && slices.Contains(args, any("planning-next"))
+					if full {
+						lock = strings.HasPrefix(q, "SELECT id FROM issue_records ") && !strings.Contains(q, "cycle_id")
+					}
+					if remove && cfg.Driver != "sqlite" && lock && strings.HasSuffix(q, " FOR UPDATE") && interleaved.CompareAndSwap(false, true) {
+						inherit()
+					}
+				})
+				if full {
+					ctx, closeOutputs := beginIndependentMetadataOutputReads(ctx)
+					defer closeOutputs()
+					ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
+					ctx = store.WithMutationScope(ctx, store.MutationScope{Resolve: func(data domain.Bootstrap) store.MutationScope {
+						scope, _ := cycleScheduleScope(data, now)
+						scope.AllIssues = true
+						return scope
+					}})
+					if err := ticker.store.MutateWorkspace(ctx, ws, "cycles.automatically_maintained", "cycles", nil, func(data *domain.Bootstrap) error {
+						advanceCycleSchedule(data, "planning", now)
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := ticker.maintainCycleSchedule(ctx, ws, now); err != nil {
+					t.Fatal(err)
+				}
+				if remove && cfg.Driver != "sqlite" && !interleaved.Load() {
+					t.Fatal("rollover did not reach the lock barrier")
+				}
+				reopened := openScaleServerTestStore(t, cfg)
+				data, ok := reopened.BootstrapForContext(workspaceFixtureContext(t.Context()), ws)
+				issue, err := reopened.IssueRecord(t.Context(), ws, "retained")
+				next := earliestUpcomingCycle(&data, "planning")
+				if !ok || err != nil || next == nil || next.ID == "" || next.ID == "planning-next" || optionalID(issue.CycleID) != next.ID || next.Number != 2 {
+					t.Fatalf("rollover found=%t issue cycle=%q next=%v err=%v", ok, optionalID(issue.CycleID), next, err)
+				}
+			})
+		}
+	}
+}

@@ -161,6 +161,19 @@ func mutationScopeFromContext(ctx context.Context) (MutationScope, bool) {
 	return scope, ok
 }
 
+func lockScopeRows(ctx context.Context, tx *sqlTx, workspace string, keys []RecordKey, rollover bool) error {
+	present, err := lockRecordRows(ctx, tx, workspace, keys, true)
+	if err == nil && rollover && tx.dialect != "sqlite" {
+		if i := slices.IndexFunc(keys, func(k RecordKey) bool { return k.Kind == "cycles" && !present[k] }); i >= 0 {
+			if inline, err := metadataFieldStoredInline(ctx, tx, tx.dialect, workspace, "cycles"); err != nil || inline {
+				return err
+			}
+			return errors.Join(errMutationCopyStale, &metadataConflictError{keys: []metadataRecordKey{{"cycles", keys[i].ID}}})
+		}
+	}
+	return err
+}
+
 var errScopeTooLarge = errors.New("mutation scope exceeds the scoped record limit")
 
 func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType string, payload any, scope MutationScope, mutate func(*domain.Bootstrap) (string, error)) error {
@@ -276,7 +289,7 @@ func (s *SQLiteStore) mutateScoped(ctx context.Context, workspaceKey, eventType 
 		var workflow []RecordKey
 		if strings.HasPrefix(eventType, "workflow_state") && len(scope.IssueColumns) > 0 {
 			workflow = scope.Retires
-		} else if _, err := lockRecordRows(ctx, tx, workspaceKey, scope.Retires, true); err != nil {
+		} else if err := lockScopeRows(ctx, tx, workspaceKey, scope.Retires, eventType == "cycles.automatically_maintained"); err != nil {
 			return err
 		}
 		expected, _ := ctx.Value(expectedAuthzEpochKey{}).(string)
