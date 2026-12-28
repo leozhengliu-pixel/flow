@@ -2239,6 +2239,7 @@ dialect	./cmd/server	TestTriageSuggestionListReorderBulkReloadedGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderGolden
 dialect	./cmd/server	TestTriageSuggestionListReorderReloadedGolden
 dialect	./cmd/server	TestTriageSuggestionReorderOverPeerRows
+dialect	./cmd/server	TestTriageSuggestionsAfterQuickRestore
 dialect	./cmd/server	TestTriageSuggestionsBrowserDelivery
 dialect	./cmd/server	TestTriageSuggestionsDuringPeerLag
 dialect	./cmd/server	TestTriageSuggestionsWithLongTargetIdsAreStored

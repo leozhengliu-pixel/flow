@@ -141,7 +141,7 @@ func syncIssueSuggestionTargets(data *domain.Bootstrap, issue *domain.Issue) boo
 // pruneIssueSuggestionTargets drops suggestions whose target was deleted,
 // archived or deactivated, and rewrites only the affected issues (found from
 // the in-memory suggestion records) through the scoped issue-record path.
-func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace string, stale func(domain.IssueSuggestion) bool) error {
+func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace string, keepActiveProjects bool, stale func(domain.IssueSuggestion) bool) error {
 	var ids []string
 	if s.store.BoundedMetadataEnabled() {
 		var err error
@@ -172,7 +172,14 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace stri
 		err := s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, batch...), workspace, "issue.suggestions_pruned", batch[0], nil, func(data *domain.Bootstrap) error {
 			before := len(data.IssueSuggestions)
 			data.IssueSuggestions = slices.DeleteFunc(data.IssueSuggestions, func(item domain.IssueSuggestion) bool {
-				return selected[item.IssueID] && stale(item)
+				if !selected[item.IssueID] || !stale(item) {
+					return false
+				}
+				if keepActiveProjects {
+					project, err := fullProjectByID(data, item.SuggestedProjectID)
+					return err != nil || project.ArchivedAt != nil
+				}
+				return true
 			})
 			if len(data.IssueSuggestions) == before {
 				return store.ErrNoMutation

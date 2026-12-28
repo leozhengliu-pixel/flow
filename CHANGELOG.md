@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Triage keeps suggestions for issues and active projects restored before deletion cleanup runs.
 - Deleting or restoring a linked issue advances the version of the issue whose links change.
 - Status history fills in missing types for older transitions that reference the issue team's workflow or a shared status.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.

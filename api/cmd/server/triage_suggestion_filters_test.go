@@ -283,3 +283,67 @@ func TestBuiltinFlowAgentIsInstalledAtStartupWhenEnabled(t *testing.T) {
 		t.Fatalf("disabled agent still active: %+v %v", user, err)
 	}
 }
+
+func TestTriageSuggestionsAfterQuickRestore(t *testing.T) {
+	f := parentRelationFixture{initiativeLinkFixture: newInitiativeLinkFixture(t)}
+	source := f.issue(t, f.admin, "Triage", nil)
+	other := f.issue(t, f.admin, "Similar", nil)
+	gone := f.issue(t, f.admin, "Removed", nil)
+	project := f.project(t, "Plan", f.public)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), f.key, "test.suggestions", source, nil, func(data *domain.Bootstrap) error {
+		issue, err := issueByID(data, source)
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		persistTriageSuggestions(data, issue, []domain.IssueSuggestion{
+			{ID: "similar", IssueID: source, Type: "similarIssue", SuggestedIssueID: other, State: "active", CreatedAt: now},
+			{ID: "related", IssueID: source, Type: "relatedIssue", SuggestedIssueID: other, State: "active", CreatedAt: now},
+			{ID: "gone", IssueID: source, Type: "relatedIssue", SuggestedIssueID: gone, State: "active", CreatedAt: now},
+			{ID: "plan", IssueID: source, Type: "project", SuggestedProjectID: project, State: "active", CreatedAt: now},
+		}, now, triageSourceHeuristic, "", false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restore := f.trashKeepingChildren(t, other)
+	restore()
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/projects/"+project, nil, f.key, http.StatusNoContent)
+	for _, entry := range f.bootstrap(t).Trash {
+		if entry.ResourceType == "project" && entry.ResourceID == project {
+			authRequest[any](t, f.admin, http.MethodPost, f.host.URL+"/api/trash/"+entry.ID+"/restore", nil, f.key, http.StatusOK)
+			break
+		}
+	}
+	authRequest[any](t, f.admin, http.MethodDelete, f.host.URL+"/api/issue-records/"+gone, nil, f.key, http.StatusNoContent)
+	check := func() {
+		t.Helper()
+		got := f.stored(t, source)
+		if !slices.Equal(got.SuggestedDuplicateIDs, []string{other}) || !slices.Contains(got.SuggestedRelatedIDs, other) || !slices.Equal(got.SuggestedProjectIDs, []string{project}) {
+			t.Fatalf("suggestions for restored targets: %v %v %v", got.SuggestedDuplicateIDs, got.SuggestedRelatedIDs, got.SuggestedProjectIDs)
+		}
+	}
+	check()
+	// Make only this workspace's three cleanup jobs due at the test clock.
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	db := rtSQL(t, config)
+	defer db.Close()
+	due := pinnedRequestRebind(config.Driver, "UPDATE post_commit_jobs SET due_at=-1 WHERE workspace_key=? AND kind=? AND claim_token=''")
+	if _, err := db.ExecContext(t.Context(), due, f.key, store.PostCommitPrune); err != nil {
+		t.Fatal(err)
+	}
+	ctx := f.service.coldWorkerContext(t.Context())
+	for range 3 {
+		job, err := f.repository.ClaimPostCommitJob(ctx, time.UnixMilli(-1), postCommitLease)
+		if err != nil || job.Workspace != f.key || job.Kind != store.PostCommitPrune {
+			t.Fatalf("expected suggestion cleanup: %v", err)
+		}
+		if err := f.service.runPostCommitJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	if got, err := f.repository.IssueRecord(t.Context(), f.key, source); err != nil || !slices.Equal(got.SuggestedRelatedIDs, []string{other}) {
+		t.Fatalf("remaining related suggestions: %v, %v", got.SuggestedRelatedIDs, err)
+	}
+}
