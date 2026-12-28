@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- My issues previews follow refreshed Insights results and close when the issue is removed or unavailable.
 - When you start a second issue while the first is saving, the second issue and its attachments stay open.
 - Inbox checks for changes to visible notifications when issue sharing changes.
 - Project totals, cycle charts, presence and Inbox check pending changes when you switch back to the tab.

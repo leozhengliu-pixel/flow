@@ -6,6 +6,8 @@ import { useDesktopLayout } from '@/hooks/use-desktop-layout'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
+import { inaccessible } from '@/lib/realtime-entity-sync'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { issueFiltersToQueryAst } from './my-issues-filter-types'
 import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
@@ -240,9 +242,10 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     return () => removeEventListener('keydown', onKey)
   }, [previewIssueId, split, splitRowIds, usesPagedList])
   const splitProperties = useMemo(() => new Set([...controller.display.properties].filter(property => property === 'id' || property === 'status' || property === 'priority' || property === 'assignee')), [controller.display.properties])
-  const loadedPreview = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
-  const drillRow = split && drillRows && !loadedPreview && previewIssueId && splitRowIds.includes(previewIssueId) ? drillRows.find(row => row.id === previewIssueId) : undefined
-  const missingId = drillRow?.id
+  const cachedPreview = previewIssueId ? issuesById.get(previewIssueId) ?? (pagedPreview?.id === previewIssueId ? pagedPreview : undefined) : undefined
+  const drillRow = split && drillRows && previewIssueId && splitRowIds.includes(previewIssueId) ? drillRows.find(row => row.id === previewIssueId) : undefined
+  const loadedPreview = (cachedPreview?.version ?? 0) < (drillRow?.version ?? 0) ? undefined : cachedPreview
+  const missingId = loadedPreview ? undefined : drillRow?.id
   const [drillPreview, setDrillPreview] = useState<Issue>()
   if (drillPreview && drillPreview.id !== missingId) setDrillPreview(undefined)
   useEffect(() => {
@@ -250,9 +253,13 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     const request = new AbortController()
     void fetchIssueRecord(missingId, request.signal, workspaceSlug).then(issue => {
       if (!request.signal.aborted) setDrillPreview(issue)
-    }).catch(() => { if (!request.signal.aborted) toast.error('Could not load issue') })
+    }).catch(error => {
+      if (request.signal.aborted) return
+      if (inaccessible(error)) window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: workspaceSlug, removedIssueIds: [missingId] } }))
+      toast.error('Could not load issue')
+    })
     return () => request.abort()
-  }, [missingId, workspaceSlug])
+  }, [missingId, drillRow?.version, workspaceSlug])
   const previewIssue = loadedPreview ?? (drillPreview?.id === missingId ? drillPreview : undefined)
   const previewRow = previewIssue ? toRow(previewIssue, workspaceSlug, data, issueMatchesView(previewIssue, data, projectedView)) : drillRow
   const openRow = (row: MyIssuesRowData) => {

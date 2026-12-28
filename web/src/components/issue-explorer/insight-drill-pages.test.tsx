@@ -10,6 +10,7 @@ import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { I18nProvider } from '@/i18n/i18n'
 import { backlog, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData } from '@/types/flow'
+import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { IssueExplorerPage } from './issue-explorer-page'
 
 vi.mock('@nivo/bar', () => ({ ResponsiveBar: () => <svg/> }))
@@ -27,12 +28,14 @@ function showPage(page: typeof pages[number] | 'activity', data: BootstrapData, 
   const slug = data.workspace.urlKey
   const key = page === 'workspace' ? `${slug}:issue-explorer:workspace:all` : `${slug}:my-issues:${page}`
   localStorage.setItem(`${key}:display`, JSON.stringify({ layout: 'list', grouping: 'none', ordering: 'priority', nestedSubIssues: false, ...options, properties: [...options.properties ?? ['id']] }))
-  const props = { data, onOpenIssue: vi.fn(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
-  render(<MemoryRouter><I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+  const props = { onOpenIssue: vi.fn(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
+  const pageView = (data: BootstrapData) => <MemoryRouter><I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
     {page === 'workspace'
-      ? <IssueExplorerPage {...props} scope={{ kind: 'workspace' }} view="all" viewHref={view => `#${view}`} onNavigateView={vi.fn()}/>
-      : <MyIssuesPage {...props} initialView={page} renderIssuePreview={issue => <div>Preview {issue.identifier}</div>}/>}
-  </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider></MemoryRouter>)
+      ? <IssueExplorerPage {...props} data={data} scope={{ kind: 'workspace' }} view="all" viewHref={view => `#${view}`} onNavigateView={vi.fn()}/>
+      : <MyIssuesPage {...props} data={data} initialView={page} renderIssuePreview={issue => <div title={issue.title}>Preview {issue.identifier}</div>}/>}
+  </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider></MemoryRouter>
+  const view = render(pageView(data))
+  return (patch: Partial<BootstrapData>) => view.rerender(pageView({ ...data, ...patch }))
 }
 
 async function drillStatus() {
@@ -102,14 +105,15 @@ async function splitDrill() {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 801px)', addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   const first = makeIssue({ priority: 1 })
   const second = makeIssue({ id: 'other', identifier: 'TST-2', title: 'Insights only', priority: 2 })
-  const counts = pagedReads(first, [first, second])
-  showPage('assigned', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout: 'split' })
+  const matches = [first, second]
+  const counts = pagedReads(first, matches)
+  const refresh = showPage('assigned', makeBootstrap({ issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} }), { layout: 'split' })
   expect(await screen.findByText('Preview TST-1')).toBeVisible()
   expect(counts()).toEqual([1, 1, 0])
   await drillStatus()
   const link = screen.getByText(second.title).closest('a')!
   expect(counts()).toEqual([1, 2, 0])
-  return { counts, link, second }
+  return { counts, link, second, matches, refresh }
 }
 
 it.each(['click', 'keyboard'])('previews a drill match beyond the loaded page by %s', async method => {
@@ -137,4 +141,58 @@ it('cancels the missing preview when the selection moves back to a loaded issue'
   await act(async () => finish(second))
   expect(screen.getByText('Preview TST-1')).toBeVisible()
   expect(counts()).toEqual([1, 2, 1])
+})
+
+it('follows a refreshed drill record when the same issue stays selected', async () => {
+  const { link, second, matches, refresh, counts } = await splitDrill()
+  await act(async () => { fireEvent.click(link) })
+  expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', second.title)
+  matches[1] = { ...second, version: 2, title: 'Updated off page' }
+  await act(async () => refresh({ issueCollectionRevision: 1 }))
+  expect(screen.getByText(matches[1].title)).toBeVisible()
+  expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', matches[1].title)
+  expect(counts()).toEqual([1, 3, 2])
+  await act(async () => refresh({ issueCollectionRevision: 1, issues: [{ ...second, version: 3, title: 'Updated in workspace' }] }))
+  expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', 'Updated in workspace')
+  expect(counts()).toEqual([1, 3, 2])
+})
+
+it.each(['removal', 'access reset'])('drops the off-page preview immediately on %s during a scan', async reason => {
+  const { link, second, refresh } = await splitDrill()
+  await act(async () => { fireEvent.click(link) })
+  expect(screen.getByText('Preview TST-2')).toBeVisible()
+  let finish!: () => void
+  const records = vi.mocked(api.listIssueRecords)
+  records.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ items: [makeIssue(), second], total: 2, hasMore: false })
+  }))
+  await act(async () => refresh({ issueCollectionRevision: 1 }))
+  const signal = records.mock.lastCall?.[1]
+  records.mockResolvedValue({ items: [makeIssue()], total: 1, hasMore: false })
+  const detail = { workspaceKey: 'workspace', ...(reason === 'removal' ? { removedIssueIds: [second.id] } : { force: true }) }
+  await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail })) })
+  expect(screen.queryByText('Preview TST-2')).toBeNull()
+  expect(signal?.aborted).toBe(true)
+  await act(async () => finish())
+  expect(screen.queryAllByText(second.title)).toHaveLength(0)
+})
+
+it('reads the off-page preview again after closing and reopening Insights', async () => {
+  const { link, second, matches, counts } = await splitDrill()
+  await act(async () => { fireEvent.click(link) })
+  fireEvent.click(screen.getByRole('button', { name: 'Close view insights' }))
+  expect(await screen.findByText('Preview TST-1')).toBeVisible()
+  matches[1] = { ...second, title: 'Changed while closed' }
+  await drillStatus()
+  await act(async () => { fireEvent.click(screen.getByText(matches[1].title)) })
+  expect(screen.getByText('Preview TST-2')).toHaveAttribute('title', matches[1].title)
+  expect(counts()[2]).toBe(2)
+})
+
+it.each([403, 404])('drops a drill result when the detail read returns %s', async status => {
+  const { link, second } = await splitDrill()
+  vi.mocked(api.fetchIssueRecord).mockRejectedValueOnce(new api.ApiError('Unavailable', status))
+  await act(async () => { fireEvent.click(link) })
+  expect(screen.queryAllByText(second.title)).toHaveLength(0)
+  expect(screen.getByText('Preview TST-1')).toBeVisible()
 })

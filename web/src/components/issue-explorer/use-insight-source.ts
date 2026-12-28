@@ -85,7 +85,13 @@ export function useInsightSource(data: BootstrapData, query: IssueQueryInput | u
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, event => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
-      if (!detail.force && detail.workspaceKey === data.workspace.urlKey) request.current?.(false)
+      if (detail.force || detail.workspaceKey !== data.workspace.urlKey) return
+      if (detail.removedIssueIds?.length) {
+        active?.abort(); active = undefined
+        const removed = new Set(detail.removedIssueIds)
+        setState(current => current?.page ? { ...current, page: { ...current.page, items: current.page.items.filter(item => !removed.has(item.id)) } } : current)
+      }
+      request.current?.(false)
     }, { signal: lifetime.signal })
     document.addEventListener('visibilitychange', run, { signal: lifetime.signal })
     return stopWithReadSession((sessionEnded, reason) => {
