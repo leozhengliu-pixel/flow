@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,20 +22,22 @@ func TestScopedProjectProgressDifferential(t *testing.T) {
 	start := now.AddDate(0, 0, -21)
 	states := progressStates(f.data)
 	project := domain.ProjectSummary{ID: "selected", Name: "Selected"}
-	issues := make([]domain.Issue, 502)
+	issues := make([]domain.Issue, 1002)
 	for i := range issues {
-		id := fmt.Sprintf("progress-%03d", len(issues)-i)
+		id := fmt.Sprintf("progress-%04d", len(issues)-i)
 		issues[i] = domain.Issue{ID: id, Number: i + 1, Identifier: id, Version: 1, Title: id, Team: f.data.Teams[0],
 			State: states["state_done"], Creator: f.data.Viewer, Project: &project, Estimate: new(2.0), CreatedAt: start, UpdatedAt: now}
 	}
 	issues[0].ArchivedAt = &now
-	issues[501].Project = &domain.ProjectSummary{ID: "other", Name: "Other"}
-	if err := f.importIssueRecordBatch(ctx, tx, ws, issues); err != nil {
-		t.Fatal(err)
+	issues[1001].Project = &domain.ProjectSummary{ID: "other", Name: "Other"}
+	for batch := range slices.Chunk(issues, 1000) {
+		if err := f.importIssueRecordBatch(ctx, tx, ws, batch); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Insert ties in reverse order on two issues. The first transition
 	// in ID order determines the estimate for earlier weekly samples.
-	for _, i := range []int{0, 500} {
+	for _, i := range []int{0, 1000} {
 		id := issues[i].ID
 		for _, n := range []int{7, 3} {
 			event := domain.ActivityEvent{ID: fmt.Sprintf("%s-%d", id, n), Type: "issue.updated", CreatedAt: now.AddDate(0, 0, -5),
@@ -47,9 +50,11 @@ func TestScopedProjectProgressDifferential(t *testing.T) {
 	// Neither a creation-day activity nor another project's activity
 	// should reach the decoder.
 	const insert = `INSERT INTO workspace_content_records(workspace_key,kind,resource_id,id,created_at,data) VALUES(?,'activity',?,?,?,?)`
-	for i, at := range map[int]time.Time{0: start, 501: now} {
-		id := issues[i].ID
-		if _, err := tx.ExecContext(ctx, insert, ws, id, id+"-ignored", at.Format(issueRecordTimestamp), []byte("{")); err != nil {
+	for _, row := range []struct {
+		id string
+		at time.Time
+	}{{issues[0].ID, start}, {issues[1001].ID, now}} {
+		if _, err := tx.ExecContext(ctx, insert, ws, row.id, row.id+"-ignored", row.at.Format(issueRecordTimestamp), []byte("{")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -64,6 +69,13 @@ func TestScopedProjectProgressDifferential(t *testing.T) {
 		read = WithSQLStatementObserver(read, func(q string) {
 			if strings.HasPrefix(q, "SELECT a.resource_id,a.data ") {
 				reads++
+				if scoped && reads == 1 {
+					// Model a move committed after the issue read. Replay still
+					// needs the transitions for the original set of issue IDs.
+					if _, err := tx.ExecContext(ctx, `UPDATE issue_records SET project_id='other' WHERE workspace_key=? AND id=?`, ws, issues[0].ID); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 		})
 		p := domain.Project{ID: project.ID}
@@ -76,8 +88,8 @@ func TestScopedProjectProgressDifferential(t *testing.T) {
 		}
 		return p
 	}
-	want := rebuild(false, 2)
-	if first := want.ProgressHistory[0]; first.ScopeCount != 501 || first.CompletedIssueCount != 499 || first.ScopeEstimate != 1004 {
+	want := rebuild(false, 3)
+	if first := want.ProgressHistory[0]; first.ScopeCount != 1001 || first.CompletedIssueCount != 999 || first.ScopeEstimate != 2004 {
 		t.Fatalf("unexpected reference point %+v", first)
 	}
 	if got := rebuild(true, 1); !sameProjectProgressHistories(got, want) {
