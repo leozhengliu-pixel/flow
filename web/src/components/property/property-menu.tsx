@@ -526,6 +526,8 @@ function blockClosingKeys(event: KeyboardEvent) {
 function LabelGroupOption({ returnToSearch, group, active, open, selectedIds, listboxId, onOpenChange, onChoose, onToggle, onClear, onCreate }: { returnToSearch: () => void; group: LabelMenuGroup; active: boolean; open: boolean; selectedIds: Set<string>; listboxId: string; onOpenChange: (open: boolean) => void; onChoose: (option: PropertyOption) => void; onToggle: (option: PropertyOption) => void; onClear: () => void; onCreate?: (name: string) => void }) {
   const escape = (event: KeyboardEvent | globalThis.KeyboardEvent) => {
     event.preventDefault()
+    // During exit the group still receives document events before the parent search.
+    if (!open) return
     event.stopPropagation()
     onOpenChange(false)
     returnToSearch()

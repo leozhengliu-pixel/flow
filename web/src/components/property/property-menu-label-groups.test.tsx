@@ -314,6 +314,24 @@ const area = [
   { id: 'blue', label: 'Blue', groupId: 'area', groupLabel: 'Area' },
 ]
 
+it.each(['focus', 'Escape'])('handles Escape in the parent while the group exits after %s', action => {
+  const styles = simulateMenuExit()
+  onTestFinished(() => { styles.mockRestore() })
+  render(<I18nProvider><PropertyMenu label="Labels" multiple options={area}/></I18nProvider>)
+  fireEvent.click(screen.getByRole('combobox'))
+  const parent = screen.getByRole('textbox')
+  fireEvent.click(screen.getByText('Area'))
+  const child = screen.getByRole('textbox', { name: 'Area' })
+  act(() => child.focus())
+  if (action === 'focus') act(() => parent.focus())
+  else fireEvent.keyDown(child, { key: 'Escape' })
+  expect(child.closest('[role=dialog]')).toHaveAttribute('data-state', 'closed')
+  expect(parent.closest('[role=dialog]')).toHaveAttribute('data-state', 'open')
+  expect(parent).toHaveFocus()
+  fireEvent.keyDown(parent, { key: 'Escape' })
+  expect(parent.closest('[role=dialog]')).toHaveAttribute('data-state', 'closed')
+})
+
 it.each(['another group', 'another control'])('keeps focus on %s after a group Escape', async target => {
   render(<I18nProvider><button>Other</button><PropertyMenu label="Labels" multiple options={[
     ...area, { id: 'high', label: 'High', groupId: 'kind', groupLabel: 'Kind' },
