@@ -2,6 +2,7 @@ import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import { ApplicationStoreContext } from '@/store/application-store-contexts'
 import { createContext, useCallback, useContext, useEffect, useState } from 'react'
 import { listInitiativeUpdates, listProjectUpdates } from '@/lib/api'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import type { BootstrapData, InitiativeUpdate, ProjectUpdate, RealtimeEvent } from '@/types/flow'
 
@@ -208,9 +209,13 @@ export function useEntityUpdatesLoader(data: BootstrapData | null, setData: SetD
       pump()
     }
     window.addEventListener(REQUEST_EVENT, onRequest)
+    // Updates posted while the connection was down were never announced here.
+    const onReconnect = (event: Event) => { if ((event as CustomEvent<IssueQueryInvalidation>).detail?.reconnect) dates.clear() }
     window.addEventListener('flow:pulse-activity', onActivity)
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
     return () => {
       controller.abort()
+      window.removeEventListener(ISSUE_QUERY_INVALIDATED, onReconnect)
       window.clearTimeout(timer)
       ready.clear()
       window.removeEventListener(REQUEST_EVENT, onRequest)

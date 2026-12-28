@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { ProjectUpdateDates, useEntityUpdatesLoader } from '@/lib/entity-updates'
 import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project } from '@/test/fixtures'
@@ -138,6 +139,23 @@ it('keeps known and empty indicators across visits until the project changes', a
   await waitFor(() => expect(second.result.current(data.projects[1], {})).toBe(true))
   expect(fetch).toHaveBeenCalledTimes(2)
   expect(JSON.parse(new URL(fetch.mock.calls[1][0], location.origin).searchParams.get('window')!).filters[0].values).toEqual(['two'])
+})
+
+it('checks known indicators again on the next visit after a reconnect', async () => {
+  const data = { ...paged, projectUpdates: {} }
+  const fetch = vi.fn().mockResolvedValueOnce(page([project.id])).mockResolvedValueOnce(page([project.id], { [project.id]: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result: dates } = renderHook(() => useEntityUpdatesLoader(data, vi.fn()))
+  const visit = () => renderHook(() => useProjectHasUpdates(useProjectUpdateIndicators(data, [project.id])), {
+    wrapper: ({ children }) => <ProjectUpdateDates.Provider value={dates.current}>{children}</ProjectUpdateDates.Provider>,
+  })
+  const first = visit()
+  await waitFor(() => expect(dates.current.has(project.id)).toBe(true))
+  first.unmount()
+  window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true, reconnect: true } }))
+  const next = visit()
+  await waitFor(() => expect(next.result.current(project, {})).toBe(true))
+  expect(fetch).toHaveBeenCalledTimes(2)
 })
 
 it('refreshes a known indicator after creation and deletion, including while away', async () => {
