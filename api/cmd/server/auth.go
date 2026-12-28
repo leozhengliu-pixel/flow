@@ -1155,6 +1155,19 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 						var auth store.SessionAuthentication
 						var memberRole, memberStatus string
 						auth, memberRole, memberStatus, err = s.store.EnforceReadSession(r.Context(), cookie.Value, durationDays, data.Workspace.ID, user.ID, !issuePolicy)
+						if err != nil && err != store.ErrAuthInvalid && err != store.ErrAuthExpired {
+							// Only the document role has its own statement deadline.
+							// A failed evidence read leaves the session intact.
+							switch {
+							case !issuePolicy && r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded):
+								writeAuthorizationReadFailure(w, r, err)
+							case r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled):
+								writeRequestCanceled(w, err)
+							default:
+								s.workspaceAuthenticationFailure(r.Context(), key, data, role, policyPrincipal{err: err}, false).write(w)
+							}
+							return false
+						}
 						evidence = &auth
 						if !issuePolicy {
 							role, status = memberRole, memberStatus
