@@ -62,7 +62,7 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
   await page.goto(list, { waitUntil: 'commit' })
   await expect.poll(() => readLocalRow(page, 'workspace', '_meta', workspace.id)).toHaveProperty('resume')
   await expect.poll(() => page.evaluate(() => performance.getEntriesByName('flow:local-store:checksum-match').length)).toBeGreaterThan(0)
-  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held?.filter(lock => lock.name.startsWith('flow-sync:')).length)).toBe(1)
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held?.filter(lock => lock.name?.startsWith('flow-sync:')).length)).toBe(1)
   await page.getByText(issue.title, { exact: true }).click()
   const title = page.getByRole('textbox', { name: 'Issue title', exact: true })
   await expect(title).toHaveText(issue.title)
@@ -113,7 +113,7 @@ test('drops a queued edit when the viewer loses access to the issue', async ({ c
   const reopened = await context.newPage()
   await reopened.exposeFunction('reportFixtureRebuild', (status: number, body: unknown) => { rebuild = { status, body } })
   await reopened.addInitScript(revision => {
-    const fixture = window as Window & { reportFixtureRebuild(status: number, body: unknown): Promise<void> }
+    const fixture = window as typeof window & { reportFixtureRebuild(status: number, body: unknown): Promise<void> }
     const fetch = window.fetch.bind(window)
     let stale = true
     window.fetch = async (input, init) => {

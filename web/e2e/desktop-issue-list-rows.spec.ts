@@ -141,7 +141,7 @@ test('creates a filtered view from Save and persists a Teams breakdown filter', 
   expect(response.ok()).toBeTruthy()
   const view = await response.json() as SavedView
   await expect(page).toHaveURL(new RegExp(`/view/${view.slugId || view.id}$`))
-  expect(view.filters.some(filter => filter.field === 'status')).toBeTruthy()
+  expect(view.filters).toContainEqual(expect.objectContaining({ field: 'status' }))
   const panel = page.getByRole('complementary', { name: 'View sidebar' })
   await panel.getByRole('tab', { name: 'Teams', exact: true }).click()
   await panel.getByRole('tabpanel', { name: 'Teams', exact: true }).getByRole('button').first().click()
@@ -151,11 +151,11 @@ test('creates a filtered view from Save and persists a Teams breakdown filter', 
   await page.getByRole('menuitem', { name: /Save to this view/ }).click()
   const update = await patched
   expect(update.ok()).toBeTruthy()
-  expect(((await update.json()) as SavedView).filters.some(filter => filter.field === 'team')).toBeTruthy()
+  expect(((await update.json()) as SavedView).filters).toContainEqual(expect.objectContaining({ field: 'team' }))
   await page.reload()
   await expect(panel).toBeVisible()
   await expect(page.locator('[data-saved-view-band-commands]')).toHaveCount(0)
   const bootstrap = await request.get('/api/bootstrap', { headers: { 'X-Workspace-Key': workspaceKey } })
   expect(bootstrap.ok()).toBeTruthy()
-  expect(((await bootstrap.json()) as BootstrapData).savedViews.find(item => item.id === view.id)?.filters.some(filter => filter.field === 'team')).toBeTruthy()
+  expect(((await bootstrap.json()) as BootstrapData).savedViews.find(item => item.id === view.id)?.filters).toContainEqual(expect.objectContaining({ field: 'team' }))
 })
