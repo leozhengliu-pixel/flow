@@ -281,17 +281,32 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if request.KeepOwners && currentRole == "owner" {
 			return keep(domain.TeamMemberKeptOwner, ErrTeamOwnerProtected)
 		}
-		for _, descendant := range domain.TeamSubtreeIDs(&data, []string{teamID}) {
-			if !domain.InheritsParentTeams(workspaceRole) || descendant == teamID {
-				continue
-			}
-			var descendantRole string
-			err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, descendant, userID).Scan(&descendantRole)
-			if err == nil {
-				return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return result, err
+		if domain.InheritsParentTeams(workspaceRole) {
+			// Bound both the number of bindings and their ID bytes. A lone
+			// ID always uses the point lookup, even if it exceeds the budget.
+			for remaining := descendantTeamIDs(&data, teamID); len(remaining) > 0; {
+				end, used := 1, len(remaining[0])
+				for end < len(remaining) && end < 100 && len(remaining[end]) <= (16<<10)-used {
+					used += len(remaining[end])
+					end++
+				}
+				ids := remaining[:end]
+				remaining = remaining[end:]
+				var err error
+				if len(ids) == 1 {
+					var role string
+					err = tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, ids[0], userID).Scan(&role)
+				} else {
+					clause, args := bindList("team_id", ids)
+					var found int
+					err = tx.QueryRowContext(ctx, `SELECT 1 FROM team_memberships WHERE workspace_id=? AND user_id=? AND `+clause+` LIMIT 1`, append([]any{workspaceID, userID}, args...)...).Scan(&found)
+				}
+				if err == nil {
+					return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return result, err
+				}
 			}
 		}
 		if currentRole == "owner" && !request.SelfLeave {

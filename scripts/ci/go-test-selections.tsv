@@ -2246,6 +2246,9 @@ dialect	./cmd/server	TestTeamResourceRouteDifferential
 dialect	./cmd/server	TestTeamResourcesDifferential
 dialect	./cmd/server	TestTeamRowAuthorizationRetries
 dialect	./cmd/server	TestTeamSettingsRead
+dialect	./cmd/server	TestTeamSyncDescendantCost
+dialect	./cmd/server	TestTeamSyncDescendantDifferential
+dialect	./cmd/server	TestTeamSyncDescendantStatements
 dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
