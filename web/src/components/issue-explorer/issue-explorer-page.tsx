@@ -610,10 +610,10 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         const draft = { ...savedViewSnapshot(), name, description, ...visual }
         const shared = { ...savedView, display: { ...savedView.display, properties: [...viewDefault.properties] } }
         const patch = savedViewEdits(shared, opened, draft, target === initialSaveTarget ? undefined : target)
-        await onUpdateSavedView(savedView.id, patch)
+        if (Object.keys(patch).length) await onUpdateSavedView(savedView.id, patch)
         if (visit !== editVisit.current) return
-        if (patch.display && personalViewKey) {
-          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!, patch.display)
+        if (personalViewKey && !issueDisplayEqual(openedSettings.display, display)) {
+          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!, patch.display ?? shared.display)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
         }

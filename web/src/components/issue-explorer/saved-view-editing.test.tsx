@@ -512,6 +512,43 @@ describe('editing a saved view', () => {
     }
   })
 
+  it.each([true, false].flatMap(visible => [true, false].map(rename => ({ visible, rename }))))(
+    'reconciles Priority already shared as $visible on save with rename $rename', async ({ visible, rename }) => {
+      const user = userEvent.setup()
+      const key = 'workspace:issue-explorer:view:view-1:display'
+      const properties = visible ? ['priority'] : []
+      const { data, savedView } = setup({ scope: 'workspace', display: { layout: 'list', properties } })
+      const personal = [...(visible ? [] : ['priority']), ...(rename ? ['assignee'] : [])]
+      localStorage.setItem(key, JSON.stringify({ properties: personal }))
+      const update = vi.fn().mockResolvedValue(savedView)
+      const finish = vi.fn()
+      const edit = (view: SavedView) => page(data, { savedView: view, editingView: true, onUpdateSavedView: update, onFinishEditSavedView: finish })
+      const { rerender, unmount } = render(edit(savedView))
+      const open = () => user.click(screen.getByRole('button', { name: 'Display options' }))
+      await open()
+      await user.click(screen.getByRole('button', { name: 'Priority', pressed: !visible }))
+      await user.keyboard('{Escape}')
+      if (rename) fireEvent.change(screen.getByLabelText('View name'), { target: { value: 'Renamed' } })
+      const latest = { ...savedView, display: { layout: 'board', properties: [...properties, 'status'] } }
+      rerender(edit(latest))
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      if (rename) expect(update).toHaveBeenCalledExactlyOnceWith(savedView.id, { name: 'Renamed' })
+      else expect.soft(update).not.toHaveBeenCalled()
+      expect(finish).toHaveBeenCalledOnce()
+      unmount()
+      expect.soft(JSON.parse(localStorage.getItem(key) ?? 'null')).toEqual(rename ? { properties: [...properties, 'status', 'assignee'] } : null)
+      for (const local of [true, false]) {
+        if (!local) localStorage.removeItem(key)
+        const viewer = render(page(data, { savedView: latest }))
+        await open()
+        expect(screen.getByRole('tab', { name: 'Board' })).toHaveAttribute('aria-selected', 'true')
+        for (const [name, pressed] of [['Assignee', local && rename], ['Priority', visible], ['Status', true]] as const) {
+          expect(screen.getByRole('button', { name, pressed })).toBeVisible()
+        }
+        viewer.unmount()
+      }
+    })
+
   it('keeps newer display options while changing layout', async () => {
     const user = userEvent.setup()
     const { data, savedView } = setup({ display: { layout: 'list', showEmptyGroups: false } })
