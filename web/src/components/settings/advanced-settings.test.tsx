@@ -225,6 +225,18 @@ it("blocks CSV queueing when no teams are available", () => {
   expect(request).not.toHaveBeenCalled();
 });
 
+it.each([
+  [42, undefined, "42 rows · CSV", "Import 42 issues"],
+  [1, undefined, "1 row · CSV", "Import 1 issue"],
+  [2, saved.rows, "2 rows · CSV", "Import 2 issues"],
+] as const)("shows the stored CSV total of %i in the summary and import button", (rowsTotal, rows, summary, action) => {
+  const job = { ...saved, rowsTotal, rows };
+  openImports([job]);
+  fireEvent.click(screen.getByText("Edit mapping"));
+  expect.soft(screen.queryByText(summary)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: action })).toBeEnabled();
+});
+
 it("reopens a refused CSV mapping after remount and queues the same job without uploading", async () => {
   const error = vi.spyOn(toast, "error").mockReturnValue("error");
   const view = openImports([saved]);

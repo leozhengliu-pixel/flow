@@ -114,6 +114,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
     [data.importJobs, selected, answers],
   );
   const job = selected && (importJobs.find(item => item.id === selected.id) ?? selected);
+  const rowCount = job?.rowsTotal ?? job?.rows?.length ?? 0;
   const teamId = replacementTeamId || job?.teamId;
   const team = teamId ? data.teams.find(item => item.id === teamId) : data.teams[0];
   const updateDraft = (next: MappingDraft) => {
@@ -267,7 +268,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
               <div>
                 <strong>{job.filename}</strong>
                 <small>
-                  {t(`${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "row" : "rows"}`)} · {job.format.toUpperCase()}
+                  {t(`${rowCount} ${rowCount === 1 ? "row" : "rows"}`)} · {job.format.toUpperCase()}
                 </small>
               </div>
               {(
@@ -341,7 +342,7 @@ function ImportExportPanel({ data, onReload }: ImportExportProps) {
                   team && void commitImport(job.id, mapping, team.id)
                     .then(finishMapping).catch(error => toast.error(t(error.message)))
                 }
-              >{t(`Import ${job.rows?.length ?? 0} ${job.rows?.length === 1 ? "issue" : "issues"}`)}</button>
+              >{t(`Import ${rowCount} ${rowCount === 1 ? "issue" : "issues"}`)}</button>
             </div>
           )}
           {importJobs.filter((item, index) => index < 5 || item.status === "mapping").map((item) => (
