@@ -892,6 +892,7 @@ function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, 
   // Focus cases: a change of what decides an issue's bucket moves it to another group.
   if (query.groupBy === 'cases') { fields.delete('cases'); for (const item of query.groupCases ?? []) visit(item.filter) }
   // Server-only predicates cannot be compared on the cached row.
+  if (points && fields.has('subscriberIds')) return true
   if (points && [...fields].some(field => !['status', 'statusType', 'team', 'project', 'cycle', 'labels', 'label', 'labelGroup', 'assignee', 'creator', 'parent', 'estimate', 'none', 'milestone', 'projectMilestoneId'].includes(field) && !(field in before || field in after))) return true
   if (mode !== 'filter' && (before.archivedAt !== after.archivedAt || before.team.id !== after.team.id)) return true
   if (query.projectId && before.project?.id !== after.project?.id || query.stateId && before.state.id !== after.state.id) return true
