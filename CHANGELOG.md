@@ -7,24 +7,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- CSV imports group new activity records and skip redundant writes to unchanged projects.
-- Issue lists can load project and user details on PostgreSQL 15 and earlier.
-- Issue edits wait up to two seconds for authorization retries while the workspace’s local copy catches up with API key activity.
-- Projects and Initiatives can load paged lists in larger workspaces within the existing memory limit.
-- Project and initiative lists keep suspended members visible on existing work and leave them out of new lead and owner choices.
-- Cycle rollover rechecks the next cycle before moving open issues.
-- Project progress charts reuse each issue’s history across sample dates when the start date changes.
-- Enabling inherited cycles clears references to removed cycles and checks concurrent issue assignments.
-- CSV imports rebuild project progress charts only when their inputs change or the stored history is out of date.
-- Agent chat honors Stop during worker startup, approval saving and the final turn check, and checks it before starting another write.
-- Thread progress and replies stay with the current worker attempt after a run is reassigned.
-- Stop keeps an open chat canceled even when the worker finishes with a delayed response or error.
-- Agent chat reports a missing answer while keeping completed tool results and answered connector questions successful.
-- Agent runs retry temporary token storage errors and report a startup error if the worker cannot open the session.
-- Triage keeps suggestions for restored issues and rechecks project restores before each cleanup batch.
-- Moving an issue out of triage into another team is faster in workspaces with many documents.
-- Status history fills in missing types for older transitions that reference the issue team's workflow or a shared status.
-- Interactive writes, including issue deletions and team membership changes, return HTTP 408 when a client cancellation or timeout stops the request before commit.
+- Issue lists load less data when project descriptions or member profiles are long.
+- Issue edits can wait up to two seconds for recent API key activity to appear.
+- Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.
+- You can still see suspended leads and owners on existing work, but you can’t choose them for new assignments.
+- When cycles roll over, open issues move to the next available cycle.
+- When a team starts using its parent’s cycles, issues lose links to removed cycles.
+- Project progress charts update faster when you change the start date.
+- CSV imports finish sooner in large workspaces, hold up other edits for less time and refresh outdated progress charts.
+- Flow loads less data when you save or discard a draft in a large workspace.
+- Triage keeps suggestions for issues and projects restored before cleanup.
+- Moving an issue out of triage to another team is faster in workspaces with many documents.
+- Older status changes show the status type when it’s available from the team or shared workflow.
+- Stop keeps an open chat canceled through startup, approval and late replies. Actions already underway can finish.
+- When a worker takes over a thread, progress updates and replies come from the current run.
+- Agent chat reports a missing answer and still shows completed tool results and answered connector questions.
+- Agent runs retry temporary startup failures and show an error if the session can’t start.
+- During a temporary read failure, affected requests return HTTP 503 and queued work can try again.
+- The API returns HTTP 408 when a client cancels an issue deletion or team membership change before it’s saved.
 - If a label or subscriber reply is lost, Flow checks the saved issues again when you reconnect and clears the selection for matching edits.
 - Closing a tab after saving a label change no longer interrupts the confirmation or delays notification emails.
 - Repeating a label or subscriber choice on an archived issue succeeds without recording an edit when the list already matches.
@@ -2211,8 +2211,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
-- When Flow briefly cannot read account or workspace records, requests answer 503 and can be retried, and background work waits and tries again.
-- Saving a draft loads the member directory once, and discarding one skips updates to unrelated display names.
 - Fixed a problem where lists could keep showing an older document title or project summary when both were edited at the same time.
 - Keep SQLite OAuth credential writes reliable during concurrent session activity, and exercise metadata rollback on MySQL.
 - Let the integration retry admission test reach its rollback check on loaded CI runners.
