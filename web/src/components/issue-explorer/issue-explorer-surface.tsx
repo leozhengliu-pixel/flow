@@ -2,7 +2,8 @@ import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithRef, type ReactElement, type ReactNode } from 'react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { FlowDropdownMenuContent, FlowMenuItem } from '@/components/ui/row-context-menu'
-import { FlowTooltip, ScopedFlowTooltip } from '@/components/ui/tooltip'
+import { DeferredMenu } from '@/components/ui/deferred-menu'
+import { FlowTooltip, ScopedFlowTooltip, type FlowTooltipProps } from '@/components/ui/tooltip'
 import { Virtuoso } from 'react-virtuoso'
 import { Link2 } from 'lucide-react'
 import { FlowBellIcon, FlowFavoriteFilledIcon, FlowFavoriteIcon } from '@/components/issue/flow-header-icons'
@@ -185,11 +186,11 @@ export function IssueExplorerSurface({
               { id: 'issues', label: 'Issues', current: true },
             ]}
           />
-          {scopeTeam && onToggleTeamFavorite ? <FlowTooltip label={teamFavorite ? 'Remove from favorites' : 'Favorite page'} shortcut="⌥ F"><button type="button" role="switch" aria-checked={teamFavorite} aria-label={t(teamFavorite ? 'Remove from favorites' : 'Add to favorites')} className={styles.phoneTeamFavorite} onClick={onToggleTeamFavorite}>{teamFavorite ? <FlowFavoriteFilledIcon /> : <FlowFavoriteIcon />}</button></FlowTooltip> : null}
+          {scopeTeam && onToggleTeamFavorite ? <ActionTooltip label={teamFavorite ? 'Remove from favorites' : 'Favorite page'} shortcut="⌥ F"><button type="button" role="switch" aria-checked={teamFavorite} aria-label={t(teamFavorite ? 'Remove from favorites' : 'Add to favorites')} className={styles.phoneTeamFavorite} onClick={onToggleTeamFavorite}>{teamFavorite ? <FlowFavoriteFilledIcon /> : <FlowFavoriteIcon />}</button></ActionTooltip> : null}
         </>
       )}
-      {scopeTeam && !savedView && teamNotificationsHref ? <FlowTooltip label="Notification settings"><a className={styles.phoneTeamNotifications} href={teamNotificationsHref} aria-label={t('Setup team notifications')}><FlowBellIcon /></a></FlowTooltip> : null}
-      {mode === 'view' && onCreateIssue ? <FlowTooltip label="Create new issue" shortcut="C" align="end"><button className={styles.headerNewIssue} type="button" onClick={onCreateIssue}><PlusIcon width={14} height={14} /><span>{t('New issue')}</span></button></FlowTooltip> : null}
+      {scopeTeam && !savedView && teamNotificationsHref ? <ActionTooltip label="Notification settings"><a className={styles.phoneTeamNotifications} href={teamNotificationsHref} aria-label={t('Setup team notifications')}><FlowBellIcon /></a></ActionTooltip> : null}
+      {mode === 'view' && onCreateIssue ? <ActionTooltip label="Create new issue" shortcut="C" align="end"><button className={styles.headerNewIssue} type="button" onClick={onCreateIssue}><PlusIcon width={14} height={14} /><span>{t('New issue')}</span></button></ActionTooltip> : null}
     </ContentViewHeader>
   )
 
@@ -268,7 +269,7 @@ export function IssueExplorerSurface({
             ) : (
               savedViews.map(renderSavedView)
             )}
-            <FlowTooltip label="Create new view"><button className={styles.addView} type="button" aria-label="Add new view" onClick={onAddView} disabled={refreshing}><AddViewIcon /></button></FlowTooltip>
+            <ActionTooltip label="Create new view"><button className={styles.addView} type="button" aria-label="Add new view" onClick={onAddView} disabled={refreshing}><AddViewIcon /></button></ActionTooltip>
           </nav>
         )
       }
@@ -321,10 +322,16 @@ function isMacPlatform() {
   return /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent)
 }
 
+function ActionTooltip({ children, ...props }: FlowTooltipProps) {
+  return <DeferredMenu trigger={children}>{slot => <FlowTooltip {...props}>{slot}</FlowTooltip>}</DeferredMenu>
+}
+
 /** An icon button; `tooltip` (with an optional `shortcut`) adds the app tooltip, which stays closed while the button's menu is open. */
 function ToolbarButton({ children, label, pressed, className, tooltip, shortcut, tooltipAlign, ...props }: ComponentPropsWithRef<'button'> & { label: string; pressed?: boolean; tooltip?: string; shortcut?: string; tooltipAlign?: 'start' | 'center' | 'end' }) {
   const button = <button type="button" className={`${styles.iconButton} ui-pill ${className ?? ''}`} aria-label={label} aria-pressed={pressed} {...props}>{children}</button>
-  return tooltip ? <FlowTooltip label={tooltip} shortcut={shortcut} align={tooltipAlign} disabled={props['aria-expanded'] === true || props['aria-expanded'] === 'true'}>{button}</FlowTooltip> : button
+  // A popover supplies its own trigger ref and open state.
+  const Hint = props.ref ? FlowTooltip : ActionTooltip
+  return tooltip ? <Hint label={tooltip} shortcut={shortcut} align={tooltipAlign} disabled={props['aria-expanded'] === true || props['aria-expanded'] === 'true'}>{button}</Hint> : button
 }
 
 /** The collapsed view tabs: the current view's label (or the first hidden one) with a chevron; the menu lists them all. */
