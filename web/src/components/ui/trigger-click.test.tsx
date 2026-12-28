@@ -251,3 +251,39 @@ it.each([Menu, Select])('does not retry a direct press on a labeled controlled t
   await userEvent.click(screen.getByText('Choose'))
   expect(change).toHaveBeenCalledExactlyOnceWith(true)
 })
+
+it('keeps a typeahead space on the closed select after mouse and Escape, then accepts a standalone click', async () => {
+  const user = userEvent.setup()
+  const change = vi.fn(), click = vi.fn(), release = vi.fn()
+  render(<Select.Root defaultValue="status" onOpenChange={change}>
+    <Select.Trigger onClick={click} onKeyUp={event => release(event.key)}>Grouping</Select.Trigger>
+    <Select.Portal><Select.Content position="popper"><Select.Viewport>
+      <Select.Item value="status"><Select.ItemText>Status type</Select.ItemText></Select.Item>
+      <Select.Item value="none"><Select.ItemText>None</Select.ItemText></Select.Item>
+    </Select.Viewport></Select.Content></Select.Portal>
+  </Select.Root>)
+  const button = screen.getByRole('combobox')
+  await user.click(button)
+  expect(screen.getByRole('listbox')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+  click.mockClear()
+  await user.keyboard('status ')
+  expect(release).toHaveBeenLastCalledWith(' ')
+  expect(click).toHaveBeenCalledOnce()
+  expect(change.mock.calls).toEqual([[true], [false]])
+  expect(button).toHaveFocus()
+  expect(screen.queryByRole('listbox')).toBeNull()
+  fireEvent.click(button)
+  expect(change.mock.calls).toEqual([[true], [false], [true]])
+  expect(screen.getByRole('listbox')).toBeVisible()
+})
+
+it('expires a select Space release when the browser sends no click', async () => {
+  render(<Select.Root><Select.Trigger>Grouping</Select.Trigger></Select.Root>)
+  const button = screen.getByRole('combobox')
+  fireEvent.keyUp(button, { key: ' ' })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  fireEvent.click(button)
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+})

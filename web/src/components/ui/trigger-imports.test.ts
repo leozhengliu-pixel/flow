@@ -25,3 +25,16 @@ it('routes dropdown and select imports through the shared triggers', () => {
   }
   expect(violations).toEqual([])
 })
+
+it.each([
+  ['@radix-ui/react-select', 'select-control.tsx', 'react-select.ts'],
+  ['@radix-ui/react-dropdown-menu', 'dropdown-menu.tsx', 'react-dropdown-menu.ts'],
+])('leaves %s to the dependency scanner and redirects normal app imports', (source, control, adapter) => {
+  const ui = resolve('src/components/ui').replaceAll('\\', '/')
+  const importer = ui + '/' + control
+  const target = ui + '/' + adapter
+  expect(triggerImports.resolveId(source, importer, { scan: true })).toBeUndefined()
+  expect(triggerImports.resolveId(source, target, { scan: true })).toBeUndefined()
+  expect(triggerImports.resolveId(source, importer, { scan: false })).toBe(target)
+  expect(triggerImports.resolveId(source, target)).toBeUndefined()
+})
