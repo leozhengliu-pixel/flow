@@ -1,4 +1,3 @@
-import { useLocation } from 'react-router-dom'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
@@ -39,6 +38,7 @@ export type EmbeddedCustomerNeedRowProps = CustomerRequestRowCallbacks & {
   /** Project page: requests on the project's issues show a link to their issue. */
   issueFor?: (request: CustomerRequest) => Issue | undefined
   defaultExpanded?: boolean
+  onCollapse?: () => void
 }
 
 /**
@@ -46,13 +46,13 @@ export type EmbeddedCustomerNeedRowProps = CustomerRequestRowCallbacks & {
  * customer, a one-line preview, the request count, the important mark and the date — swapped for
  * the source link and "…" on hover — expanding to the full request(s).
  */
-export function EmbeddedCustomerNeedRow({ data, group, variant, issueFor, defaultExpanded = false, onChanged, onDeleted }: EmbeddedCustomerNeedRowProps) {
+export function EmbeddedCustomerNeedRow({ data, group, variant, issueFor, defaultExpanded = false, onCollapse, onChanged, onDeleted }: EmbeddedCustomerNeedRowProps) {
   const { t } = useI18n()
   const { primary, additional, customer } = group
   const hasAdditional = additional.length > 0
   const singleEmpty = !primary.body.trim() && !hasAdditional && !primary.attachments?.length
   const [expanded, setExpanded] = useState(defaultExpanded)
-  useResetOnChange([useLocation().key, defaultExpanded], () => { if (defaultExpanded) setExpanded(true) })
+  useResetOnChange([defaultExpanded], () => { if (defaultExpanded) setExpanded(true) })
   const [editingId, setEditingId] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
@@ -66,6 +66,7 @@ export function EmbeddedCustomerNeedRow({ data, group, variant, issueFor, defaul
       setExpanded(true)
       return
     }
+    if (expanded) onCollapse?.()
     setExpanded(value => !value)
   }
   const onRowClick = (event: MouseEvent<HTMLDivElement>) => {

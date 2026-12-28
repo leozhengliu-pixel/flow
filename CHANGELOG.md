@@ -2405,9 +2405,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Saved view summaries hide counts while reconnecting and offer Retry if the read keeps failing.
 - Insights keeps the panel open and waits for updated data before allowing drill-down or export after reconnecting.
 - Customer requests you collapse after following a link stay closed when another request arrives.
-- The Customers section on an issue stays closed after you collapse it, even when requests change.
+- The Customers section and its rows stay closed after you collapse them, even when a linked request disappears and returns.
 - Release Issues keeps your picker open on additions or reordering, removes unavailable rows and lets you retry a failed refresh.
-- Review updates keep your reading position after you follow a comment link. Opening the link again returns to the comment.
+- Review Overview keeps your reading position after you follow a comment link. Opening the link again returns to the comment.
 - Editing the selected issue in Triage no longer scrolls the list back to it.
 - Triage keeps your comment edits, open menu and scroll position during a refresh and pauses actions until the issue is confirmed.
 - You can retry refused Inbox subscriptions, Cycle board edits, and milestone, cycle, or team text changes. Team settings shows the reason when a rename fails.
