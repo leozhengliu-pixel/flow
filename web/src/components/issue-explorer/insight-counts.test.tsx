@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -60,6 +61,7 @@ it('replaces counts and selection together from every page including byte splits
   await advance()
   expect(pages).not.toHaveBeenCalled()
   fireEvent.click(within(screen.getAllByRole('row')[1]).getAllByRole('button')[0])
+  expect(drill.mock.lastCall?.[0]).toEqual([])
   await advance()
   expect(pages).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'split', includeViewerActivity: true }), expect.anything(), data.workspace.urlKey)
   expect(cells()).toEqual([state.name, '2', '2'])
@@ -197,4 +199,70 @@ it('restarts a hidden split read on wake with a fresh first page', async () => {
   await advance()
   expect(pages.mock.lastCall?.[0].cursor).toBeUndefined()
   expect(cells()).toEqual([state.name, '1', '1'])
+})
+
+it('exports the full count table before drilling and the refreshed survivors after a blocker is removed', async () => {
+  vi.useRealTimers()
+  const user = userEvent.setup()
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const download = async () => {
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Export insights as CSV…' }))
+    const link = click.mock.contexts.at(-1) as HTMLAnchorElement
+    return decodeURIComponent(link.href.slice(link.href.indexOf(',') + 1))
+  }
+  const filter = { and: [{ field: 'relation:blocked_by', operator: 'isNotEmpty' }] }
+  counts.mockResolvedValue(reply(2))
+  pages.mockResolvedValueOnce({ items: [item, { ...item, id: 'other' }] })
+  const view = render(panel(data, { filter }))
+  await screen.findByRole('table')
+  expect(await download()).toContain('"In progress","2","2"')
+  expect(pages).not.toHaveBeenCalled()
+  fireEvent.click(within(screen.getAllByRole('row')[1]).getAllByRole('button')[0])
+  await act(async () => {})
+  expect(drill.mock.lastCall?.[0]).toHaveLength(2)
+  act(() => invalidate({ removedIssueIds: ['blocker'] }))
+  view.rerender(panel({ ...data, issueCollectionRevision: 1 }, { filter }))
+  await screen.findByRole('table')
+  expect(drill.mock.lastCall?.[0]).toMatchObject([{ id: item.id }])
+  expect(await download()).toContain('"In progress","1","1"')
+  expect(pages.mock.lastCall?.[0].filter).toEqual(filter)
+})
+
+it('counts automatic parent completion after a reconnect, a batch of 51 children and an archive', async () => {
+  const completed = { ...state, id: 'done', name: 'Done', type: 'completed' }
+  const child = { ...item, id: 'child', parentId: 'parent' }
+  const snapshot = { ...data, issues: [child] }
+  const done = { ...reply(), states: [completed], rows: [{ key: completed.id, count: 1 }],
+    cells: [{ row: completed.id, segment: '2', count: 1 }] }
+  counts.mockResolvedValueOnce(reply(52)).mockResolvedValueOnce(reply(51)).mockResolvedValueOnce(done)
+  const view = render(panel(snapshot))
+  await advance()
+  act(() => invalidate({ force: true, reconnect: true }))
+  await advance(3000)
+  expect(cells()).toContain('51')
+  const ids = [child.id, ...Array.from({ length: 50 }, (_, index) => 'sibling-' + index)]
+  act(() => invalidate({ issueIds: ids }))
+  view.rerender(panel({ ...snapshot, issues: [{ ...child, archivedAt: new Date().toISOString() }] }))
+  await advance(10000)
+  expect(cells()).toEqual(['Done', '1', '1'])
+  expect(counts).toHaveBeenCalledTimes(3)
+  expect(pages).not.toHaveBeenCalled()
+})
+
+it('recounts a removed relation after another edit and an independent collection revision', async () => {
+  counts.mockResolvedValueOnce(reply(3)).mockResolvedValueOnce(reply(2)).mockResolvedValueOnce(reply(1))
+  const query = { filter: { field: 'relation:blocked_by', operator: 'isNotEmpty' } }
+  const view = render(panel(data, query))
+  await advance()
+  act(() => invalidate({ issueId: 'other-end' }))
+  const edited = { ...data, issues: [{ ...item, title: 'Updated' }] }
+  view.rerender(panel(edited, query))
+  await advance(5000)
+  expect(cells()).toContain('2')
+  view.rerender(panel({ ...edited, issueCollectionRevision: 2 }, query))
+  await advance()
+  expect(cells()).toEqual([state.name, '1', '1'])
+  expect(counts.mock.calls.map(([scope]) => scope.filter)).toEqual([query.filter, query.filter, query.filter])
+  expect(pages).not.toHaveBeenCalled()
 })
