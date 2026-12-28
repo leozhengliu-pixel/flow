@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Triage keeps suggestions for issues and active projects restored before deletion cleanup runs.
 - Status history fills in missing types for older transitions that reference the issue team's workflow or a shared status.
+- Closing the page before an issue deletion commits now gives HTTP 408 and leaves the internal error log clear of that cancellation.
 - Deleting one issue now reports the 1,000-record limit when its sub-issues and their links exceed it.
 - Paged lists, boards and My issues remove rows as soon as a live update reports their removal.
 - The issue title stays in the editor when a save fails, so Retry shows the text it will save.
