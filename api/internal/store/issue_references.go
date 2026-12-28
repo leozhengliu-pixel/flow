@@ -388,10 +388,10 @@ func (s *SQLiteStore) visitReferenceRows(ctx context.Context, query string, args
 	return rows.Err()
 }
 
-// Build the window around the shared metadata selection once for all pages.
-func issueReferenceWindow(dialect string, milestones bool) (prefix, suffix string) {
+// Build the window around the shared metadata selection for the current allowance.
+func issueReferenceWindow(dialect string, milestones bool, pageBytes int) (prefix, suffix string) {
 	length := metadataByteLength(dialect, "data")
-	limit := strconv.Itoa(MetadataRecordPageMaxBytes - metadataPageOverhead)
+	limit := strconv.Itoa(pageBytes)
 	if dialect == "postgres" {
 		// Sorting keys and lengths and fetching the rows that fit costs less
 		// than scanning wide project descriptions with a regular expression.
@@ -440,9 +440,12 @@ func (s *SQLiteStore) readIssueReferencesWithin(ctx context.Context, workspace s
 	used := 0
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
-	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0)
+	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0, budget)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
+		if maxBytes > 0 && maxBytes-used < budget {
+			prefix, suffix = issueReferenceWindow(s.dialect, len(names) > 0, maxBytes-used)
+		}
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
 		query := prefix + "FROM workspace_metadata_records WHERE workspace_key=? AND (" + where + ")" + filter + suffix
 		return s.visitReferenceRows(ctx, query, args, func(rows *sql.Rows) error {

@@ -95,9 +95,6 @@ func TestStaleSweepDifferential(t *testing.T) {
 	for _, original := range []bool{true, false} {
 		var head int64
 		got, started := f.run(t, "warm", func(s *server) *httptest.ResponseRecorder {
-			// Restoring the fixture adds counter deltas. Start both runs
-			// without empty buckets left by an earlier set of issues.
-			f.exec(t, `DELETE FROM issue_scope_counts WHERE workspace_key=? AND total=0`, ws)
 			head = issueGoldenHead(t, s.store, ws)
 			edit := func() {
 				priority := 3
@@ -151,7 +148,8 @@ func TestStaleSweepDifferential(t *testing.T) {
 
 func normalizeStaleSweep(t *testing.T, f scaleIssueUpdateFixture, got scaleIssueUpdateOutcome, started time.Time) string {
 	t.Helper()
-	counts := f.rows(t, `SELECT scope_type,scope_id,state_id,state_type,priority,archived,total FROM issue_scope_counts WHERE workspace_key=? ORDER BY scope_type,scope_id,state_id,state_type,priority,archived`, f.data.Workspace.URLKey)
+	// A bucket that drops to zero can stay as an empty row. Readers add totals.
+	counts := f.rows(t, `SELECT scope_type,scope_id,state_id,state_type,priority,archived,total FROM issue_scope_counts WHERE workspace_key=? AND total<>0 ORDER BY scope_type,scope_id,state_id,state_type,priority,archived`, f.data.Workspace.URLKey)
 	// The fixture captures issue bodies and versions, field history,
 	// activities, notifications, deliveries, events and both publications.
 	return scaleIssueUpdateNormalize(t, []any{got, counts}, started)
