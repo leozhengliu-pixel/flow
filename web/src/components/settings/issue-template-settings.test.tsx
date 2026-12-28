@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BootstrapData, IssueTemplate } from '@/types/flow'
@@ -15,7 +15,7 @@ vi.mock('./template-confirm', () => confirm)
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
 import { makeBootstrap, viewer } from '@/test/fixtures'
-import { IssueTemplateEditor, IssueTemplateSettings, IssueTemplateTypeDialog } from './issue-template-settings'
+import { IssueTemplateEditor, IssueTemplateSettings, IssueTemplateTypeDialog, TeamIssueTemplateList } from './issue-template-settings'
 import { EditorShell as Shell } from './mention-field-shell'
 import { stubEditorDom } from './mention-field-test-kit'
 import { TeamWorkflowSettings } from './team-workflow-settings'
@@ -57,6 +57,27 @@ describe('workspace issue template list', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Choose issue template type' })
     await user.click(within(dialog).getByRole('button', { name: /Custom Form/ }))
     expect(onCreate).toHaveBeenCalledWith(true)
+  })
+
+  it('refreshes inherited ownership, edit rights and relative dates on a mounted row', () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-10-01T23:59:30Z'))
+      const value = data()
+      const list = (teamId: string, name: string) =>
+        <Shell data={value}><TeamIssueTemplateList data={{ ...value, teams: [{ ...value.teams[0], name }] }}
+          teamId="child" items={[template({ scope: 'team', teamId })]} onCreate={noop} onOpen={noop} onDeleted={noop}/></Shell>
+      const view = render(list(value.teams[0].id, 'Parent'))
+      expect(screen.getByText('Parent')).toBeVisible()
+      expect(screen.queryByLabelText('Open menu')).toBeNull()
+      view.rerender(list(value.teams[0].id, 'Renamed'))
+      expect(screen.getByText('Renamed')).toBeVisible()
+      view.rerender(list('child', 'Renamed'))
+      expect(screen.getByLabelText('Open menu')).toBeVisible()
+      expect(screen.getByText(/today/)).toBeVisible()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(screen.getByText(/yesterday/)).toBeVisible()
+    } finally { vi.useRealTimers() }
   })
 
   it('says there are no templates', () => {
