@@ -48,7 +48,7 @@ export interface MyIssuesFilterMenuProps {
   open: boolean
   trigger: ReactElement
   filters?: MyIssuesAppliedFilter[]
-  options?: (filter: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined
+  options?: ((filter: MyIssuesFilterKey) => MyIssuesFilterOption[] | undefined) & { available?: (field: MyIssuesFilterKey, requireId?: boolean) => boolean }
   optionsPending?: boolean
   issueCountScope?: IssueFilterCountScope
   onOpenChange: (open: boolean) => void
@@ -173,7 +173,8 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
   }
   // Inactive root rows only need availability. Keep their source arrays
   // intact until a submenu or a search result actually displays counts.
-  const availableOptions = (field: MyIssuesFilterKey) => (field === activeField ? options : sourceOptions)?.(field)
+  const available = (field: MyIssuesFilterKey, requireId = false) => sourceOptions?.available?.(field, requireId)
+    ?? sourceOptions?.(field)?.some(option => !requireId || option.id)
   const visibleGroups = (!open ? [] : layout === 'documents' ? DOCUMENT_FILTER_GROUPS : MY_ISSUES_FILTER_GROUPS).map(group => group.filter(item => {
     const field = item.id as MyIssuesFilterKey
     if (field === 'advanced' && (variant === 'advanced' || !onAdvanced)) return false
@@ -183,8 +184,8 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
     if (desktop && layout === 'issues' && variant === 'root' && options) {
       // "No cycle" / "No external source" are not values to pick: without a real cycle or source the field is not offered.
       const probe = field === 'addedToCycle' ? 'cycle' : field
-      if (['cycle', 'externalSource'].includes(probe) && !availableOptions(probe)?.some(option => option.id)) return false
-      if (field === 'customers' && !availableOptions(field)?.length) return false
+      if (['cycle', 'externalSource'].includes(probe) && !available(probe, true)) return false
+      if (field === 'customers' && !available(field)) return false
     }
     return (!availableFields || availableFields.includes(field)) && !hiddenFields.includes(field)
   })).filter(group => group.length)
@@ -260,8 +261,8 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
               return <Fragment key={groupIndex}>{groupIndex > 0 && (phoneRoot ? <div className={styles.phoneSeparatorSlot}><Command.Separator className={styles.rootSeparator}/></div> : <Command.Separator className={styles.rootSeparator}/>)}<Command.Group className={styles.rootGroup}>
               {visibleItems.map(item => {
                 const field = item.id as MyIssuesFilterKey
-                const fieldOptions = availableOptions(field) ?? []
-                const hasValues = field === 'advanced' ? Boolean(onAdvanced) : fieldOptions.length > 0
+                const fieldOptions = field === activeField ? options?.(field) ?? [] : undefined
+                const hasValues = field === 'advanced' ? Boolean(onAdvanced) : fieldOptions ? fieldOptions.length > 0 : available(field)
                 const hasSubmenu = 'submenu' in item && item.submenu
                 const directApply = field === 'autoClosed' || field === 'advanced'
                 return <Popover.Root key={field} open={activeField === field} onOpenChange={next => setActiveField(next ? field : undefined)}>
@@ -291,7 +292,7 @@ export function MyIssuesFilterMenu({ align = 'center', availableFields, layout =
                     </Command.Item>
                   </Popover.Anchor>
                   </div>
-                  {hasValues && !directApply && <Popover.Portal><ValueMenu field={field} filters={filters} label={item.label} minSearchOptions={layout === 'documents' ? DOCUMENT_SEARCH_MINIMUM : undefined} options={field === activeField ? fieldOptions : undefined} optionsFor={field => options?.(field)} layer={rootLayer + 1} onClose={() => setActiveField(undefined)} onToggle={choose} onToggleAny={onToggle}/></Popover.Portal>}
+                  {hasValues && !directApply && <Popover.Portal><ValueMenu field={field} filters={filters} label={item.label} minSearchOptions={layout === 'documents' ? DOCUMENT_SEARCH_MINIMUM : undefined} options={fieldOptions} optionsFor={field => options?.(field)} layer={rootLayer + 1} onClose={() => setActiveField(undefined)} onToggle={choose} onToggleAny={onToggle}/></Popover.Portal>}
                 </Popover.Root>
               })}
             </Command.Group></Fragment>})}

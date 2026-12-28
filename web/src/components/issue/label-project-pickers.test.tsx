@@ -61,6 +61,7 @@ describe('LabelPicker create command', () => {
     const onCreate = vi.fn().mockResolvedValue(undefined)
     render(<I18nProvider><LabelPicker labels={[existing]} onCreate={onCreate} onToggle={vi.fn()} value={[]}/></I18nProvider>)
 
+    expect(screen.getByRole('button', { name: 'Add labels' })).toHaveAttribute('data-property', 'labels')
     await user.click(screen.getByRole('button', { name: 'Add labels' }))
     const dialog = await screen.findByRole('dialog', { name: 'Change Labels' })
     await user.type(within(dialog).getByRole('textbox'), 'test')

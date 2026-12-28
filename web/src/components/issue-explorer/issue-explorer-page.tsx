@@ -42,7 +42,7 @@ import { InsightHiddenNotice, SavedViewDetailsPanel, SavedViewInsightsPanel, typ
 import { confirmAction } from '@/components/ui/action-dialog-service'
 import type { ViewVisual } from '@/components/views/view-icon-picker'
 import {
-  ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions, explorerFilterOptions,
+  ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions,
   explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
   stateIdForExplorerGroup, teamEstimateChanges, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
@@ -232,7 +232,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const insightIssues = useMemo(() => insightsOpen ? filterInsightTeams(issuesForScope(data.issues, scope, view, true, scopeTeamIds), initialInsightFilters?.teamIds).filter(issue => !scopeFilter || scopeFilter(issue)) : [], [data.issues, initialInsightFilters?.teamIds, insightsOpen, scope, scopeFilter, scopeTeamIds, view])
   const issueRecords = scopedDisplay ? scopedDisplayResult.issues : pagedIssues
   const issuesById = useMemo(() => new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue])), [data.issues, issueRecords])
-  const { pickerOptions, rowOptions } = useRowPickerOptions(data, scopedIssues)
+  const { pickerOptions, rowOptions, filterOptions } = useRowPickerOptions(data, scopedIssues)
   const visibleIssues = useMemo(() => data.issueCollectionPaged ? issueRecords : applyExplorerFilters(scopedIssues, effectiveFilters, data), [data, effectiveFilters, scopedIssues, issueRecords])
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
@@ -472,7 +472,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     key={filter.id}
     defaultOpen={filter.id === openAdvancedId}
     filter={filter}
-    filterOptions={field => explorerFilterOptions(field, rowOptions)}
+    filterOptions={filterOptions}
     onChange={tree => updateList(list, current => current.map(item => item.id === filter.id ? { ...item, tree } : item))}
     onOpenChange={open => { if (!open) setOpenAdvancedId(current => current === filter.id ? undefined : current) }}
     onRemove={() => updateList(list, current => current.filter(item => item.id !== filter.id))}
@@ -481,7 +481,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     const current = list === 'extra' ? extraFilters : filters
     return {
       filters: current,
-      filterOptions: (filter: MyIssuesAppliedFilter) => explorerFilterOptions(filter.field, rowOptions),
+      filterOptions: (filter: MyIssuesAppliedFilter) => filterOptions(filter.field),
       renderFilter: renderAdvanced(list),
       onAdd: () => setFilterOpenSignal(value => value + 1),
       onClear: () => setListFilters(list, []),
@@ -717,7 +717,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       insightsOpen={insightsOpen}
       itemCount={visibleCount}
       filterOpenSignal={filterOpenSignal}
-      filterOptions={refreshing ? undefined : field => explorerFilterOptions(field, rowOptions)}
+      filterOptions={refreshing ? undefined : filterOptions}
       issueCountScope={refreshing ? undefined : { data, query: { teamId: scopedDisplayQuery.teamId, includeSubTeams: scopedDisplayQuery.includeSubTeams, archived: scopedDisplayQuery.archived, filter: { and: [...(scopeConditions ?? []), ...(view === 'backlog' ? [{ field: 'status', values: ['backlog'] }] : view === 'active' ? [{ field: 'status', values: ['unstarted', 'started'] }] : [])] } } }}
       onFilterToggle={addFilter}
       onDisplayOptionsChange={changeDisplay}
@@ -763,7 +763,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           rows={desktop ? summaryRows : rows}
           summaryQuery={usesPagedList ? pagedQuery : undefined}
           summaryRevision={data.issueCollectionRevision}
-          summaryOptions={rowOptions()}
+          summaryOptions={pickerOptions}
           team={data.teams.find(team => team.id === savedView.teamId)}
           users={data.users}
           view={shownSavedView!}
@@ -861,7 +861,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions()}
+              summaryOptions={pickerOptions}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -901,7 +901,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
-              summaryOptions={rowOptions()}
+              summaryOptions={pickerOptions}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
               view={shownSavedView!}
@@ -919,7 +919,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         canSetDefault={canSetInsightsDefault}
         viewTitle={savedView ? savedView.name : creatingView ? t('New view') : scope.kind === 'team' ? t(view === 'active' ? 'Active' : view === 'backlog' ? 'Backlog' : 'All issues') : t('All issues')}
         viewIcon={!savedView && scope.kind === 'team' ? <TeamIcon team={scope.team} size={14}/> : undefined}
-        filterControl={{ filters: filterTarget === 'extra' ? extraFilters : filters, options: field => explorerFilterOptions(field, rowOptions), onToggle: addFilter, onAdvanced: addAdvancedFilter }}
+        filterControl={{ filters: filterTarget === 'extra' ? extraFilters : filters, options: filterOptions, onToggle: addFilter, onAdvanced: addAdvancedFilter }}
         rows={activeInsightRows}
         query={data.issueCollectionPaged ? insightQuery : undefined}
         onDrillChange={setDrillRows}

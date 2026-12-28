@@ -22,7 +22,7 @@ import { MyIssuesSurface, type MyIssuesDisplayOptions, type MyIssuesFilterKey, t
 import { myIssuesMembership, useMyIssuesController } from './use-my-issues-controller'
 import { assigneeUpdate } from '@/lib/agent-members'
 import { workflowStatusOptions } from '@/lib/team-workflow'
-import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerFilterOptions, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import { createExplorerRowCache, applyExplorerFilters, deleteIssueSelection, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerDueDateOptions as dueDateOptions, explorerEstimateBulkOptions, teamEstimateChanges, explorerPropertyOptions, cycleChipName, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { useI18n } from '@/i18n/i18n'
 import { InsightHiddenNotice, SavedViewInsightsPanel, type SavedViewInsightsConfig } from '@/components/issue-explorer/saved-view-panels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
@@ -125,7 +125,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const issueRecords = controller.showTree ? controller.scopedDisplay.hierarchy : controller.useScopedDisplay ? controller.scopedDisplay.issues : sourceIssues
   const issuesById = new Map([...issueRecords, ...data.issues].map(issue => [issue.id, issue]))
   const bulkUpdate = data.issueCollectionPaged ? (ids: string[], input: IssueUpdateInput) => onUpdateIssues(ids, input, issueRecords) : onUpdateIssues
-  const { pickerOptions, rowOptions } = useRowPickerOptions(data, issueRecords)
+  const { pickerOptions, rowOptions, filterOptions } = useRowPickerOptions(data, issueRecords)
   // Focus buckets depend on the current cycles, triage teams and SLA risk: the query changes only when they do.
   const focusKey = focusCasesKey(controller.display, data)
   const defaultLabelGroupId = labelGroupOptions(data)[0]?.id
@@ -295,7 +295,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       }}
       filterOpenSignal={filterOpenSignal}
       filters={controller.filters}
-      filterOptions={field => explorerFilterOptions(field, rowOptions)}
+      filterOptions={filterOptions}
       issueCountScope={controller.showTree ? undefined : { data, query: { archived: myIssuesPagedQuery.archived, filter: membership } }}
       viewCounts={usesPagedList ? { [controller.view]: pagedTotal } : controller.counts}
       viewHref={controller.viewHref}
@@ -310,7 +310,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       onViewChange={view => { setProjectedView(view); controller.changeView(view) }}
       filterBar={<MyIssuesFilterBar
         filters={controller.filters}
-        filterOptions={filter => explorerFilterOptions(filter.field, rowOptions)}
+        filterOptions={filter => filterOptions(filter.field)}
         saveState={controller.filterSaveState}
         onAdd={() => setFilterOpenSignal(value => value + 1)}
         onClear={controller.clearFilters}
@@ -318,7 +318,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onRemove={controller.removeFilter}
         onSave={onPersistFilters ? controller.saveFilters : undefined}
         onValuesChange={controller.changeFilterValues}
-        renderFilter={filter => filter.field === 'advanced' ? <AdvancedFilterChip key={filter.id} defaultOpen={filter.id === openAdvancedId} filter={filter} filterOptions={field => explorerFilterOptions(field, rowOptions)} onChange={tree => controller.setFilterTree(filter.id, tree)} onOpenChange={open => { if (!open) setOpenAdvancedId(undefined) }} onRemove={() => controller.removeFilter(filter.id)}/> : undefined}
+        renderFilter={filter => filter.field === 'advanced' ? <AdvancedFilterChip key={filter.id} defaultOpen={filter.id === openAdvancedId} filter={filter} filterOptions={filterOptions} onChange={tree => controller.setFilterTree(filter.id, tree)} onOpenChange={open => { if (!open) setOpenAdvancedId(undefined) }} onRemove={() => controller.removeFilter(filter.id)}/> : undefined}
       />}
     >
       <IssuesSplitLayout
@@ -432,7 +432,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
         onClose={() => setInsightsOpen(false)}
         viewTitle={t('My issues')}
         canSetDefault={false}
-        filterControl={{ filters: controller.filters, options: field => explorerFilterOptions(field, rowOptions), onToggle: (field, option) => { const fieldLabel = FILTER_LABELS[field]; if (fieldLabel) controller.toggleFilter(field, fieldLabel, option) }, onAdvanced: () => { const chip = createAdvancedFilter(); setOpenAdvancedId(chip.id); controller.addFilter(chip) } }}
+        filterControl={{ filters: controller.filters, options: filterOptions, onToggle: (field, option) => { const fieldLabel = FILTER_LABELS[field]; if (fieldLabel) controller.toggleFilter(field, fieldLabel, option) }, onAdvanced: () => { const chip = createAdvancedFilter(); setOpenAdvancedId(chip.id); controller.addFilter(chip) } }}
         onSave={async (config: SavedViewInsightsConfig) => {
           const value = config as unknown as Record<string, unknown>
           setInsightsConfig(value)
