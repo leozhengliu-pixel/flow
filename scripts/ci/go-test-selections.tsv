@@ -3635,7 +3635,9 @@ dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention
 dialect	./internal/store	TestIssueStatusInboxBudget
+dialect	./internal/store	TestIssueStatusInboxCommit
 dialect	./internal/store	TestIssueStatusInboxDifferential
+dialect	./internal/store	TestIssueStatusInboxPages
 dialect	./internal/store	TestIssueStatusInboxStoredVersion
 dialect	./internal/store	TestIssueTeamMoveLocksDocumentBeforeIssue
 dialect	./internal/store	TestIssueTitlePriorityPoint
