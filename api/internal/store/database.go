@@ -245,6 +245,7 @@ type sqlTx struct {
 	journalFinal           bool
 	retiredWorkspaceKey    string
 	journalCounts          map[string]bool
+	labelCatalogWorkspace  string
 	labelDeletionWorkspace string
 	labelCascadeWorkspace  string
 	journalOrder           recordJournalOrder
