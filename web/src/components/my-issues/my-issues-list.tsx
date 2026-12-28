@@ -1,3 +1,4 @@
+import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { LoaderResultCache } from '@/lib/loader-result-cache'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
@@ -481,9 +482,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
   }
   const columns = ['8px', 'var(--row-lead-column)', displayProperties.has('priority') && '16px', displayProperties.has('id') && 'var(--issue-identifier-width, 52px)', displayProperties.has('status') && 'var(--row-status-column,22px)', 'minmax(80px,1fr)', displayProperties.has('created') && '60px', displayProperties.has('updated') && '60px', displayProperties.has('myActivity') && '60px', displayProperties.has('timeInStatus') && '72px', displayProperties.has('links') && '52px', '18px'].filter(Boolean).join(' ')
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange?.(issue, property, value)
-  return <ContextMenu.Root>
-    <ContextMenu.Trigger asChild>
-      <div data-issue-row-container data-flow-menu-row>
+  const trigger = <div data-issue-row-container data-flow-menu-row>
       <a className={styles.row} style={{'--row-columns':columns,'--nested-depth':nestedDepth} as CSSProperties} data-issue-row-id={issue.id} data-selected={selected} data-active={active || undefined} aria-current={active || undefined} data-nested={nestedDepth>0} data-context={issue.viewMatch === false || undefined} href={issue.href} aria-label={rowAriaLabel(issue)} onClick={click} onKeyDown={keydown}>
         {nestedDepth>0&&<NestedIssueGuide lines={nestedLines}/>}
         <span aria-hidden="true"/><IssueCheckbox checked={selected} onChange={(checked, range) => onSelect?.(issue.id, checked, range)}/>
@@ -544,9 +543,10 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
         <span aria-hidden="true"/>
       </a>
       </div>
-    </ContextMenu.Trigger>
+  return <DeferredMenu trigger={trigger}>{slot => <ContextMenu.Root>
+    <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
-  </ContextMenu.Root>
+  </ContextMenu.Root>}</DeferredMenu>
 })
 
 const EMPTY_LINE_MAP=new Map<string,readonly boolean[]>()
