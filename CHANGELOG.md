@@ -9,31 +9,27 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Long issue conversations now load comment menus, reaction pickers and activity timestamp tooltips on first use.
 - Escape returns focus to Add filter in the phone Inbox.
-- Closing New issue with Escape returns focus to the button or the control active before the keyboard shortcut.
+- Escape returns focus to the New issue button or, if you used the shortcut, to the previous control. That control must still be visible and focusable. If resizing the window switches layouts, focus returns to the visible New issue button in the same header.
 - Escape returns keyboard focus to the View actions button when its menu closes.
-- An open issue picker keeps your search when a live change moves the issue to another cycle list group.
-- Restoring an issue column to its shared setting lets you see later changes to the shared view.
+- Saving a display change in a shared issue view keeps unrelated settings and other column choices personal. To follow later changes to shared columns, restore all columns to their shared settings and save.
 - Copying an initiative view keeps the project filter you’re typing in another view.
-- Changing a column in a shared issue view keeps your other column choices personal.
 - Saved project views keep their own grouping and follow shared changes until you choose a personal display.
 - Collapsing a status on the project timeline leaves the same status under other teams open.
 - Inherited project statuses hide the add button in Chinese team settings.
 - Initiative headers and sidebar controls keep the same layout in Chinese and English.
 - Chinese cycle pages keep Insights in the display menu on phones.
-- Press F to open filters in Projects, including while creating or editing a view.
-- Project lists highlight a sort column only when it matches the selected ordering.
-- Project list arrows show the selected sort direction in Chinese.
-- Project list headers announce the selected sort direction and reverse it on the first click.
+- In Projects, press F or click the plus beside a filter to open the Add filter menu, including while creating or editing a view.
+- Project lists highlight a heading only when it matches the current sort. The heading shows and announces the direction, including in Chinese. Click it once to reverse the sort.
 - Both Today buttons center the timeline when creating an initiative project view in Chinese.
-- The plus beside a project filter opens the same menu as Add filter, including while creating or editing a view.
 - Live project updates, including renames, keep newer milestone edits visible. Later milestone edits and removals still appear.
 - When you save the default display for an issue view, Flow keeps any personal display changes you make in another tab while the save is pending.
 - After a board reload, label search returns to the chip or overflow button you used, even if it moved. If it’s gone, the search stays closed.
 - Renaming an issue or project view leaves the saved columns unchanged if you hide a personal column and show it again, even in a different order. Showing and hiding the same issue board column keeps your hidden columns personal.
 - Project, initiative and milestone editors keep the latest confirmed text when replies arrive out of order, including after a project rename or lead change. Project and initiative overviews follow the latest edit even when two edits land in the same millisecond or a teammate restores the original text.
-- Creating, copying or saving a view leaves you on the view or draft you’ve since opened. Saved views keep the label group you chose for grouping or subgrouping. Changing one display option in an issue view keeps your other personal settings.
+- If you open another view or draft while creating or copying a view, you stay there when the request finishes. Saving an issue or project view also leaves a newer draft open.
+- Saved issue and project views keep the label group you chose for grouping or subgrouping.
 - After a directory refresh, keyboard focus can return to the same project link or control on a list, board or timeline. The project must still be in the same group and focus must not have moved.
-- After a reconnect, issue pickers restore your search on lists, boards and cycles if the same row returns and you haven’t moved focus. On lists, boards and cycles, the picker reopens only in the original label group.
+- After a reconnect, an issue picker on a list, board or cycle can reopen with your search if the issue returns to the same group or column and you haven’t moved focus.
 - Editing a saved issue or project list updates only your changes. Turning a display switch on and back off leaves the shared setting alone. A teammate’s filter change leaves an empty description alone.
 - You and a teammate can change a saved view’s icon and color separately without losing either change. Renaming a project view keeps the latest icon and color unless you changed them.
 - Return to a project or initiative overview in the same tab to retry a name, summary or description that failed to save. If the save fails after you return, newer typing stays intact. Reloading the page clears these drafts.
