@@ -780,15 +780,25 @@ var plainContentKey = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,191}$`)
 
 // Cycle links use only the activity ID. Check both images across all
 // resource chunks, including removed history and physical key aliases.
-func freshRolloverActivities(before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) map[string]string {
+func (tx *sqlTx) freshRolloverActivities(before, after map[string][]domain.ActivityEvent, loaded map[string]domain.Issue) map[string]string {
 	fold := func(id string) string { return strings.ToUpper(strings.ToLower(strings.TrimSpace(StripNUL(id)))) }
 	issues, ids := map[string]int{}, map[string]int{}
 	for issue := range loaded {
 		issues[fold(issue)]++
 	}
-	for _, image := range []map[string][]domain.ActivityEvent{before, after} {
-		for _, history := range image {
+	tx.rolloverStored = map[contentRecordKey]bool{}
+	for i, image := range []map[string][]domain.ActivityEvent{before, after} {
+		for issue, history := range image {
+			if _, ok := loaded[issue]; tx.dialect == "mysql" && (!ok || !plainContentKey.MatchString(issue)) {
+				return map[string]string{}
+			}
 			for _, event := range history {
+				if tx.dialect == "mysql" && !plainContentKey.MatchString(event.ID) {
+					return map[string]string{}
+				}
+				if i == 0 {
+					tx.rolloverStored[contentRecordKey{issue, event.ID}] = true
+				}
 				ids[fold(event.ID)]++
 			}
 		}
@@ -888,6 +898,12 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 		previous[k] = sha256.Sum256(raw)
 		if rollover {
 			storedRows[k.resource]++
+			if !tx.rolloverStored[k] {
+				delete(tx.rolloverActivities, k.resource)
+				if tx.dialect == "mysql" {
+					clear(tx.rolloverActivities)
+				}
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {

@@ -1146,7 +1146,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 				if profile.kind() == scopedImageCycleSchedule {
 					// Keep 128-key journal pages and the original write-byte charge.
 					tx.batchImportJournal = true
-					tx.rolloverActivities = freshRolloverActivities(attempt.before.Activities, persistData.Activities, loaded)
+					tx.rolloverActivities = tx.freshRolloverActivities(attempt.before.Activities, persistData.Activities, loaded)
 				}
 				changed, err = s.persistScopedRecords(writeContext, tx, workspace, eventType, persistData, loaded, rawBefore, createIssues, keys)
 				if err != nil {

@@ -345,14 +345,17 @@ func TestCycleRolloverWrites(t *testing.T) {
 	})
 	t.Run("peer-edit", rolloverPeerEdit)
 	t.Run("deleted-target", func(t *testing.T) { checkSettingsRepairRollover(t, false, true) })
-	t.Run("activity-keys", rolloverActivityKeys)
+	t.Run("activity-keys", func(t *testing.T) { rolloverActivityKeys(t, false) })
+	t.Run("activity-nul", func(t *testing.T) { rolloverActivityKeys(t, true) })
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("accent/refused=%t", refused), func(t *testing.T) { rolloverAccent(t, refused) })
+	}
 }
 
 // Exercise input shapes that the scheduler's generated actor and IDs do
 // not produce, using the same scoped resolver and transaction.
-func rolloverActivityKeys(t *testing.T) {
-	now := time.Now().UTC()
-	f := seedRollover(t, 501, now)
+func rolloverCallback(t *testing.T, f automationCycleScheduleFixture, now time.Time, refused bool, observe func(string, []any), edit func(*domain.Bootstrap)) {
+	t.Helper()
 	ctx, closeOutputs := beginIndependentMetadataOutputReads(t.Context())
 	defer closeOutputs()
 	ctx = store.ContextWithCycleScheduleMaintenance(ctx, now)
@@ -360,30 +363,98 @@ func rolloverActivityKeys(t *testing.T) {
 		scope, _ := cycleScheduleScope(d, now)
 		return scope
 	}})
-	var single []string
+	restore := func() {}
+	defer func() { restore() }()
 	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
-		if rolloverShape(q, args) == "lookup" {
-			single = append(single, args[2].(string))
+		restore()
+		restore = func() {}
+		shape := rolloverShape(q, args)
+		if refused && shape == "scan" {
+			restore = f.repository.SetMetadataWorkLimitForTesting(f.repository.MetadataWorkUsedForTesting() + 1<<20)
 		}
+		observe(shape, args)
 	})
 	err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, rolloverEvent, "cycles", nil, func(d *domain.Bootstrap) error {
 		advanceCycleSchedule(d, f.team, now)
-		d.Activities["move-0000"][0].ID = "alias"
-		d.Activities["move-0500"][0].ID = "ALIAS"
-		d.Activities["move-0002"][0].ID = "repeat"
-		d.Activities["move-0003"][0].ID = "repeat"
-		d.Activities["move-0004"][0].ID = "nul\x00pair"
-		d.Activities["move-0005"][0].ID = "nulpair"
-		d.Activities["move-0001"][0].Actor = domain.User{}
-		delete(d.Activities["move-0001"][0].Metadata, "cycleBefore")
+		edit(d)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func rolloverAccent(t *testing.T, refused bool) {
+	now := time.Now().UTC()
+	f := seedRollover(t, 2, now, func(d *domain.Bootstrap) {
+		d.Activities["move-0000"] = []domain.ActivityEvent{{ID: "café", Type: "issue.created", Actor: d.Viewer, CreatedAt: now.Add(-2 * time.Hour)}}
+	})
+	lookups := 0
+	rolloverCallback(t, f, now, refused, func(shape string, args []any) {
+		if shape == "lookup" && args[3] != "café" {
+			lookups++
+		}
+	}, func(d *domain.Bootstrap) {
+		d.Activities["move-0000"][1].ID = "cafe"
+	})
+	want := 0
+	if refused || f.reader.config.Driver == "mysql" {
+		want = 2
+	}
+	if lookups != want {
+		t.Errorf("fresh activity lookups=%d want %d", lookups, want)
+	}
+	rows := f.reader.query(t, "SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id='move-0000'", f.data.Workspace.URLKey)
+	defer rows.Close()
+	fresh := 0
+	for rows.Next() {
+		var raw []byte
+		var event domain.ActivityEvent
+		if rows.Scan(&raw) != nil || json.Unmarshal(raw, &event) != nil {
+			t.Fatal("activity data")
+		}
+		if event.ID == "cafe" && event.Metadata["cycle"] == "next" {
+			fresh++
+		}
+	}
+	if err := rows.Err(); err != nil || fresh != 1 {
+		t.Fatal("fresh activity", fresh, err)
+	}
+}
+
+func rolloverActivityKeys(t *testing.T, nul bool) {
+	now := time.Now().UTC()
+	f := seedRollover(t, 501, now)
+	var single []string
+	rolloverCallback(t, f, now, false, func(shape string, args []any) {
+		if shape == "lookup" {
+			single = append(single, args[2].(string))
+		}
+	}, func(d *domain.Bootstrap) {
+		d.Activities["move-0000"][0].ID = "alias"
+		d.Activities["move-0500"][0].ID = "ALIAS"
+		d.Activities["move-0002"][0].ID = "repeat"
+		d.Activities["move-0003"][0].ID = "repeat"
+		if nul {
+			d.Activities["move-0004"][0].ID = "nul\x00pair"
+			d.Activities["move-0005"][0].ID = "nulpair"
+		}
+		d.Activities["move-0001"][0].Actor = domain.User{}
+		delete(d.Activities["move-0001"][0].Metadata, "cycleBefore")
+	})
 	slices.Sort(single)
-	if !slices.Equal(single, []string{"move-0000", "move-0002", "move-0003", "move-0004", "move-0005", "move-0500"}) {
-		t.Errorf("single rows=%d, want only rows with ambiguous IDs", len(single))
+	want := []string{"move-0000", "move-0002", "move-0003", "move-0500"}
+	if nul {
+		want = []string{"move-0000", "move-0002", "move-0003", "move-0004", "move-0005", "move-0500"}
+		if f.reader.config.Driver == "mysql" {
+			want = nil
+			for i := range 501 {
+				want = append(want, fmt.Sprintf("move-%04d", i))
+			}
+		}
+	}
+	if !slices.Equal(single, want) {
+		t.Errorf("single rows=%d want %d", len(single), len(want))
 	}
 	for table, want := range map[string]int{"issue_actor_records": 0, "issue_activity_cycles": 1} {
 		rows := f.reader.query(t, "SELECT COUNT(*) FROM "+table+" WHERE workspace_key=? AND issue_id='move-0001'", f.data.Workspace.URLKey)

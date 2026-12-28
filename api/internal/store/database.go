@@ -234,6 +234,7 @@ type sqlTx struct {
 	batchIssueJournal      bool
 	batchImportJournal     bool
 	rolloverActivities     map[string]string
+	rolloverStored         map[contentRecordKey]bool
 	importPacket           int
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
