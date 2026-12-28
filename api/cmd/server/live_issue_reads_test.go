@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"net/http"
@@ -248,5 +249,75 @@ func TestLiveIssueReadsCost(t *testing.T) {
 	t.Logf("%s issues=%d projects=%d members=%d", db.driver, issues, projects, members)
 	for _, page := range pages {
 		measureLiveIssuePage(t, f, db, rec, page, runs)
+	}
+}
+
+func TestLiveIssueReadsStatements(t *testing.T) {
+	useProductionAggregateLookups(t)
+	f, db, pages := seedLiveIssuePages(t, 101, 2, 3)
+	rec := liveIssueRecorder(t)
+	for _, page := range pages {
+		counts := measureLiveIssuePage(t, f, db, rec, page, 0)
+		checkLiveIssueEvent(t, f, page)
+		scopes := 1
+		if len(page.change.Records) == 1 {
+			scopes = 0
+		}
+		if counts["bodies"] != 1 || counts["references"] != 1 || counts["scopes"] != scopes {
+			t.Errorf("issues=%d teams=%d: want one body and reference query and %d scope queries, got %v", len(page.change.Records), page.teams, scopes, counts)
+		}
+	}
+}
+
+func checkLiveIssueEvent(t *testing.T, f scalePlatformFixture, page liveIssuePage) {
+	t.Helper()
+	ws := f.data.Workspace.URLKey
+	var ids []string
+	for _, record := range page.change.Records {
+		ids = append(ids, record.Key.ID)
+	}
+	slices.Reverse(ids)
+	event := domain.RealtimeEvent{ID: page.change.TxID, Type: "issue.batch_updated", Payload: mustJSON(t, map[string]any{"issueIds": ids})}
+	if len(ids) == 1 {
+		event.Type, event.AggregateID = "issue.updated", ids[0]
+	}
+	counts := map[string]int{}
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) { counts[liveIssueSQL(q)]++ })
+	source, err := f.service.BuildEventSource(ctx, ws, event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts["bodies"] != 1 || counts["references"] != 1 || len(ids) == 1 && counts["scopes"] != 0 {
+		t.Errorf("live %d issues: statements %v", len(ids), counts)
+	}
+	access, err := f.repository.ResolveEventAccess(t.Context(), ws, f.data.Viewer.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := ProjectEvent(t.Context(), source, access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer frame.Close()
+	if err := frame.Validate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := frame.Event()
+	if err != nil || got.ID != event.ID || got.Type != event.Type {
+		t.Fatalf("live event identity: %v", err)
+	}
+	if len(ids) > 1 {
+		var body struct {
+			IssueIDs []string
+			Issues   []struct{ ID string }
+		}
+		if json.Unmarshal(got.Payload, &body) != nil || !slices.Equal(body.IssueIDs, ids) || len(body.Issues) != len(ids) {
+			t.Fatal("live batch IDs or size changed")
+		}
+		for i, issue := range body.Issues {
+			if issue.ID != ids[i] {
+				t.Fatalf("live batch order changed at %d", i)
+			}
+		}
 	}
 }
