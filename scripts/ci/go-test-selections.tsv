@@ -1151,6 +1151,7 @@ dialect	./cmd/server	TestKeptDocumentDelivery
 dialect	./cmd/server	TestKeyUseDuringWritePersistentLag
 dialect	./cmd/server	TestKeyUseDuringWritePublication
 dialect	./cmd/server	TestKeyUseDuringWriteRefreshDeadline
+dialect	./cmd/server	TestKeyUseDuringWriteRefreshNearDeadline
 dialect	./cmd/server	TestKeyUseDuringWriteRevoked
 dialect	./cmd/server	TestKeyUseDuringWriteSQLiteLock
 dialect	./cmd/server	TestLabelCreationMeasurement
