@@ -1307,3 +1307,16 @@ it('ages visible notifications and preserves unchanged rows as snoozes expire', 
     expect(await screen.findByTestId('issue-detail')).toHaveTextContent('Charlie')
   } finally { vi.useRealTimers() }
 })
+
+it('renders issue notification summaries in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  vi.mocked(fetchInboxNotifications).mockResolvedValue(list([
+    unread[0], { ...unread[1], type: 'mention' }, { ...unread[2], type: 'issueUpdated', occurrenceCount: 2 },
+  ]))
+  renderInbox()
+  await screen.findByText('Alpha')
+  expect.soft(row('Alpha')).toHaveTextContent('Teammate 将事项指派给了你')
+  expect.soft(row('Bravo')).toHaveTextContent('Teammate 在 TST-2 中提到了你')
+  expect(row('Charlie')).toHaveTextContent('Teammate 更新了该事项 · 2 条更新')
+})
