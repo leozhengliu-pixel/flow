@@ -7,7 +7,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { ProjectUpdateIndicators, useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Check, ChevronDown, ChevronRight, Copy, Edit3, Link2, MoreHorizontal, Paperclip, PanelRightClose, PanelRightOpen, Plus, Send, Star, Trash2 } from 'lucide-react'
-import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTimelineViewport } from '@/hooks/use-timeline-viewport'
 import type { Editor } from '@tiptap/react'
 import { EntityInlineComments, EntityResolvedCommentsPanel, type InlineCommentEntity } from '@/components/detail/entity-inline-comments'
@@ -186,6 +186,8 @@ export function InitiativeDetailPage(props: Props) {
   const [activityDisplay, setActivityDisplay] = useState({ updates: true, comments: true, activity: true })
   const storedViews = useMemo(() => props.savedViews.filter(view => savedViewMatchesInitiative(view, initiative.id)).map(initiativeViewFromSavedView), [initiative.id, props.savedViews])
   const [editingViewId, setEditingViewId] = useState<string>()
+  const editVisit = useRef(0)
+  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId])
   const editingView = storedViews.find(view => view.id === editingViewId)
   if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
@@ -301,7 +303,13 @@ export function InitiativeDetailPage(props: Props) {
       {tab === 'new' && <InitiativeNewView {...props} projects={currentProjects} onCancel={() => onTabChange('projects')} onSave={createStoredView}/>}
     </InitiativePageChrome>
     <DeleteInitiativeDialog initiative={initiative} open={deleteOpen} onOpenChange={setDeleteOpen} onDelete={async () => { await props.onDelete(initiative.id); props.onBack() }}/>
-    <StoredViewEditDialog key={editingView?.id} open={Boolean(editingView)} view={editingView} onOpenChange={open => { if (!open) setEditingViewId(undefined) }} onSave={async view => { await updateStoredView(view); setEditingViewId(undefined); if (activeView?.id === view.id) props.onOpenView(view.slugId) }}/>
+    <StoredViewEditDialog key={editingView?.id} open={Boolean(editingView)} view={editingView} onOpenChange={open => { if (!open) setEditingViewId(undefined) }} onSave={async view => {
+      const visit = editVisit.current
+      await updateStoredView(view)
+      if (visit !== editVisit.current) return
+      setEditingViewId(undefined)
+      if (activeView?.id === view.id) props.onOpenView(view.slugId)
+    }}/>
     <StoredViewDeleteDialog open={Boolean(deletingView)} view={deletingView} onOpenChange={open => { if (!open) setDeletingView(undefined) }} onDelete={() => deletingView ? deleteStoredView(deletingView) : Promise.resolve()}/>
     <NewProjectDialog
       dependencies={props.projects.filter(project => !project.archivedAt).map(project => ({

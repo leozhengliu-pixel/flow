@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
@@ -32,8 +32,8 @@ function viewEditor() {
   const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const save = vi.fn().mockResolvedValue(undefined)
-  const page = (name: string, description = 'Old', color = '#123456') => {
-    const savedViews = !name ? [] : [{ ...data.savedViews[0], name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
+  const page = (name: string, description = 'Old', color = '#123456', id = data.savedViews[0].id) => {
+    const savedViews = !name ? [] : [{ ...data.savedViews[0], id, name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
     const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
     return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
   }
@@ -45,6 +45,31 @@ function viewEditor() {
   }
   return { page, open, rerender, save, data, user }
 }
+
+it.for(['same', 'different'])('keeps the later edit open when a save returns for the %s view', async (mode, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { page, open, rerender, save, data, user } = viewEditor()
+  let finish!: () => void
+  save.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+  const first = await open('Original')
+  await user.clear(first)
+  await user.type(first, 'First{Control>}{Enter}{/Control}')
+  expect(save).toHaveBeenCalledExactlyOnceWith(data.savedViews[0].id, expect.objectContaining({ name: 'First' }))
+  rerender(page(''))
+  expect(screen.queryByLabelText('View name')).toBeNull()
+  const id = mode === 'same' ? data.savedViews[0].id : 'second-view'
+  rerender(page('Restored', undefined, undefined, id))
+  const next = await open('Restored')
+  await user.clear(next)
+  await user.type(next, 'Latest')
+  await act(async () => finish())
+  expect(screen.queryByLabelText('View name')).toHaveValue('Latest')
+  expect(save).toHaveBeenCalledOnce()
+  await user.keyboard('{Control>}{Enter}{/Control}')
+  expect(save).toHaveBeenLastCalledWith(id, expect.objectContaining({ name: 'Latest' }))
+  expect(screen.queryByLabelText('View name')).toBeNull()
+})
 
 it('requires another Edit after a removed initiative view returns', async ({ onTestFinished }) => {
   stubEditorEnvironment()
