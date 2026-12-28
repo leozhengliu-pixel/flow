@@ -164,6 +164,11 @@ func (s *server) deleteIssue(w http.ResponseWriter, r *http.Request) {
 				selection.Key = &key
 			}
 		}
+		if input.IssueIDs != nil {
+			// The editors and the scoped writer read the selection again.
+			read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+			read.ReleaseHeaders()
+		}
 		err = s.writeIssueFamily(r.WithContext(ctx), func(ctx context.Context, editors issueEditors) error {
 			// Bind the session at the same attempt as the editors.
 			// Only the ordinary session behind this request can use the

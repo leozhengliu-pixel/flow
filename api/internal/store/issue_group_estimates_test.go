@@ -191,10 +191,15 @@ func TestEstimateSettingsAtVisibilityBoundary(t *testing.T) {
 		"root":  {TeamID: "root", Description: "private", EstimateType: "fibonacci", EstimateAllowZero: true, EstimateExtended: true, EstimateCountUnestimated: new(false)},
 	}
 	visible := func(id string) bool { return id == "child" }
-	got := teamSettingsChain(settings, "child", visible)
+	got := teamSettingsChain(settings, "child", visible, visible)
 	child := got["child"]
 	if len(got) != 1 || child.ParentTeamID != "" || child.Description != "" || child.Timezone != "Asia/Tokyo" || child.EstimateType != "fibonacci" || !child.EstimateAllowZero || !child.EstimateExtended || child.EstimateCountUnestimated == nil || *child.EstimateCountUnestimated {
 		t.Fatal("expected only the child's settings with its inherited scale")
+	}
+	// The app needs the hidden parent's ID to see that joining is closed.
+	everyTeam := func(string) bool { return true }
+	if got := teamSettingsChain(settings, "child", visible, everyTeam); len(got) != 1 || got["child"].ParentTeamID != "mid" || got["child"].EstimateType != "fibonacci" {
+		t.Fatal("expected the child to keep its parent without the parent's settings")
 	}
 	access := &TeamSettingsPatchAuthorization{Key: &domain.APIKey{TeamRestriction: "selected", TeamIDs: []string{"child"}}}
 	policy := domain.Bootstrap{Teams: []domain.Team{{ID: "child"}, {ID: "mid"}, {ID: "root"}}, TeamSettings: settings, ViewerRole: "admin"}

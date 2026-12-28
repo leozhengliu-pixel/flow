@@ -405,7 +405,7 @@ func TestBootstrapInheritedEstimatesWithoutParent(t *testing.T) {
 	}
 	sanitizeBootstrap(&data)
 	got := data.TeamSettings["child"]
-	if len(data.TeamSettings) != 1 || got.ParentTeamID != "" || data.TeamParents["child"] != "" || got.EstimateType != "fibonacci" || !got.EstimateExtended {
-		t.Fatal("expected the inherited scale without a parent reference")
+	if len(data.TeamSettings) != 1 || got.ParentTeamID != "parent" || got.EstimateType != "fibonacci" || !got.EstimateExtended {
+		t.Fatal("expected the inherited scale and the parent reference without the parent")
 	}
 }
