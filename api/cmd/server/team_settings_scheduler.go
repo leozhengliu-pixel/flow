@@ -67,24 +67,36 @@ func (s *server) maintainTeamSettings(ctx context.Context, key string, now time.
 			status.Operator = "isNot"
 		}
 		cutoff := now.AddDate(0, -group.months, 0)
-		for start := 0; start < len(teamIDs); start += 5 {
-			batch := teamIDs[start:min(start+5, len(teamIDs))]
+		const teamsPerPage = 5
+		for start := 0; start < len(teamIDs); start += teamsPerPage {
+			batch := teamIDs[start:min(start+teamsPerPage, len(teamIDs))]
 			query := store.IssueRecordQuery{Workspace: key, TeamIDs: batch, Limit: 100 * len(batch), Sort: "updatedAt", Direction: "asc", Filter: store.IssueFilter{And: []store.IssueFilter{status, {Field: "updatedAt", Operator: "before", Values: []string{cutoff.Format(time.RFC3339)}}}}}
 			page, err := s.store.QueryIssueRecords(ctx, query)
 			if err != nil {
 				return err
 			}
-			perTeam := map[string]int{}
+			// Each callback checks its own mutation inputs.
+			var perTeam [teamsPerPage]struct {
+				count int
+				scope store.IssueMutationScope
+			}
 			for _, candidate := range page.Items {
 				team := domain.Team{ID: candidate.Team.ID}
-				if perTeam[team.ID]++; perTeam[team.ID] > 100 || !slices.Contains(batch, team.ID) {
+				i := slices.Index(batch, team.ID)
+				if i < 0 || perTeam[i].count >= 100 {
 					continue
 				}
-				scope := store.IssueMutationScope{IncludeFamily: mode == "stale", Payload: map[string]string{"automation": mode}}
-				if mode == "archive" {
-					scope = store.ScheduledIssueArchiveScope(team.ID, now)
+				entry := &perTeam[i]
+				if entry.count == 0 {
+					if mode == "archive" {
+						entry.scope = store.ScheduledIssueArchiveScope(team.ID, now)
+					} else {
+						entry.scope = store.IssueMutationScope{IncludeFamily: true, Payload: map[string]string{"automation": mode}}
+					}
+					entry.scope.ReuseLockedTarget = true
 				}
-				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, scope, func(data *domain.Bootstrap, issue *domain.Issue) error {
+				entry.count++
+				_, err := s.store.UpdateIssueRecord(ctx, key, candidate.ID, &candidate.Version, entry.scope, func(data *domain.Bootstrap, issue *domain.Issue) error {
 					if issue.Team.ID != team.ID || issue.ArchivedAt != nil {
 						return store.ErrNoMutation
 					}
