@@ -3394,9 +3394,6 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     const ids = [...new Set(targets)], session = currentWriteSession(AbortSignal.any([currentReadSession(), choices.session]));
     const active = () => !session.aborted && sameWorkspace(dataRef.current) && sessionViewerRef.current === data?.viewer.id;
     if (!data || !active() || !ids.length) throw new Error("Workspace changed");
-    const label = input.addedLabelIds?.[0] ?? input.removedLabelIds?.[0];
-    const key = (id: string) => JSON.stringify([id, label]);
-    if (label && ids.some(id => choices.checking.has(key(id)))) return [];
     const checks: Promise<void>[] = [];
     const subscriberEdit = Boolean(input.addedSubscriberIds || input.removedSubscriberIds || input.clearSubscribers);
     const errorTitle = subscriberEdit ? "Could not update selected issues" : "Could not update selected issue labels";
@@ -3405,7 +3402,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       throw new Error("batch updates are limited to 1000 issues");
     }
     const mutationId = ids.length === 1 && localRealtimeScope ? crypto.randomUUID() : undefined;
-    const { finish: finishChoice, settle } = choices.begin(ids, input, mutationId);
+    const { finish: finishChoice, settle, checking } = choices.begin(ids, input, mutationId);
     const pending = new Set(ids), refresh: string[] = [], verify = new Set<string>();
     const saved = (rows: Issue[]) => {
       rows.forEach(row => { noteIssueReply(row, data); confirmedIssueChoices.add(row); });
@@ -3414,9 +3411,8 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
       if (!check) return settle(done);
       const waiting = new Set(check.ids);
       if (waiting.size < done.length) settle(done.filter(id => !waiting.has(id)));
-      const keys = check.ids.map(key);
-      keys.forEach(id => choices.checking.add(id));
-      checks.push(check.done.then(() => { keys.forEach(id => choices.checking.delete(id)); settle(check.ids); }));
+      check.ids.forEach(id => checking.add(id));
+      checks.push(check.done.then(() => settle(check.ids)));
     };
     let failure: unknown;
     const failed = (keys: string[], error: unknown) => {

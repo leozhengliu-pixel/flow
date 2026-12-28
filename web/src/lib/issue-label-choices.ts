@@ -28,7 +28,7 @@ function project(labels: IssueLabel[], input: IssueUpdateInput, data: Directory)
 export function createIssueChoices() {
   const readbacks = new Map<string, Set<string>>()
   const restored = new Map<string, Map<string, IssueUpdateInput>>()
-  const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string }[]; failed: boolean; inFlight: number }>()
+  const pending = new Map<string, { choices: { input: IssueUpdateInput; mutationId?: string; checking: Set<string> }[]; failed: boolean; inFlight: number }>()
   const listeners = new Set<() => void>()
   let revision = 0
   const notify = () => { revision++; listeners.forEach(listener => listener()) }
@@ -42,7 +42,6 @@ export function createIssueChoices() {
   }
   return {
     readbacks,
-    checking: new Set<string>(),
     session: new AbortController().signal,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
     snapshot: (id?: string) => id && !restored.has(id) ? pending.get(id)?.choices : revision,
@@ -65,7 +64,7 @@ export function createIssueChoices() {
       })
     },
     begin(ids: string[], input: IssueUpdateInput, mutationId?: string) {
-      const token = { input, mutationId }
+      const token = { input, mutationId, checking: new Set<string>() }
       for (const id of ids) {
         readbacks.delete(id)
         const entry = pending.get(id) ?? { choices: [], failed: false, inFlight: 0 }
@@ -75,6 +74,7 @@ export function createIssueChoices() {
       }
       notify()
       return {
+        checking: token.checking,
         finish() {
           const keep = new Set<string>()
           for (const id of ids) {
@@ -89,7 +89,9 @@ export function createIssueChoices() {
             const entry = pending.get(id)!
             if (mutationId) restored.get(id)?.delete(mutationId)
             entry.failed ||= failed
-            entry.choices = entry.choices.filter(item => item !== token)
+            // A newer confirmation includes earlier writes still awaiting a visibility check.
+            const index = entry.choices.indexOf(token)
+            entry.choices = entry.choices.filter((item, i) => item !== token && (failed || i >= index || !item.checking.has(id)))
           }
           notify()
         },

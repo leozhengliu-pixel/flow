@@ -1955,6 +1955,66 @@ it('retries the newer team label after an older timeout read finishes', async ()
   expect(batches[2]).toEqual({ issueIds: rows.map(row => row.id), update: { addedLabelIds: ['Beta'] } })
 })
 
+async function checkingAlpha(bulk = false) {
+  const write = pending<Response>(), read = pending<Response>(), next = pending<Response>()
+  const readback = vi.fn<NonNullable<Probe['readback']>>(() => read.promise)
+  const edit = vi.fn().mockReturnValueOnce(write.promise).mockReturnValueOnce(next.promise)
+  const rows: Issue[] = [], batches: Batch[] = []
+  const { send, data, probe } = await openPage(previewList, {
+    edit, readback, batches, batchReply: write.promise, setupLabels(issues, workspace) {
+      rows.push(...issues.slice(0, 2))
+      workspace.labels = ['Alpha', 'Beta'].map(id => ({ ...label, id, name: id, groupId: undefined }))
+      for (const row of rows) row.labels = [workspace.labels[1]]
+    },
+  })
+  const chip = () => issueRow().querySelector('[data-property="labels"]')!
+  const select = () => {
+    for (const n of [1, 2]) fireEvent.click(issueRow(n).querySelector('[role="checkbox"]')!)
+  }
+  const choose = async (many: boolean) => {
+    if (many) {
+      fireEvent.click(document.querySelector('[data-my-issues-bulk-bar] [aria-label="Open command menu"]')!)
+      await pickOption('Change or add labels')
+    } else fireEvent.click(chip())
+    await pickOption('Alpha')
+    if (!many) fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  }
+  if (bulk) select()
+  await choose(bulk)
+  send('issue.shared', {}, 'issue-3')
+  await advance(2000)
+  const saved = rows.slice(0, bulk ? 2 : 1).map(row => ({ ...row, version: 2, labels: data.labels }))
+  write.resolve(Response.json(bulk ? saved : saved[0]))
+  probe.batchReply = next.promise
+  await advance(100)
+  expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
+  expect(readback).toHaveBeenCalledExactlyOnceWith(saved.map(row => row.id))
+  return { edit, read, next, saved, batches, choose, select, chip, readback, rows, probe, send, data }
+}
+
+it.each(['single', 'mixed', 'checked'])('sends the visible %s label choice during a recheck', async mode => {
+  const { edit, read, next, saved, batches, choose, select, chip, rows, data } = await checkingAlpha(mode === 'checked')
+  if (mode === 'mixed') select()
+  await choose(mode !== 'single')
+  const adding = mode === 'mixed'
+  const update = adding ? { addedLabelIds: ['Alpha'] } : { removedLabelIds: ['Alpha'] }
+  if (mode === 'single') expect(edit.mock.calls.map(([, input]) => input)).toEqual([{ addedLabelIds: ['Alpha'] }, update])
+  else {
+    expect(batches).toHaveLength(adding ? 1 : 2)
+    expect(batches.at(-1)).toEqual({ issueIds: rows.map(row => row.id), update })
+  }
+  const changed = rows.map(row => ({ ...row, version: 3, labels: adding ? data.labels : row.labels }))
+  next.resolve(Response.json(mode === 'single' ? changed[0] : changed))
+  await advance(500)
+  expect(chip().getAttribute('aria-label')?.includes('Alpha')).toBe(adding)
+  read.resolve(Response.json({ items: saved, hasMore: false }))
+  await advance(1000)
+  expect(chip().getAttribute('aria-label')?.includes('Alpha')).toBe(adding)
+  edit.mockResolvedValueOnce(Response.json({ ...changed[0], version: 4, labels: adding ? rows[0].labels : data.labels }))
+  await choose(false)
+  expect(edit.mock.lastCall?.[1]).toEqual(adding ? { removedLabelIds: ['Alpha'] } : { addedLabelIds: ['Alpha'] })
+})
+
 it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a page-only label after an unrelated share (%s)', async outcome => {
   const stores = vi.spyOn(workspaceStore, 'createWorkspaceStore')
   const held = () => stores.mock.lastCall?.[0]?.issues.find(row => row.id === 'issue-1')
@@ -1982,7 +2042,7 @@ it.each(['visible', 'missing', 'refused', 'superseded', 'duplicate'])('checks a 
   expect(chip()).toHaveAttribute('aria-label', expect.stringContaining('Alpha'))
   expect(readback).toHaveBeenCalledExactlyOnceWith(['issue-1'])
   fireEvent.click(chip())
-  await pickOption('Alpha')
+  expect(screen.getByRole('option', { name: /Alpha/ })).toHaveAttribute('aria-checked', 'true')
   expect(edit).toHaveBeenCalledOnce()
   if (outcome === 'superseded') {
     probe.deletedId = first.id
