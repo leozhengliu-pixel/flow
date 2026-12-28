@@ -25,6 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project list headers announce the selected sort direction and reverse it on the first click.
 - Both Today buttons center the timeline when creating an initiative project view in Chinese.
 - The plus beside a project filter opens the same menu as Add filter, including while creating or editing a view.
+- Renaming an issue or project view keeps your personal columns private when you undo a column change.
 - Project summaries keep the latest saved text when a lead change finishes later.
 - When an earlier save finishes, the issue or project view you’re editing stays open with your draft intact.
 - Saving display changes in an issue view keeps your other personal display settings.

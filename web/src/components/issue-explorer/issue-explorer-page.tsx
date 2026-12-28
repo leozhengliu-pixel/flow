@@ -36,7 +36,7 @@ import { fetchIssueRecord, listIssueRecords, updateStructuredTeamSettings } from
 import { toast } from '@/lib/toast'
 import { IssueExplorerSurface } from './issue-explorer-surface'
 import { IssueBoard } from './issue-board'
-import { remainingIssueDisplay, savedViewEdits } from './saved-view-edits'
+import { displayEdits, remainingIssueDisplay, savedViewEdits } from './saved-view-edits'
 import { SavedViewEditor, SavedViewMenu, type SavedViewDraft, type SavedViewTarget } from './saved-view-editor'
 import { HiddenByFiltersFooter, NoMatchingIssues, SavedViewBandCommands } from './saved-view-filter-band'
 import bandStyles from './saved-view-filter-band.module.css'
@@ -708,7 +708,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const editorCard = editorMode && ((controls: ViewEditorControls) => <SavedViewEditor
     key={editorMode === 'edit' ? savedView?.id : duplicateFrom?.id}
     mode={editorMode}
-    settingsChanged={() => !issueDisplayEqual(display, openedSettings.display) || JSON.stringify(savableFilters(filters)) !== JSON.stringify(savableFilters(openedSettings.filters))}
+    settingsChanged={() => filtersChanged || Object.keys(displayEdits(displaySnapshot(openedSettings.display), displaySnapshot(display), 'orderDirection')).length > 0}
     ariaLabel={editorMode === 'edit' ? 'Edit view' : 'New view'}
     initialName={editorMode === 'edit' ? savedView!.name : duplicateFrom?.name ?? ''}
     namePlaceholder="All issues"
