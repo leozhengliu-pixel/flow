@@ -1,3 +1,4 @@
+import { focusNextFrame, watchReloadFocus } from "@/components/ui/focus-next-frame";
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -77,6 +78,18 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
   const [generation, readController] = useIssueReadGeneration(data.workspace.urlKey);
   const scope = JSON.stringify([generation, data.workspace.urlKey, data.viewer.id, data.workspace.id, data.sync?.authzEpoch, teamId]);
   const [state, setState] = useState<{ scope: string; issues: Issue[]; loaded: boolean; error?: string }>({ scope, issues: [], loaded: false });
+  const cancelFocus = useRef<() => void>(undefined);
+  const focused = useRef<{ key: string; actions: boolean }>(undefined);
+  useEffect(() => watchReloadFocus(() => { focused.current = undefined; cancelFocus.current?.(); }), []);
+  useEffect(() => {
+    if (state.scope !== scope || !state.loaded || !focused.current) return;
+    const { key, actions } = focused.current;
+    focused.current = undefined;
+    if (state.error || document.activeElement !== document.body) return;
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-schedule-focus]")).find(node => node.dataset.scheduleFocus === key);
+    cancelFocus.current = focusNextFrame(() => document.activeElement !== document.body ? null : actions ? button : button?.closest<HTMLElement>(".recurring-issue-row"));
+    return cancelFocus.current;
+  }, [scope, state]);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => {
     setState(current => current.error ? { ...current, loaded: false, error: undefined } : current);
@@ -125,8 +138,12 @@ function useRecurringIssues(data: BootstrapData, teamId: string) {
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
       if (detail?.workspaceKey !== data.workspace.urlKey) return;
-      if (detail.force) window.clearTimeout(timer.current);
-      else schedule();
+      if (detail.force) {
+        window.clearTimeout(timer.current);
+        const active = document.activeElement;
+        const button = active?.closest(".recurring-issue-row")?.querySelector<HTMLElement>("[data-schedule-focus]");
+        if (button?.dataset.scheduleFocus) focused.current = { key: button.dataset.scheduleFocus, actions: button === active };
+      } else schedule();
     };
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate);
     return () => {
@@ -215,7 +232,7 @@ function RecurringIssuesList({ data, team, onBack, onNavigateSubPath }: Props) {
               {due && <span className="recurring-issue-due">{t("Due {date}").replace("{date}", () => dateLabel(due))}</span>}
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <button type="button" className="settings-icon-action" aria-label={`${t("Recurring issue actions")} ${issue.identifier}`} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+                  <button data-schedule-focus={JSON.stringify([data.viewer.id, data.workspace.id, team.id, issue.id])} type="button" className="settings-icon-action" aria-label={`${t("Recurring issue actions")} ${issue.identifier}`} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
                     <MoreHorizontal size={15} />
                   </button>
                 </DropdownMenuTrigger>

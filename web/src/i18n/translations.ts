@@ -2504,6 +2504,7 @@ export const zhCN: Record<string, string> = {
   "{count} week cooldown": "{count} 周冷却期",
   "{count} weeks cooldown": "{count} 周冷却期",
   "Cycle capacity": "周期容量",
+  "{member} {day} capacity": "{member} 的{day}容量",
   "Automatic ({count} points)": "自动（{count} 点）",
   "Automatic ({count} issues)": "自动（{count} 个事项）",
   "Use automatic": "使用自动容量",

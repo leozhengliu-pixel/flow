@@ -4,6 +4,7 @@ import { clearNavigationCache } from '@/lib/navigation-cache'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import * as people from '@/components/property/people-context'
 import * as issueIcons from '@/components/issue/issue-icons'
+import { labelDisplayColor } from '@/lib/label-colors'
 import { labelChoice } from '@/lib/labels'
 import { IssueBoard } from '@/components/issue-explorer/issue-board'
 import { readFileSync } from 'node:fs'
@@ -24,7 +25,22 @@ import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-
 import { buildIssueGroups } from '@/components/issue-explorer/issue-grouping'
 import { createIssueDisplayOptions } from './my-issues-display-defaults'
 import { IssueRowActionsProvider } from './issue-row-actions'
-import { MyIssuesList, MyIssuesRow, type MyIssuesGroupData } from './my-issues-list'
+import { MyIssuesList, MyIssuesRow, RowCommandPicker, type MyIssuesGroupData } from './my-issues-list'
+
+it('uses the dark theme label color for a generated row menu dot', async ({ onTestFinished }) => {
+  const root = document.documentElement
+  const theme = root.dataset.theme
+  onTestFinished(() => { if (theme === undefined) delete root.dataset.theme; else root.dataset.theme = theme })
+  root.dataset.theme = 'dark'
+  const color = '#080808'
+  render(<I18nProvider><RowCommandPicker propertyLabel="Labels" label="Choose labels" multi kind="labels"
+    options={[{ id: 'ink', label: 'Ink', color, kind: 'labels' }]} searchLabel="Search" selectedIds={[]}
+    trigger="Labels" onSelect={vi.fn()} open/></I18nProvider>)
+  const option = await screen.findByRole('option', { name: 'Ink' })
+  const expected = labelDisplayColor(color, 'dark')
+  expect(expected).not.toBe(color)
+  expect(option.querySelector('.property-command-icon i')).toHaveStyle({ backgroundColor: expected })
+})
 
 it('keeps a closed status trigger idle across unrelated issue edits', () => {
   const status = vi.spyOn(issueIcons, 'StatusIcon')

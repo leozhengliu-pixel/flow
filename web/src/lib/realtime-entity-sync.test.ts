@@ -109,12 +109,29 @@ describe('entity realtime classification', () => {
 })
 
 describe('entity patches', () => {
+  it.each(['project', 'initiative'])('orders %s edits within a millisecond', kind => {
+    const latest = { name: 'New', updatedAt: '2026-11-01T00:00:00.123005Z' }
+    const current = snapshot({ projects: [project(latest)], initiatives: [initiative(latest)] })
+    const held = kind === 'project' ? current.projects[0] : current.initiatives[0]
+    const entity = { ...held, name: 'Old', updatedAt: '2026-11-01T00:00:00.123001Z' }
+    expect(apply(current, event(kind + '.updated', held.id, { entity }))).toBe(current)
+  })
+
   it('upserts a document, keeping the viewer\'s favorite, and ignores an older copy (out of order)', () => {
     const current = snapshot()
     const edited = apply(current, event('document.updated', 'doc-1', { entity: doc({ content: 'v3', version: 3, favorite: false }) }))
     expect(edited.documents[0]).toMatchObject({ content: 'v3', version: 3, favorite: true })
     const stale = apply(edited, event('document.updated', 'doc-1', { entity: doc({ content: 'v2', version: 2 }) }))
     expect(stale).toBe(edited)
+  })
+
+  it('accepts a higher document version when its timestamp drops sub-millisecond precision', () => {
+    const before = doc({ version: 2, content: 'before', updatedAt: '2026-11-01T00:00:00.123456Z' })
+    const after = doc({ version: 3, content: 'after', updatedAt: '2026-11-01T00:00:00.123Z' })
+    const current = snapshot({ documents: [before] })
+    const next = apply(current, event('document.updated', before.id, { entity: after }))
+    expect(next.documents[0]).toMatchObject({ version: 3, content: 'after' })
+    expect(apply(next, event('document.updated', before.id, { entity: before }))).toBe(next)
   })
 
   it('adds a document the tab never loaded, with its favorite from the viewer\'s favorites', () => {

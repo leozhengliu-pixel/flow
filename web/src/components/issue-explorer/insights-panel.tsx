@@ -36,12 +36,13 @@ export interface InsightFilterControl {
 }
 
 const DOCS_URL = 'https://flow.app/docs/insights'
-export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, view, query, onDrillChange, onOpenIssue, viewTitle, viewIcon, canSetDefault = true, filterControl }: {
+export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, view, query, onDrillChange, onOpenIssue, viewTitle, viewIcon, canSetDefault = true, viewSaving, filterControl }: {
   allRows: MyIssuesRowData[]
   data: BootstrapData
   onClose: () => void
   /** "Set default for everyone": stores the configuration as the view's shared default. */
-  onSave: (config: SavedViewInsightsConfig) => Promise<void>
+  onSave: (config: SavedViewInsightsConfig) => Promise<void | false>
+  viewSaving?: boolean
   rows: MyIssuesRowData[]
   view: SavedView
   query?: InsightQuery
@@ -110,7 +111,11 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
     // The reference app asks before publishing the configuration to everyone.
     if (!await confirmAction(t('Save insight'), { description: t('Publishing the configuration will make it the default for this view for everyone in the workspace.'), confirmLabel: t('Save'), danger: false })) return
     setSaving(true)
-    try { await onSave(config); try { localStorage.removeItem(personalKey) } catch { /* ignore */ } toast.success(t('Insight saved as the default for everyone')) }
+    try {
+      if (await onSave(config) === false) return
+      try { localStorage.removeItem(personalKey) } catch { /* ignore */ }
+      toast.success(t('Insight saved as the default for everyone'))
+    }
     catch { toast.error(t('Could not save the insight default')) }
     finally { setSaving(false) }
   }
@@ -195,7 +200,7 @@ export function SavedViewInsightsPanel({ allRows, data, onClose, onSave, rows, v
   const showReset = personal && hasSharedDefault
   const setDefault = (showSetDefault || showReset) && <footer className={styles.footer}>
     {showReset && <button type="button" className={styles.resetDefault} onClick={reset}>{t('Reset')}</button>}
-    {showSetDefault && <button type="button" className={styles.setDefault} aria-label={t('Save current insight')} disabled={saving} onClick={() => void save()}><span>{t(saving ? 'Saving…' : 'Set default for everyone')}</span></button>}
+    {showSetDefault && <button type="button" className={styles.setDefault} aria-label={t('Save current insight')} disabled={saving || viewSaving} onClick={() => void save()}><span>{t(saving ? 'Saving…' : 'Set default for everyone')}</span></button>}
   </footer>
   const icon = viewIcon ?? <ViewGlyph color={view.color} icon={view.icon}/>
   const controls = (layout: 'row' | 'column') => <InsightControls config={config} data={data} layout={layout} onMeasure={selectMeasure} onToggleStatuses={toggleStatuses} onChange={patchConfig}/>
