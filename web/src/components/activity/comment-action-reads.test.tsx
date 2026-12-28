@@ -124,3 +124,90 @@ it('refreshes on visible return, reconnect and lost access without trailing read
   await advance(5000)
   expect(reads).toHaveBeenCalledOnce()
 })
+
+it('reads on return only for new comments missed while hidden', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get')
+  const change = (state: DocumentVisibilityState) => {
+    visibility.mockReturnValue(state)
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+  const view = render(timeline([root]))
+  await advance(0)
+  const reads = vi.mocked(actions.listCommentActions).mockClear()
+  change('hidden')
+  await advance(3000)
+  change('visible')
+  await advance(3000)
+  expect.soft(reads).not.toHaveBeenCalled()
+  reads.mockClear()
+  change('hidden')
+  view.rerender(timeline([root, incoming(1)]))
+  view.rerender(timeline([root, incoming(1), incoming(2)]))
+  expect(reads).not.toHaveBeenCalled()
+  change('visible')
+  expect(reads).toHaveBeenCalledOnce()
+  await advance(5000)
+  expect(reads).toHaveBeenCalledOnce()
+})
+
+it('shows the first four-second reply during twenty comments and catches up once after the last', async () => {
+  let rows = [root]
+  const view = render(timeline(rows))
+  await advance(0)
+  let aborted = 0
+  const reads = vi.mocked(actions.listCommentActions).mockClear().mockImplementation(async (_, signal) => {
+    const id = rows.at(-1)!.id
+    await new Promise(resolve => setTimeout(resolve, 4000))
+    if (signal?.aborted) aborted++
+    return [{ ...proposal, id, commentId: id }]
+  })
+  for (let n = 1; n <= 20; n++) {
+    if (n > 1) await advance(500)
+    if (n === 9) expect.soft(document.getElementById('comment-1')).toHaveTextContent('Set priority to Urgent')
+    rows = [...rows, incoming(n)]
+    view.rerender(timeline(rows))
+  }
+  const during = reads.mock.calls.length
+  await advance(8000)
+  expect(document.getElementById('comment-20')).toHaveTextContent('Set priority to Urgent')
+  const total = reads.mock.calls.length
+  await advance(7500)
+  expect(reads).toHaveBeenCalledTimes(total)
+  expect(total - during).toBeLessThanOrEqual(1)
+  expect(aborted).toBe(0)
+})
+
+it('retries an unanswered read on return but lets a completed read stand', async () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get')
+  const reads = vi.mocked(actions.listCommentActions).mockImplementationOnce(async () => {
+    await new Promise(resolve => setTimeout(resolve, 500))
+    throw new DOMException('Aborted', 'AbortError')
+  })
+  render(timeline([root]))
+  visibility.mockReturnValue('hidden')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(500)
+  expect(reads).toHaveBeenCalledOnce()
+  visibility.mockReturnValue('visible')
+  document.dispatchEvent(new Event('visibilitychange'))
+  await advance(0)
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('Set priority to Urgent')).toBeInTheDocument()
+})
+
+it('lets an explicit change replace a slow read and its queued follow-up immediately', async () => {
+  const view = render(timeline([root]))
+  await advance(0)
+  const reads = vi.mocked(actions.listCommentActions).mockClear()
+  reads.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve([]), 4000)))
+  view.rerender(timeline([root, incoming(1)]))
+  view.rerender(timeline([root, incoming(1), incoming(2)]))
+  await advance(2500)
+  expect(reads).toHaveBeenCalledOnce()
+  window.dispatchEvent(new CustomEvent(actions.COMMENT_ACTIONS_CHANGED, { detail: proposal.issueId }))
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(reads.mock.calls[0][1]?.aborted).toBe(true)
+  await advance(5000)
+  expect(reads).toHaveBeenCalledTimes(2)
+  expect(screen.getByText('Set priority to Urgent')).toBeInTheDocument()
+})
