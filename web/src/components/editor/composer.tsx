@@ -157,8 +157,10 @@ function ComposerEditor({ entityData, placeholder = 'Leave a comment…', initia
     try {
       const posted = Promise.resolve(onCreateComment && creationKey ? onCreateComment(body, json, creationKey) : onSubmit?.(body, json))
       await (sentDraft?.trackPost(body, posted) ?? posted)
-      if (!immediate) editor.commands.clearContent()
-      else if (!pending && rootRef.current && submitted === revision.current) onSent?.()
+      if (!pending && rootRef.current && submitted === revision.current) {
+        if (!immediate) editor.commands.clearContent()
+        onSent?.()
+      }
     } catch (reason) {
       if (immediate) {
         const restored = editor.isEmpty && json?.type === 'doc'

@@ -2017,3 +2017,42 @@ it.each(historyPages)('returns to live comments from older activity on the %s', 
   expect(reads(actions)).toBe(beforeActions + 1)
   expect(screen.getByRole('textbox', { name: 'Leave a comment…' })).toHaveTextContent('Still typing')
 })
+
+it.each(['comment', 'reply', 'reopened'])('keeps later edits to a %s editor and saves against the confirmed version', async mode => {
+  stubEditorEnvironment()
+  const post = mode === 'reply' ? { ...myPost, parentId: firstComment.id } : myPost
+  const first = pending<Comment>()
+  const save = vi.spyOn(api, 'updateComment').mockReturnValueOnce(first.promise)
+    .mockResolvedValue({ ...post, body: 'Later typing', version: 3 })
+  const opened = await openDiscussion('issue', firstComment)
+  opened.comments.push(post)
+  opened.send('comment.created', { entity: makeIssue(), commentId: post.id })
+  await advance(300)
+  const edit = async () => {
+    const menu = within(document.getElementById('comment-' + post.id)!).getByLabelText('Comment options')
+    fireEvent.keyDown(menu, { key: 'Enter' })
+    await advance(50)
+    fireEvent.click(screen.getByText('Edit comment'))
+    await advance(50)
+    return screen.getByLabelText('Edit comment…') as HTMLElement & { editor: Editor }
+  }
+  let field = await edit()
+  const send = () => fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByLabelText('Submit comment'))
+  act(() => { field.editor.commands.setContent('First edit') })
+  send()
+  expect(save).toHaveBeenCalledWith('issue-1', post.id, 'First edit', expect.anything(), 1)
+  if (mode === 'reopened') {
+    fireEvent.click(within(field.closest<HTMLElement>('.composer')!).getByText('Cancel'))
+    field = await edit()
+  }
+  act(() => { field.editor.commands.setContent('Later typing') })
+  expect(field).toHaveTextContent('Later typing')
+  first.resolve({ ...post, body: 'First edit', version: 2 })
+  await advance(100)
+  expect(field).toBeInTheDocument()
+  expect(field).toHaveTextContent('Later typing')
+  send()
+  await advance(100)
+  expect(save).toHaveBeenLastCalledWith('issue-1', post.id, 'Later typing', expect.anything(), 2)
+  expect(field).not.toBeInTheDocument()
+})

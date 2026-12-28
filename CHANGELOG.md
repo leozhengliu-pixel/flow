@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Comment edits made during a save stay open and use the confirmed version for the next save.
 - Replies and comments on selected text keep later typing when an earlier send finishes.
 - Status previews start a fresh history request after you leave both the preview and its menu.
 - Back skips a full-page issue that closed automatically when it became unavailable.
