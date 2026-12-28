@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Opening an issue from a paged list keeps the workspace directory ready for Projects.
 - Inbox lets you retry a failed issue description without leaving the open notification or closing the comment editor.
-- Bulk edits that bring an issue back under an SLA rule restart its clock instead of failing.
+- Bulk edits that bring an issue back under an SLA rule restart its clock. Webhooks include the restarted clock's details only for events from that run.
 - Cleared project and initiative comments and updates stay empty after reload.
 - Cycle progress shows a notice when the chart covers only 10,000 issues.
 - Cycle charts and project history use the status type recorded when an issue entered that status.

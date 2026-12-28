@@ -226,7 +226,7 @@ func (s *SQLiteStore) BeginApplicationSLAEventRead(ctx context.Context, workspac
 		if err := owner.reserve(ctx, 1024); err != nil {
 			return err
 		}
-		read.Events = append(read.Events, ApplicationSLAWebhookEvent{Key: event.ID, Action: action, IssueID: event.IssueID, SLA: slas[event.SLAID], At: event.CreatedAt})
+		read.Events = append(read.Events, ApplicationSLAWebhookEvent{Key: event.ID, Action: action, IssueID: event.IssueID, SLA: applicationSLAAtEvent(slas[event.SLAID], event.CreatedAt), At: event.CreatedAt})
 		return nil
 	})
 	if err != nil {
@@ -240,6 +240,15 @@ func (s *SQLiteStore) BeginApplicationSLAEventRead(ctx context.Context, workspac
 	}
 	read.Events = slices.Concat(read.Events, highRisk)
 	return read, true, ctx.Err()
+}
+
+// A restart keeps the clock ID. Earlier events use the same empty details
+// as events whose original clock is no longer stored.
+func applicationSLAAtEvent(sla domain.IssueSLA, at time.Time) domain.IssueSLA {
+	if sla.StartedAt.After(at) {
+		return domain.IssueSLA{}
+	}
+	return sla
 }
 
 func recentApplicationSLAAction(event domain.SLAEvent, now time.Time) string {
@@ -310,7 +319,7 @@ func (s *SQLiteStore) legacyApplicationSLAEvents(workspace string, now time.Time
 		}
 	}
 	for i, id := range eventSLAIDs {
-		read.Events[i].SLA = needed[id]
+		read.Events[i].SLA = applicationSLAAtEvent(needed[id], read.Events[i].At)
 	}
 	return read, true, nil
 }
