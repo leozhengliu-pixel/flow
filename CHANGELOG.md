@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved view breakdowns follow teammates’ edits even while more changes arrive.
 - Accepting the selected issue from its Triage menu announces the change once as selection moves on.
 - Saved views refresh counts and estimates once when a list refresh also covers removed issues.
 - An open cycle date picker checks the current day when the page updates.

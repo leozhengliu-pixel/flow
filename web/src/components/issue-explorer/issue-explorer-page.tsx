@@ -811,6 +811,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           rows={desktop ? summaryRows : rows}
           summaryQuery={usesPagedList ? pagedQuery : undefined}
           summaryRevision={data.issueCollectionRevision}
+          summaryIssues={data.issues}
           summaryOptions={pickerOptions}
           team={data.teams.find(team => team.id === savedView.teamId)}
           users={data.users}
@@ -911,6 +912,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
+              summaryIssues={data.issues}
               summaryOptions={pickerOptions}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}
@@ -951,6 +953,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
               rows={desktop ? summaryRows : rows}
               summaryQuery={usesPagedList ? pagedQuery : undefined}
               summaryRevision={data.issueCollectionRevision}
+              summaryIssues={data.issues}
               summaryOptions={pickerOptions}
               team={data.teams.find(team => team.id === savedView.teamId)}
               users={data.users}

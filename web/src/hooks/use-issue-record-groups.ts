@@ -7,8 +7,10 @@ import { ApiError, currentReadSession, singleReadAttempt } from '@/lib/api-clien
 import { listIssueRecordGroups, type IssueRecordGroup, type IssueRecordGroupsInput } from '@/lib/api'
 import type { BootstrapData } from '@/types/flow'
 
+type SummaryRefresh = { onRemoval: React.RefObject<(() => void) | undefined>; scope: string; revision?: number; retry: number }
+
 /** Refresh open counts and scoped lists even when the changed issue was outside the cache. */
-export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, summary?: { onRemoval: React.RefObject<(() => void) | undefined>; scope: string; revision?: number }) {
+export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, patch?: React.RefObject<((ids: string[]) => void) | undefined>, counts?: FilterCounts, summary?: SummaryRefresh) {
   const onRemoval = summary?.onRemoval
   const [refresh, setRefresh] = useState(0)
   const queueCounts = useRef<() => void>(undefined)
@@ -54,8 +56,8 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  // A new summary scope or revision starts a read that covers the pending timer.
-  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval, summary?.scope, summary?.revision])
+  // A new summary read covers the pending timer.
+  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval, summary?.scope, summary?.revision, summary?.retry])
   return refresh
 }
 

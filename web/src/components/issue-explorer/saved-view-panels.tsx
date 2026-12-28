@@ -5,7 +5,8 @@ import { useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as
 import { Building2, LockKeyhole, Star, X } from 'lucide-react'
 import { NoAssigneeIcon, TeamIcon } from '@/components/issue/issue-icons'
 import type { MyIssuesRowData, MyIssuesRowPropertyOptions } from '@/components/my-issues/my-issues-list'
-import type { SavedView, Team, User, Workspace, WorkspaceRole } from '@/types/flow'
+import type { Issue, SavedView, Team, User, Workspace, WorkspaceRole } from '@/types/flow'
+import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
 import { ViewGlyph } from '@/components/views/view-icon-picker'
 import styles from './saved-view-panels.module.css'
 import { UserAvatar } from '@/components/ui/user-avatar'
@@ -24,7 +25,7 @@ type SummaryItem = { id: string; label: string; color?: string; avatarUrl?: stri
 export type { SavedViewInsightDimension, SavedViewInsightMeasure, SavedViewInsightsConfig } from './insight-config'
 export { InsightHiddenNotice, SavedViewInsightsPanel, type InsightFilterControl } from './insights-panel'
 
-export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryOptions, team, teams, users, view, workspace }: {
+export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowFilterBar = false, favorite, inline = false, menu, onClose, onSummaryItemSelect, onToggleFavorite, rows, summaryQuery, summaryRevision, summaryIssues, summaryOptions, team, teams, users, view, workspace }: {
   viewerId?: string
   viewerRole?: WorkspaceRole
   authzEpoch?: string
@@ -40,6 +41,7 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   rows: MyIssuesRowData[]
   summaryQuery?: IssueQueryInput
   summaryRevision?: number
+  summaryIssues?: Issue[]
   summaryOptions?: MyIssuesRowPropertyOptions
   team?: Team
   teams?: Team[]
@@ -59,9 +61,24 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   const [remote, setRemote] = useState<{ key?: string; refresh?: number; revision?: number; groups?: { value: string; count: number }[]; error?: boolean }>({})
   const [generation, readController] = useIssueReadGeneration(workspaceKey)
   const scope = JSON.stringify([viewerId, viewerRole, workspace.id, workspaceKey, authzEpoch, generation, view.id, view.teamId, view.projectId, queryKey])
-  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, { onRemoval: invalidate, scope, revision: summaryRevision }) + retry
+  const refresh = useIssueQueryRefresh(workspaceKey, Boolean(queryKey), undefined, undefined, { onRemoval: invalidate, scope, revision: summaryRevision, retry }) + retry
+  const previous = useRef(summaryIssues)
+  const edits = useRef<{ timer?: ReturnType<typeof setTimeout>; deadline?: number }>({})
+  useEffect(() => {
+    const before = previous.current
+    previous.current = summaryIssues
+    if (!queryKey || !before || !summaryIssues || !onlyRemoteIssues(before, summaryIssues)) return
+    // Page loads also change the issue array. Only teammate patches start this window.
+    const now = Date.now()
+    const pending = edits.current
+    pending.deadline ??= now + 10_000
+    clearTimeout(pending.timer)
+    pending.timer = setTimeout(() => setRetry(value => value + 1), Math.min(1100, pending.deadline - now))
+  }, [queryKey, summaryIssues])
   useEffect(() => {
     if (!queryKey) return
+    clearTimeout(edits.current.timer)
+    edits.current = {}
     const abort = readController()
     invalidate.current = () => { abort.abort(); setRemote({}); invalidate.current = undefined }
     void retryRead(abort.signal, () => listIssueRecordGroups(JSON.parse(queryKey), abort.signal, workspaceKey), () => {
@@ -69,7 +86,7 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
     }).then(result => {
       if (!abort.signal.aborted) setRemote({ key: scope, refresh, revision: summaryRevision, groups: result.groups })
     }).catch(() => { if (!abort.signal.aborted) setRemote({ key: scope, error: true }) })
-    return () => { invalidate.current = undefined; abort.abort() }
+    return () => { clearTimeout(edits.current.timer); invalidate.current = undefined; abort.abort() }
   }, [readController, queryKey, scope, summaryRevision, refresh, workspaceKey])
   const loading = Boolean(queryKey && (remote.key !== scope || (!remote.groups && !remote.error)))
   const failed = Boolean(queryKey && remote.key === scope && remote.error)

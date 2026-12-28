@@ -15,6 +15,7 @@ import * as surface from './issue-explorer-surface'
 import { MyIssuesFilterMenu } from '@/components/my-issues/my-issues-filter-menu'
 import * as api from '@/lib/api'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
+import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
 import { backlog, started, label, project, viewer, makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { BootstrapData, IssueLabel, RealtimeEvent, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
@@ -497,6 +498,57 @@ describe('complete issue grouping', () => {
     await screen.findByText('Issue 1')
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual([])
     expect(screen.queryByText('hidden by filters')).not.toBeInTheDocument()
+  })
+
+  it('refreshes a saved breakdown for 600 foreign patches at fixed deadlines and ignores page loads', async () => {
+    vi.useFakeTimers({ now: new Date(2026, 7, 3, 12) })
+    vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query === DESKTOP_LAYOUT_QUERY, addEventListener: vi.fn(), removeEventListener: vi.fn() })))
+    const list = vi.spyOn(paged, 'PagedIssueList').mockImplementation(() => <></>)
+    const issue = makeIssue({ assignee: undefined, version: 1 })
+    let data = makeBootstrap({ issueCollectionPaged: true, issues: [], favorites: [], teamSettings: {} })
+    const savedView = { id: 'saved', name: 'Saved', resource: 'issues', scope: 'personal', view: 'all', filters: [], display: {} } as unknown as SavedView
+    const reads: number[] = []
+    const groups = vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => {
+      reads.push(Date.now())
+      return { groups: [{ value: data.issues[0]?.assignee?.id ?? '', count: 1 }] }
+    })
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals(); groups.mockRestore(); list.mockRestore() })
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const { rerender } = render(page(data, { savedView }))
+    await advance(0)
+    expect(screen.getByRole('button', { name: 'No assignee 1' })).toBeVisible()
+    data = { ...data, issues: [issue] }
+    rerender(page(data, { savedView }))
+    await advance(11000)
+    expect(reads).toHaveLength(1)
+    reads.length = 0
+    const start = Date.now()
+    const edit = (i: number) => {
+      const edited = { ...issue, version: i + 2, title: 'Edit ' + i, assignee: i % 2 ? viewer : undefined }
+      const patch = applyRealtimePatch(data, { type: 'issue.updated', id: String(i), actorId: 'other',
+        aggregateId: issue.id, createdAt: edited.updatedAt, payload: { issue: edited } })
+      if (!patch.handled) throw Error('Expected issue patch')
+      data = patch.data
+      rerender(page(data, { savedView }))
+    }
+    for (let i = 0; i < 600; i++) {
+      edit(i)
+      await advance(100)
+    }
+    await advance(11000)
+    expect(reads.map(time => time - start)).toEqual([10000, 20000, 30000, 40000, 50000, 60000])
+    expect(screen.getByRole('button', { name: 'Viewer 1' })).toBeVisible()
+    edit(600)
+    await advance(1100)
+    expect(screen.getByRole('button', { name: 'No assignee 1' })).toBeVisible()
+    reads.length = 0
+    edit(601)
+    await advance(1000)
+    fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: ['gone'] } }))
+    await advance(100)
+    await advance(1000)
+    expect(reads).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Viewer 1' })).toBeVisible()
   })
 
   it('defaults saved details open only on desktop and remembers an explicit close independently from team details', () => {
