@@ -33,6 +33,7 @@ type IssueFilter struct {
 
 type IssueRecordQuery struct {
 	dashboard          map[string]map[string]string
+	checkLabelDensity  bool
 	Workspace          string
 	Filter             IssueFilter
 	TeamIDs            []string
@@ -1169,8 +1170,12 @@ func (s *SQLiteStore) labelDrivenIssueSource(ctx context.Context, query IssueRec
 	if !ok || len(labelIDs) == 0 {
 		return "issue_records i", nil, IssueFilter{}, false
 	}
-	count, err := s.issueLabelIssueCount(ctx, query.Workspace, labelIDs)
-	if err != nil || count > labelDrivenMaxIssues || len(query.TeamIDs) == 0 && count > labelDrivenWorkspaceMaxIssues {
+	cutoff := labelDrivenMaxIssues
+	if len(query.TeamIDs) == 0 {
+		cutoff = labelDrivenWorkspaceMaxIssues
+	}
+	count, err := s.issueLabelIssueCount(ctx, query.Workspace, labelIDs, cutoff, query.checkLabelDensity)
+	if err != nil || count > cutoff {
 		return "issue_records i", nil, IssueFilter{}, false
 	}
 	clause, labelArgs := bindList("l.label_id", labelIDs)
@@ -1190,13 +1195,17 @@ func (s *SQLiteStore) labelDrivenIssueSource(ctx context.Context, query IssueRec
 	return "(" + subquery + ") labels" + join, values, rest, true
 }
 
-func (s *SQLiteStore) issueLabelIssueCount(ctx context.Context, workspace string, labelIDs []string) (int, error) {
+func (s *SQLiteStore) issueLabelIssueCount(ctx context.Context, workspace string, labelIDs []string, cutoff int, checkDensity bool) (int, error) {
 	clause, args := bindList("l.label_id", labelIDs)
 	// Stop counting at the threshold: a broad label must not pay for a full
 	// count just to learn it is broad.
 	statement := "SELECT COUNT(*) FROM (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=? AND " + clause + " AND " + liveIssueLabelIndexRow + " LIMIT ?) capped"
 	args = append([]any{workspace}, args...)
-	args = append(args, labelDrivenMaxIssues+1)
+	args = append(args, cutoff+1)
+	if checkDensity && len(labelIDs) == 1 {
+		statement += " HAVING COUNT(*) * 2 <= (SELECT total FROM issue_collection_counts WHERE workspace_key=?)"
+		args = append(args, workspace)
+	}
 	var count int
 	err := s.db.QueryRowContext(ctx, statement, args...).Scan(&count)
 	return count, err
@@ -1306,7 +1315,7 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 		}
 		if f := query.Filter; singleAnd(f) && singleAnd(f.And[0]) {
 			if _, ok := labelLeafIDs(f.And[0].And[0]); ok {
-				source.Filter = f.And[0]
+				source.Filter, source.checkLabelDensity = f.And[0], true
 			}
 		}
 	}

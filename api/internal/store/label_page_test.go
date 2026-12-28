@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"flow/api/internal/domain"
 )
 
 func TestNestedLabelWorkspacePage(t *testing.T) {
@@ -105,4 +107,82 @@ func TestNestedLabelWorkspacePage(t *testing.T) {
 		t.Fatal(err)
 	}
 	compare(id, nil)
+}
+
+func TestLabelPageProbeCutoffs(t *testing.T) {
+	repo, err := OpenDatabase(journalScaleDatabaseConfig(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.Close()
+	key := fmt.Sprintf("label-probe-%d", time.Now().UnixNano())
+	data, err := repo.CreateWorkspace(t.Context(), "Label probe", key, "us")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repo.DeleteWorkspace(t.Context(), key)
+
+	// The first label covers all issues, the second just over half, the third exactly half.
+	issues := make([]domain.Issue, 2000)
+	for i := range issues {
+		issues[i] = perfIssue(data, i)
+		issues[i].Labels = data.Labels[:1]
+		if i <= 1000 {
+			issues[i].Labels = data.Labels[:2]
+		}
+		if i < 1000 {
+			issues[i].Labels = data.Labels[:3]
+		}
+	}
+	importNestedCountIssues(t, repo, key, issues)
+	const original = "SELECT COUNT(*) FROM (SELECT 1 FROM issue_label_records l WHERE l.workspace_key=? AND l.label_id IN (?) AND " + liveIssueLabelIndexRow + " LIMIT ?) capped"
+	check := func(q IssueRecordQuery, capRows int, density, driven bool) {
+		t.Helper()
+		var statements []string
+		var probeArgs []any
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(sql string, args []any) {
+			statements = append(statements, sql)
+			if strings.Contains(sql, ") capped") {
+				probeArgs = args
+			}
+		})
+		page, err := repo.queryIssueRecordsSQL(ctx, q)
+		if err != nil || len(page.Items) != q.Limit || !page.HasMore || page.NextCursor == "" {
+			t.Fatalf("limit %d, got %d rows, more=%v: %v", q.Limit, len(page.Items), page.HasMore, err)
+		}
+		if !slices.Equal(issueIDs(page.Items), issueIDs(issues[:q.Limit])) {
+			t.Fatal("unexpected first page order")
+		}
+		if capRows == 0 {
+			if len(statements) != 1 || probeArgs != nil {
+				t.Fatal("unexpected label probe")
+			}
+		} else {
+			if len(statements) != 2 || len(probeArgs) < 3 || probeArgs[2] != capRows {
+				t.Fatalf("want one probe capped at %d, then one page, got %d statements with probe arguments %v", capRows, len(statements), probeArgs)
+			}
+			if density && !strings.Contains(statements[0], "issue_collection_counts") || !density && statements[0] != original {
+				t.Fatalf("unexpected probe: %s", statements[0])
+			}
+		}
+		if strings.Contains(statements[len(statements)-1], "SELECT DISTINCT l.issue_id FROM issue_label_records") != driven {
+			t.Fatalf("wrong label source for limit %d, want driven=%v", q.Limit, driven)
+		}
+	}
+	for _, limit := range []int{1, 50} {
+		for i, label := range data.Labels[:3] {
+			flat := IssueFilter{And: []IssueFilter{{Field: "labels", Operator: "in", Values: []string{label.ID}}}}
+			q := IssueRecordQuery{Workspace: key, Filter: flat, Limit: limit, Summary: true}
+			check(q, 2001, false, true)
+			q.TeamIDs = []string{data.Teams[0].ID}
+			check(q, 10001, false, true)
+			q.TeamIDs = nil
+			q.Filter = IssueFilter{And: []IssueFilter{flat}}
+			if repo.dialect == "mysql" {
+				check(q, 2001, true, i == 2)
+			} else {
+				check(q, 0, false, false)
+			}
+		}
+	}
 }
