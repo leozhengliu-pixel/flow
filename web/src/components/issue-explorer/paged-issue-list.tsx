@@ -13,7 +13,7 @@ import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow,
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
 import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, issueToExplorerRow } from './issue-explorer-model'
-import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
+import { issuePageHierarchy, nestedIssuePage, nestedPageLines, offsetIndex, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
@@ -749,7 +749,13 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const identifierColumn = useIdentifierColumnWidth(identifiers.values())
   const listStyle = { '--issue-identifier-width': identifierColumn.width === undefined ? 'max-content' : `${identifierColumn.width}px` } as CSSProperties
   const offsets: number[] = []; let offset = 0
-  for (const count of counts) { offsets.push(offset); offset += count }
+  // Virtuoso includes headers in key indices but excludes them from content indices.
+  for (const count of counts) { offsets.push(offset); offset += count + 1 }
+  const itemKey = (value: string, index: number) => {
+    const page = cache.pageAt(value, index)
+    const issue = cache.peek(value, page)?.items[index - cache.start(value, page)]
+    return JSON.stringify([value, issue?.id ?? index]) // Numeric slots reserve -1 for the header.
+  }
   const renderList = (): ReactNode => {
     const missingPage = (group: string, pageIndex: number) => {
       const failure = pageErrors.get(cache.key(group, pageIndex))
@@ -798,7 +804,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
           return <VisibleIssueColumn key={group.value} label={columnLabel}>
           <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
           <div className={boardStyles.cards} data-virtualized={group.count > 0 || undefined} style={{ display: 'flex', flexDirection: 'column' }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
-            {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} itemContent={index => {
+            {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} computeItemKey={index => itemKey(group.value, index)} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
               if (!issue) return missingPage(group.value, pageIndex)
               const row = rowFor(issue, issuePageHierarchy(page!))
@@ -813,7 +819,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       </div></BoardPickerProvider>
     }
     const renderRow = (index: number, groupIndex: number) => {
-        const group = listGroups[groupIndex], localIndex = index - offsets[groupIndex]
+        const group = listGroups[groupIndex], localIndex = index + groupIndex - offsets[groupIndex]
         const pageIndex = cache.pageAt(group.value, localIndex), page = cache.get(group.value, pageIndex)
         const issue = page?.items[localIndex - cache.start(group.value, pageIndex)]
         if (!issue) return missingPage(group.value, pageIndex)
@@ -822,8 +828,11 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     }
     const listProps = { className: styles.virtualList, role: 'list', 'aria-label': translate('Issues'), style: listStyle, context: revision, defaultItemHeight: 44, increaseViewportBy: { top: 176, bottom: 264 } }
     return <>{identifierColumn.probe}{error && <MyIssuesListError message={error} onRetry={retryLoad}/>}{flatList
-      ? <Virtuoso {...listProps} totalCount={counts[0]} itemContent={index => renderRow(index, 0)}/>
-      : <GroupedVirtuoso {...listProps} groupCounts={counts}
+      ? <Virtuoso {...listProps} totalCount={counts[0]} computeItemKey={index => itemKey(listGroups[0].value, index)} itemContent={index => renderRow(index, 0)}/>
+      : <GroupedVirtuoso {...listProps} groupCounts={counts} computeItemKey={index => {
+          const group = offsetIndex(offsets, index)
+          return itemKey(listGroups[group].value, index - offsets[group] - 1)
+        }}
         groupContent={index => {
           const group = listGroups[index]
           const isCollapsed = collapsed(group)
@@ -849,8 +858,15 @@ function LastContent({ content, loading, epoch }: { content: ReactNode; loading:
   let node = remembered.epoch === epoch ? remembered.node : null
   if (!loading && node !== content) node = content
   if (remembered.node !== node || remembered.epoch !== epoch) setRemembered({ node, epoch })
+  const focus = useRef<{ target: Element; frame: HTMLElement } | null>(null)
+  // Virtual rows and their portalled menus can detach after the parent layout effect.
+  useLayoutEffect(() => queueMicrotask(() => {
+    const last = focus.current
+    if (last && !last.target.isConnected && document.activeElement === document.body) last.frame.focus({ preventScroll: true })
+  }))
   // A blank first page needs immediate feedback.
-  return <LoadingContainer loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
+  return <LoadingContainer tabIndex={-1} data-row-focus-fallback onBlurCapture={() => { focus.current = null }} onFocusCapture={({ target, currentTarget }) => { focus.current = { target, frame: currentTarget } }}
+    loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
 }
 
 function VisibleIssueColumn({ label, children }: { label: string; children: ReactNode }) {

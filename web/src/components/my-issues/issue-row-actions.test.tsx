@@ -1,18 +1,20 @@
 import { MemoryRouter } from 'react-router-dom'
-import { backlog, started } from '@/test/fixtures'
-import type { UserSettings } from '@/types/flow'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
 import { reportIssueUpdateError } from '@/lib/issue-update-errors'
 import { toast } from '@/lib/toast'
-import type { TeamSettings } from '@/types/flow'
-import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import type { TeamSettings, UserSettings } from '@/types/flow'
+import { backlog, makeBootstrap, makeIssue, started } from '@/test/fixtures'
 import { issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
 import { IssueRowActionsProvider } from './issue-row-actions'
+import { VirtuosoMockContext } from 'react-virtuoso'
+import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
+import { clearPagedIssueListCache } from '@/components/issue-explorer/paged-issue-list-cache'
+import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { MyIssuesList } from './my-issues-list'
 const layout=vi.hoisted(()=>({desktop:false}))
 vi.mock('@/hooks/use-desktop-layout',()=>({useDesktopLayout:()=>layout.desktop}))
@@ -32,7 +34,7 @@ describe('row context menu', () => {
     expect(await screen.findByRole('menuitem', { name: /^Estimate/ })).toBeInTheDocument()
   })
 
-  it('opens searchable Team choices from a focused row shortcut and filters forbidden teams', async () => {
+  it.each(['static', 'none', 'labels', 'board', 'removed'] as const)('keeps the focused issue and its Team shortcut across insertion (%s)', async mode => {
     layout.desktop = true
     const issue = makeIssue()
     const target = { ...issue.team, id: 'target', name: 'Destination', key: 'DST' }
@@ -40,16 +42,41 @@ describe('row context menu', () => {
     const data = makeBootstrap({ issues: [issue], teams: [issue.team, target, privateTeam] })
     const onUpdateIssue = vi.fn().mockResolvedValue(issue)
     const row = issueToExplorerRow(issue, data.workspace.urlKey, data.issues, data)
-    render(<StrictMode><I18nProvider><IssueRowActionsProvider value={{ data, onUpdateIssue }}><MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()}/></IssueRowActionsProvider></I18nProvider></StrictMode>)
-    const link = screen.getByRole('link', { name: new RegExp(issue.identifier) })
+    const items = [issue], values = mode === 'labels' ? ['label-1', 'other'] : ['all']
+    onTestFinished(() => { vi.restoreAllMocks(); clearPagedIssueListCache() })
+    vi.spyOn(api, 'listIssueRecordGroups').mockImplementation(async () => ({ groups: values.map(value => ({ value, count: items.length })) }))
+    vi.spyOn(api, 'listIssueRecords').mockImplementation(async () => ({ items: [...items], total: items.length, hasMore: false }))
+    render(<StrictMode><I18nProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 480, itemHeight: 44 }}><IssueRowActionsProvider value={{ data, onUpdateIssue }}>
+      {mode === 'static' ? <MyIssuesList groups={[{ id: 'all', label: 'All', issues: [row] }]} onPropertyChange={vi.fn()}/>
+        : <PagedIssueList data={data} query={{ groupBy: mode === 'labels' ? 'labels' : 'none' }} layout={mode === 'board' ? 'board' : 'list'} onOpenIssueRecord={vi.fn()} onPropertyChange={vi.fn()}/>}
+    </IssueRowActionsProvider></VirtuosoMockContext.Provider></I18nProvider></StrictMode>)
+    const links = () => screen.getAllByRole('link', { name: new RegExp(row.identifier) })
+    const link = await waitFor(() => { expect(links()).toHaveLength(values.length); return links().at(-1)! })
+    const headers = [...document.querySelectorAll('header')]
     link.focus()
-    fireEvent.keyDown(link, { key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true })
+    if (mode !== 'static') {
+      items.unshift(makeIssue({ id: 'above', identifier: 'TST-0', title: 'Inserted' }))
+      window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey } }))
+      await waitFor(() => expect(screen.getAllByText('Inserted')).toHaveLength(values.length))
+    }
+    if (mode === 'board') { expect(links()[0]).toHaveFocus(); return }
+    fireEvent.keyDown(document.activeElement!, { key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true })
+    if (mode === 'removed') {
+      items.pop()
+      fireEvent(window, new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, removedIssueIds: [issue.id] } }))
+      expect(link).not.toBeInTheDocument()
+      expect(screen.queryByRole('menu')).toBeNull()
+      await waitFor(() => expect(document.activeElement).toHaveAttribute('data-row-focus-fallback'))
+      return expect(onUpdateIssue).not.toHaveBeenCalled()
+    }
     const search = await screen.findByPlaceholderText('Move to team…')
     expect(screen.queryByText('Private TST')).not.toBeInTheDocument()
     fireEvent.change(search, { target: { value: 'DST' } })
     fireEvent.keyDown(search, { key: 'ArrowDown' })
     fireEvent.keyDown(search, { key: 'Enter' })
     await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(issue.id, { teamId: target.id }))
+    expect(link).toHaveAttribute('data-issue-row-id', issue.id)
+    if (mode === 'labels') expect(headers.filter(header => header.isConnected)).toHaveLength(2)
   })
 
   it('fetches issue detail for a local store summary even when the list is complete', async () => {

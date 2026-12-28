@@ -20,6 +20,12 @@ function blockBytes(page: IssuePageBlock) {
   return JSON.stringify(page).length * 2 + (page.items.length + (page.related?.length ?? 0)) * 512
 }
 
+export function offsetIndex(starts: number[], index: number) {
+  let lo = 0, hi = starts.length - 1
+  while (lo < hi) { const middle = Math.ceil((lo + hi) / 2); if (starts[middle] <= index) lo = middle; else hi = middle - 1 }
+  return lo
+}
+
 // Keep entity payloads bounded; page cursors are small navigation bookmarks.
 export class PagedIssueCache {
   private pages = new Map<string, IssuePageBlock>()
@@ -72,12 +78,7 @@ export class PagedIssueCache {
     this.pages.delete(key)
   }
   start(group: string, page: number) { return this.starts.get(group)?.[page] ?? 0 }
-  pageAt(group: string, index: number) {
-    const starts = this.starts.get(group) ?? [0]
-    let lo = 0, hi = starts.length - 1
-    while (lo < hi) { const middle = Math.ceil((lo + hi) / 2); if (starts[middle] <= index) lo = middle; else hi = middle - 1 }
-    return lo
-  }
+  pageAt(group: string, index: number) { return offsetIndex(this.starts.get(group) ?? [0], index) }
   get(group: string, page: number) {
     const key = this.key(group, page), value = this.pages.get(key)
     if (value) { this.pages.delete(key); this.pages.set(key, value) }
