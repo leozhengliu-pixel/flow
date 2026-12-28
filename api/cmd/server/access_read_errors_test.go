@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -246,5 +247,68 @@ func TestUnreadIssueLeavesPresenceOpen(t *testing.T) {
 				t.Errorf("list=%v: missing issue answered %d", list, code)
 			}
 		}
+	}
+}
+
+func TestLoopLookupPropagatesReadErrors(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		f := resourceAccessScaleFixture(t, repo)
+		key := f.data.Workspace.URLKey
+		loop := domain.Loop{ID: idgen.New("loop_"), Name: "Daily", TeamID: f.data.Teams[0].ID, Level: "team", TriggerType: "issue", Status: "draft", OwnerID: f.data.Viewer.ID}
+		personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(t.Context()), key, "loop.created", loop.ID, nil, func(data *domain.Bootstrap) error {
+			data.Loops = append(data.Loops, loop)
+			return nil
+		}))
+		ctx := context.WithValue(t.Context(), workspaceKeyContextKey{}, key)
+		ctx = context.WithValue(ctx, authUserContextKey{}, f.data.Viewer)
+		target := ""
+		serve := func(ctx context.Context, method, id string, want int) {
+			t.Helper()
+			handler, path, body := f.service.getLoop, "/api/loops/"+id, ""
+			switch method {
+			case "PATCH":
+				handler, body = f.service.updateLoop, `{"name":"Updated"}`
+			case "POST":
+				handler, path, body = f.service.runLoopNow, path+"/runs", target
+			}
+			r := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+			r.SetPathValue("id", id)
+			w := httptest.NewRecorder()
+			f.service.withLoopRef(handler)(w, r)
+			if w.Code != want || w.Body.Len() == 0 {
+				t.Errorf("%s %s: got %d, want %d with a body", method, id, w.Code, want)
+			}
+		}
+		slug := domain.LoopSlugID(loop)
+		for _, method := range []string{"GET", "POST", "PATCH"} {
+			id := loop.ID
+			if method == "PATCH" {
+				id = slug
+			}
+			fault := failRoleRead(ctx, "WorkspaceRole")
+			serve(fault, method, id, 503)
+			if !fault.fired.Load() {
+				t.Errorf("%s did not reach team policy", method)
+			}
+			unexpected := context.WithValue(ctx, issueRequestAccessKey{}, issueRequestAccess{workspace: key, userID: f.data.Viewer.ID, err: io.ErrUnexpectedEOF})
+			serve(unexpected, method, id, 500)
+		}
+		read := failInstalledRead(ctx, installedFieldsRead)
+		serve(read, "POST", loop.ID, 503)
+		canceled := failInstalledRead(ctx, installedFieldsRead)
+		canceled.cause = context.Canceled
+		serve(canceled, "PATCH", slug, 408)
+		if !read.fired.Load() || !canceled.fired.Load() {
+			t.Error("expected both metadata reads")
+		}
+		serve(ctx, "GET", slug, 200)
+		serve(ctx, "POST", loop.ID, 400) // A visible event loop needs a target.
+		target = `{"entityId":"missing"}`
+		issue := failRoleRead(ctx, "IssueRecord")
+		serve(issue, "POST", loop.ID, 503)
+		if !issue.fired.Load() {
+			t.Fatal("expected a target read")
+		}
+		serve(ctx, "POST", loop.ID, 400)
 	}
 }
