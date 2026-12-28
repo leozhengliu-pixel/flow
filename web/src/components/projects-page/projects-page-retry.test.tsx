@@ -63,7 +63,7 @@ it('keeps the first renamed preview member', () => {
   expect(screen.getByText('Renamed')).toBeInTheDocument()
 })
 
-it.each(['list', 'board', 'timeline', 'moved', 'removed'] as const)('restores only the confirmed project control after a forced reload (%s)', async mode => {
+it.each(['list', 'board', 'timeline', 'blurred', 'moved', 'removed'] as const)('restores only the confirmed project control after a forced reload (%s)', async mode => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   localStorage.clear()
   const data = makeBootstrap({ projects: [], issueCollectionPaged: true })
@@ -81,9 +81,13 @@ it.each(['list', 'board', 'timeline', 'moved', 'removed'] as const)('restores on
   expect(original).toHaveFocus()
   act(() => { window.dispatchEvent(new CustomEvent('flow:project-directory', { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
   expect(original).not.toBeInTheDocument()
-  if (mode === 'moved') screen.getByText('Elsewhere').focus()
+  if (mode === 'moved' || mode === 'blurred') {
+    screen.getByText('Elsewhere').focus()
+    expect(screen.getByText('Elsewhere')).toHaveFocus()
+    if (mode === 'blurred') screen.getByText('Elsewhere').blur()
+  }
   await act(async () => finish())
   const current = await screen.findByLabelText(label('Returned'))
   await act(async () => { await new Promise(requestAnimationFrame) })
-  expect(mode === 'moved' ? screen.getByText('Elsewhere') : mode === 'removed' ? document.body : current).toHaveFocus()
+  expect(mode === 'moved' ? screen.getByText('Elsewhere') : mode === 'removed' || mode === 'blurred' ? document.body : current).toHaveFocus()
 })

@@ -1,3 +1,9 @@
+export function watchReloadFocus(cancel: () => void, fallback = 'body') {
+  const moved = () => { if (!document.activeElement?.matches(fallback)) cancel() }
+  document.addEventListener('focusin', moved, true)
+  return () => document.removeEventListener('focusin', moved, true)
+}
+
 /** Keep a newer focus choice. Replacing a field can leave focus on the body or the dialog itself. */
 export function focusNextFrame(target: () => HTMLElement | null | undefined, trigger?: HTMLElement | null) {
   const previous = document.activeElement

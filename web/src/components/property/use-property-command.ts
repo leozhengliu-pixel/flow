@@ -1,4 +1,4 @@
-import { focusNextFrame } from '@/components/ui/focus-next-frame'
+import { focusNextFrame, watchReloadFocus } from '@/components/ui/focus-next-frame'
 import { createContext, useCallback, useEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent } from 'react'
 import { directoryPerson, isPeopleProperty, personMatchesQuery, type PersonIdentity } from '@/lib/people'
 import { matchesSearch } from '@/lib/search-match'
@@ -13,6 +13,7 @@ export function useReloadMenus(scope: string, loading: boolean) {
   const live = useMemo(() => ({ id: '', scope, moves: new Map<string, RowMenuState>() }), [scope])
   const [held, setHeld] = useState<typeof live>()
   if (loading && !held && live.moves.size) setHeld({ ...live, moves: new Map(live.moves) })
+  useEffect(() => loading && held ? watchReloadFocus(() => setHeld(undefined), 'body,[data-row-focus-fallback]') : undefined, [loading, held])
   useEffect(() => { if (!loading && held) queueMicrotask(() => setHeld(undefined)) }, [loading, held])
   return !loading && held?.scope === scope && document.activeElement?.matches('body,[data-row-focus-fallback]') ? held : live
 }

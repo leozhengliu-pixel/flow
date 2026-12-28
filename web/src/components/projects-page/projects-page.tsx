@@ -1,4 +1,4 @@
-import { focusNextFrame } from '@/components/ui/focus-next-frame'
+import { focusNextFrame, watchReloadFocus } from '@/components/ui/focus-next-frame'
 import { firstById } from '@/lib/first-by-id'
 import { pausePaging, retryAfter, stopWithReadSession, transientReadFailure } from '@/lib/read-retry'
 import { useLatestRef } from '@/hooks/use-latest-ref'
@@ -323,6 +323,8 @@ export function ProjectsPage({
     let issueDue = 0
     let nextIssue = 0
     let focusedControl: string | undefined
+    let cancelFocus: (() => void) | undefined
+    const stopFocus = watchReloadFocus(() => { focusedControl = undefined; cancelFocus?.() })
     let moreRequested = false
     let appending = false
     let retired = false
@@ -441,7 +443,7 @@ export function ProjectsPage({
           })
           const control = focusedControl
           focusedControl = undefined
-          if (control && document.activeElement === document.body) focusNextFrame(() => {
+          if (control && document.activeElement === document.body) cancelFocus = focusNextFrame(() => {
             if (document.activeElement !== document.body || activeDirectory.current !== directoryKey) return
             return Array.from(directoryRoot.current?.querySelectorAll<HTMLElement>('[data-project-focus]') ?? []).find(node => node.dataset.projectFocus === control)
           })
@@ -573,6 +575,8 @@ export function ProjectsPage({
     document.addEventListener('visibilitychange', schedule)
     window.addEventListener('online', reconnect)
     return stopWithReadSession((_, reason) => {
+      stopFocus()
+      cancelFocus?.()
       document.removeEventListener('visibilitychange', schedule)
       window.removeEventListener('online', reconnect)
       window.removeEventListener('flow:project-directory', onEdit)
