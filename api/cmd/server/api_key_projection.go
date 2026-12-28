@@ -107,7 +107,9 @@ func (s *server) queryAPIKeyNotifications(ctx context.Context, key domain.APIKey
 		store.RedactUserTeams(&result.Notifications[i].Actor, func(id string) bool { return slices.Contains(key.TeamIDs, id) })
 	}
 	var err error
-	result.UnreadCount, err = s.scopedNotificationUnreadCount(ctx, key, data, query)
+	if !query.SkipUnreadCount {
+		result.UnreadCount, err = s.scopedNotificationUnreadCount(ctx, key, data, query)
+	}
 	return result, err
 }
 

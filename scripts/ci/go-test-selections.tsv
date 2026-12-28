@@ -925,6 +925,7 @@ dialect	./cmd/server	TestImportRecoveryAfterRestart
 dialect	./cmd/server	TestImportRecoveryIdleSweep
 dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
+dialect	./cmd/server	TestInboxContinuationSkipUnreadCount
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
 dialect	./cmd/server	TestInboxFollowsTheDocumentPage
 dialect	./cmd/server	TestInboxListWhileAWriteHoldsTheWorkspace

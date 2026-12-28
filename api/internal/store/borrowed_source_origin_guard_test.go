@@ -258,7 +258,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
 		// Comment reauthorization retains scalar identities and the unused write count, never the issue read.
 		// Session notifications recheck authority before returning the pinned recipient page.
-		"../../cmd/server/main.go":               "ec266aff1a83b11a94c0983f9571e88de74431d23055b21145ec91da9ae53f03",
+		"../../cmd/server/main.go":               "22b78b2c2f473b297c9de9acc27955205fa9eb8e1fac8037c0de4593369b1bcd",
 		"../../cmd/server/notification_state.go": "f9009ca986253e3c1b8f984e3a67e17b8248ed62f47b2c177b9bc1f6953931f1",
 		"../../cmd/server/personal_data.go":      "5868814afd22a92d4a1567497e535f977d2b4decefd1ce3bb47151ebba0bfef8",
 		"../../cmd/server/cold_dispatch.go":      "0dd8285cd2e6a6300bda4b04764eb4e18c98158d8caf8fa1db2b5856f42f77d8",
@@ -366,7 +366,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"legacy_event_policy_read.go": "109909ff2174f6cb3aa2b639a41eb003b2547e5c0028294bddaefa9e9c3ad4d5",
 		"legacy_import_inputs.go":     "0448187a80aeeb2866c106f8a1cb80dc24def6e660e5a7af4bb2006fc0fbb3d6",
 		"native_reads.go":             "7009c118759baaa3a026b543e136a56ffeb9297703a370345a55f8e2fcbe55f9",
-		"notification_visibility.go":  "1682d1ffb5b2f8a2bc8cd85d9370c5a1b33a1036a597bc49836faad16c9a223d",
+		"notification_visibility.go":  "83907aedc0fa3792a0624762801082aaf848c2a4f393f6c63e278d8180291626",
 		// Notification lists one row through the read's own snapshot and
 		// scope filters, and finishes it like Query.
 		// Re-audited for #334: referenced project headers decode from the

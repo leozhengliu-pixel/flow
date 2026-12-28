@@ -154,7 +154,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (document.visibilityState === 'hidden' && visibility.current) await waitForVisibility(visibility.current.signal)
         if (run !== generation.current) return
         const read: string = cursor
-        result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, read))
+        result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE, read) + '&skipUnreadCount=true')
         if (run !== generation.current || scopeRef.current !== targetScope) return
         pages++
         cursor = result.nextCursor === read || result.hasMore === false ? undefined : result.nextCursor

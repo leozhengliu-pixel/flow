@@ -180,12 +180,13 @@ paths['/api/workflow-runs/{runId}/retry'].post.responses = {
   409: restError('This run or a retry for the same occurrence already succeeded.'),
   503: unavailable, default: errorResponse,
 }
+paths['/api/notifications'].get.parameters = [{ name: 'skipUnreadCount', in: 'query', description: 'On a cursor page, omit unreadCount when true. Defaults to false.', schema: { type: 'boolean', default: false } }]
 paths['/api/notifications'].get.responses = {
   200: { description: 'Notification page.', ...objectBody({
     notifications: { type: 'array', items: { type: 'object', properties: {
       scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
     } } },
-    unreadCount: { type: 'integer' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
+    unreadCount: { type: 'integer', description: 'Unread notifications across all pages. Omitted for cursor pages with skipUnreadCount=true.' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
   }) },
   503: unavailable, default: errorResponse,
 }

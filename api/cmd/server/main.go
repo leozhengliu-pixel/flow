@@ -3015,7 +3015,12 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	query := store.NotificationQuery{Workspace: data.Workspace.URLKey, UserID: requestActor(s, r).ID, IncludeArchived: includeArchived, IncludeDeleted: includeDeleted, IncludeSnoozed: includeSnoozed, Read: read, Cursor: r.URL.Query().Get("cursor"), Limit: limit}
 	query.ID, query.PendingDesktop = id, pendingDesktop
-	query.SkipUnreadCount = id != "" || pendingDesktop
+	skip, ok := queryBool(w, r, "skipUnreadCount")
+	if !ok {
+		return
+	}
+	skip = skip && query.Cursor != ""
+	query.SkipUnreadCount = id != "" || pendingDesktop || skip
 	var result store.NotificationPage
 	var err error
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && apiKeyTeamRestrictionSelected(key) {
@@ -3047,6 +3052,10 @@ func (s *server) listNotifications(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		issueRecordsError(w, err)
+		return
+	}
+	if skip {
+		writeJSON(w, http.StatusOK, publicapi.InboxContinuation{Notifications: result.Notifications, NextCursor: result.NextCursor, HasMore: result.HasMore})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)

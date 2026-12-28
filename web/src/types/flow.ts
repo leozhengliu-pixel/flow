@@ -815,7 +815,7 @@ export interface EmailIntakeMessage {
 }
 export interface NotificationList {
   notifications: Notification[];
-  unreadCount: number;
+  unreadCount?: number;
   /** Paging (GET /api/notifications?limit=&cursor=). */
   nextCursor?: string;
   hasMore?: boolean;

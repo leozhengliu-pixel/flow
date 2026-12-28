@@ -22046,6 +22046,17 @@
         ],
         "summary": "GET /api/notifications",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
+        "parameters": [
+          {
+            "name": "skipUnreadCount",
+            "in": "query",
+            "description": "On a cursor page, omit unreadCount when true. Defaults to false.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Notification page.",
@@ -22067,7 +22078,8 @@
                       }
                     },
                     "unreadCount": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "Unread notifications across all pages. Omitted for cursor pages with skipUnreadCount=true."
                     },
                     "nextCursor": {
                       "type": "string"
