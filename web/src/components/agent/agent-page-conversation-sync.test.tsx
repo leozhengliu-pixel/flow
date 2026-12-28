@@ -379,3 +379,18 @@ it.each(['workspace refresh', 'timer'])('relabels yesterday after a midnight %s 
   expect(header()).not.toHaveTextContent('Today')
   expect(AgentRichText).not.toHaveBeenCalled()
 })
+
+it('late feedback does not hide a newer reply', async () => {
+  const saved = chat()
+  const newer = chat({ messages: [...saved.messages, message('q3', 'user', 'Follow up', 12), message('a3', 'assistant', 'Newer reply', 13)], updatedAt: at(13) })
+  api.getAgentSession.mockResolvedValue(saved)
+  let finish!: () => void
+  api.updateAgentMessageFeedback.mockReturnValue(new Promise(resolve => { finish = () => resolve({ ...saved, updatedAt: at(7) }) }))
+  const view = render(page(makeBootstrap({ agentSessions: [saved] })))
+  const row = (await screen.findByText('Here is the release plan.')).closest('article')!
+  await userEvent.click(within(row).getByRole('button', { name: 'This was helpful' }))
+  view.rerender(page(makeBootstrap({ agentSessions: [newer] })))
+  expect(await screen.findByText('Newer reply')).toBeVisible()
+  await act(async () => finish())
+  expect(screen.getByText('Newer reply')).toBeVisible()
+})

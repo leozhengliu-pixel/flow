@@ -257,6 +257,10 @@ export function AgentPage({
     setInput(value);
     writeInputToEditor(editorRef, value);
   };
+  const mergeSessionChange = (next: AgentSession) => {
+    setSessions(list => list.map(item => item.id === next.id ? mergeAgentSession(item, next) : item));
+    onSessionChange(next.id, next);
+  };
   const saveSession = (next: AgentSession) => {
     setSessions((list) => [
       next,
@@ -708,10 +712,7 @@ export function AgentPage({
             onRetry={(message) => void send(message.content, message)}
             onToolApproval={decideToolApproval}
             approvalBusy={approvalBusy}
-            onSessionChange={(next) => {
-              setSessions((list) => list.map((item) => (item.id === next.id ? next : item)));
-              onSessionChange(next.id, next);
-            }}
+            onSessionChange={mergeSessionChange}
             onLatestChange={setAwayFromLatest}
             latestRef={scrollToLatestRef}
             scrollRequest={scrollRequest}
@@ -912,10 +913,7 @@ export function AgentPage({
           open={sessionFeedbackOpen}
           onOpenChange={setSessionFeedbackOpen}
           sessionId={current.id}
-          onSessionChange={(next) => {
-            setSessions((list) => list.map((item) => (item.id === next.id ? next : item)));
-            onSessionChange(next.id, next);
-          }}
+          onSessionChange={mergeSessionChange}
         />
       )}
       {current && (
