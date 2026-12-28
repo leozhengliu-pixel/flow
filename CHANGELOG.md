@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Moving a document to trash checks subscribers’ roles and team access in groups.
+- Moving a document to trash checks people’s roles and team access in groups and checks each subscribed application individually.
 - Directory group lists read team keys and small team records in pages.
 - Issue lists load less data when project descriptions or member profiles are long.
 - Issue edits can wait up to two seconds for recent API key activity to appear.
