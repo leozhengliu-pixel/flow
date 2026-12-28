@@ -1,4 +1,3 @@
-import { useDropdownActivation } from '@/components/ui/use-dropdown-activation'
 import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { useExitPresence } from '@/components/ui/motion'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
@@ -318,13 +317,12 @@ const stop = (event: MouseEvent | KeyboardEvent) => { event.stopPropagation(); i
 function CustomerStatusPicker({ customer, statuses, onUpdate }: { customer: Customer; statuses: CustomerStatus[]; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
   const { t } = useI18n()
   const status = findCustomerStatus(statuses, customer.status)
-  const [open, setOpen, onClick] = useDropdownActivation()
   const options = (): FlowMenuOption[] => statuses.map((item, index) => ({ id: item.id, label: item.name, translate: false, icon: <CustomerStatusIcon color={item.color}/>, shortcut: index < 9 ? String(index + 1) : undefined }))
   const trigger = <button aria-haspopup="menu" aria-label={t('Change customer status')} className="customers-picker" type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     {status ? <><CustomerStatusIcon color={status.color}/><span data-i18n-ignore>{status.name}</span></> : <span data-i18n-ignore>{customer.status}</span>}
   </button>
-  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root open={open} onOpenChange={setOpen}>
-    <DropdownMenu.Trigger asChild onClick={onClick}>{slot}</DropdownMenu.Trigger>
+  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root>
+    <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <FlowDropdownMenuContent className="customers-picker-menu" label={t('Change customer status…')}>
         <FlowMenuOptions options={options()} placeholder="Change customer status…" selected={new Set(status ? [status.id] : [])} onChoose={id => void onUpdate(customer, { status: id })}/>
@@ -335,7 +333,7 @@ function CustomerStatusPicker({ customer, statuses, onUpdate }: { customer: Cust
 
 function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: Customer; owner?: User; users: User[]; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
   const { t } = useI18n()
-  const [open, setOpen, onClick] = useDropdownActivation()
+  const [open, setOpen] = useState(false)
   const people = useExitPresence(open) ? users.filter(user => !user.app) : []
   const options: FlowMenuOption[] = [
     { id: '', label: 'No owner', icon: <NoAssigneeIcon size={16}/>, shortcut: '0' },
@@ -345,7 +343,7 @@ function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: C
     {owner ? <UserAvatar avatarUrl={owner.avatarUrl} className="avatar customers-avatar" userId={owner.id} name={owner.displayName}/> : <NoAssigneeIcon size={16}/>}
   </button>
   return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root open={open} onOpenChange={setOpen}>
-    <DropdownMenu.Trigger asChild onClick={onClick}>{slot}</DropdownMenu.Trigger>
+    <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <FlowDropdownMenuContent className="customers-picker-menu" label={t('Change customer owner…')}>
         <FlowMenuOptions

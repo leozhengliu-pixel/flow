@@ -4,6 +4,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Fragment, useState, type Key, type ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as rowMenu from '@/components/ui/row-context-menu'
 import * as logos from '@/components/customer/customer-logo'
 import * as tooltips from '@/components/ui/tooltip'
 import * as glyphs from '@/components/views/view-icon-picker'
@@ -43,6 +44,19 @@ function customerPage() {
   const page = (next: Partial<typeof props> = {}) => <I18nProvider><tooltips.TooltipProvider><CustomersDirectory {...props} {...next}/></tooltips.TooltipProvider></I18nProvider>
   return { ...render(page()), page, props }
 }
+
+it.each(['click', 'mouse'])('includes eligible people on the first customer owner render from %s', async input => {
+  const options = vi.spyOn(rowMenu, 'FlowMenuOptions')
+  customerPage()
+  vi.mocked(DropdownMenu.Root).mockClear()
+  const button = screen.getAllByRole('button', { name: 'Owner: Viewer' })[0]
+  if (input === 'mouse') await userEvent.click(button)
+  else fireEvent.click(button)
+  expect(vi.mocked(DropdownMenu.Root).mock.calls[0][0].open).toBe(false)
+  expect(vi.mocked(DropdownMenu.Root).mock.calls.at(-1)?.[0].open).toBe(true)
+  expect(options.mock.calls[0][0].options.map(option => option.id)).toEqual(expect.arrayContaining([viewer.id, teammate.id]))
+  expect(screen.getByRole('menu')).toHaveTextContent(teammate.displayName)
+})
 
 it('draws only the incoming customer when the window advances', () => {
   const draws = vi.spyOn(logos, 'CustomerLogo')

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -184,10 +184,10 @@ describe('workspace teams directory', () => {
       customers: [], customerRequests: [], favorites: [], invitations: [], members: [],
     } as unknown as Partial<BootstrapData>)
   }
-  const teamsPage = (data: BootstrapData) => {
+  const teamsPage = (data: BootstrapData, onNavigateTeam = vi.fn()) => {
     const noop = vi.fn()
     return <I18nProvider><MemoryRouter><WorkspaceDirectoryPage
-      kind="teams" data={data} onOpenSidebar={noop} onNavigateTeamMembers={noop} onNavigateMember={noop} onNavigateTeam={noop}
+      kind="teams" data={data} onOpenSidebar={noop} onNavigateTeamMembers={noop} onNavigateMember={noop} onNavigateTeam={onNavigateTeam}
       onNavigateTeamProjects={noop} onNavigateTeamCycles={noop} onNavigateTeamsSettings={noop} onNewTeam={noop}
       onCreateCustomer={vi.fn()} onUpdateCustomer={vi.fn()} onDeleteCustomer={vi.fn()} onOpenCustomer={noop} onReload={vi.fn().mockResolvedValue(undefined)}
     /></MemoryRouter></I18nProvider>
@@ -227,6 +227,14 @@ describe('workspace teams directory', () => {
       await user.click(screen.getByText('Unfavorite'))
       expect(toggle).toHaveBeenCalledWith(current, 'team', team.id, undefined, true)
     } finally { glyph.mockRestore(); toggle.mockRestore() }
+  })
+
+  it('opens the team row menu on a standalone click without navigating to the team', () => {
+    const navigate = vi.fn()
+    render(teamsPage(teamsData(), navigate))
+    fireEvent.click(screen.getAllByLabelText('Open menu')[0])
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Favorite' })).toHaveFocus()
+    expect(navigate).not.toHaveBeenCalled()
   })
 
   it('uses the reference app\'s header, search and default columns', () => {
