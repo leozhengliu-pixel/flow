@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { BootstrapData, Cycle, Issue, IssueLabel, LabelGroup, Project, ProjectSummary, TeamSettings } from '@/types/flow'
 import { estimateLabel } from '@/lib/estimates'
 import { EstimateIcon } from '@/components/issue/estimate-icon'
@@ -73,14 +74,16 @@ export function ProjectPicker({ value, projects, teamName, onChange }: { value?:
 export function CyclePicker({ valueId, cycles, issues = [], data, teamId, onChange }: { valueId?: string; cycles: Cycle[]; issues?: Issue[]; data?: BootstrapData; teamId: string; onChange: (id: string) => void | Promise<void> }) {
   const available = cycles.filter(cycle => cycle.teamId === teamId && cycle.status !== 'completed')
   const value = cycles.find(cycle => cycle.id === valueId)
-  const cycleProgress = useCycleIssueProgress(data, teamId, issues, Boolean(value || available.length))
+  const [open, setOpen] = useState(false)
+  const showProgress = value?.status === 'current' || (open && available.some(cycle => cycle.status === 'current'))
+  const cycleProgress = useCycleIssueProgress(data, teamId, issues, showProgress)
   const nextUpcomingId = [...available].filter(cycle => cycle.status === 'upcoming').sort((left, right) => left.startsAt.localeCompare(right.startsAt))[0]?.id
   const { t, formatDate } = useI18n()
   const phone = usePhoneLayout()
   // The phone sheet names each cycle's dates and state after its name ("Oct 28 - Nov 15 ・ Current").
   const subtitle = (cycle: Cycle) => `${formatCycleDay(cycle.startsAt, formatDate).label} - ${formatCycleDay(cycle.endsAt, formatDate).label} ・ ${t(cycle.status === 'current' ? 'Current' : 'Upcoming')}`
   const options = [{ id: '', label: 'No cycle', shortcut: '0', icon: <CycleIcon noCycle/> }, ...available.map(cycle => ({ id: cycle.id, label: cycle.name, icon: <CycleIcon cycle={cycle} nextUpcomingId={nextUpcomingId} progress={cycleProgress(cycle.id)}/>, i18nIgnore: true, ...(phone ? { labelContent: <span className="property-command-label-with-subtitle"><span>{cycle.name}</span><span className="property-command-subtitle">{subtitle(cycle)}</span></span> } : {}) }))]
-  return <div className="label-project-picker cycle-picker"><PropertyMenu label="Cycle" value={value?.name ?? 'Add to cycle'} valueIsEntityName={Boolean(value)} selectedId={valueId ?? ''} options={options} searchPlaceholder={value ? 'Move to cycle…' : 'Add to cycle…'} searchShortcut="⇧ C" ariaLabel={value ? `Change cycle. Current cycle is ${value.name}` : 'Add to cycle'} triggerClassName="label-project-trigger" trigger={<><CycleIcon cycle={value} nextUpcomingId={nextUpcomingId} progress={value?cycleProgress(value.id):0}/><span data-i18n-ignore={value ? true : undefined}>{value?.name ?? 'Add to cycle'}</span></>} onChange={onChange}/></div>
+  return <div className="label-project-picker cycle-picker"><PropertyMenu label="Cycle" onOpenChange={setOpen} value={value?.name ?? 'Add to cycle'} valueIsEntityName={Boolean(value)} selectedId={valueId ?? ''} options={options} searchPlaceholder={value ? 'Move to cycle…' : 'Add to cycle…'} searchShortcut="⇧ C" ariaLabel={value ? `Change cycle. Current cycle is ${value.name}` : 'Add to cycle'} triggerClassName="label-project-trigger" trigger={<><CycleIcon cycle={value} nextUpcomingId={nextUpcomingId} progress={value?cycleProgress(value.id):0}/><span data-i18n-ignore={value ? true : undefined}>{value?.name ?? 'Add to cycle'}</span></>} onChange={onChange}/></div>
 }
 
 export function EstimatePicker({ value, settings, onChange }: { value?: number; settings: TeamSettings | undefined; onChange: (estimate: number) => void | Promise<void> }) {
