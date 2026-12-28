@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Saved project views keep their own grouping and follow shared changes until you choose a personal display.
 - Collapsing a status on the project timeline leaves the same status under other teams open.
 - Project list headers announce the selected sort direction and reverse it on the first click.
 - Both Today buttons center the timeline when creating an initiative project view in Chinese.

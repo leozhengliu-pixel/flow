@@ -70,6 +70,24 @@ describe('editing a saved view', () => {
     })
   })
 
+  it('follows the saved project label group ahead of the workspace default without a personal copy', async () => {
+    const { data, savedView } = setup({ resource: 'projects' })
+    const groups = ['Stage', 'Type'].map(name => ({ name, id: name, color: '#123456', createdAt: '', resourceType: 'project' as const }))
+    const key = 'flow:projects:view:workspace:workspace:view-1'
+    const view = (labelGroupId: string) => <I18nProvider>
+      <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey}
+        labelGroups={groups} projectDisplayDefault={{ grouping: 'Status', properties: [] }}
+        savedView={{ ...savedView, display: { grouping: 'Label group', labelGroupId, properties: [] } }}/>
+    </I18nProvider>
+    const { rerender } = render(view('Stage'))
+    await userEvent.click(screen.getByRole('button', { name: 'Display options' }))
+    expect.soft(screen.queryByText('Stage')?.closest('[role=combobox]')).toBeVisible()
+    expect.soft(localStorage.getItem(key)).toBeNull()
+    rerender(view('Type'))
+    expect.soft(screen.queryByText('Type')?.closest('[role=combobox]')).toBeVisible()
+    expect(localStorage.getItem(key)).toBeNull()
+  })
+
   it.each(['saved', 'display'])('reverses descending project names on the first click after %s ordering', async source => {
     const zh = source === 'display'
     if (zh) localStorage.setItem('flow:locale', 'zh-CN')
