@@ -1,0 +1,365 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+	"flow/api/internal/telemetry"
+)
+
+type deletionFixture struct {
+	scalePlatformFixture
+	db         *scaleDatabase
+	path, body string
+}
+
+func deletionSeed(t *testing.T, workflow bool, n int, measure bool, customize func([]domain.Issue) []domain.Issue) deletionFixture {
+	t.Helper()
+	cfg := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, cfg)
+	f := resourceAccessScaleFixture(t, repo)
+	ws, team := f.data.Workspace, f.data.Teams[0]
+	db := &scaleDatabase{key: ws.URLKey, workspaceID: ws.ID, config: cfg}
+	reader := db.sqlDB(t)
+	t.Cleanup(func() { reader.Close() })
+	projects, people := 2, 0
+	if measure {
+		projects, people = 2500, 800
+	}
+	members, err := repo.ListMembers(t.Context(), ws.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if people > 0 {
+		repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, people-len(members))
+		members, err = repo.ListMembers(t.Context(), ws.ID)
+		if err != nil || len(members) != people {
+			t.Fatalf("directory=%d err=%v", len(members), err)
+		}
+	}
+	now := time.Date(2026, 10, 12, 10, 0, 0, 0, time.UTC)
+	child := domain.Team{ID: "inherited", Key: "INH", Name: "Inherited"}
+	other := domain.Team{ID: "separate", Key: "SEP", Name: "Separate"}
+	old := domain.WorkflowState{ID: "moving", TeamID: team.ID, Name: "Moving", Type: "started"}
+	ctx := workspaceFixtureContext(t.Context())
+	err = repo.MutateWorkspace(ctx, ws.URLKey, "test.deletion_pages", "", nil, func(d *domain.Bootstrap) error {
+		d.Users, d.Members = nil, members
+		for _, m := range members {
+			d.Users = append(d.Users, m.User)
+		}
+		d.Teams = append(d.Teams, child, other)
+		d.TeamSettings[child.ID] = teamCascadeSettings(child.ID, team.ID)
+		d.TeamSettings[other.ID] = teamCascadeSettings(other.ID, "")
+		d.States = append(d.States, old, domain.WorkflowState{ID: "kept", TeamID: team.ID, Name: "Kept", Type: "started"}, domain.WorkflowState{ID: "finished", TeamID: team.ID, Name: "Finished", Type: "completed"})
+		d.Projects = make([]domain.Project, projects)
+		for i := range d.Projects {
+			id := fmt.Sprintf("proj-%04d", i)
+			d.Projects[i] = domain.Project{ID: id, Name: id, TeamIDs: []string{team.ID, child.ID}, Status: d.ProjectStatuses[0], CreatedAt: now, UpdatedAt: now, Position: float64(i)}
+		}
+		d.Projects[0].Milestones = []domain.ProjectMilestone{{ID: "checkpoint", ProjectID: "proj-0000", Name: "Checkpoint", CreatedAt: now, UpdatedAt: now}}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := make([]domain.Issue, n)
+	for i := range issues {
+		owner := team
+		if workflow && i%2 == 1 {
+			owner = child
+		}
+		id := fmt.Sprintf("move-%05d", i)
+		project := "proj-0000"
+		if workflow {
+			project = fmt.Sprintf("proj-%04d", i%projects)
+		}
+		issues[i] = domain.Issue{ID: id, Version: 3, Identifier: fmt.Sprintf("%s-%d", owner.Key, 100+i), Number: 100 + i, Title: id, SortOrder: float64(i / 2),
+			Team: domain.Team{ID: owner.ID, Key: owner.Key}, State: old, Creator: domain.User{ID: f.data.Viewer.ID}, Project: &domain.ProjectSummary{ID: project, Name: project}, CreatedAt: now, UpdatedAt: now}
+		if !workflow {
+			if i%4 == 0 {
+				issues[i].ArchivedAt = &now
+			}
+			if i%3 == 0 {
+				milestone := "checkpoint"
+				issues[i].ProjectMilestoneID = &milestone
+			}
+		}
+	}
+	if customize != nil {
+		issues = customize(issues)
+	}
+	for part := range slices.Chunk(issues, 1000) {
+		if err := repo.ImportIssues(ctx, ws.URLKey, part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for {
+		more, err := repo.RepairRecordJournal(ctx, ws.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !more {
+			break
+		}
+	}
+	if report, err := repo.PrepareBoundedMetadata(ctx); err != nil || !report.Ready {
+		t.Fatalf("prepare: incomplete=%d err=%v", report.IncompleteCollections, err)
+	}
+	if err := repo.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(cfg.Driver, "postgres") {
+		metadataReloadSourceExec(t, db, `ANALYZE issue_records, issue_scope_counts, workspace_metadata_records, workspace_content_records, workspace_memberships, auth_users, issue_search_documents, issue_attribute_records, issue_label_records, issue_subscriber_records, issue_permission_records, issue_attachment_records, issue_identifier_aliases`)
+	}
+	result := deletionFixture{f, db, "/api/projects/proj-0000", ""}
+	if workflow {
+		result.path = "/api/teams/" + team.ID + "/states/moving"
+		result.body = `{"replacementStateId":"finished"}`
+	}
+	return result
+}
+
+func (f deletionFixture) request(ctx context.Context) *http.Request {
+	r := httptest.NewRequestWithContext(ctx, http.MethodDelete, f.path, strings.NewReader(f.body))
+	r.Header = scaleSmallReadRequest(f.scalePlatformFixture, f.path).Header
+	r.Header.Set("Content-Type", "application/json")
+	return r
+}
+
+var deletionGroups = []string{"previous", "history-read", "history-write", "issue-write", "issue_attachment_records", "issue_label_records", "issue_subscriber_records", "issue_permission_records", "issue_identifier_aliases", "issue_attribute_records"}
+
+// Reads count selected source keys (including probes of empty indexes).
+// Upserts count tuples. Page reads include the terminal empty result.
+func deletionStatement(q string, args []any) (string, int) {
+	switch {
+	case strings.HasPrefix(q, "SELECT data,sort_order,id FROM issue_records") && strings.Contains(q, "LIMIT 100"),
+		strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records") && strings.Contains(q, "LIMIT 32"):
+		return "page", 0
+	case strings.HasPrefix(q, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?"),
+		strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records") && strings.Contains(q, "AND id IN ("),
+		strings.HasPrefix(q, "SELECT id,data FROM issue_records WHERE workspace_key=? AND id IN ("):
+		return "previous", len(args) - 1
+	case strings.HasPrefix(q, "SELECT resource_id,data FROM workspace_content_records") && len(args) > 1 && args[1] == "issue_field_history":
+		return "history-read", len(args) - 2
+	case strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && len(args) > 1:
+		if args[1] == "issue_field_history" {
+			return "history-write", len(args) / 10
+		}
+		if args[1] == "activity" {
+			return "activity", len(args) / 10
+		}
+	case strings.HasPrefix(q, "INSERT INTO issue_records("):
+		return "issue-write", len(args) / 20
+	case strings.HasPrefix(q, "SELECT w.issue_id FROM (VALUES ") && strings.Contains(q, "JOIN issue_search_documents"):
+		return "search", (len(args) - 1) / 2
+	case strings.HasPrefix(q, "SELECT issue_id,") && strings.Contains(q, "AND issue_id IN ("):
+		if strings.Contains(q, " FROM issue_search_documents ") {
+			return "search", len(args) - 1
+		}
+		for _, table := range deletionGroups[4:] {
+			if strings.Contains(q, " FROM "+table+" ") {
+				return table, len(args) - 1
+			}
+		}
+	}
+	switch {
+	case strings.Contains(q, "record_journal"):
+		return "journal", 0
+	case strings.Contains(q, "issue_scope_counts"):
+		return "stats", 0
+	case strings.Contains(q, "FOR UPDATE") || strings.Contains(q, "FOR SHARE"):
+		return "locking", 0
+	case strings.Contains(q, "workspace_metadata_records"):
+		return "metadata", 0
+	}
+	return "other", 0
+}
+
+func deletionLockStats() (int64, time.Duration) {
+	var count, ns int64
+	for name, s := range store.WriteLockHoldsSnapshot() {
+		if strings.Contains(name, "DeleteWorkflowStateRecords") || strings.Contains(name, "mutateProjectRecordSelection") {
+			count += s[0]
+			ns += s[1]
+		}
+	}
+	return count, time.Duration(ns)
+}
+
+// Only affected issues are seeded for the statement runs. Count physical
+// rows separately from the number of keys bound to each index probe.
+func (f deletionFixture) rowCounts(t *testing.T) map[string]int {
+	t.Helper()
+	result := map[string]int{}
+	for _, table := range append(slices.Clone(deletionGroups[4:]), "issue_records", "issue_search_documents", "workspace_content_records") {
+		query := "SELECT COUNT(*) FROM " + table + " WHERE workspace_key=?"
+		if table == "workspace_content_records" {
+			query += " AND kind='issue_field_history'"
+		}
+		rows := f.db.query(t, query, f.db.key)
+		var count int
+		if !rows.Next() || rows.Scan(&count) != nil || rows.Err() != nil {
+			rows.Close()
+			t.Fatalf("count %s", table)
+		}
+		rows.Close()
+		result[table] = count
+	}
+	return result
+}
+
+func deletionSample(t *testing.T, f deletionFixture, rec *telemetry.Recorder, n, pageSize int) (time.Duration, time.Duration, int) {
+	t.Helper()
+	source := f.rowCounts(t)
+	for _, table := range []string{"issue_records", "workspace_content_records", "issue_search_documents"} {
+		if source[table] != n {
+			t.Fatalf("seed %s=%d, expected %d", table, source[table], n)
+		}
+	}
+	t.Logf("sourceRows=%v", source)
+	var txs atomic.Int64
+	ctx := store.WithSQLTransactionCountForTesting(t.Context(), &txs)
+	elapsed := func(telemetry.Stage) time.Duration { return 0 }
+	if rec != nil {
+		ctx = rec.BeginRequest(ctx, f.path, http.MethodDelete)
+		stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
+		elapsed = func(stage telemetry.Stage) time.Duration {
+			return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
+		}
+	}
+	var mu sync.Mutex
+	var previous time.Duration
+	group := "other"
+	statements, keys := map[string]int{}, map[string]int{}
+	byGroup := map[string]time.Duration{}
+	written := map[string]int{}
+	// The wrapper calls the observer just before each driver timer starts.
+	finish := func() {
+		total := elapsed(telemetry.SQL)
+		byGroup[group] += total - previous
+		previous = total
+	}
+	ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		mu.Lock()
+		defer mu.Unlock()
+		finish()
+		var count int
+		group, count = deletionStatement(q, args)
+		statements[group]++
+		keys[group] += count
+		if group == "issue-write" {
+			for i := 1; i < len(args); i += 20 {
+				written[args[i].(string)]++
+			}
+		}
+	})
+	w, r := httptest.NewRecorder(), f.request(ctx)
+	before, held := deletionLockStats()
+	start := time.Now()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	wall := time.Since(start)
+	after, total := deletionLockStats()
+	hold := total - held
+	mu.Lock()
+	defer mu.Unlock()
+	finish()
+	if rec != nil {
+		rec.EndRequest(ctx, w.Code, false, 0)
+		begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
+		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait)
+		t.Logf("HTTP=%d request=%s workspaceLock=%s holds=%d driverSQL=%v begin=%s commit=%s admissionWait=%s remainingServer=%s", w.Code, wall, hold, after-before, byGroup, begin, commit, wait, wall-previous-begin-commit-wait)
+		if after-before != 1 || hold <= 0 || previous <= 0 {
+			t.Error("expected one timed deletion writer and measured SQL")
+		}
+	}
+	var named int
+	for _, group := range deletionGroups {
+		named += statements[group]
+	}
+	t.Logf("transactions=%d named=%d statements=%v keysOrTuples=%v distinctIssueWrites=%d", txs.Load(), named, statements, keys, len(written))
+	if w.Code != 204 || w.Body.Len() != 0 {
+		t.Errorf("delete returned %d, want empty 204", w.Code)
+		return wall, hold, w.Code
+	}
+	pages := (n + pageSize - 1) / pageSize
+	if statements["page"] != pages+1 || len(written) != n {
+		t.Errorf("expected %d pages plus end and %d writes", pages, n)
+	}
+	for i := range n {
+		if written[fmt.Sprintf("move-%05d", i)] != 1 {
+			t.Errorf("issue %d not written exactly once", i)
+			break
+		}
+	}
+	for _, name := range append(slices.Clone(deletionGroups), "search") {
+		if statements[name] != pages || keys[name] != n {
+			t.Errorf("%s: got %d statements and %d keys, want %d and %d", name, statements[name], keys[name], pages, n)
+		}
+	}
+	return wall, hold, w.Code
+}
+
+// TestDeletionIssuePages also measures seven independent requests per size
+// when selected alone with -run '^TestDeletionIssuePages$'.
+func TestDeletionIssuePages(t *testing.T) {
+	useProductionAggregateLookups(t)
+	for _, tc := range []struct {
+		name               string
+		workflow           bool
+		page, small, large int
+	}{{"workflow", true, 100, 10, 200}, {"project", false, 32, 16, 96}} {
+		for _, n := range []int{tc.small, tc.large} {
+			t.Run(fmt.Sprintf("%s-%d", tc.name, n), func(t *testing.T) {
+				deletionSample(t, deletionSeed(t, tc.workflow, n, false, nil), nil, n, tc.page)
+			})
+		}
+	}
+	// Keep the expensive size family out of normal and dialect selections.
+	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
+		return
+	}
+	rec, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	t.Cleanup(func() { rec.Close(context.Background()) })
+	for _, workflow := range []bool{true, false} {
+		name, page := "project", 32
+		if workflow {
+			name, page = "workflow", 100
+		}
+		for _, n := range []int{10, 20000} {
+			var requests, locks []time.Duration
+			codes := map[int]int{}
+			for i := range 7 {
+				t.Run(fmt.Sprintf("%s-measure-%d-%d", name, n, i+1), func(t *testing.T) {
+					f := deletionSeed(t, workflow, n, true, nil)
+					wall, held, code := deletionSample(t, f, rec, n, page)
+					requests = append(requests, wall)
+					locks = append(locks, held)
+					codes[code]++
+				})
+			}
+			if len(requests) == 7 && len(codes) == 1 {
+				slices.Sort(requests)
+				slices.Sort(locks)
+				t.Logf("%s issues=%d projects=2500 members=800 n=7 HTTP=%v request_p50=%s workspace_lock_p50=%s", name, n, codes, requests[3], locks[3])
+			} else {
+				t.Errorf("%s issues=%d incomplete samples HTTP=%v", name, n, codes)
+			}
+		}
+	}
+}
