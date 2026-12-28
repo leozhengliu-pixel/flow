@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Issue property tooltips follow quick focus changes and open promptly when you move between controls.
 - Sidebar triage badges update when a loaded snooze ends and keep teammate updates grouped after your own edits.
 
 - Issue lists load and scroll with less work by preparing property menus when you first use them.

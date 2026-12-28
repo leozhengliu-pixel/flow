@@ -33,6 +33,7 @@ export function DeferredMenu({ trigger, open, children }: {
     'data-state': 'closed',
     onClickCapture: start, onKeyDownCapture: start, onContextMenuCapture: start,
     onPointerDownCapture: start, onPointerMoveCapture: start,
+    onBlur: () => { pending.current = undefined },
     onFocus: event => { pending.current = props => props.onFocus?.(event); setStarted(true) },
     onPointerEnter: event => { pending.current = props => props.onPointerMove?.(event); start() },
   }
