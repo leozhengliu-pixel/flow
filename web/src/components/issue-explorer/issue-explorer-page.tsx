@@ -334,7 +334,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     if (!detailsOpen && !split) setPreviewIssueId(undefined)
   }
   // Split layout (the reference app `split`: narrow list beside the selected issue) always has a selection.
-  const flatRowIds = useMemo(() => groups.flatMap(group => group.issues.map(issue => issue.id)), [groups])
+  const flatRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   if (split && !usesPagedList && (!previewIssueId || !flatRowIds.includes(previewIssueId)) && flatRowIds[0]) setPreviewIssueId(flatRowIds[0])
   useEffect(() => {
     if (!split || usesPagedList) return
@@ -906,7 +906,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
           </>
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(groups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => changeDisplay({ ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(flatRowIds).size} onShow={() => changeDisplay({ ...display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
       {insightsView && insightsOpen && <SavedViewInsightsPanel
         allRows={insightRows}
         data={data}

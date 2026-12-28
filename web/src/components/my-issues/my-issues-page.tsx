@@ -219,7 +219,8 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const insightQuery = useDepsSnapshot([controller.filters, membershipKey], () => ({ filter: { and: [issueFiltersToQueryAst(controller.filters, { data }), membership] } }))
   const insightsView:SavedView={id:`my-issues-${controller.view}`,name:({assigned:'Assigned to me',created:'Created by me',subscribed:'Subscribed',activity:'Activity',shared:'Shared with me'} as const)[controller.view],description:'',resource:'issues',scope:'personal',ownerId:data.viewer.id,view:'all',filters:controller.filters,display:{},insights:insightsConfig,createdAt:'',updatedAt:''}
   const split = controller.display.layout === 'split'
-  const splitRowIds = useMemo(() => displayedGroups.flatMap(group => group.issues.map(issue => issue.id)), [displayedGroups])
+  const listGroups = useMemo(() => displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [displayedGroups, controller.display.hiddenGroupIds])
+  const splitRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
   if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) setPreviewIssueId(splitRowIds[0])
   useEffect(() => {
     if (!split || usesPagedList) return
@@ -350,7 +351,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
       /> : <MyIssuesList
         windowed={windowedList}
         emptyState={desktop && controller.view === 'assigned' && !controller.filters.length ? <MyIssuesAssignedEmpty onCreateIssue={onCreateIssue ? () => onCreateIssue() : undefined}/> : undefined}
-        groups={displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? ''))}
+        groups={listGroups}
         loading={loading || controller.scopedDisplay.loading}
         error={error ?? controller.scopedDisplay.error}
         selectedIds={controller.selectedIds}
@@ -396,7 +397,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
           />
         }
       />
-      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(displayedGroups.flatMap(group => group.issues.map(issue => issue.id))).size} onShow={() => controller.changeDisplay({ ...controller.display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
+      {drillRows && <InsightHiddenNotice hidden={drillRows.length - new Set(splitRowIds).size} onShow={() => controller.changeDisplay({ ...controller.display, completedWindow: 'all', showSubIssues: true, hiddenGroupIds: [] })}/>}
       {insightsOpen && <SavedViewInsightsPanel
         allRows={allInsightRows}
         data={data}

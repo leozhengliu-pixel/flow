@@ -1,0 +1,52 @@
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { VirtuosoMockContext } from 'react-virtuoso'
+import { afterEach, expect, it, vi } from 'vitest'
+import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
+import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { I18nProvider } from '@/i18n/i18n'
+import { makeBootstrap, makeIssue } from '@/test/fixtures'
+import type { BootstrapData } from '@/types/flow'
+import { IssueExplorerPage } from './issue-explorer-page'
+
+vi.mock('@nivo/bar', () => ({ ResponsiveBar: () => <svg/> }))
+
+afterEach(() => {
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+const pages = ['workspace', 'assigned'] as const
+
+function showPage(page: typeof pages[number], data: BootstrapData, options: Partial<MyIssuesDisplayOptions>) {
+  const slug = data.workspace.urlKey
+  const key = page === 'workspace' ? `${slug}:issue-explorer:workspace:all` : `${slug}:my-issues:${page}`
+  localStorage.setItem(`${key}:display`, JSON.stringify({ layout: 'list', grouping: 'none', ordering: 'priority', nestedSubIssues: false, ...options, properties: [...options.properties ?? ['id']] }))
+  const props = { data, onOpenIssue: vi.fn(), onUpdateIssue: vi.fn(), onUpdateIssues: vi.fn(), onDeleteIssues: vi.fn() }
+  render(<MemoryRouter><I18nProvider><TooltipProvider><VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
+    {page === 'workspace'
+      ? <IssueExplorerPage {...props} scope={{ kind: 'workspace' }} view="all" viewHref={view => `#${view}`} onNavigateView={vi.fn()}/>
+      : <MyIssuesPage {...props} initialView={page}/>}
+  </VirtuosoMockContext.Provider></TooltipProvider></I18nProvider></MemoryRouter>)
+}
+
+async function drillStatus() {
+  fireEvent.click(screen.getByRole('button', { name: /^Open insights$/i }))
+  const table = await screen.findByRole('table', { name: 'Insights table' })
+  const status = within(table).getAllByRole('row')[1]
+  fireEvent.click(within(status).getAllByRole('button')[0])
+}
+
+it.each(pages)('counts drill matches in a hidden priority group on %s', async page => {
+  const requests = vi.spyOn(globalThis, 'fetch')
+  const issue = makeIssue({ priority: 2 })
+  showPage(page, makeBootstrap({ issues: [issue], issueSlas: [] }), { grouping: 'priority', hiddenGroupIds: ['priority-2'] })
+  await drillStatus()
+  expect(screen.queryByText(issue.title)).toBeNull()
+  expect(requests).not.toHaveBeenCalled()
+  expect(screen.getByText('1 issues hidden by display options')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Show hidden issues' }))
+  expect(screen.getByText(issue.title)).toBeVisible()
+  expect(requests).not.toHaveBeenCalled()
+})
