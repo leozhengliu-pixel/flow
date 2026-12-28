@@ -26,15 +26,21 @@ type insightState struct {
 
 // QueryInsightCounts returns nil when the caller should use list pages.
 func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery, slice, segment string, hideRow, hideColumn bool) (json.RawMessage, error) {
-	if _, _, err := issueRecordWhere(s.dialect, q); err != nil {
+	// Use the page planner even on a declined read. A selective label
+	// can supply the row source before the predicate budget is applied.
+	fallback := func() (json.RawMessage, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		_, _, _, _, _, err := s.issueRecordSelection(ctx, q)
 		return nil, err
 	}
 	if len(q.ReleaseIDs) > 0 {
-		return nil, nil
+		return fallback()
 	}
 	ctx, release, err := s.tryMetadataWork(ctx, 8<<20, true)
 	if err != nil {
-		return nil, ctx.Err()
+		return fallback()
 	}
 	defer release()
 	// Share the same reader for the label probe, counts and state names.
@@ -45,11 +51,12 @@ func (s *SQLiteStore) QueryInsightCounts(ctx context.Context, q IssueRecordQuery
 			id = q.Access.WorkspaceID
 		}
 		if !s.pinnedIssueViewer(ctx, q.Workspace, id) {
-			return nil, nil
+			_, _, err := issueRecordWhere(s.dialect, q)
+			return nil, err
 		}
 	} else if tx, held := heldWorkspaceReader(ctx, s, q.Workspace); held {
 		if tx.dialect != "sqlite" && !tx.repeatableRead {
-			return nil, nil
+			return fallback()
 		}
 	} else {
 		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))

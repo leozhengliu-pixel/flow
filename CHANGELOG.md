@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Insights applies the same filter limit as the issue list when a label narrows the search.
 - Insights keeps table sorting while loading the issues behind a bar.
 - Insights combines edits, revisions and rolling filter updates into one refresh at a time.
 - A selected Insights bar keeps the issue list and CSV scoped while rows load or a read fails.

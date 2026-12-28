@@ -89,7 +89,7 @@ func TestInsightCountOrdinary(t *testing.T) {
 		guest, _ := resourceAccessScaleJoin(t, f, "Guest", idgen.New("guest-")+"@example.test", "guest", team.ID)
 		token, _ := apiKeyScopeCredential(t, f, "user", "selected", []string{team.ID}, []string{"read"})
 		now := time.Now().UTC()
-		item := domain.Issue{ID: "ordinary", Identifier: team.Key + "-991", Number: 991, Title: "Ordinary", Team: team, Creator: f.data.Viewer, State: f.data.States[0], Priority: 2, CreatedAt: now, UpdatedAt: now, Version: 1}
+		item := domain.Issue{ID: "ordinary", Labels: []domain.IssueLabel{{ID: "selective", Name: "Selected"}}, Identifier: team.Key + "-991", Number: 991, Title: "Ordinary", Team: team, Creator: f.data.Viewer, State: f.data.States[0], Priority: 2, CreatedAt: now, UpdatedAt: now, Version: 1}
 		if err := repo.ImportIssues(t.Context(), key, []domain.Issue{item}); err != nil {
 			t.Fatal(err)
 		}
@@ -103,6 +103,29 @@ func TestInsightCountOrdinary(t *testing.T) {
 			check(name, resourceAccessScaleRead(t, f, client, "", "GET", insightDefault, key))
 		}
 		check("selected team", resourceAccessScaleRead(t, f, nil, token, "GET", insightDefault, key))
+
+		// A selective label supplies the row source. The root and 99 other
+		// leaves consume the predicate budget exactly as they do on the list.
+		filter := func(n int) string {
+			return "&filter=" + url.QueryEscape(`{"and":[{"field":"labels","values":["selective"]}`+strings.Repeat(`,{"field":"priority","values":["2"]}`, n)+`]}`)
+		}
+		read := func(path string) *httptest.ResponseRecorder {
+			return resourceAccessScaleRead(t, f, member, "", "GET", path, key)
+		}
+		page := decodeRecorder[store.IssueRecordPage](t, read(insightList+"&limit=500"+filter(99)), 200)
+		if len(page.Items) != 1 || page.Items[0].ID != item.ID {
+			t.Fatalf("selective list: %v", page.Items)
+		}
+		check("selective label", read(insightDefault+filter(99)))
+		for _, path := range []string{insightList + "&limit=500", insightDefault, insightDefault + "&releaseId=unsupported"} {
+			if w := read(path + filter(100)); w.Code != 400 {
+				t.Errorf("over predicate budget: %s status %d", path, w.Code)
+			}
+		}
+		fallback := decodeRecorder[insightReply](t, read(insightDefault+"&releaseId=unsupported"+filter(99)), 200)
+		if fallback.Complete || fallback.Fallback != "pages" {
+			t.Fatalf("release scope: %+v", fallback)
+		}
 
 		dev := &server{store: repo, authDisabled: true}
 		req := httptest.NewRequestWithContext(t.Context(), "GET", insightDefault, nil)

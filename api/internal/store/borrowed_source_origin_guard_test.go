@@ -465,7 +465,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// source stays private until the connection has been returned.
 		"issue_read_snapshot.go": "37b3bd55ee1dea9933ade993b1308f92f788a85a32e84faf1d1e4d8e7835cbd8",
 		// Insights lends only a SQL reader to the selection and its state lookup.
-		"insight_counts.go": "2e12bed9d36aa2545a164f80b532bcecdeca14264563ec2d8753572ad1d4a070",
+		"insight_counts.go": "4c59275391910870eee5ae17c4f8ab4feadc15c7ac6462824cfa698450626e76",
 		// The standalone team query excludes bound readers. Ancestor checks start again in their own transaction.
 		"webhook_delivery_read.go": "a10f4dea5dfe19bf2de1243ad061bc01500f606f937459d44fb1ed474ff5f557",
 		// The viewer join requires the same database, workspace and repeatable snapshot.
