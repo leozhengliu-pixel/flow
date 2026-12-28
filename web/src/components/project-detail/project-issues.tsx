@@ -248,6 +248,7 @@ export function ProjectNewView({
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
   const [icon, setIcon] = useServerDraft(savedView?.icon || "CustomView", "until-close");
   const [color, setColor] = useServerDraft(savedView?.color || "#8a8f98", "until-close");
+  if (saving) { onFiltersChange = () => {}; onDisplayChange = () => {}; }
   const save = async () => {
     if (saving) return;
     setSaving(true);
@@ -284,6 +285,7 @@ export function ProjectNewView({
     <div className="project-new-view" data-paged={props.issueData?.issueCollectionPaged || undefined}>
       <div className="project-new-view__name">
         <ViewIconPicker
+          disabled={saving}
           color={color}
           icon={icon}
           onChange={next => {
@@ -323,7 +325,7 @@ export function ProjectNewView({
           {saving ? "Saving…" : editingView ? "Save changes" : "Save"}
         </button>
       </div>
-      <div className="project-new-view__tools">
+      <div className="project-new-view__tools" inert={saving}>
         <ProjectIssueFilterMenu
           issueData={props.issueData}
           projectId={project.id}

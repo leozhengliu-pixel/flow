@@ -90,7 +90,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   const targetLabel = (option: SavedViewTarget) => option.scope === 'team' || option.labelIsEntityName || !['Personal', 'Workspace'].includes(option.label) ? option.label : t(option.label)
   return <div className={styles.card}><section className={styles.editor} data-mode={mode} aria-label={t(ariaLabel)}>
     <div className={styles.header}>
-      <ViewIconPicker ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} onChange={next => { setIconTouched(true); setVisual(next) }} triggerClassName={styles.icon}/>
+      <ViewIconPicker disabled={saving} ariaLabel={t('Choose icon')} color={shownVisual.color} icon={shownVisual.icon} onChange={next => { setIconTouched(true); setVisual(next) }} triggerClassName={styles.icon}/>
       <div className={styles.fields}>
         <input readOnly={saving} className={styles.name} aria-label={t('View name')} autoFocus={mode === 'create'} placeholder={placeholder} value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) save() }}/>
         <input readOnly={saving} className={styles.description} aria-label={t('Description (optional)')} placeholder={t('Description (optional)')} value={shownDescription} onChange={event => { setDescriptionTouched(true); setDescription(event.target.value) }}/>
@@ -109,7 +109,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
               <DropdownMenu.RadioGroup value={targetKey(target)} onValueChange={setDestination}>
                 {saveTargets.map((option, index) => <div key={targetKey(option)}>
                   {option.scope === 'team' && saveTargets[index - 1]?.scope !== 'team' && <DropdownMenu.Separator className={styles.separator}/>}
-                  <DropdownMenu.RadioItem value={targetKey(option)} textValue={targetLabel(option)} className={styles.targetItem}>
+                  <DropdownMenu.RadioItem disabled={saving} value={targetKey(option)} textValue={targetLabel(option)} className={styles.targetItem}>
                     {option.scope === 'personal' ? <LockKeyhole size={13}/> : option.scope === 'team' ? <TeamIcon team={option.team} size={13}/> : <Building2 size={13}/>}
                     <span className={styles.targetName}>{targetLabel(option)}</span>
                     <span className={styles.targetCheck}><DropdownMenu.ItemIndicator><CheckboxMark/></DropdownMenu.ItemIndicator></span>
@@ -125,7 +125,7 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
         </span>
       </div>
     </div>
-    {actions && <div className={styles.actions}>{actions}</div>}
+    {actions && <div inert={saving} className={styles.actions}>{actions}</div>}
   </section></div>
 }
 
