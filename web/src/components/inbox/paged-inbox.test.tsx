@@ -573,6 +573,28 @@ describe('usePagedInbox', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('keeps a newer first page when an older reload finishes last', async () => {
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.settled).toBe(true))
+    const fresh = notification({ id: 'new' })
+    let finish!: (value: NotificationList) => void
+    vi.mocked(fetchInboxNotifications).mockImplementationOnce(() => new Promise(resolve => { finish = resolve })).mockResolvedValue(list([fresh, dailyPulse]))
+    vi.useFakeTimers()
+    try {
+      act(() => { void result.current.reload() })
+      await act(async () => {
+        window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'comment.created', actorId: teammate.id } }))
+        await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(result.current.notifications[0]).toEqual(fresh)
+      const favorite = { ...fresh, favorite: true }
+      act(() => result.current.replace(favorite))
+      await act(async () => { finish(list([dailyPulse])) })
+      expect(result.current.notifications).toEqual([favorite, dailyPulse])
+      expect(inboxUnread.state.count).toBe(2)
+    } finally { vi.useRealTimers() }
+  })
+
   it('reads the waiting agent reply after a first page fails', async () => {
     const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
     await waitFor(() => expect(result.current.settled).toBe(true))

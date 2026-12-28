@@ -56,6 +56,8 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   const active = useLatestRef(activeId)
   const [link] = useState({ scope: scopeKey, id: selectedId })
   const generation = useRef(0)
+  // Keep newer page-one replies separate from the rows a reload can remove.
+  const duringReload = useRef<Set<string> | undefined>(undefined)
   const firstPageChanges = useRef<Set<string> | null>(null)
   const visibility = useRef<AbortController | null>(null)
   const morePending = useRef(false)
@@ -66,6 +68,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
 
   const reload = useCallback(async () => {
     firstPageChanges.current = null
+    const newer = duringReload.current = new Set<string>()
     visibility.current?.abort()
     visibility.current = new AbortController()
     const run = ++generation.current
@@ -87,7 +90,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         const result = await fetchInboxNotifications(query(Math.min(MAX_RELOAD, target - items.length), cursor))
         if (run !== generation.current || scopeRef.current !== targetScope) return
         pages++
-        applyCount(result.unreadCount)
+        if (!newer.size) applyCount(result.unreadCount)
         items.push(...(result.notifications ?? []))
         hasMore = Boolean(result.hasMore ?? result.nextCursor)
         if (!result.nextCursor || cursor === result.nextCursor) hasMore = false
@@ -104,12 +107,16 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (active.current === id && row?.id === id && !row.deletedAt && !row.archivedAt &&
             !(row.snoozedUntil && Date.parse(row.snoozedUntil) > Date.now())) items.push(row)
       }
-      setPage({ scope: targetScope, run, pages: Math.max(pageRef.current.pages ?? 0, pages), items, cursor, hasMore, loading: false, loadingMore: false, error: false, settled: true })
+      setPage(current => ({ scope: targetScope, run, pages: Math.max(current.pages ?? 0, pages), cursor, hasMore,
+        items: newer.size ? upsertAll(items, current.items.filter(item => newer.has(item.id))) : items,
+        loading: false, loadingMore: false, error: false, settled: true }))
     } catch {
       if (run === generation.current && scopeRef.current === targetScope) {
         morePending.current = false
         setPage(current => ({ ...current, run, loading: false, loadingMore: false, error: 'refresh', settled: true }))
       }
+    } finally {
+      if (run === generation.current) duringReload.current = undefined
     }
   }, [active, applyCount, link, pageRef, scopeKey, scopeRef, workspaceKey])
 
@@ -183,6 +190,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       if (signal?.aborted || changed !== firstPageChanges.current || run !== generation.current || scopeRef.current !== scopeKey) return
       if (!changed.size) applyCount(result.unreadCount)
       const incoming = (result.notifications ?? []).filter(item => !changed.has(item.id))
+      for (const item of incoming) duringReload.current?.add(item.id)
       setPage(current => current.scope === scopeKey ? { ...current, items: upsertAll(current.items, incoming) } : current)
     } catch { /* the next event retries */ }
     finally { if (changed === firstPageChanges.current) firstPageChanges.current = null }
@@ -262,7 +270,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => { activity.cancel(); void reload() }); return }
       const removed = detail?.type ? removedIssueIds(detail) : []
       if (detail?.type?.startsWith('notifications.')
-        || removed.length && (pageRef.current.loading || pageRef.current.loadingMore || pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId)))) full = true
+        || removed.length && (firstPageChanges.current || pageRef.current.loading || pageRef.current.loadingMore || pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId)))) full = true
       direct ||= detail?.actorId === viewerId || mixedIssueEdits.has(detail) || removed.length > 0 || Boolean(detail?.type?.startsWith('notification.'))
       schedule()
     }
