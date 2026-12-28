@@ -22,7 +22,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you select an Insights bar, issue details keep the status name returned with each issue until a newer workflow change arrives.
 - Filtered issue lists refresh the hidden issue count with the list during bursts of teammate edits.
 - Insights lets you export the displayed table as CSV or copy it as Markdown during routine refreshes.
-- My issues clears the split preview if access to the issues behind an Insights bar is refused.
+- My issues keeps a refused or removed preview closed when you leave Insights and restores your selection after a successful reconnect.
 - Team Updates skips empty project histories when opening or reconnecting and refreshes reports when you reopen a team.
 - In a fully loaded list, an issue that appears only once keeps its open property menu, search and keyboard focus when it moves between groups.
 - The label picker stays open when you remove the last label from a list row or board card.

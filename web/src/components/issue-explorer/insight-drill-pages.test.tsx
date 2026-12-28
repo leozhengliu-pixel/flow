@@ -321,3 +321,25 @@ it('refreshes the hidden total with the paged list for remote edits and immediat
     expect(screen.getByText('7 issues')).toBeVisible()
   } finally { vi.useRealTimers() }
 })
+
+it.each(['refusal', 'removal', 'reconnect'])('checks the Assigned preview after closing a drill on %s', async reason => {
+  const { matches, link } = await splitDrill()
+  if (reason === 'reconnect') await act(async () => { fireEvent.click(link) })
+  else {
+    vi.mocked(api.listIssueRecords).mockRejectedValue(new api.ApiError('Denied', 403))
+    vi.mocked(api.listIssueRecordGroups).mockRejectedValue(new api.ApiError('Denied', 403))
+  }
+  const detail = { workspaceKey: 'workspace', ...(reason === 'removal' ? { removedIssueIds: [matches[0].id] } : { force: true, reconnect: true }) }
+  await refreshDrill(() => window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail })))
+  if (reason === 'reconnect') {
+    expect(screen.getByText('Preview TST-2')).toBeVisible()
+    fireEvent.keyDown(document.body, { key: 'k' })
+    expect(await screen.findByText('Preview TST-1')).toBeVisible()
+  } else {
+    expect(await screen.findByText('Could not load insights')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Close view insights' }))
+    expect(await screen.findByText('Could not load issues')).toBeVisible()
+    fireEvent.keyDown(document.body, { key: 'j' })
+    expect(screen.queryByText(/^Preview TST-/)).toBeNull()
+  }
+})
