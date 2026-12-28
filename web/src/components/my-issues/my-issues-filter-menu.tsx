@@ -368,12 +368,11 @@ function useValueList(field: MyIssuesFilterKey, total: number, command: { active
   const desktop = useDesktopLayout()
   const { t } = useI18n()
   const options = useRowInput(total >= 80 ? command.filteredOptions : undefined)
-  const long = Boolean(options)
   const height = usePhoneLayout() ? 46 : 32
   const index = options?.findIndex(option => option.id === command.activeId) ?? -1
   useLayoutEffect(() => {
-    if (long && ref.current) ref.current.scrollTop = 0
-  }, [command.query, long])
+    if (ref.current) ref.current.scrollTop = 0
+  }, [command.query])
   useLayoutEffect(() => {
     const list = ref.current
     if (!list || index < 0) return

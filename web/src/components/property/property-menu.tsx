@@ -403,12 +403,12 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
           </div>
           {measureList ? <div className="property-command-options" style={{ height: 454 }}/> :
             kind === 'standard' && standard.windowed && !printing ? <VirtualStandardOptions openSubmenuId={openSubmenuId} setOpenSubmenuId={setOpenSubmenuId} close={() => setOpen(false)} options={command.filteredOptions} activeId={command.activeId} selected={selectedSet} label={label} multiple={multiple} listboxId={listboxId} onChoose={command.choose} onActive={command.setActiveId}/> : <div ref={kind === 'standard' ? undefined : listRef} id={listboxId} className="property-command-options" role="listbox" aria-label={label} aria-multiselectable={multiple || undefined}
-            onScroll={windowed || scrollRow ? event => setScrollRow(Math.floor(event.currentTarget.scrollTop / rowHeight)) : undefined}
+            onScroll={kind !== 'standard' ? event => setScrollRow(Math.floor(event.currentTarget.scrollTop / rowHeight)) : undefined}
             onFocusCapture={event => {
               if (kind === 'standard' || !event.currentTarget.contains(event.target)) return
               focusedRow.current = event.target
               // Keep the last anchor through blur into a portal, just as WindowedRows does.
-              if (windowed) setFocusId(event.target.id.slice(listboxId.length + 1))
+              setFocusId(event.target.id.slice(listboxId.length + 1))
             }}
             onBlurCapture={() => { focusedRow.current = null }} onWheel={event => event.stopPropagation()}>
             {kind === 'labels' && <>{labelMenu.selected.length > 0 && <>{rows(labelMenu.selected, entry => labelEntry(entry, true))}{!command.query && labelSections.length > 0 && <div className="property-command-separator" role="separator"/>}</>}{labelSections.map((section, index) => <Fragment key={section.id}>{index > 0 && section.id !== 'workspace-after-frequent' && showLabelHeadings && <div className="property-command-separator" role="separator"/>}{showLabelHeadings && <div className="property-command-group">{t(section.heading)}</div>}{rows(section.entries, entry => labelEntry(entry, false))}</Fragment>)}{canCreateLabel && <button data-i18n-ignore type="button" className="property-command-create" role="option" aria-label={`${createLabelText}: ${createName}`} onClick={createLabel}><Plus size={15}/><span data-i18n-ignore>{createLabelText}: <strong data-i18n-ignore>"{createName}"</strong></span></button>}{showLabelCreateHint && <div aria-disabled="true" className="property-command-create-hint" data-i18n-ignore role="option"><Plus size={16}/><span>{emptyLabel}</span></div>}</>}

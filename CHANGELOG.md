@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Property menus and issue filters keep your place when a teammate adds or removes choices.
 - Expanding a team’s documents or renaming one skips unchanged rows and their pickers.
 - Typing in a document keeps unchanged comment cards in place as their anchors follow edits.
 - Long label, project and milestone menus open faster by rendering only nearby choices and keeping keyboard selections in view.

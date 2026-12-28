@@ -372,3 +372,24 @@ it('counts choices without headings in a long standard menu and prints every sec
   expect(screen.getByRole('listbox').querySelectorAll('button')).toHaveLength(240)
   expect(screen.getByText('Second')).toBeInTheDocument()
 })
+
+it.each(['Labels', 'Project', 'Milestone'])('retains a scrolled %s viewport across live length changes in both directions', label => {
+  const menu = (count: number) => <I18nProvider><PropertyMenu embedded label={label} multiple={label === 'Labels'}
+    kind={label === 'Milestone' ? 'milestone' : undefined} options={projects.slice(0, count)}/></I18nProvider>
+  const { rerender } = render(menu(80))
+  const list = screen.getByRole('listbox')
+  act(() => screen.getByRole('textbox').focus())
+  fireEvent.scroll(list, { target: { scrollTop: 1500 } })
+  rerender(menu(81))
+  expect(screen.getByText('Project 50')).toBeVisible()
+  fireEvent.scroll(list, { target: { scrollTop: 500 } })
+  rerender(menu(79))
+  const row = screen.getByText('Project 17').closest('button')!
+  act(() => row.focus())
+  fireEvent.scroll(list, { target: { scrollTop: 1700 } })
+  rerender(menu(81))
+  expect(row).toHaveFocus()
+  expect(row.nextElementSibling).toHaveTextContent('Project 18')
+  expect(screen.getByText('Project 56')).toBeVisible()
+  expect(list.scrollTop).toBe(1700)
+})

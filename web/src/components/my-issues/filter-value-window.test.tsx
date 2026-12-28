@@ -100,3 +100,17 @@ it('checks and chooses the active child without also choosing its parent', async
   fireEvent.keyDown(input, { key: 'Enter' })
   expect(toggle).toHaveBeenCalledExactlyOnceWith('projectProperties', choices[238])
 })
+
+it('retains a scrolled filter viewport on growth and resets it for a new search', async () => {
+  const { list, update } = await open('assignee', 'Assignee', choices.slice(0, 79))
+  const search = screen.getByRole('searchbox')
+  search.focus()
+  fireEvent.scroll(list, { target: { scrollTop: 1500 } })
+  for (const count of [80, 81, 79]) {
+    update(choices.slice(0, count))
+    expect(list.scrollTop).toBe(1500)
+    expect(search).toHaveFocus()
+  }
+  fireEvent.change(search, { target: { value: 'Choice 3' } })
+  expect(list.scrollTop).toBe(0)
+})
