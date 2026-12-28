@@ -381,7 +381,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"../../cmd/server/internal_record_requirements.go": "2f992dd89f37ea70e71e320f246e64788717ee424572cf2ebd5122920374043b",
 		"read_leaf_rows.go": "45c2d9bd63bd19145b8c48771aad80470efa4d75d051449d4b4644a09b50e05f",
 		// Initiative updates check the source and linked team grants at the same stamp as detail.
-		"resource_authorization_read.go": "824e00699435a2e6aa2dc1419edb44136d2f4cb2f58e08c3ff08eda235771b1f",
+		"resource_authorization_read.go": "ca236ef509f053a23badcf805d9d32def28066573777d1ec8b15d41520148e4e",
 		// A resource directory can replace its installed source with owned
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
@@ -391,7 +391,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",
 		// Initiative detail retains the generation matching the policy transaction through projection.
-		"resource_read.go":       "43b1108b138def3d7ffd6ee93d6e6bc20ce5cfc02e655fd3b70e8dcce989e006",
+		"resource_read.go":       "07a25824742c6001781ac886cac256c22aea7295290b0d713f4cbdad40be889d",
 		"former_members.go":      "793dc57c8beb3c01ebde0a809de973ecfa90e6ddec75ac8a2dc4a633b64534d8",
 		"sync_requests.go":       "9457a75a494d3015cb9366cc7de07e492e59173210d372c056bd98b9dbb6b201",
 		"team_resource_read.go":  "a09dc2550e478bfb3c411bc7100c57dafa6a3c72162ee1924260cff74acebd92",

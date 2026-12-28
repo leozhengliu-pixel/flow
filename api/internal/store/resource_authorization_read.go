@@ -408,14 +408,9 @@ func (r *ResourceAuthorizationRead) projectReferences(ctx context.Context, works
 		}
 	}
 	s := r.owner.store
-	for start := 0; start < len(ids); start += MetadataRecordBatchMaxKeys {
-		batch := ids[start:min(start+MetadataRecordBatchMaxKeys, len(ids))]
-		predicates, args := []string{}, []any{workspace}
-		for _, id := range batch {
-			predicates = append(predicates, s.metadataRecordKeyEquals("record_key", "?"))
-			args = append(args, id)
-		}
-		where := "workspace_key=? AND field='projects' AND (" + strings.Join(predicates, " OR ") + ")"
+	for batch := range referencePages(ids, nil, MetadataRecordBatchMaxKeys, false) {
+		predicate, args := s.referencePredicate(batch, workspace)
+		where := "workspace_key=? AND field='projects' AND " + predicate
 		expressions := []string{"record_key", s.jsonText("data", "teamIds")}
 		release, err := r.owner.transientRows(ctx, expressions, where, args...)
 		if err != nil {
