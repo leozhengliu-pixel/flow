@@ -112,3 +112,10 @@ it('shares one local midnight timer and redraws only the newly overdue row', () 
     timer.mockRestore()
   } finally { vi.useRealTimers() }
 })
+
+it('opens priority without binding the row context menu', async () => {
+  render(list(row, vi.fn()))
+  await userEvent.click(screen.getByRole('combobox', { name: /Priority/ }))
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+})

@@ -578,7 +578,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, shownLabels, mile
         <span aria-hidden="true"/>
       </a>
       </div>
-  return <DeferredMenu trigger={trigger}>{slot => <ContextMenu.Root>
+  return <DeferredMenu contextMenu trigger={trigger}>{slot => <ContextMenu.Root>
     <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal><RowPickerOptions.Consumer>{propertyOptions => <IssueContextMenu editable={Boolean(onPropertyChange)} issue={issue} options={propertyOptions} onPropertyChange={change} onAction={onContextAction?action=>onContextAction(issue,action):undefined}/>}</RowPickerOptions.Consumer></ContextMenu.Portal>
   </ContextMenu.Root>}</DeferredMenu>

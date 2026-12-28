@@ -201,3 +201,11 @@ it('shows the current customer name on the first hover', async () => {
   await userEvent.hover(screen.getByText(edited.name))
   expect(await screen.findByRole('tooltip')).toHaveTextContent(edited.name)
 })
+
+it.each(['Change customer status', 'Owner: Viewer'])('opens %s without binding the row context menu', async name => {
+  customerPage()
+  vi.mocked(ContextMenu.Root).mockClear()
+  await userEvent.click(screen.getAllByRole('button', { name })[0])
+  expect(screen.getByRole('menu')).toBeVisible()
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+})

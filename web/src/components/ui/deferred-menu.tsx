@@ -10,9 +10,10 @@ function BindTrigger({ bind, ...props }: TriggerProps & { bind: (props: TriggerP
   return null
 }
 
-export function DeferredMenu({ trigger, open, children }: {
+export function DeferredMenu({ trigger, open, contextMenu, children }: {
   trigger: ReactElement<TriggerProps>
   open?: boolean
+  contextMenu?: boolean
   children: (slot: ReactElement) => ReactElement
 }) {
   const [started, setStarted] = useState(false)
@@ -29,7 +30,16 @@ export function DeferredMenu({ trigger, open, children }: {
 
   // Mount during capture so the original event bubbles through the menu handlers.
   const start = () => flushSync(() => setStarted(true))
-  const cold: TriggerProps = {
+  // Row menus only need the context event or the beginning of a long press.
+  // Deliver the first context event while binding so both updates commit together.
+  const cold: TriggerProps = contextMenu ? {
+    'data-state': 'closed',
+    onPointerDownCapture: event => { if (event.pointerType !== 'mouse') start() },
+    onContextMenu: event => {
+      pending.current = props => props.onContextMenu?.(event)
+      start()
+    },
+  } : {
     'data-state': 'closed',
     onClickCapture: start, onKeyDownCapture: start, onContextMenuCapture: start,
     onPointerDownCapture: start, onPointerMoveCapture: start,

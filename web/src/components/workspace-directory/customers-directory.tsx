@@ -280,7 +280,7 @@ const CustomerRow = memo(function CustomerRow({ customer, data, grid, shown, sta
       {shown.map(column => <CustomerCell key={column} column={column} customer={customer} count={count} data={data} statuses={statuses} owner={owner} onUpdate={onUpdate}/>)}
     </a>
   )
-  return <DeferredMenu trigger={row}>{slot =>
+  return <DeferredMenu contextMenu trigger={row}>{slot =>
     <CustomerRowMenu customer={customer} data={data} onDelete={onDelete} onEdit={() => onEdit(customer)} onMerge={target => onMerge({ source: customer, target })}>{slot}</CustomerRowMenu>
   }</DeferredMenu>
 })
