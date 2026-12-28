@@ -532,7 +532,7 @@ describe('team documents list', () => {
       const categories = within(dates).getAllByRole('option')
       expect(categories.map(row => row.querySelector('[class*="valueLabel"]')?.textContent)).toEqual(['Created date', 'Updated date'])
       expect([glyph(categories[0]), glyph(categories[1])]).toEqual(['createdDate', 'updatedDate'])
-      fireEvent.mouseMove(categories[1])
+      fireEvent.pointerMove(categories[1], { pointerType: 'mouse' })
       const presets = await screen.findByRole('listbox', { name: 'Updated date' })
       expect(within(presets).getAllByRole('option').map(row => row.textContent).slice(0, 3)).toEqual(['1 day ago', '3 days ago', '1 week ago'])
     })

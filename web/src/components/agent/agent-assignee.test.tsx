@@ -208,7 +208,7 @@ describe('filter menu Triage Intelligence submenu', () => {
     for (const name of ['Suggested assignee', 'Suggested project', 'Suggested label', 'Suggested team']) expect(within(submenu).getByRole('option', { name })).toHaveAttribute('aria-haspopup', 'listbox')
     expect(within(submenu).getByRole('option', { name: /Suggested relations/ })).toBeInTheDocument()
     expect(within(submenu).getByRole('option', { name: /Suggested duplicates/ })).toBeInTheDocument()
-    fireEvent.mouseMove(within(submenu).getByRole('option', { name: 'Suggested assignee' }))
+    fireEvent.pointerMove(within(submenu).getByRole('option', { name: 'Suggested assignee' }), { pointerType: 'mouse' })
     const people = await screen.findByRole('listbox', { name: 'Suggested assignee' })
     expect(within(people).getByRole('option', { name: /Any user/ })).toHaveTextContent(/Any user.*1.*issue/)
     expect(within(people).getByRole('option', { name: /Flow/ })).toHaveTextContent(/Flow\s*Agent/)
