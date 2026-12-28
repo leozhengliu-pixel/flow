@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Bulk status changes, checklist creation from templates and automatic sub-issue closure use fewer database queries.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
 - Opening several documents together takes fewer database reads.
 - Live updates for multiple issues fetch issue details and shared references together.

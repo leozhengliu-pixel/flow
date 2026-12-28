@@ -306,11 +306,13 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if bodies != nil {
 			raw = bodies[id]
 		}
-		// Keep only a small target until persistence. The writer checks
-		// transaction identity and intervening writes before using it.
+		// Keep only a small target or the family locked for a status edit.
+		// The writer checks for intervening writes before using these rows.
 		var prior lockedIssueRows
 		if scope.ReuseLockedTarget && len(ids) == 1 && len(raw) <= metadataSummaryMaxBytes {
 			prior = lockedIssueRows{tx, workspace, tx.metadataWrites, map[string][]byte{id: raw}}
+		} else if len(bodies) > 1 && scope.IncludeFamily && input.StateID != nil && s.BoundedMetadataEnabled() {
+			prior = lockedIssueRows{tx, workspace, tx.metadataWrites, bodies}
 		}
 		locked = true
 		var original domain.Issue
@@ -789,17 +791,17 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if s.BoundedMetadataEnabled() {
 			writeCtx = withIssueRecordWriteAdmission(ctx, s)
 		}
+		changed := make([]domain.Issue, 0, 1)
 		for _, issue := range metadata.Issues {
 			if !reflect.DeepEqual(previous[issue.ID], issue) {
-				if err := s.writeIssueRecordLocked(writeCtx, tx, workspace, issue, prior, metadata); err != nil {
-					return err
-				}
-				written = append(written, issue.ID)
-				if issue.ID != id && issue.Version != previous[issue.ID].Version {
-					affected = append(affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
-				}
+				changed = append(changed, issue)
 			}
 		}
+		writer := issueRowWrite{store: s, workspace: workspace, id: id, input: input}
+		if err := writer.persistChanges(writeCtx, tx, prior, metadata, previous, changed); err != nil {
+			return err
+		}
+		written, affected = writer.written, writer.affected
 		if issueRenumbering(ctx) {
 			if err := advanceIssueNumberSequence(ctx, tx, workspace, metadata.Issues); err != nil {
 				return err
