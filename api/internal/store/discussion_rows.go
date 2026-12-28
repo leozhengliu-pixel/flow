@@ -89,23 +89,37 @@ var errDiscussionFrontierFull = errors.New("discussion frontier reaches the thre
 
 func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string, args []any, order string, limit int, parents ...string) ([]discussionRowHeader, error) {
 	from := " FROM workspace_content_records"
-	if len(parents) > 1 {
-		// Keep queue order and repeated parents, including previously seen ancestors.
-		keys, values := make([]string, len(parents)), make([]any, len(parents))
-		for i, parent := range parents {
-			keys[i] = "SELECT ? AS parent_key," + strconv.Itoa(i) + " AS queue_pos"
-			values[i] = parent
-		}
-		from += " JOIN (" + strings.Join(keys, " UNION ALL ") + ") frontier ON parent_id=parent_key"
-		args = append(values, args...)
-		order = " ORDER BY queue_pos,created_at,id"
-	} else if len(parents) == 1 {
-		where += " AND parent_id=?"
+	if len(parents) > 1 && r.tx.dialect == "mysql" {
+		from += " FORCE INDEX (content_parent_idx)"
+	}
+	from += " WHERE " + where
+	if len(parents) == 1 {
+		from += " AND parent_id=?"
 		args = append(args, parents[0])
 		limit = 1000
 	}
-	from += " WHERE " + where + order
-	selection := from
+	bodySize := r.owner.byteLength("data")
+	selection := from + order
+	if len(parents) > 1 {
+		// Compare each parent as a scalar under the column's collation.
+		// Preserve repeated queue positions and project only lengths for bodies.
+		counts, headers := make([]string, len(parents)), make([]string, len(parents))
+		values := make([]any, 0, len(parents)*(len(args)+1))
+		for i, parent := range parents {
+			fields := "SELECT id,resource_id,created_at," + strconv.Itoa(i) + " AS queue_pos"
+			counts[i] = fields + from + " AND parent_id=?"
+			headers[i] = fields + "," + bodySize + " AS body_size" + from + " AND parent_id=?"
+			values = append(values, args...)
+			values = append(values, parent)
+		}
+		frontier := func(arms []string) string {
+			return " FROM (" + strings.Join(arms, " UNION ALL ") + ") frontier ORDER BY queue_pos,created_at,id"
+		}
+		selection, from = frontier(counts), frontier(headers)
+		bodySize, args = "body_size", values
+	} else {
+		from = selection
+	}
 	if limit > 0 {
 		selection += " LIMIT " + strconv.Itoa(limit)
 	}
@@ -147,7 +161,7 @@ func (r *issueMutationRows) discussionHeaders(ctx context.Context, where string,
 		storageID = "CASE WHEN typeof(id)='blob' THEN 1 ELSE 0 END"
 		storageResource = "CASE WHEN typeof(resource_id)='blob' THEN 1 ELSE 0 END"
 	}
-	query = "SELECT CASE WHEN " + idLength + "<=? THEN id ELSE NULL END,CASE WHEN " + resourceLength + "<=? THEN resource_id ELSE NULL END," + r.owner.byteLength("data") + "," + storageID + "," + storageResource +
+	query = "SELECT CASE WHEN " + idLength + "<=? THEN id ELSE NULL END,CASE WHEN " + resourceLength + "<=? THEN resource_id ELSE NULL END," + bodySize + "," + storageID + "," + storageResource +
 		from + " LIMIT " + strconv.FormatInt(scanLimit, 10)
 	values := append([]any{idSize, resourceSize}, args...)
 	rows, err := r.tx.QueryContext(ctx, query, values...)

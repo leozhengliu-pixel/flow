@@ -126,70 +126,6 @@ func TestDiscussionNoticeLocks(t *testing.T) {
 			}
 			if statement == "" {
 				t.Fatal("missing grouped notification lock")
-				t.Run("overlapping chunks", func(t *testing.T) {
-					tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer tx.Rollback()
-					at := time.Now().UTC()
-					n := domain.Notification{ID: "recent", IssueID: issue, RecipientID: "u", CreatedAt: at, UpdatedAt: at}
-					d := domain.NotificationDelivery{ID: "recent_delivery", NotificationID: n.ID, RecipientID: n.RecipientID, Status: "pending", CreatedAt: at}
-					if err := writeContentRecord(ctx, tx, ws, "notification", issue, n); err != nil {
-						t.Fatal(err)
-					}
-					if err := writeContentRecord(ctx, tx, ws, "delivery", "", d); err != nil {
-						t.Fatal(err)
-					}
-					rows := f.newIssueMutationRows(tx, ws)
-					defer rows.Close()
-					audience := map[string]bool{"U": true, "u": true}
-					parents := []domain.Notification{n}
-					for i := range 499 {
-						id := fmt.Sprintf("m%03d", i)
-						audience[id] = true
-						parents = append(parents, domain.Notification{ID: id})
-					}
-					selected, err := rows.activeDiscussionNotifications(ctx, issue, audience)
-					if err != nil {
-						t.Fatal(err)
-					}
-					notices := selected[issue]
-					// On case-sensitive columns repeat the last recipient explicitly.
-					if f.dialect != "mysql" {
-						again, err := rows.activeDiscussionNotifications(ctx, issue, map[string]bool{"u": true})
-						if err != nil {
-							t.Fatal(err)
-						}
-						notices = append(notices, again[issue]...)
-					}
-					deliveries, err := rows.issueNotificationDeliveries(ctx, append(parents, n))
-					if err != nil || len(notices) != 2 || len(deliveries) != 2 || len(rows.discussion.raw) != 4 {
-						t.Fatalf("overlap: notices=%d deliveries=%d bodies=%d err=%v", len(notices), len(deliveries), len(rows.discussion.raw), err)
-					}
-					data := &domain.Bootstrap{Notifications: notices, NotificationDeliveries: deliveries}
-					r := discussionWriteInputs{boundedDiscussionAttempt: &boundedDiscussionAttempt{owner: rows.owner, data: data},
-						small: newSmallRecordAttempt(f.SQLiteStore, tx, rows.owner, ws, copyStamp{}, nil), write: &DiscussionWrite{IssueID: issue},
-						notificationRows: slices.Clone(rows.discussion.raw), notifications: 2, deliveries: 2}
-					var locked []string
-					err = r.lockNotifications(WithSQLStatementArgsObserverForTesting(ctx, func(q string, a []any) {
-						if strings.Contains(q, "CASE id WHEN") {
-							for _, id := range a[3 : 3+(len(a)-3)/3] {
-								locked = append(locked, id.(string))
-							}
-						}
-					}))
-					if err != nil || !slices.Equal(locked, []string{d.ID, n.ID}) || len(data.Notifications) != 2 || len(data.NotificationDeliveries) != 2 {
-						t.Fatalf("locked=%v notices=%d deliveries=%d err=%v", locked, len(data.Notifications), len(data.NotificationDeliveries), err)
-					}
-					for _, i := range []int{1, 3} {
-						r.notificationRows[i] = append(slices.Clone(rows.discussion.raw[i]), ' ')
-						if err := r.lockNotifications(ctx); !errors.Is(err, ErrConcurrentWrite) {
-							t.Fatalf("different preimage at %d: %v", i, err)
-						}
-						r.notificationRows[i] = rows.discussion.raw[i]
-					}
-				})
 			}
 			if len(args) != 603 {
 				t.Fatalf("expected a 200-key page, got %d parameters", len(args))
@@ -228,6 +164,70 @@ func TestDiscussionNoticeLocks(t *testing.T) {
 			}
 		})
 	}
+	t.Run("overlapping chunks", func(t *testing.T) {
+		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		at := time.Now().UTC()
+		n := domain.Notification{ID: "recent", IssueID: issue, RecipientID: "u", CreatedAt: at, UpdatedAt: at}
+		d := domain.NotificationDelivery{ID: "recent_delivery", NotificationID: n.ID, RecipientID: n.RecipientID, Status: "pending", CreatedAt: at}
+		if err := writeContentRecord(ctx, tx, ws, "notification", issue, n); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeContentRecord(ctx, tx, ws, "delivery", "", d); err != nil {
+			t.Fatal(err)
+		}
+		rows := f.newIssueMutationRows(tx, ws)
+		defer rows.Close()
+		audience := map[string]bool{"U": true, "u": true}
+		parents := []domain.Notification{n}
+		for i := range 499 {
+			id := fmt.Sprintf("m%03d", i)
+			audience[id] = true
+			parents = append(parents, domain.Notification{ID: id})
+		}
+		selected, err := rows.activeDiscussionNotifications(ctx, issue, audience)
+		if err != nil {
+			t.Fatal(err)
+		}
+		notices := selected[issue]
+		// On case-sensitive columns repeat the last recipient explicitly.
+		if f.dialect != "mysql" {
+			again, err := rows.activeDiscussionNotifications(ctx, issue, map[string]bool{"u": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			notices = append(notices, again[issue]...)
+		}
+		deliveries, err := rows.issueNotificationDeliveries(ctx, append(parents, n))
+		if err != nil || len(notices) != 2 || len(deliveries) != 2 || len(rows.discussion.raw) != 4 {
+			t.Fatalf("overlap: notices=%d deliveries=%d bodies=%d err=%v", len(notices), len(deliveries), len(rows.discussion.raw), err)
+		}
+		data := &domain.Bootstrap{Notifications: notices, NotificationDeliveries: deliveries}
+		r := discussionWriteInputs{boundedDiscussionAttempt: &boundedDiscussionAttempt{owner: rows.owner, data: data},
+			small: newSmallRecordAttempt(f.SQLiteStore, tx, rows.owner, ws, copyStamp{}, nil), write: &DiscussionWrite{IssueID: issue},
+			notificationRows: slices.Clone(rows.discussion.raw), notifications: 2, deliveries: 2}
+		var locked []string
+		err = r.lockNotifications(WithSQLStatementArgsObserverForTesting(ctx, func(q string, a []any) {
+			if strings.Contains(q, "CASE id WHEN") {
+				for _, id := range a[3 : 3+(len(a)-3)/3] {
+					locked = append(locked, id.(string))
+				}
+			}
+		}))
+		if err != nil || !slices.Equal(locked, []string{d.ID, n.ID}) || len(data.Notifications) != 2 || len(data.NotificationDeliveries) != 2 {
+			t.Fatalf("locked=%v notices=%d deliveries=%d err=%v", locked, len(data.Notifications), len(data.NotificationDeliveries), err)
+		}
+		for _, i := range []int{1, 3} {
+			r.notificationRows[i] = append(slices.Clone(rows.discussion.raw[i]), ' ')
+			if err := r.lockNotifications(ctx); !errors.Is(err, ErrConcurrentWrite) {
+				t.Fatalf("different preimage at %d: %v", i, err)
+			}
+			r.notificationRows[i] = rows.discussion.raw[i]
+		}
+	})
 }
 
 // The ordinary writer sees the peer's committed edit before it starts.
