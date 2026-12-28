@@ -3,7 +3,7 @@ import * as Select from '@radix-ui/react-select'
 import { ArrowDownUp, Check, ChevronDown, Columns2, Eye, EyeOff, LayoutGrid, List } from 'lucide-react'
 import { CompactSelectChevron, DisplayIcon } from './my-issues-icons'
 import { useI18n } from '@/i18n/i18n'
-import { Fragment, useLayoutEffect, useRef, type ReactNode } from 'react'
+import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Toggle } from '@/components/ui/toggle'
 import { DeferredMenu } from '@/components/ui/deferred-menu'
 import { FlowTooltip } from '@/components/ui/tooltip'
@@ -147,7 +147,9 @@ export function MyIssuesDisplayMenu({ hiddenProperties = [], availableGroupings,
   const direction = options.orderDirection ?? defaultOrderDirection(options.ordering)
   const issueNesting = (desktopIssueMenu || phoneIssueMenu) && !myIssuesPhoneMenu
 
-  const trigger = <button type="button" data-issue-display-trigger={phoneIssueMenu ? 'true' : undefined} className={`${styles.trigger} ui-pill`} aria-label={t('Display options')} aria-haspopup="dialog" aria-expanded={open} aria-pressed={open}>
+  // Touch focus follows pointerup. Keep the keyboard hint from mounting just before click.
+  const trigger = <button type="button" data-issue-display-trigger={phoneIssueMenu ? 'true' : undefined} className={`${styles.trigger} ui-pill`} aria-label={t('Display options')} aria-haspopup="dialog" aria-expanded={open} aria-pressed={open}
+    onFocus={event => { if (phone && !event.currentTarget.matches(':focus-visible')) event.preventDefault() }}>
     <DisplayIcon />
     {modified && <span className={styles.triggerDot} aria-hidden="true"/>}
   </button>
@@ -306,16 +308,22 @@ function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange
   value: T
 }) {
   const { t } = useI18n()
-  return <Select.Root disabled={disabled} value={value} onValueChange={onChange}>
-    <Select.Trigger className={styles.selectTrigger} aria-label={t(ariaLabel)}>
-      <Select.Value /><Select.Icon><span className={styles.desktopSelectChevron}><CompactSelectChevron /></span><span className={styles.phoneSelectChevron}><ChevronDown size={12} aria-hidden="true" /></span></Select.Icon>
-    </Select.Trigger>
+  // Closed selects mount their options in a fragment. Only the selected label is needed initially.
+  const [open, setOpen] = useState(false)
+  const selected = options.find(option => option.value === value)
+  const optionText = (option: SelectOption<T>) => option.heading === undefined ? t(option.label) : <span data-i18n-ignore>{option.label}</span>
+  const trigger = <button type="button" role="combobox" aria-expanded={open} disabled={disabled} className={styles.selectTrigger} aria-label={t(ariaLabel)}>
+    <span>{selected && optionText(selected)}</span>
+    <span aria-hidden="true"><span className={styles.desktopSelectChevron}><CompactSelectChevron /></span><span className={styles.phoneSelectChevron}><ChevronDown size={12} aria-hidden="true" /></span></span>
+  </button>
+  return <DeferredMenu trigger={trigger}>{slot => <Select.Root disabled={disabled} value={value} onValueChange={onChange} open={open} onOpenChange={setOpen}>
+    <Select.Trigger asChild>{slot}</Select.Trigger>
     <Select.Portal>
       <Select.Content data-flow-motion="floating" className={styles.selectMenu} position="popper" side="bottom" align="end" sideOffset={5} collisionPadding={10}>
         <Select.Viewport className={styles.selectViewport}>
           {selectSections(options).map((section, index) => {
             const items = section.options.map(option => <Select.Item className={`menu-option ${styles.selectItem}`} key={option.value} value={option.value}>
-              <Select.ItemText>{section.heading === undefined ? t(option.label) : <span data-i18n-ignore>{option.label}</span>}</Select.ItemText>
+              <Select.ItemText>{optionText(option)}</Select.ItemText>
               <Select.ItemIndicator className={styles.selectIndicator}><Check size={13} aria-hidden="true" /></Select.ItemIndicator>
             </Select.Item>)
             return section.heading === undefined ? <Fragment key={`plain:${index}`}>{items}</Fragment> : <Select.Group key={`heading:${section.heading}`}>
@@ -326,7 +334,7 @@ function SelectControl<T extends string>({ ariaLabel, disabled = false, onChange
         </Select.Viewport>
       </Select.Content>
     </Select.Portal>
-  </Select.Root>
+  </Select.Root>}</DeferredMenu>
 }
 
 function selectSections<T extends string>(options: SelectOption<T>[]) {
