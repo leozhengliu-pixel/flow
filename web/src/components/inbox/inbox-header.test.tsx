@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 
@@ -142,4 +142,17 @@ it.each([false, true])('keeps notification actions closed after a layout round t
   expect(button()).toHaveAttribute('aria-expanded', 'false')
   fireEvent.click(button())
   expect(screen.getByRole(phone ? 'dialog' : 'menu')).toBeVisible()
+})
+
+it('returns keyboard focus to phone notification actions on Escape from the filter', async () => {
+  const user = userEvent.setup()
+  renderResponsiveHeader(true)
+  const button = screen.getByRole('button', { name: 'Notification actions' })
+  await user.tab()
+  expect(button).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(screen.getByRole('textbox', { name: 'Command menu' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await waitFor(() => expect(button).toHaveFocus())
 })

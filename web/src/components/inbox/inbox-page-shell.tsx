@@ -411,7 +411,6 @@ function InboxPhoneActionsMenu({
           <input
             type="text"
             aria-label="Command menu"
-            autoFocus
             placeholder="Filter…"
             value={query}
             onChange={event => setQuery(event.target.value)}
