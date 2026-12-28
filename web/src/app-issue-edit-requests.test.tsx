@@ -436,6 +436,9 @@ it.each(['link', 'row'])('keeps fresh issue names on a %s visit until a live ren
   send('label.updated', { label: data.labels[0] }, label.id)
   await advance(100)
   expect(properties).toHaveTextContent('Blueberry')
+  await advance(1000)
+  expect(reads('/api/issue-records/bootstrap')).toBe(1)
+  expect(properties).toHaveTextContent('Blueberry')
 })
 
 it('keeps newer names from an edit until the matching directory entries change', async () => {
