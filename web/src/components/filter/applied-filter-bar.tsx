@@ -30,8 +30,9 @@ export type AppliedFilterItem<TOption extends AppliedFilterOption = AppliedFilte
 
 type Translate = (value: string) => string
 
-export function AppliedFilterBar<TFilter extends AppliedFilterItem<TOption, string>, TOption extends AppliedFilterOption>({ ariaLabel, className, clearLabel = 'Clear', commands, compact = false, countLabel, fieldVisual, filters, onAdd, onClear, onOperatorChange, onRemove, onSave, onValuesChange, optionsFor, renderFilter, saveLabel = 'Save', saveState = 'idle', showEmpty = false, translate = value => value, wrap = false }: {
+export function AppliedFilterBar<TFilter extends AppliedFilterItem<TOption, string>, TOption extends AppliedFilterOption>({ ariaLabel, inert, className, clearLabel = 'Clear', commands, compact = false, countLabel, fieldVisual, filters, onAdd, onClear, onOperatorChange, onRemove, onSave, onValuesChange, optionsFor, renderFilter, saveLabel = 'Save', saveState = 'idle', showEmpty = false, translate = value => value, wrap = false }: {
   ariaLabel: string
+  inert?: boolean
   className?: string
   clearLabel?: string
   /** Replaces the default Clear / Save commands on the right. */
@@ -57,7 +58,7 @@ export function AppliedFilterBar<TFilter extends AppliedFilterItem<TOption, stri
   wrap?: boolean
 }) {
   if (!filters.length && !showEmpty) return null
-  return <div className={`${styles.bar} ${compact ? styles.compact : ''} ${className ?? ''}`} aria-label={ariaLabel}>
+  return <div className={`${styles.bar} ${compact ? styles.compact : ''} ${className ?? ''}`} aria-label={ariaLabel} inert={inert}>
     <AppliedFilterChips wrap={wrap} compact={compact} countLabel={countLabel} fieldVisual={fieldVisual} filters={filters} onAdd={onAdd} onOperatorChange={onOperatorChange} onRemove={onRemove} onValuesChange={onValuesChange} optionsFor={optionsFor} renderFilter={renderFilter} translate={translate}/>
     {commands ?? <div className={styles.commands} data-applied-filter-commands><button aria-label="Clear all filters" onClick={onClear} type="button">{clearLabel}</button>{onSave && <button aria-label="Create new view" data-state={saveState} disabled={saveState === 'saving'} onClick={onSave} type="button">{saveState === 'saving' ? 'Saving...' : saveState === 'saved' ? 'Saved' : saveState === 'error' ? 'Retry save' : saveLabel}</button>}</div>}
   </div>

@@ -627,11 +627,14 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         }
         if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
+        const visit = editVisit.current
         const destination = target ?? initialSaveTarget
         const origin = window.location.pathname
         setPendingView({ name, ...visual })
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
-        if (generation !== refreshGeneration.current) return
+        if (visit !== editVisit.current || generation !== refreshGeneration.current) return
+        const insightKey = `flow:saved-view:${insightsView.id}:insights`
+        if (draftInsights && ClientStorage.getString(insightKey) === JSON.stringify(draftInsights)) removeValue(insightKey)
         if (onNavigateSavedView && window.location.pathname === origin) {
           startTransition(() => {
             onNavigateSavedView(created)
@@ -707,7 +710,8 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const editorCard = editorMode && ((controls: ViewEditorControls) => <SavedViewEditor
     key={editorMode === 'edit' ? savedView?.id : duplicateFrom?.id}
     mode={editorMode}
-    settingsChanged={() => filtersChanged || Object.keys(displayEdits(displaySnapshot(openedSettings.display), displaySnapshot(display), 'orderDirection')).length > 0}
+    settingsChanged={() => filtersChanged || (!issueDisplayEqual(display, openedSettings.display) &&
+      Object.keys(displayEdits(displaySnapshot(openedSettings.display), displaySnapshot(display), 'orderDirection')).length > 0)}
     ariaLabel={editorMode === 'edit' ? 'Edit view' : 'New view'}
     initialName={editorMode === 'edit' ? savedView!.name : duplicateFrom?.name ?? ''}
     namePlaceholder="All issues"
@@ -754,13 +758,13 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   />
 
   const canSetInsightsDefault = savedView ? Boolean(onUpdateSavedView) : creatingView || scope.kind === 'team' && (['admin', 'owner'].includes(data.viewerRole) || data.teamMembers.some(member => member.teamId === scope.team.id && member.userId === data.viewer.id && member.role === 'owner'))
-  const saveInsightsDefault = async (config: SavedViewInsightsConfig) => {
-    if (viewSaving) return
+  const saveInsightsDefault = useStableCallback(async (config: SavedViewInsightsConfig): Promise<void | false> => {
+    if (viewSaving) return false
     const value = config as unknown as Record<string, unknown>
     if (savedView && onUpdateSavedView) await onUpdateSavedView(savedView.id, { insights: value })
     else if (scope.kind === 'team' && !creatingView) { await updateStructuredTeamSettings(scope.team.id, { issueViewInsights: { [teamViewKey]: value } }); setTeamInsightDefault(value) }
-    else setDraftInsights(config)
-  }
+    else { setDraftInsights(config); return false }
+  })
   const rowActions = { data, issuesById, onUpdateIssue, onDeleteIssues, onOpenIssue: (issue: Issue) => onOpenIssue(issue), onCreateIssue, onConvertIssue }
   return <IssueRowActionsProvider value={rowActions}>
     <IssueExplorerSurface
@@ -995,6 +999,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
         onClose={() => changeInsights(false)}
         onSave={saveInsightsDefault}
         canSetDefault={canSetInsightsDefault}
+        viewSaving={viewSaving}
         viewTitle={savedView ? savedView.name : creatingView ? t('New view') : scope.kind === 'team' ? t(view === 'active' ? 'Active' : view === 'backlog' ? 'Backlog' : 'All issues') : t('All issues')}
         viewIcon={!savedView && scope.kind === 'team' ? <TeamIcon team={scope.team} size={14}/> : undefined}
         filterControl={{ filters: filterTarget === 'extra' ? extraFilters : filters, options: filterOptions, onToggle: addFilter, onAdvanced: addAdvancedFilter }}
