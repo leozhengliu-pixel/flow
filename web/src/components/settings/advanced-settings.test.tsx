@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/i18n/i18n";
+import { toast } from "@/lib/toast";
 import { makeBootstrap, teammate, viewer } from "@/test/fixtures";
 import type { ImportJob } from "@/types/flow";
 import { ImportExportSettings } from "./advanced-settings";
@@ -167,5 +168,46 @@ it.each([
     for (const text of [rows, warning, action]) expect(screen.queryByText(text), text).toBeInTheDocument();
   } finally {
     localStorage.removeItem("flow:locale");
+  }
+});
+
+it.each([
+  ["en-US", "Try about 20 rows per file.", "Shorten the row and upload it again."],
+  ["zh-CN", "建议每个文件约 20 行。", "请缩短该行内容后重新上传。"],
+])("shows safe size guidance after reopening settings in %s", (locale, batch, single) => {
+  localStorage.setItem("flow:locale", locale);
+  try {
+    const failed: ImportJob = { ...running, status: "failed", error: "This import exceeds the transaction limit. No issues were imported." };
+    const jobs = [
+      { ...failed, suggestedRows: 20 },
+      { ...failed, id: "single", error: "This row exceeds the transaction limit. Shorten the row and upload it again." },
+      { ...failed, id: "other", error: "private database detail" },
+    ];
+    openImports(jobs).unmount();
+    openImports(jobs);
+    expect(screen.getByText(batch, { exact: false })).toBeVisible();
+    expect(screen.getByText(single, { exact: false })).toBeVisible();
+    expect(screen.queryByText(/private database detail/)).toBeNull();
+  } finally {
+    localStorage.removeItem("flow:locale");
+  }
+});
+
+it("reports a refused commit once and keeps the mapping open", async () => {
+  const reason = "This change exceeds the configured transaction limit. Nothing was changed. Upload a smaller file.";
+  const show = vi.spyOn(toast, "error").mockReturnValue("size");
+  try {
+    request.mockResolvedValueOnce(Response.json({ ...running, status: "mapping", headers: ["title"], rows: [{ title: "A" }] }))
+      .mockResolvedValueOnce(Response.json({ error: reason, code: "INVALID_INPUT" }, { status: 413 }));
+    const { container } = openImports([]);
+    await act(async () => { fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], "issues.csv")] } }); });
+    const submit = screen.getByRole("button", { name: "Import 1 issue" });
+    await act(async () => { fireEvent.click(submit); });
+    await advance(5000);
+    expect(show).toHaveBeenCalledWith(reason);
+    expect(submit).toBeVisible();
+    expect(request).toHaveBeenCalledTimes(2);
+  } finally {
+    show.mockRestore();
   }
 });

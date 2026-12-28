@@ -923,6 +923,11 @@ dialect	./cmd/server	TestImportHandoffSource
 dialect	./cmd/server	TestImportMultipartSourceHold
 dialect	./cmd/server	TestImportRecoveryAfterRestart
 dialect	./cmd/server	TestImportRecoveryIdleSweep
+dialect	./cmd/server	TestImportSizeCSVBoundary
+dialect	./cmd/server	TestImportSizeFailureReload
+dialect	./cmd/server	TestImportSizeMapping
+dialect	./cmd/server	TestImportSizePreviewAndCreateKey
+dialect	./cmd/server	TestImportSizeUncertainPreviewKeepsKey
 dialect	./cmd/server	TestImportWorkerAttempt
 dialect	./cmd/server	TestImportedTeamAggregateCollision
 dialect	./cmd/server	TestInboxFollowsCurrentAccess
@@ -1337,6 +1342,7 @@ dialect	./cmd/server	TestMetadataSearchHTTPDifferential
 dialect	./cmd/server	TestMigrationPreviewRetriesDirectoryRead
 dialect	./cmd/server	TestMigrationReadsBeforeDelivery
 dialect	./cmd/server	TestMigrationReportsMissingMappingDestination
+dialect	./cmd/server	TestMigrationSizeExecute
 dialect	./cmd/server	TestMilestoneConcurrentEditors
 dialect	./cmd/server	TestMilestoneSuspendedLead
 dialect	./cmd/server	TestMissedChangesReachEveryStream

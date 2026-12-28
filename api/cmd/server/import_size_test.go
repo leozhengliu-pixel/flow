@@ -1,0 +1,246 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+const importTestBytes = 1 << 20
+
+func importSizeFixture(t *testing.T) scalePlatformFixture {
+	t.Helper()
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	config.MaxTransactionBytes = importTestBytes
+	config.SearchIndexMaxChars = 0
+	return resourceAccessScaleFixture(t, openScaleServerTestStore(t, config))
+}
+
+func sizePreview(t *testing.T, ctx context.Context, f scalePlatformFixture, path, name, body, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	var buf bytes.Buffer
+	form := multipart.NewWriter(&buf)
+	part, err := form.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := draftRequest(ctx, f, f.admin, http.MethodPost, path, buf.String())
+	r.Header.Set("Content-Type", form.FormDataContentType())
+	if key != "" {
+		r.Header.Set("Idempotency-Key", key)
+	}
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, r)
+	return w
+}
+
+func checkImportSizeRefusal(t *testing.T, status int, body apiErrorBody, bundle bool) {
+	t.Helper()
+	if status != http.StatusRequestEntityTooLarge || body.Code != apiErrorInvalidInput || body.Type != apiErrorInvalidInput || !strings.Contains(body.Error, "transaction limit") {
+		t.Fatalf("expected size refusal, got HTTP %d %+v", status, body)
+	}
+	if bundle && (!strings.Contains(body.Error, "self-contained") || strings.Contains(body.Error, "row")) {
+		t.Fatalf("expected bundle guidance, got %q", body.Error)
+	}
+}
+
+func TestImportSizePreviewAndCreateKey(t *testing.T) {
+	f := importSizeFixture(t)
+	large := strings.Repeat("x", importTestBytes)
+	for _, tc := range []struct{ path, name, large, small string }{
+		{"/api/imports/preview", "issues.csv", "title,details\nA," + large, "title,details\nA,small"},
+		{"/api/migrations/preview", "bundle.json", `{"workspace":{"id":"source"},"issues":[{"id":"a","title":"A","description":"` + large + `"}]}`, `{"workspace":{"id":"source"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{"", "preview"} {
+				w := sizePreview(t, t.Context(), f, tc.path, tc.name, tc.large, key)
+				var refusal apiErrorBody
+				if err := json.Unmarshal(w.Body.Bytes(), &refusal); err != nil {
+					t.Fatal(err)
+				}
+				checkImportSizeRefusal(t, w.Code, refusal, tc.name == "bundle.json")
+			}
+			if w := sizePreview(t, t.Context(), f, tc.path, tc.name, tc.small, "preview"); w.Code != http.StatusCreated {
+				t.Fatalf("smaller preview with same key returned %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestImportSizeUncertainPreviewKeepsKey(t *testing.T) {
+	f := importSizeFixture(t)
+	var inserted, lost atomic.Bool
+	ctx := store.WithSQLStatementObserver(t.Context(), func(q string) {
+		if strings.Contains(q, "INSERT INTO domain_events(") {
+			inserted.Store(true)
+		}
+	})
+	restore := f.repository.SetObservedCommitAnswerForTesting(func() error {
+		if inserted.Load() && !lost.Swap(true) {
+			return store.ErrTransactionWriteBudget
+		}
+		return nil
+	})
+	preview := func(ctx context.Context) *httptest.ResponseRecorder {
+		return sizePreview(t, ctx, f, "/api/imports/preview", "issues.csv", "title\nA", "uncertain")
+	}
+	first := preview(ctx)
+	restore()
+	if !lost.Load() || first.Code < 500 {
+		t.Fatalf("lost=%v, HTTP %d", lost.Load(), first.Code)
+	}
+	if w := preview(t.Context()); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), createPendingMessage) {
+		t.Fatalf("expected pending receipt, HTTP %d", w.Code)
+	}
+}
+
+func TestMigrationSizeExecute(t *testing.T) {
+	f := importSizeFixture(t)
+	bundle := domain.MigrationBundle{Workspace: domain.Workspace{ID: "source"}}
+	for i := range 40 {
+		bundle.Issues = append(bundle.Issues, domain.Issue{ID: fmt.Sprint(i), Title: "Imported", Description: strings.Repeat("a", 15000), State: f.data.States[0], Team: f.data.Teams[0]})
+	}
+	w := sizePreview(t, t.Context(), f, "/api/migrations/preview", "bundle.json", string(jsonSnapshot(bundle)), "")
+	var job domain.MigrationJob
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+		t.Fatalf("preview HTTP %d", w.Code)
+	}
+	url := f.host.URL + "/api/migrations/" + job.ID
+	ws := f.data.Workspace.URLKey
+	refusal := authRequest[apiErrorBody](t, f.admin, http.MethodPost, url+"/execute", map[string]string{"target": "flow", "targetTeamId": f.data.Teams[0].ID}, ws, http.StatusRequestEntityTooLarge)
+	checkImportSizeRefusal(t, http.StatusRequestEntityTooLarge, refusal, true)
+	if got := authRequest[domain.MigrationJob](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK); got.Status != "mapping" {
+		t.Fatalf("status %s", got.Status)
+	}
+}
+
+func TestImportSizeMapping(t *testing.T) {
+	f := importSizeFixture(t)
+	ws := f.data.Workspace.URLKey
+	for _, format := range []string{"csv", "json"} {
+		t.Run(format, func(t *testing.T) {
+			details := strings.Repeat("x", 600<<10)
+			body := "title,notes,short\nA," + details + ",ok"
+			if format == "json" {
+				body = `[{"title":"A","notes":"` + details + `","short":"ok"}]`
+			}
+			w := sizePreview(t, t.Context(), f, "/api/imports/preview", "issues."+format, body, "")
+			var job domain.ImportJob
+			if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+				t.Fatalf("preview HTTP %d", w.Code)
+			}
+			url := f.host.URL + "/api/imports/" + job.ID
+			input := importCommitInput{TeamID: f.data.Teams[0].ID, Mapping: map[string]string{"title": "title", "description": "notes"}}
+			refusal := authRequest[apiErrorBody](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusRequestEntityTooLarge)
+			checkImportSizeRefusal(t, http.StatusRequestEntityTooLarge, refusal, false)
+			if !strings.Contains(refusal.Error, "Shorten") {
+				t.Fatalf("single row: %s", refusal.Error)
+			}
+			if got := authRequest[domain.ImportJob](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK); got.Status != "mapping" {
+				t.Fatalf("status %s", got.Status)
+			}
+			input.Mapping["description"] = strings.Repeat("d", importTestBytes)
+			checkImportSizeRefusal(t, http.StatusRequestEntityTooLarge, authRequest[apiErrorBody](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusRequestEntityTooLarge), false)
+			input.Mapping["description"] = "short"
+			authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
+			if got := waitSizeImport(t, f, job.ID); got.Status != "completed" || got.Imported != 1 {
+				t.Fatalf("remapped status %s imported %d", got.Status, got.Imported)
+			}
+		})
+	}
+}
+
+func waitSizeImport(t *testing.T, f scalePlatformFixture, id string) domain.ImportJob {
+	t.Helper()
+	return waitForImport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.host.Config.Handler.ServeHTTP(w, draftRequest(r.Context(), f, f.admin, r.Method, r.URL.Path, ""))
+	}), id)
+}
+
+func TestImportSizeCSVBoundary(t *testing.T) {
+	f := importSizeFixture(t)
+	ws := f.data.Workspace.URLKey
+	input := importCommitInput{TeamID: f.data.Teams[0].ID, Mapping: map[string]string{"title": "title", "description": "body"}}
+	for _, tc := range []struct {
+		name              string
+		rows, width, want int
+	}{
+		{"below", 1, 500 << 10, http.StatusAccepted},
+		{"above", 40, 15000, http.StatusRequestEntityTooLarge},
+		{"issue records", 160, 2000, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := "title,body\n" + strings.Repeat("A,"+strings.Repeat("x", tc.width)+"\n", tc.rows)
+			w := sizePreview(t, t.Context(), f, "/api/imports/preview", "issues.csv", body, "")
+			var job domain.ImportJob
+			if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+				t.Fatalf("preview HTTP %d", w.Code)
+			}
+			url := f.host.URL + "/api/imports/" + job.ID + "/commit"
+			if tc.want == http.StatusAccepted {
+				authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url, input, ws, tc.want)
+				if got := waitSizeImport(t, f, job.ID); got.Status != "completed" || got.Imported != tc.rows {
+					t.Fatalf("status %s imported %d", got.Status, got.Imported)
+				}
+			} else {
+				checkImportSizeRefusal(t, tc.want, authRequest[apiErrorBody](t, f.admin, http.MethodPost, url, input, ws, tc.want), false)
+			}
+		})
+	}
+}
+
+func TestImportSizeFailureReload(t *testing.T) {
+	f := importSizeFixture(t)
+	ws := f.data.Workspace.URLKey
+	input := importCommitInput{TeamID: f.data.Teams[0].ID, Mapping: map[string]string{"title": "title", "description": "body", "sourceId": "id"}}
+	var body strings.Builder
+	body.WriteString("title,body,id\n")
+	for i := range 40 {
+		fmt.Fprintf(&body, "A,%s,%d\n", strings.Repeat("x", 15000), i)
+	}
+	w := sizePreview(t, t.Context(), f, "/api/imports/preview", "issues.csv", body.String(), "")
+	var job domain.ImportJob
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+		t.Fatalf("preview HTTP %d", w.Code)
+	}
+	url := f.host.URL + "/api/imports/" + job.ID
+	authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
+	if got := waitSizeImport(t, f, job.ID); got.Status != "failed" {
+		t.Fatalf("status %s", got.Status)
+	}
+	if err := f.repository.ReloadWorkspace(workspaceFixtureContext(t.Context()), ws); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		Status, Error           string
+		SuggestedRows, Imported int
+	}
+	got := authRequest[result](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+	if got.Status != "failed" || got.Error != "This import exceeds the transaction limit. No issues were imported." || got.Imported != 0 || got.SuggestedRows != 20 {
+		t.Fatalf("after reload: %+v", got)
+	}
+	if retry := authRequest[result](t, f.admin, http.MethodPost, url+"/retry", nil, ws, http.StatusOK); retry.Error != "" || retry.SuggestedRows != 0 {
+		t.Fatalf("stale guidance: %+v", retry)
+	}
+	input.Mapping["description"] = "ignored"
+	authRequest[domain.ImportJob](t, f.admin, http.MethodPost, url+"/commit", input, ws, http.StatusAccepted)
+	if done := waitSizeImport(t, f, job.ID); done.Imported != 40 {
+		t.Fatalf("expected all source IDs available, imported %d", done.Imported)
+	}
+}

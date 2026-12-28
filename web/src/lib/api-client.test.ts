@@ -30,6 +30,15 @@ describe('requestRetryingBusy', () => {
     expect(send.mock.calls[0][1]?.signal?.aborted).toBe(true)
   })
 
+  it.each(['/api/migrations/preview', '/api/imports/preview', '/api/migrations/job/execute'])('does not repeat a 413 from %s', async url => {
+    const send = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ error: 'Too large', code: 'INVALID_INPUT' }, { status: 413 }))
+    const result = request(url, { method: 'POST', body: new FormData() })
+    const rejected = expect(result).rejects.toMatchObject({ status: 413 })
+    await vi.advanceTimersByTimeAsync(5000)
+    await rejected
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   it('waits the Retry-After the server names and tries again', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(busy('2')).mockResolvedValueOnce(ok({ workspace: 'acme' }))
     const result = requestRetryingBusy<{ workspace: string }>('/api/issue-records/bootstrap')
