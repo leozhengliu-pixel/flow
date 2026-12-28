@@ -52,19 +52,46 @@ describe('editing a saved view', () => {
   })
 
   describe.each(['issues', 'projects'] as const)('%s list', resource => {
-    function editor(overrides: Partial<SavedView> = {}) {
+    function editor(overrides: Partial<SavedView> = {}, labelGroups?: BootstrapData['labelGroups']) {
       const { data, savedView } = setup({ resource, description: 'Old', ...overrides })
+      if (labelGroups) data.labelGroups = labelGroups
       const update = vi.fn().mockResolvedValue(savedView)
       const view = (name: string, description: string, changes?: Partial<SavedView>) => {
         const props = { savedView: { ...savedView, name, description, ...changes }, editingView: true, onUpdateSavedView: update }
         return resource === 'issues' ? page(data, props) : <I18nProvider>
-          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} {...props}/>
+          <ProjectsPage projects={[]} users={data.users} teams={data.teams} workspaceKey={data.workspace.urlKey} customerData={data} labelGroups={data.labelGroups} {...props}/>
         </I18nProvider>
       }
-      const { rerender } = render(view(savedView.name, savedView.description))
-      return { update, receive: (changes: Partial<SavedView>) => rerender(view(savedView.name, savedView.description, changes)), refresh: (text: string) => rerender(view(text, text)),
+      const { rerender, unmount } = render(view(savedView.name, savedView.description))
+      return { update, unmount, receive: (changes: Partial<SavedView>) => rerender(view(savedView.name, savedView.description, changes)), refresh: (text: string) => rerender(view(text, text)),
         name: screen.getByLabelText('View name'), description: screen.getByLabelText('Description (optional)') }
     }
+
+    it.each(['grouping', 'subGrouping'])('saves the selected label group and its kind for %s', async level => {
+      const user = userEvent.setup()
+      const issues = resource === 'issues'
+      const key = issues ? 'workspace:issue-explorer:view:view-1:display' : 'flow:projects:view:workspace:workspace:view-1'
+      const id = level === 'grouping' ? 'labelGroupId' : 'subLabelGroupId'
+      const kind = issues ? 'labelGroup' : 'Label group'
+      const groups = ['Stage', 'Type'].map(name => ({ name, id: name, color: '#123456', createdAt: '', resourceType: issues ? 'issue' as const : 'project' as const }))
+      const display = { grouping: issues ? 'priority' : 'Priority', [level]: issues ? 'status' : 'Status', properties: [], showEmptyGroups: true }
+      localStorage.setItem(key, JSON.stringify({ ...display, [level]: kind, [id]: 'Stage', showEmptyGroups: false }))
+      const open = async (display: SavedView['display']) => {
+        const card = editor({ display }, groups)
+        await user.click(within(card.name.closest('section')!).getByRole('button', { name: 'Display options' }))
+        return card
+      }
+      const { update, unmount } = await open(display)
+      await user.click(screen.getByText('Stage').closest<HTMLElement>('[role="combobox"]')!)
+      await user.click(screen.getByRole('option', { name: 'Type' }))
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Save' }))
+      expect(update).toHaveBeenCalledExactlyOnceWith('view-1', { display: { ...display, [level]: kind, [id]: 'Type' } })
+      unmount()
+      localStorage.removeItem(key)
+      await open(update.mock.calls[0][1].display)
+      expect(screen.getByText('Type').closest('[role="combobox"]')).toBeVisible()
+    })
 
     it('saves the personal sort field when reversing its direction', async () => {
       const user = userEvent.setup()

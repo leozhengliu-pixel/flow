@@ -6,13 +6,17 @@ export function savedViewEdits(view: SavedView, opened: SavedViewMutationInput, 
   for (const key of ['name', 'description', 'icon', 'color'] as const) if (draft[key] !== current[key]) patch[key] = draft[key]
   if (JSON.stringify(opened.filters) !== JSON.stringify(draft.filters)) patch.filters = draft.filters
   const direction = view.resource === 'projects' ? 'orderingDirection' : 'orderDirection'
-  for (const key of Object.keys({ ...opened.display, ...draft.display })) {
-    if (JSON.stringify(opened.display?.[key]) === JSON.stringify(draft.display?.[key])) continue
-    const display = patch.display ??= { ...view.display }
-    if (key === 'ordering' || key === direction) {
-      display.ordering = draft.display?.ordering
-      display[direction] = draft.display?.[direction]
-    } else display[key] = draft.display?.[key]
-  }
+  const changes = displayEdits(opened.display, draft.display, direction)
+  if (Object.keys(changes).length) patch.display = { ...view.display, ...changes }
   return patch
+}
+
+function displayEdits(opened: SavedView['display'] = {}, draft: SavedView['display'] = {}, direction: string) {
+  const changes: SavedView['display'] = {}
+  const pairs = [['ordering', direction], ['grouping', 'labelGroupId'], ['subGrouping', 'subLabelGroupId']]
+  for (const key of Object.keys({ ...opened, ...draft })) {
+    if (JSON.stringify(opened[key]) === JSON.stringify(draft[key])) continue
+    for (const field of pairs.find(pair => pair.includes(key)) ?? [key]) changes[field] = draft[field]
+  }
+  return changes
 }
