@@ -161,6 +161,11 @@ func (f referenceFixture) measure(t *testing.T, rec *telemetry.Recorder, r *http
 	counts := map[string]int{}
 	driver := map[string]time.Duration{}
 	var mu sync.Mutex
+	type versionRead struct {
+		query string
+		args  []any
+	}
+	var reads []versionRead
 	var last time.Duration
 	group := "other"
 	split := func() {
@@ -170,12 +175,15 @@ func (f referenceFixture) measure(t *testing.T, rec *telemetry.Recorder, r *http
 	}
 	if observe {
 		ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
-		ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+		ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			mu.Lock()
 			defer mu.Unlock()
 			split()
 			group = referenceSQLGroup(q)
 			counts[group]++
+			if group == "versions" {
+				reads = append(reads, versionRead{q, slices.Clone(args)})
+			}
 		})
 	}
 	w := httptest.NewRecorder()
@@ -188,13 +196,15 @@ func (f referenceFixture) measure(t *testing.T, rec *telemetry.Recorder, r *http
 		mu.Lock()
 		defer mu.Unlock()
 		split()
-		// The full directory was counted at setup. Every coverage SELECT
-		// returns one scalar. Check the actual version cardinality separately.
+		// Coverage is a scalar. Count the rows of the actual version
+		// statements on the unchanged fixture outside the timed interval.
 		var versions int
-		if strings.HasPrefix(r.URL.Path, "/api/sync/") {
-			if err := f.db.QueryRow("SELECT COUNT(*) FROM record_versions WHERE workspace_key=? AND field='issues' AND record_key>=? AND record_key<=?", f.data.Workspace.URLKey, referenceIssue(0), referenceIssue(size-1)).Scan(&versions); err != nil {
+		for _, read := range reads {
+			var n int
+			if err := f.db.QueryRow("SELECT COUNT(*) FROM ("+read.query+") AS version_rows", read.args...).Scan(&n); err != nil {
 				t.Fatal(err)
 			}
+			versions += n
 		}
 		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
 		t.Logf("%s %s size=%d tx=%d statements=%v rows(directory/coverage/versions)=%d/%d/%d driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", r.Method, r.URL.Path, size, tx.Load(), counts, counts["directory"]*len(f.people), counts["coverage"], versions, driver, wait, wall-last-wait, wall)
