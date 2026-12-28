@@ -558,11 +558,16 @@ func TestReplacementMetadataLockOrder(t *testing.T) {
 // Hold a full cooldown rollover just before its issue scan. A second store's
 // scoped tick must wait on the first cycle, before it can select any issues.
 func TestSettingsRepairRolloverOrder(t *testing.T) {
-	t.Run("two-stores", func(t *testing.T) { settingsRepairRolloverOrder(t, false) })
-	t.Run("expected-epoch", func(t *testing.T) { settingsRepairRolloverOrder(t, true) })
+	for _, mode := range []string{"two-stores", "expected-epoch", "unchanged-epoch", "lower-extra"} {
+		t.Run(mode, func(t *testing.T) { settingsRepairRolloverOrder(t, mode) })
+	}
 }
 
-func settingsRepairRolloverOrder(t *testing.T, expected bool) {
+func settingsRepairRolloverOrder(t *testing.T, mode string) {
+	earlyExtra := "c-extra"
+	if mode == "lower-extra" {
+		earlyExtra = "0-extra"
+	}
 	f := journalScaleDatabase(t)
 	ws, now := f.data.Workspace.URLKey, utcDay(time.Now().UTC())
 	from, to := "a-source", "b-target"
@@ -574,9 +579,9 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 			{ID: to, TeamID: team.ID, Number: 2, Status: "upcoming", StartsAt: now.AddDate(0, 0, 7), EndsAt: now.AddDate(0, 0, 13)},
 		}
 		d.Issues = []domain.Issue{{ID: "open", Identifier: "ROLL-1", Number: 1, Title: "Open", Version: 1, Team: team, State: d.States[0], Creator: d.Viewer, CycleID: &from, CreatedAt: now.AddDate(0, 0, -3), UpdatedAt: now}}
-		if expected {
+		if mode != "two-stores" {
 			// Deliberately leave two destinations outside the declared scope.
-			for i, id := range []string{"d-extra", "c-extra", "d-extra"} {
+			for i, id := range []string{"d-extra", earlyExtra, "d-extra"} {
 				if i < 2 {
 					d.Cycles = append(d.Cycles, domain.Cycle{ID: id, TeamID: team.ID, Number: 3 + i, Status: "upcoming"})
 				}
@@ -590,22 +595,23 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 		t.Fatal(err)
 	}
 	full := scaleIssuePersistenceView(t, f, true, false)
-	peer := scaleIssuePersistenceView(t, f, true, false)
 	ctx, cancel := context.WithTimeout(ContextWithCycleScheduleMaintenance(scaleResourceOutputContext(t), now), 30*time.Second)
 	defer cancel()
 	ctx = WithMutationScope(ctx, MutationScope{Resolve: func(d domain.Bootstrap) MutationScope {
 		return MutationScope{Retires: []RecordKey{{"cycles", to}, {"cycles", from}}, IssueColumns: []IssueColumnScope{{Column: "cycle_id", Values: []string{from, to}}}}
 	}})
 	move := func(d *domain.Bootstrap) (string, error) {
-		d.Cycles[0].Status = "completed"
-		d.Cycles[0].UpdatedAt = now
+		if mode != "unchanged-epoch" {
+			d.Cycles[0].Status = "completed"
+			d.Cycles[0].UpdatedAt = now
+		}
 		for i := range d.Issues {
 			id := to
 			switch d.Issues[i].ID {
 			case "extra-0", "extra-2":
 				id = "d-extra"
 			case "extra-1":
-				id = "c-extra"
+				id = earlyExtra
 			}
 			d.Issues[i].CycleID, d.Issues[i].UpdatedAt = &id, now
 		}
@@ -625,22 +631,29 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 	if err := run(bad); !errors.Is(err, ErrResourceAccessChanged) {
 		t.Fatalf("stale epoch: %v", err)
 	}
-	if expected {
-		epoch, err := f.AuthzEpoch(ctx, f.data.Workspace.ID)
-		if err != nil {
-			t.Fatal(err)
+	if mode != "two-stores" {
+		if mode != "lower-extra" {
+			epoch, err := f.AuthzEpoch(ctx, f.data.Workspace.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx = WithExpectedAuthzEpoch(ctx, epoch)
 		}
 		var fields, scans int
 		var extra []string
-		check := WithSQLStatementArgsObserverForTesting(WithExpectedAuthzEpoch(ctx, epoch), func(q string, args []any) {
+		check := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 			if strings.HasPrefix(q, "SELECT record_key FROM workspace_metadata_records ") && strings.HasSuffix(q, " FOR UPDATE") && len(args) >= 2 && args[1] == "cycles" {
 				fields++
-				if len(args) != 2 || scans != 0 {
-					t.Error("expected one early whole-field lock")
+				valid := len(args) == 2
+				if mode == "lower-extra" {
+					valid = isBatch(q, args)
+				}
+				if !valid || scans != 0 {
+					t.Error("unexpected cycle lock shape or order")
 				}
 			}
 			if strings.Contains(q, "field='cycles' AND record_key=?") {
-				if scans != 0 || !strings.HasSuffix(q, " FOR UPDATE NOWAIT") {
+				if fields != 1 || scans != 0 || !strings.HasSuffix(q, " FOR UPDATE NOWAIT") {
 					t.Error("unexpected target lock order or mode")
 				}
 				extra = append(extra, args[1].(string))
@@ -652,7 +665,7 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 		if err := run(check); err != nil {
 			t.Fatal(err)
 		}
-		if f.dialect != "sqlite" && (fields != 1 || scans != 1 || !slices.Equal(extra, []string{"c-extra", "d-extra"})) {
+		if f.dialect != "sqlite" && (fields != 1 || scans != 1 || !slices.Equal(extra, []string{earlyExtra, "d-extra"})) {
 			t.Fatalf("fields=%d scans=%d extras=%v", fields, scans, extra)
 		}
 	} else if f.dialect == "sqlite" {
@@ -660,6 +673,7 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 			t.Fatal(err)
 		}
 	} else {
+		peer := scaleIssuePersistenceView(t, f, true, false)
 		wait := fixtureLockWait(t, ctx, full)
 		held, release, done, other := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 		var firstErr, secondErr error
@@ -723,6 +737,11 @@ func settingsRepairRolloverOrder(t *testing.T, expected bool) {
 		}()
 		if firstErr != nil || secondErr != nil || batches != 1 || scans != 1 {
 			t.Fatalf("full=%v scoped=%v batches=%d scans=%d", firstErr, secondErr, batches, scans)
+		}
+	}
+	if mode != "two-stores" {
+		if issue, err := full.IssueRecord(t.Context(), ws, "extra-1"); err != nil || optionalString(issue.CycleID) != earlyExtra {
+			t.Fatalf("extra cycle=%q err=%v", optionalString(issue.CycleID), err)
 		}
 	}
 	if issue, err := full.IssueRecord(t.Context(), ws, "open"); err != nil || optionalString(issue.CycleID) != to {
