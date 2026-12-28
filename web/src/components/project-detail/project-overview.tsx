@@ -96,7 +96,7 @@ export function ProjectOverview({ issueData, issueSummary, project, projects, pr
     <section className="project-overview__intro">
       <ViewIconPicker surface="page" color={project.color} icon={normalizeProjectIcon(project.icon)} onChange={visual => void save(visual)} triggerClassName="project-overview__icon"/>
       <ProjectEditableText ariaLabel="Project name" className="project-overview__name" placeholder="Project name" value={project.name} wrap onCommit={name => saveText({ name })}/>
-      <ProjectEditableText ariaLabel="Project summary" className="project-overview__summary" placeholder="Add a short summary…" value={project.summary} onCommit={summary => saveText({ summary })}/>
+      <ProjectEditableText allowEmpty ariaLabel="Project summary" className="project-overview__summary" placeholder="Add a short summary…" value={project.summary} onCommit={summary => saveText({ summary })}/>
       <div className="project-overview__property-section">
         <h3>Properties</h3>
         <div className="project-overview__properties">
@@ -286,10 +286,10 @@ function MilestoneDescription({ value, placeholder, onCommit }: { value: string;
   return <MentionTextField ariaLabel="Milestone description" className="project-overview__milestone-description" {...draft} placeholder={placeholder} value={value}/>
 }
 
-function ProjectEditableText({ ariaLabel, autoFocus, className, onCommit, onDone, placeholder, value, wrap }: { ariaLabel: string; autoFocus?: boolean; className: string; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
+function ProjectEditableText({ allowEmpty, ariaLabel, autoFocus, className, onCommit, onDone, placeholder, value, wrap }: { allowEmpty?: boolean; ariaLabel: string; autoFocus?: boolean; className: string; onCommit: (value: string) => Promise<void>; onDone?: () => void; placeholder: string; value: string; wrap?: boolean }) {
   const input = useBlurText(value, onCommit, onDone
     ? { blurOnEnter: true, escape: 'cancel', done: onDone }
-    : { allowEmpty: true, blurOnEnter: wrap })
+    : { allowEmpty, blurOnEnter: wrap })
   const props = { 'aria-label': ariaLabel, autoFocus, className, placeholder, ...input }
   return wrap ? <textarea rows={1} {...props}/> : <input {...props}/>
 }

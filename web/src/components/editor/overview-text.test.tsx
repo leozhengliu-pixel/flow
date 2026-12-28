@@ -238,7 +238,7 @@ it.each(fields)('saves a return to the previous %s across a late confirmation', 
   expect(read()).toBe('Latest')
 })
 
-it.each([...descriptions, 'Project summary'])('keeps %s cleared while a save is pending', async label => {
+it.each([...descriptions, 'Project summary', 'Initiative summary'])('keeps %s cleared while a save is pending', async label => {
   const { type, blur, refresh, read, writes } = await editField(label, '')
   type('Temporary')
   await blur()
@@ -251,4 +251,20 @@ it.each([...descriptions, 'Project summary'])('keeps %s cleared while a save is 
   type('Final')
   await blur()
   expect(writes()).toEqual(['Temporary', '', 'Final'])
+})
+
+it.each(['Project name', 'Initiative name', 'Project summary', 'Initiative summary'])('checks whether %s can be cleared', async label => {
+  const { type, refresh, read, writes, blur } = await editField(label)
+  const summary = label.endsWith('summary')
+  type('   ')
+  refresh('Renamed')
+  await blur()
+  expect(writes()).toEqual(summary ? [''] : [])
+  expect(read()).toBe(summary ? '' : 'Renamed')
+  if (summary) refresh('')
+  type('')
+  await blur()
+  expect(writes()).toEqual(summary ? [''] : [])
+  refresh('Latest')
+  expect(read()).toBe('Latest')
 })
