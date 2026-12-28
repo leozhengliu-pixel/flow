@@ -14,6 +14,17 @@ import (
 	"flow/api/internal/store"
 )
 
+func waitForInstalledKeyUse(t *testing.T, repo *store.SQLiteStore, workspace, token string) {
+	t.Helper()
+	hash := secretHash(token)
+	streamWait(t, "installed credential use", func() bool {
+		metadata, ok := repo.WorkspaceMetadataFields(workspace, "apiKeys")
+		return ok && slices.ContainsFunc(metadata.APIKeys, func(key domain.APIKey) bool {
+			return key.SecretHash == hash && key.LastUsedAt != nil
+		})
+	})
+}
+
 func TestScaleDocumentAccessPermissionsGolden(t *testing.T) {
 	for driver, repo := range scaleServerTestStores(t) {
 		t.Run(driver, func(t *testing.T) {
@@ -90,20 +101,7 @@ func TestScaleDocumentAccessPermissionsGolden(t *testing.T) {
 					if principal.token != "" {
 						// Let the first request's activity write settle before checking the read matrix.
 						resourceAccessScaleRead(t, f, principal.client, principal.token, http.MethodGet, base, workspace)
-						hash := secretHash(principal.token)
-						deadline := time.Now().Add(2 * time.Second)
-						for {
-							metadata, _ := repo.WorkspaceMetadataFields(workspace, "apiKeys")
-							if slices.ContainsFunc(metadata.APIKeys, func(key domain.APIKey) bool {
-								return key.SecretHash == hash && key.LastUsedAt != nil
-							}) {
-								break
-							}
-							if time.Now().After(deadline) {
-								t.Fatal("credential telemetry did not settle")
-							}
-							time.Sleep(time.Millisecond)
-						}
+						waitForInstalledKeyUse(t, repo, workspace, principal.token)
 					}
 					read := func(t *testing.T, path string, want int) []byte {
 						t.Helper()

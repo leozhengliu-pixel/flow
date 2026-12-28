@@ -256,6 +256,10 @@ func TestWorkspaceReadAgentRun(t *testing.T) {
 		if before.Code != http.StatusOK || !strings.Contains(before.Body.String(), task.ID) {
 			t.Fatalf("expected a nonempty poll, status %d", before.Code)
 		}
+		// Finish the first poll's key use before preparing the revoking peer.
+		if err := s.store.DrainCredentialActivity(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		if err := f.peers.stores[1].ReloadWorkspace(t.Context(), f.key); err != nil {
 			t.Fatal(err)
 		}

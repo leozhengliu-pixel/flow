@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -98,20 +97,7 @@ func TestScalePermissionDifferentialRecordHydrationPermissions(t *testing.T) {
 				t.Run(principal.name, func(t *testing.T) {
 					if principal.token != "" {
 						_ = resourceAccessScaleRead(t, f, principal.client, principal.token, http.MethodGet, "/api/bootstrap", workspace)
-						deadline := time.Now().Add(2 * time.Second)
-						for {
-							keys, _ := repo.WorkspaceMetadataFields(workspace, "apiKeys")
-							settled := slices.ContainsFunc(keys.APIKeys, func(key domain.APIKey) bool {
-								return key.SecretHash == secretHash(principal.token) && key.LastUsedAt != nil
-							})
-							if settled {
-								break
-							}
-							if time.Now().After(deadline) {
-								t.Fatal("credential telemetry did not settle")
-							}
-							time.Sleep(time.Millisecond)
-						}
+						waitForInstalledKeyUse(t, repo, workspace, principal.token)
 					}
 					for _, path := range []string{"/api/bootstrap", "/api/issue-records/bootstrap", "/api/projects/old-p15", "/api/projects/p15-secret", "/api/projects/p15-inherited"} {
 						compare(t, principal.client, principal.token, path, workspace)
