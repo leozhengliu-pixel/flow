@@ -57,6 +57,7 @@ type IssueSuggestionWrite struct {
 	// Each attempt checks target presence in the same transaction as cleanup.
 	PruneIssueIDs  []string
 	PresentTargets *map[string]bool
+	PruneProjects  bool
 }
 
 func (s *SQLiteStore) mutateWithSuggestionTargets(ctx context.Context, tx *sqlTx, workspace string, data *domain.Bootstrap, mutate func(*domain.Bootstrap) (string, error)) (string, error) {
@@ -598,6 +599,10 @@ func (s *SQLiteStore) mutateBoundedIssueSuggestions(ctx context.Context, workspa
 		}
 		if data.Workspace.ID != baseStamp.workspaceID {
 			return ErrResourceAccessChanged
+		}
+		// Project cleanup reads archive state from this attempt's installed copy.
+		if input.PruneProjects && (stored.behind.Load() || stored.Stamp() != baseStamp) {
+			return errMutationCopyStale
 		}
 		moving := renumber && tx.dialect != "sqlite"
 		var root, attached []string

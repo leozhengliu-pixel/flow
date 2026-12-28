@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -562,6 +563,77 @@ func TestScaleTriageSuggestionStateWriterOutcomes(t *testing.T) {
 	}
 	// Team acceptances that move the issue are covered by
 	// TestScaleTeamMoveAcceptDifferential.
+}
+
+func TestTriageProjectRestoredDuringPrune(t *testing.T) {
+	f := scaleTriageWriterSetup(t)
+	const project = "triage-p-archived"
+	job := store.PostCommitJob{Workspace: f.data.Workspace.URLKey, Subject: "project", IDs: []string{project}}
+	for _, size := range []int{1, 501} {
+		t.Run(fmt.Sprintf("issues=%d", size), func(t *testing.T) {
+			f.editBaseline = func(data *domain.Bootstrap) {
+				data.IssueSuggestions = nil
+				for i := range size {
+					issue := f.visible
+					issue.ID, issue.Number = fmt.Sprintf("prune-%03d", i), 5000+i
+					issue.Identifier = fmt.Sprintf("%s-%d", issue.Team.Key, issue.Number)
+					issue.SuggestedProjectIDs = []string{project}
+					data.Issues = append(data.Issues, issue)
+					data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{
+						ID: "suggestion-" + issue.ID, IssueID: issue.ID, Type: "project", SuggestedProjectID: project, State: "active", CreatedAt: issue.CreatedAt,
+					})
+				}
+			}
+			// The cleanup replica receives no peer events from the restoring server.
+			service := f.reset(t, "reopened")
+			restored := false
+			restore := func() {
+				t.Helper()
+				if err := f.repository.ReloadWorkspace(t.Context(), job.Workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), job.Workspace, "test.restore", project, nil, func(data *domain.Bootstrap) error {
+					p, err := fullProjectByID(data, project)
+					if err != nil {
+						return err
+					}
+					p.ArchivedAt = nil
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				restored = true
+			}
+			prunes := 0
+			service.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type == "issue.suggestions_pruned" {
+					prunes++
+					if size > 500 && prunes == 1 {
+						restore()
+					}
+				}
+			})
+			stale := postCommitStaleSuggestion(job)
+			attempts := store.IssueSuggestionWriteAttemptsForTesting()
+			err := service.pruneIssueSuggestionTargets(t.Context(), job, func(item domain.IssueSuggestion) bool {
+				if size == 1 && !restored && stale(item) {
+					restore()
+				}
+				return stale(item)
+			})
+			attempts = store.IssueSuggestionWriteAttemptsForTesting() - attempts
+			if err != nil || !restored || prunes != size/500 || attempts < int64(prunes+2) {
+				t.Fatalf("restore=%t committed batches=%d attempts=%d err=%v", restored, prunes, attempts, err)
+			}
+			last := fmt.Sprintf("prune-%03d", size-1)
+			if rows := f.storedSuggestions(t); len(rows) != 1 || rows[0].IssueID != last || rows[0].SuggestedProjectID != project {
+				t.Fatalf("expected only the restored suggestion for %s, got %d rows", last, len(rows))
+			}
+			if issue, err := f.repository.IssueRecord(t.Context(), job.Workspace, last); err != nil || !slices.Equal(issue.SuggestedProjectIDs, []string{project}) {
+				t.Fatalf("remaining project targets=%v err=%v", issue.SuggestedProjectIDs, err)
+			}
+		})
+	}
 }
 
 func TestScaleTriagePruneWriterOutcomes(t *testing.T) {

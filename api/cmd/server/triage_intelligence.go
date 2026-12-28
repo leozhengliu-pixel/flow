@@ -163,7 +163,7 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, job store.Post
 			}
 		}
 	}
-	var input store.IssueSuggestionWrite
+	input := store.IssueSuggestionWrite{PruneProjects: job.Subject == "project"}
 	var present map[string]bool
 	if job.Subject == "issue" {
 		input.PruneIssueIDs, input.PresentTargets = job.IDs, &present
