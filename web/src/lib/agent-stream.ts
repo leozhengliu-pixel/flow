@@ -71,7 +71,8 @@ async function streamAgentRequest(url: string, method: 'POST' | 'PATCH', input: 
   const reader = AbortSignal.any([signal, controller.signal])
   let timer: ReturnType<typeof setTimeout> | undefined
   return new Promise<AgentSession>((resolve, reject) => {
-    startingAgentStreams.set(signal, () => {
+    // Until the request is sent, Stop cancels it like any other. Afterwards the reply runs on the server.
+    const dispatched = () => startingAgentStreams.set(signal, () => {
       if (timer !== undefined) return
       reject(new DOMException('Aborted', 'AbortError'))
       timer = setTimeout(abort, 30_000)
@@ -83,7 +84,7 @@ async function streamAgentRequest(url: string, method: 'POST' | 'PATCH', input: 
         abort()
       }
     })
-    readAgentStream(url, method, input, event => { startingAgentStreams.delete(signal); onEvent(event) }, reader).then(resolve, reject).finally(() => {
+    readAgentStream(url, method, input, event => { startingAgentStreams.delete(signal); onEvent(event) }, reader, dispatched).then(resolve, reject).finally(() => {
       startingAgentStreams.delete(signal)
       clearTimeout(timer)
       owner.removeEventListener('abort', abort)
@@ -91,8 +92,8 @@ async function streamAgentRequest(url: string, method: 'POST' | 'PATCH', input: 
   })
 }
 
-async function readAgentStream(url: string, method: 'POST' | 'PATCH', input: unknown, onEvent: (event: AgentStreamEvent) => void, signal?: AbortSignal) {
-  const response = await apiFetch(url, { ...jsonRequest(method, input), signal })
+async function readAgentStream(url: string, method: 'POST' | 'PATCH', input: unknown, onEvent: (event: AgentStreamEvent) => void, signal?: AbortSignal, onDispatch?: () => void) {
+  const response = await apiFetch(url, { ...jsonRequest(method, input), signal, onDispatch })
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
     throw new ApiError(payload?.error || `Request failed: ${response.status}`, response.status, payload?.code, payload?.current)
