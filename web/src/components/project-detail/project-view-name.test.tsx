@@ -2,9 +2,34 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 import { mentionFixture } from '@/components/editor/mentions/mention-fixtures'
+import { toast } from '@/lib/toast'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { DEFAULT_PROJECT_ISSUE_DISPLAY } from './project-issue-display'
 import { ProjectNewView } from './project-issues'
+
+it('reports a refused project view save and a successful retry in Chinese', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  localStorage.setItem('flow:locale', 'zh-CN')
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const success = vi.spyOn(toast, 'success').mockReturnValue(0)
+  onTestFinished(() => {
+    error.mockRestore()
+    success.mockRestore()
+    localStorage.removeItem('flow:locale')
+    vi.unstubAllGlobals()
+  })
+  const data = mentionFixture()
+  const save = vi.fn().mockRejectedValueOnce(new Error('Refused')).mockResolvedValue(data.savedViews[0])
+  const props = { ...data, issueData: data, project: data.projects[0], projectIssues: [], filters: [], display: DEFAULT_PROJECT_ISSUE_DISPLAY,
+    editingView: true, savedView: data.savedViews[0], onUpdateSavedView: save, onOpenSavedView: vi.fn() } as unknown as Parameters<typeof ProjectNewView>[0]
+  render(<MentionShell data={data}><ProjectNewView {...props}/></MentionShell>)
+  fireEvent.change(screen.getByLabelText('视图名称'), { target: { value: 'Today' } })
+  const submit = screen.getByRole('button', { name: '保存更改' })
+  await userEvent.click(submit)
+  expect.soft(error).toHaveBeenCalledExactlyOnceWith('无法保存项目视图', { description: 'Refused' })
+  await userEvent.click(submit)
+  expect(success).toHaveBeenCalledExactlyOnceWith('项目视图已保存')
+})
 
 it('keeps the project view name on Escape until the user chooses Cancel', ({ onTestFinished }) => {
   stubEditorEnvironment()
