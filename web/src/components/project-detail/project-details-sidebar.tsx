@@ -86,6 +86,7 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   viewer: User
 }) {
   const updateProperty = useStableCallback(onUpdate)
+  const updateProject = useStableCallback(onUpdateProject)
   const createLabel = useStableCallback(onCreateLabel!)
   const [propertiesOpen, setPropertiesOpen] = useState(true)
   const [milestonesOpen, setMilestonesOpen] = useState(true)
@@ -148,7 +149,7 @@ export function ProjectDetailsSidebar({ data, featureFlags, issueSummary, availa
   }
 
   return <TooltipProvider delayDuration={450} skipDelayDuration={400}><aside aria-label="Project sidebar" className="project-details-sidebar">
-    <SidebarSection compact onToggle={() => setPropertiesOpen(value => !value)} open={propertiesOpen} title="Properties" action={<ProjectDependencyMenu onUpdate={onUpdate} onUpdateProject={onUpdateProject} project={project} projectRelations={projectRelations} projects={projects} viewer={viewer}/> }>
+    <SidebarSection compact onToggle={() => setPropertiesOpen(value => !value)} open={propertiesOpen} title="Properties" action={<ProjectDependencyMenu onUpdate={updateProperty} onUpdateProject={updateProject} project={project} projectRelations={projectRelations} projects={projects} viewer={viewer}/> }>
       <SidebarPropertiesBoundary>
         <ChatWorkspace.Provider value={data}>
           <SidebarProperties canEditInitiatives={viewerCanEditInitiatives()} canInvite={viewerCanInvite()}
@@ -345,7 +346,7 @@ function SidebarSection({ action, children, className = '', compact, onToggle, o
 
 type ProjectDependencyDirection = 'blockedBy' | 'blocking'
 
-function ProjectDependencyMenu({ onUpdate, onUpdateProject, project, projectRelations, projects, viewer }: {
+const ProjectDependencyMenu = memo(function ProjectDependencyMenu({ onUpdate, onUpdateProject, project, projectRelations, projects, viewer }: {
   onUpdate: (input: ProjectMutationInput) => Promise<void>
   onUpdateProject: ProjectDetailProps['onUpdate']
   project: Project
@@ -381,7 +382,7 @@ function ProjectDependencyMenu({ onUpdate, onUpdateProject, project, projectRela
       </div>
     </DropdownMenu.Content></DropdownMenu.Portal>
   </DropdownMenu.Root>
-}
+})
 
 export function DependencyProjectPicker({ direction, onUpdate, onUpdateProject, project, projectRelations, projects, viewer }: {
   direction: ProjectDependencyDirection
