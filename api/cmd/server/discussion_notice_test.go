@@ -179,9 +179,26 @@ type discussionSample struct {
 	history, references, comments, subscriptions  int
 	probes, points, ranges, tails                 int
 	inboxWrites, inboxRows, versionLocks          int
+	inboxCapture                                  int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
+}
+
+// Only the capture statements immediately around an existing inbox page
+// belong to that page. Other writers also update versions and dirty keys.
+func statusInboxCaptureSQL(rows int) [5]string {
+	tuples := func(tuple string) string { return strings.TrimSuffix(strings.Repeat(tuple+",", rows), ",") }
+	const columns = "t.workspace_key,t.kind,t.resource_id,t.id,t.workspace_key," +
+		"CASE t.kind WHEN 'comment' THEN 'comments' WHEN 'activity' THEN 'activities' WHEN 'notification' THEN 'notifications' WHEN 'delivery' THEN 'notificationDeliveries' ELSE t.kind END," +
+		"REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CONCAT('[',JSON_QUOTE(t.resource_id),',',JSON_QUOTE(t.id),']'),'<',CONCAT(CHAR(92),'u003c')),'>',CONCAT(CHAR(92),'u003e')),'&',CONCAT(CHAR(92),'u0026')),CONVERT(0xE280A8 USING utf8mb4),CONCAT(CHAR(92),'u2028')),CONVERT(0xE280A9 USING utf8mb4),CONCAT(CHAR(92),'u2029'))," +
+		"SHA2(CONCAT_WS('|',t.status,t.next_attempt_at,t.owner_id,t.record_version,t.data),256),'',''"
+	read := "SELECT " + columns + " FROM workspace_content_records t WHERE (t.workspace_key,t.kind,t.resource_id,t.id) IN (" + tuples("(?,?,?,?)") + ")"
+	return [5]string{
+		read, read + " FOR UPDATE", read + " FOR UPDATE",
+		"INSERT INTO record_versions(workspace_key,field,record_key,version,deleted) VALUES " + tuples("(?,?,?,1,?)") + " ON DUPLICATE KEY UPDATE version=version+1,deleted=VALUES(deleted)",
+		"INSERT INTO record_journal_dirty(tx_id,workspace_key,field,record_key,source) VALUES " + tuples("(?,?,?,?,?)") + " ON DUPLICATE KEY UPDATE source=VALUES(source)",
+	}
 }
 
 func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Recorder, driver string, size discussionSize, op string, sample int) discussionSample {
@@ -256,6 +273,11 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		defer restore()
 	}
 	var releasePressure func()
+	application := op == "status" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication
+	var statements []string
+	type inboxPage struct{ index, rows int }
+	var pages []inboxPage
+	var captureReads int
 	defer func() {
 		if releasePressure != nil {
 			releasePressure()
@@ -269,7 +291,19 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		finish()
 		result.sql++
+		if application {
+			statements = append(statements, q)
+			if len(args) >= 4 && (args[1] == "notification" || args[1] == "delivery") && strings.HasPrefix(q, "SELECT t.workspace_key,t.kind,") {
+				want := statusInboxCaptureSQL(len(args) / 4)
+				if q == want[0] || q == want[1] {
+					captureReads++
+				}
+			}
+		}
 		if strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && len(args) >= 10 && (args[1] == "notification" || args[1] == "delivery") {
+			if application {
+				pages = append(pages, inboxPage{len(statements) - 1, len(args) / 10})
+			}
 			result.inboxWrites++
 			result.inboxRows += len(args) / 10
 		}
@@ -342,7 +376,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			}
 		case (op == "status" || size.fresh) && strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && (args[1] == "notification" || args[1] == "delivery"):
 			group = "inboxWrite"
-			if releasePressure != nil && result.inboxWrites == 3*size.recipients {
+			if releasePressure != nil && result.inboxRows == 3*size.recipients {
 				releasePressure()
 				releasePressure = nil
 			}
@@ -423,8 +457,37 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		if json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.ID != id || issue.State.ID != target || issue.Version != int64(sample+2) {
 			t.Fatalf("unexpected issue response for sample %d", sample)
 		}
-		if result.notices != (n+199)/200 || result.deliveries != (2*n+199)/200 || result.inboxWrites != 3*n || result.inboxRows != 3*n {
+		limit := 200
+		if driver == "sqlite" {
+			limit = 90
+		}
+		writes := (n+limit-1)/limit + (2*n+limit-1)/limit
+		if size.statusPressure {
+			writes = 3 * n
+		}
+		if result.notices != (n+199)/200 || result.deliveries != (2*n+199)/200 || result.inboxWrites != writes || result.inboxRows != 3*n {
 			t.Fatalf("status n=%d lock pages=%d/%d writes=%d rows=%d", n, result.notices, result.deliveries, result.inboxWrites, result.inboxRows)
+		}
+		if application {
+			result.inboxCapture = captureReads
+			for i, page := range pages {
+				want := statusInboxCaptureSQL(page.rows)
+				for j, offset := range [...]int{-2, -1, 1, 2, 3} {
+					k := page.index + offset
+					if k < 0 || k >= len(statements) || statements[k] != want[j] {
+						t.Fatalf("status n=%d page %d (%d rows) unexpected capture SQL at offset %d", n, i, page.rows, offset)
+					}
+					if j >= 3 {
+						result.inboxCapture++
+					}
+				}
+				if k := page.index + 4; k < len(statements) && (statements[k] == want[3] || statements[k] == want[4]) {
+					t.Fatalf("status n=%d page %d extra capture write", n, i)
+				}
+			}
+			if captureReads != 3*writes || result.inboxCapture != 5*writes {
+				t.Fatalf("status n=%d capture reads=%d statements=%d pages=%d", n, captureReads, result.inboxCapture, writes)
+			}
 		}
 		return result
 	}
@@ -892,7 +955,11 @@ func TestIssueStatusInboxStatements(t *testing.T) {
 	f, db := discussionFixture(t, sizes, false)
 	for _, size := range sizes {
 		s := discussionRequest(t, f, nil, db.driver, size, "status", 0)
-		t.Logf("%s n=%d sql=%d locks=%d/%d probes=%d", db.driver, size.recipients, s.sql, s.notices, s.deliveries, s.probes)
+		common := s.sql - s.inboxCapture
+		t.Logf("%s %s n=%d sql=%d inbox capture=%d common=%d locks=%d/%d probes=%d", db.driver, f.repository.RecordJournalCapture(), size.recipients, s.sql, s.inboxCapture, common, s.notices, s.deliveries, s.probes)
+		if size.recipients == 5 && common > 88 || size.recipients == 799 && common > 160 {
+			t.Errorf("%s status n=%d observed %d common statements", db.driver, size.recipients, common)
+		}
 		if s.probes != 0 || s.versionLocks != s.notices+s.deliveries {
 			t.Errorf("status n=%d repeated reads=%d version lock pages=%d", size.recipients, s.probes, s.versionLocks)
 		}
@@ -932,7 +999,7 @@ func TestIssueStatusInboxCost(t *testing.T) {
 			}
 			arm = path
 			walls, holds, calls = append(walls, s.wall), append(holds, s.held), append(calls, s.sql)
-			t.Logf("%s %s n=%d #%d wall=%s held=%s sql=%d probes=%d writes=%d stages=%v", db.driver, arm, size.recipients, i, s.wall, s.held, s.sql, s.probes, s.inboxWrites, s.times)
+			t.Logf("%s %s n=%d #%d wall=%s held=%s sql=%d inbox capture=%d probes=%d writes=%d stages=%v", db.driver, arm, size.recipients, i, s.wall, s.held, s.sql, s.inboxCapture, s.probes, s.inboxWrites, s.times)
 		}
 		slices.Sort(walls)
 		slices.Sort(holds)

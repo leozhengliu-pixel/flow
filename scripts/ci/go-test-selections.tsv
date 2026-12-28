@@ -3650,7 +3650,9 @@ dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention
 dialect	./internal/store	TestIssueStatusInboxBudget
+dialect	./internal/store	TestIssueStatusInboxCommit
 dialect	./internal/store	TestIssueStatusInboxDifferential
+dialect	./internal/store	TestIssueStatusInboxPages
 dialect	./internal/store	TestIssueStatusInboxStoredVersion
 dialect	./internal/store	TestIssueTeamMoveLocksDocumentBeforeIssue
 dialect	./internal/store	TestIssueTitlePriorityPoint
@@ -5488,8 +5490,15 @@ dialect	./internal/store	TestWriterRefreshProbePanic
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
+mysql-capture	./cmd/server	TestIssueStatusInboxBudget
+mysql-capture	./cmd/server	TestIssueStatusInboxStatements
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
 mysql-capture	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
+mysql-capture	./internal/store	TestIssueStatusInboxBudget
+mysql-capture	./internal/store	TestIssueStatusInboxCommit
+mysql-capture	./internal/store	TestIssueStatusInboxDifferential
+mysql-capture	./internal/store	TestIssueStatusInboxPages
+mysql-capture	./internal/store	TestIssueStatusInboxStoredVersion
 mysql-capture	./internal/store	TestMovedDocumentsDifferential
 mysql-capture	./internal/store	TestMySQLAccountLockOrderUpgrade
 mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade

@@ -1070,18 +1070,54 @@ type issueInbox struct {
 
 func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
 	defer b.owner.Close()
+	var page *issueContentBatch
+	release := func() {}
+	defer func() { release() }()
+	base := context.WithValue(ctx, inboxGroupLockKey{}, true)
+	locked := base
+	// Only a complete set of existing rows can share an upsert page.
+	start := func(count, cached int) {
+		store := issueRecordWriteAdmission(ctx)
+		if count < 2 || count != cached || store == nil || b.owner == nil || b.owner.store != store || store.db != tx.database {
+			return
+		}
+		pageCtx := context.WithValue(base, legacyContentWriteBudgetKey{}, store)
+		page, release = issueContentPage(pageCtx, true)
+		page.commentInbox = true
+		locked = context.WithValue(pageCtx, issueContentPageKey{}, page)
+	}
+	finish := func() error {
+		if page == nil {
+			return nil
+		}
+		err := page.flush(locked, tx)
+		release()
+		page, release, locked = nil, func() {}, base
+		return err
+	}
 	// Consume each comparison once. After a point lookup, another spelling
 	// of the same database key could already have been written.
 	write := func(rows map[contentRecordKey]lockedContentRow, kind, resource, id string, item any) error {
 		key := contentRecordKey{resource, id}
 		row, ok := rows[key]
 		if !ok {
+			if err := finish(); err != nil {
+				return err
+			}
 			clear(rows)
 			return writeContentRecord(ctx, tx, workspace, kind, resource, item)
 		}
 		delete(rows, key)
-		writes := tx.metadataWrites
-		err := writeContentRecord(context.WithValue(ctx, inboxGroupLockKey{}, true), tx, workspace, kind, resource, item, row)
+		var writes uint64
+		err := page.writeRow(locked, tx, release, func() error {
+			// A retry can follow a successful flush of earlier rows.
+			writes = tx.metadataWrites
+			before := row
+			if page != nil && page.limit > 1 {
+				before.batch = page
+			}
+			return writeContentRecord(locked, tx, workspace, kind, resource, item, before)
+		})
 		if tx.metadataWrites != writes || !errors.Is(err, ErrMetadataWorkBudget) {
 			return err
 		}
@@ -1089,18 +1125,23 @@ func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace stri
 		b.owner.Close()
 		return writeContentRecord(ctx, tx, workspace, kind, resource, item)
 	}
+	start(len(notifications), len(b.notices))
 	for _, item := range notifications {
 		resource := cmp.Or(item.IssueID, item.SourceID)
 		if err := write(b.notices, "notification", resource, item.ID, item); err != nil {
 			return err
 		}
 	}
+	if err := finish(); err != nil {
+		return err
+	}
+	start(len(deliveries), len(b.channels))
 	for _, d := range deliveries {
 		if err := write(b.channels, "delivery", "", d.ID, d); err != nil {
 			return err
 		}
 	}
-	return nil
+	return finish()
 }
 
 func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {
