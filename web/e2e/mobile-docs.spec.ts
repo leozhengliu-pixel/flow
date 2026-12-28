@@ -141,7 +141,7 @@ test.describe('mobile document view', () => {
       const ownerName = 'Skyler Anderson'
       const document = await seedMetadataDocument(request, workspaceKey, '[mobile] Metadata parity', ownerName)
       const editedAt = '2026-10-29T06:26:00Z'
-      const withLastEdit = (doc: FlowDocument): FlowDocument => ({
+      const withLastEdit = (doc: Pick<FlowDocument, 'creator'>) => ({
         ...doc,
         updatedAt: editedAt,
         updatedBy: { ...doc.creator, name: ownerName, displayName: ownerName },
@@ -154,7 +154,7 @@ test.describe('mobile document view', () => {
         const data = await response.json() as { items: SyncWireRecord[] }
         for (const item of data.items) {
           const { kind, id } = modelRecordKey(item.key)
-          if (kind === 'document' && id === document.id && item.data) item.data = withLastEdit(item.data as FlowDocument)
+          if (kind === 'document' && id === document.id && item.data) item.data = withLastEdit(item.data as Pick<FlowDocument, 'creator'>)
         }
         await route.fulfill({ response, json: data })
       })
