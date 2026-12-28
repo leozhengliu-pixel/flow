@@ -557,12 +557,14 @@ const SidebarNavigation = memo(function SidebarNavigation({
   };
   const dismissTry = (id: string) =>
     setDismissedTry((current) => [...new Set([...current, id])]);
+  const draftCount = badgeCount("drafts");
   const personalNavigation: Record<SidebarEntry, ReactNode> = {
     inbox: (
       <Nav
         entry="inbox"
         badgeStyle={itemBadge("inbox")}
         badge={inboxUnread}
+        badgeLabel={translate("{count} unread").replace("{count}", () => String(inboxUnread))}
         icon={<FlowIcon name="Inbox" />}
         label="Inbox"
         to={inboxPath(workspaceSlug)}
@@ -574,6 +576,7 @@ const SidebarNavigation = memo(function SidebarNavigation({
         entry="reviews"
         badgeStyle={itemBadge("reviews")}
         badge={reviewCount}
+        badgeLabel={translate(`${reviewCount} ${reviewCount === 1 ? "review" : "reviews"}`)}
         active={page === "reviews"}
         icon={<ReviewsIcon />}
         label="Reviews"
@@ -609,7 +612,8 @@ const SidebarNavigation = memo(function SidebarNavigation({
       <Nav
         entry="drafts"
         badgeStyle={itemBadge("drafts")}
-        badge={badgeCount("drafts")}
+        badge={draftCount}
+        badgeLabel={translate(`${draftCount} ${draftCount === 1 ? "draft" : "drafts"}`)}
         active={page === "drafts"}
         icon={<DraftIcon />}
         label="Drafts"
@@ -2019,7 +2023,7 @@ function Nav({
       <span className="nav-label">{label}</span>
       {accessory}
       {badge && badgeStyle !== "none" ? (
-        <span className="nav-unread" data-badge-style={badgeStyle ?? "count"} aria-label={badgeLabel ?? t("{count} unread").replace("{count}", () => String(badge))}>
+        <span className="nav-unread" data-badge-style={badgeStyle ?? "count"} aria-label={badgeLabel}>
           {badge > 99 ? "99+" : badge}
         </span>
       ) : count ? (
