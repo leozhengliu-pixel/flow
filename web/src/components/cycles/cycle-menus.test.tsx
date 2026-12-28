@@ -139,6 +139,22 @@ describe('cycle date actions', () => {
   }
   const dayButton = (year: number, month: number, date: number) => screen.getByRole('button', { name: new Date(year, month - 1, date).toLocaleDateString() })
 
+  it('refreshes the earliest end date on the first render of the next day', async () => {
+    const user = userEvent.setup()
+    const data = mentionFixture()
+    const cycles = [c1, c2, c3]
+    const menu = () => <MentionShell data={data}><CycleActions cycle={c1} cycles={cycles} onReload={vi.fn()} onUpdate={vi.fn()}/></MentionShell>
+    const view = render(menu())
+    await openDates(user)
+    await choose(user, 'Move end date…')
+    const dialog = await screen.findByRole('dialog', { name: 'Change cycle end date' })
+    vi.setSystemTime(new Date('2026-11-03T08:00:00Z'))
+    view.rerender(menu())
+    await user.click(within(dialog).getByRole('button', { name: 'End date' }))
+    expect(dayButton(2026, 11, 2)).toBeDisabled()
+    expect(dayButton(2026, 11, 3)).toBeEnabled()
+  })
+
   it('offers only "Move end date…" on the current cycle and no way to complete it', async () => {
     const user = userEvent.setup()
     renderActions(c1, [c1, c2, c3])
