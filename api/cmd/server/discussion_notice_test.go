@@ -437,9 +437,10 @@ func TestDiscussionCreateStatements(t *testing.T) {
 		if s.probes != 0 {
 			t.Errorf("n=%d repeated inbox reads=%d", n, s.probes)
 		}
-		// Activity and comment are singletons. One full page crosses
-		// the delivery/notification boundary in the largest case.
-		if s.points != map[int]int{50: 2, 799: 2}[n] || s.ranges != map[int]int{50: 1, 799: 19}[n] || s.tails != 1 {
+		// Activity and comment are singletons. At 50 recipients the first
+		// page also holds 100 deliveries and 26 notices in separate fields.
+		// At 799 one of the 18 full pages also spans both fields.
+		if s.points != map[int]int{50: 2, 799: 2}[n] || s.ranges != map[int]int{50: 2, 799: 19}[n] || s.tails != 1 {
 			t.Errorf("n=%d journal deletes by point/range/token = %d/%d/%d", n, s.points, s.ranges, s.tails)
 		}
 		if s.notices != (n+199)/200 || s.deliveries != (2*n+199)/200 {
