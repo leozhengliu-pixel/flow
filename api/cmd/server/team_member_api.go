@@ -775,10 +775,16 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 		}
 		desired[members[index].User.ID] = true
 	}
-	onTeam := map[string]domain.TeamMember{}
+	onTeam := map[string]int{}
 	for _, member := range current {
 		if member.TeamID == team.ID {
-			onTeam[member.UserID] = member
+			onTeam[member.UserID] = 0
+		}
+	}
+	// Count all memberships only for people on the target team.
+	for _, member := range current {
+		if _, ok := onTeam[member.UserID]; ok {
+			onTeam[member.UserID]++
 		}
 	}
 	actor := requestTeamMemberActor(r, origin)
@@ -818,7 +824,7 @@ func (s *server) syncTeamMemberships(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.Sort(removeIDs)
 	for _, userID := range removeIDs {
-		changed, err := s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: userID, Member: false, Role: "member", RequireOrigins: removeOrigins, KeepOwners: true, DryRun: input.DryRun})
+		changed, err := s.store.ChangeTeamMembership(r.Context(), store.TeamMembershipChangeRequest{WorkspaceID: data.Workspace.ID, TeamID: team.ID, UserID: userID, Member: false, Role: "member", RequireOrigins: removeOrigins, KeepOwners: true, DryRun: input.DryRun, MembershipCountHint: onTeam[userID]})
 		if changed.Kept != nil {
 			result.Kept = append(result.Kept, *changed.Kept)
 			continue
