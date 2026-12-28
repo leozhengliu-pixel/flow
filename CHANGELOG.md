@@ -13,6 +13,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Customers and Views load row menus on first use, and choosing an owner keeps the directory open.
 - Scrolling Views keeps unchanged rows in place and avoids loading extra rows below the screen.
 - Scrolling Customers redraws only rows that enter the list or change.
+- Initiative and project rows wait until you interact with a property before opening its menu controls.
+- The initiatives list and overview keep unchanged rows in place while project health and selection update.
+- Initiative roadmaps reuse unchanged project controls when you scroll, zoom or drag dates.
 - Issue lists and boards keep keyboard focus and open property menus on the same issue when rows move.
 - Hovering over an issue label shows its current description, including edits made while the preview is open.
 - Back and Forward remember your place in issue lists, board columns and Projects.

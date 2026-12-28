@@ -111,7 +111,7 @@ export function PersonHoverPreview({ person, projectName, workspaceName }: { per
   </div>
 }
 
-export function PersonPicker({ menuProps, ariaLabel, closeOnSelect, emptyOptionLabel, emptyOptionShortcut, emptyOptionEnd, emptyOptionIcon, emptyTriggerLabel, hoverClassName, hoverContent, icon, label, multiple = false, onChange, optionHoverClassName, optionHoverContent, people, searchPlaceholder, searchShortcut, selectedId, selectedIds = [], showUnselectedGroupWhenEmpty = false, surfaceClassName, trigger, triggerClassName, unselectedGroupLabel, value, embedded = false, side, alignOffset, extraOptions = [], hideSearch = false, numberedOptions = false, open, onOpenChange, tooltip, tooltipShortcut }: {
+export function PersonPicker({ deferMenu, menuProps, ariaLabel, closeOnSelect, emptyOptionLabel, emptyOptionShortcut, emptyOptionEnd, emptyOptionIcon, emptyTriggerLabel, hoverClassName, hoverContent, icon, label, multiple = false, onChange, optionHoverClassName, optionHoverContent, people, searchPlaceholder, searchShortcut, selectedId, selectedIds = [], showUnselectedGroupWhenEmpty = false, surfaceClassName, trigger, triggerClassName, unselectedGroupLabel, value, embedded = false, side, alignOffset, extraOptions = [], hideSearch = false, numberedOptions = false, open, onOpenChange, tooltip, tooltipShortcut }: {
   ariaLabel: string
   closeOnSelect?: boolean
   hideSearch?: boolean
@@ -128,6 +128,7 @@ export function PersonPicker({ menuProps, ariaLabel, closeOnSelect, emptyOptionL
   onChange: (id: string) => void | Promise<void>
   optionHoverClassName?: string
   optionHoverContent?: (person: PersonPickerOption) => ReactNode
+  deferMenu?: boolean
   people: PersonPickerOption[]
   searchPlaceholder: string
   searchShortcut?: string
@@ -207,7 +208,7 @@ export function PersonPicker({ menuProps, ariaLabel, closeOnSelect, emptyOptionL
     label={t(label)}
     multiple={multiple}
     onChange={onChange}
-    options={options}
+    options={deferMenu ? () => options : options}
     searchPlaceholder={t(searchPlaceholder)}
     searchShortcut={searchShortcut}
     selectedId={multiple ? undefined : selectedId ?? ''}
