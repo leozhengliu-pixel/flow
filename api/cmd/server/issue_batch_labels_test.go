@@ -423,6 +423,7 @@ func TestBatchLabelIntentRevoked(t *testing.T) {
 		t.Fatalf("admission: %v", err)
 	}
 	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	repairFixtureJournal(t, f.repository)
 	before := f.state(t)
 	w := f.batchRequest(r.Context(), s, viewer, nil, ids, map[string]any{"addedLabelIds": []string{"triage-l-public"}}, nil, false)
 	if w.Code != 403 || !reflect.DeepEqual(before, f.state(t)) {
@@ -841,6 +842,7 @@ func TestBatchLabelIntentReplyAccess(t *testing.T) {
 		t.Fatalf("initial visibility: %v", err)
 	}
 	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	repairFixtureJournal(t, f.repository)
 	add := map[string]any{"addedLabelIds": []string{"triage-l-public"}}
 	for range 2 {
 		w := f.batchRequest(r.Context(), s, viewer, nil, []string{id}, add, nil, false)
@@ -856,6 +858,7 @@ func TestBatchLabelIntentReplyAccess(t *testing.T) {
 func TestIssueLabelIntentHiddenNames(t *testing.T) {
 	f, s, viewer, id := sharedLabelIssue(t)
 	f.triageMemberSnapshotsTeamMember(t, f.private, viewer.ID, false)
+	repairFixtureJournal(t, f.repository)
 	before := f.state(t)
 	for _, batch := range []bool{false, true} {
 		for _, key := range []string{"addedLabelIds", "removedLabelIds"} {
