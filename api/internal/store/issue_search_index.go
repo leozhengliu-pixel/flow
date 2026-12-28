@@ -397,41 +397,42 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 	if len(terms) > 0 {
 		var selections []string
 		addSelection := func(selection string, values []any) {
-			if pushVisibility && s.dialect == "sqlite" {
+			if pushVisibility {
 				selection, values = s.issueTextVisibleSelection(q, selection, values)
 			}
 			selections = append(selections, selection)
 			textArgs = append(textArgs, values...)
 		}
-		var ftsTerms, phrases, predicates []string
-		for i, term := range terms {
+		var ftsTerms, predicates []string
+		var patterns []any
+		var filterUnion bool
+		for _, term := range terms {
+			size := utf8.RuneCountInString(term)
 			switch {
-			case s.dialect == "sqlite" && utf8.RuneCountInString(term) >= 3:
+			case s.dialect == "sqlite" && size >= 3:
 				ftsTerms = append(ftsTerms, term)
-			case s.dialect == "mysql" && utf8.RuneCountInString(term) >= 2:
-				// Optional quoted phrases are alternatives. Keep a split
-				// phrase's required parts together in their own MATCH.
+			case s.dialect == "mysql" && size >= 2:
+				// Give each phrase its own MATCH result cache. Filter required
+				// parts and LIKE hits before they enter the union.
 				phrase := mysqlBooleanPhrase(term)
-				if strings.HasPrefix(phrase, `"`) && !strings.ContainsAny(phrase, "\x00\\") {
-					phrases = append(phrases, phrase)
+				hit := issueTextDocuments + mysqlMetadataTermMatch
+				values := []any{q.Workspace, phrase}
+				if strings.HasPrefix(phrase, "+") {
+					addSelection(hit, values)
 				} else {
-					addSelection(issueTextDocuments+mysqlMetadataTermMatch, []any{q.Workspace, phrase})
+					filterUnion = true
+					selections = append(selections, hit)
+					textArgs = append(textArgs, values...)
 				}
-			case s.dialect == "postgres":
-				if i == 0 {
-					textArgs = append(textArgs, q.Workspace)
-				}
+			case s.dialect == "postgres" && size >= 3:
 				predicates = append(predicates, s.postgresSearchMatch())
-				textArgs = append(textArgs, issueTextPattern(term))
+				patterns = append(patterns, issueTextPattern(term))
 			default:
 				addSelection(s.issueTextSelection(q.Workspace, term))
 			}
 		}
-		if len(phrases) > 0 {
-			addSelection(issueTextDocuments+mysqlMetadataTermMatch, []any{q.Workspace, strings.Join(phrases, " ")})
-		}
 		if len(predicates) > 0 {
-			selections = append(selections, issueTextDocuments+"("+strings.Join(predicates, " OR ")+")")
+			addSelection(issueTextDocuments+"("+strings.Join(predicates, " OR ")+")", append([]any{q.Workspace}, patterns...))
 		}
 		if len(ftsTerms) > 0 {
 			// FTS can union the phrase hits before looking up documents and
@@ -441,7 +442,7 @@ func (s *SQLiteStore) SearchIssueCandidateTerms(ctx context.Context, q IssueReco
 		// Apply the issue access predicate before limiting the result rows. Raw
 		// index hits may include private teams and must not consume the page cap.
 		selection := strings.Join(selections, " UNION ")
-		if pushVisibility && s.dialect != "sqlite" {
+		if pushVisibility && filterUnion {
 			selection, textArgs = s.issueTextVisibleSelection(q, selection, textArgs)
 		}
 		textMatch = "i.id IN (" + selection + ")"
