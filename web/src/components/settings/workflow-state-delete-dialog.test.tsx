@@ -26,6 +26,18 @@ async function openDelete(){const title=await screen.findByText('Staged');const 
 async function chooseReplacement(){fireEvent.click(screen.getByRole('combobox',{name:'Replacement status'}));fireEvent.click(await screen.findByRole('option',{name:'In progress'}))}
 
 describe('workflow status deletion',()=>{
+  const deletionLimit = 'This change exceeds the configured transaction limit. Nothing was changed. If there are linked issues, move some first, including archived issues. An administrator can temporarily raise server.database.maxTransactionBytes.'
+  it.each([['en-US', deletionLimit], ['zh-CN', '此次更改超出了配置的事务大小限制，未做任何更改。如有关联事项，请先移出一部分，包括已归档的事项。管理员可以临时调高 server.database.maxTransactionBytes。']])('shows status deletion advice in the %s dialog', async (locale, message) => {
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+    await loadChineseDictionary()
+    vi.mocked(deleteWorkflowState).mockRejectedValueOnce(new ApiError(deletionLimit, 413, 'INVALID_INPUT'))
+    render(<I18nProvider><WorkflowStateDeleteDialog teamId="team-1" state={staged} states={stateList} usage={625} loading={false} onRetry={vi.fn()} onClose={vi.fn()} onDeleted={vi.fn()} onDefaultChanged={vi.fn()} /></I18nProvider>)
+    fireEvent.click(screen.getByRole('combobox'))
+    fireEvent.click(await screen.findByRole('option', { name: 'In progress' }))
+    fireEvent.click(screen.getByRole('button', { name: locale === 'zh-CN' ? '删除状态' : 'Delete status' }))
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(message)
+  })
+
   it('offers retry after a stalled usage read and enables sorting after retry', async () => {
     vi.useFakeTimers()
     try {

@@ -1014,10 +1014,15 @@ func (s *SQLiteStore) persistScopedRecords(ctx context.Context, tx *sqlTx, works
 		if err := syncContentRecords(ctx, tx, workspace, "comment", comments, metadata, chunk); err != nil {
 			return nil, err
 		}
+		if start == 0 && tx.indexRollover != nil {
+			tx.indexRollover()
+			tx.indexRollover = nil
+		}
 		if err := syncContentRecords(ctx, tx, workspace, "activity", activities, metadata, chunk); err != nil {
 			return nil, err
 		}
 	}
+	tx.dropRolloverActivities()
 	return written, tx.writeIssueInbox(ctx, workspace, data)
 }
 

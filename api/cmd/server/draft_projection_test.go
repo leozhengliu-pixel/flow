@@ -165,7 +165,25 @@ func TestDraftWriteStatements(t *testing.T) {
 				}
 				personalCheck(t, repo.ImportIssues(store.WithColdTool(ctx), ws.URLKey, batch))
 			}
+			// Finish any coverage deferred by the final seed before counting request SQL.
+			report, err := repo.PrepareBoundedMetadata(ctx)
+			personalCheck(t, err)
+			if !report.Ready {
+				for {
+					remaining, err := repo.RepairRecordJournal(ctx, ws.ID)
+					personalCheck(t, err)
+					if !remaining {
+						break
+					}
+				}
+				report, err = repo.PrepareBoundedMetadata(ctx)
+				personalCheck(t, err)
+				if !report.Ready {
+					t.Fatalf("draft fixture not ready: incomplete collections=%d uncovered workspaces=%d", report.IncompleteCollections, report.UncoveredWorkspaces)
+				}
+			}
 			personalCheck(t, repo.ReloadWorkspaceFromSQLForTesting(ctx, ws.URLKey))
+			personalCheck(t, repo.RefreshInstalledMetadataSource(ctx, ws.URLKey))
 			for _, q := range []struct {
 				method, path, body string
 				status             int

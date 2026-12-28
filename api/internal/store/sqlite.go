@@ -66,8 +66,9 @@ type SQLiteStore struct {
 	chatSnapshotFlags sync.Map
 	accountSink       atomic.Pointer[func(string)]       // see SetAccountAccessSink
 	agentReplies      atomic.Pointer[AgentReplyListener] // see SetAgentReplyListener
-	agentRunWake      agentRunWaker                      // see AgentRunWake
-	agentRunCancel    agentRunWaker                      // see AgentRunCancelWake
+	agentRunExpiry    atomic.Pointer[agentRunExpiryCursor]
+	agentRunWake      agentRunWaker // see AgentRunWake
+	agentRunCancel    agentRunWaker // see AgentRunCancelWake
 	coordinator       WorkspaceCoordinator
 	// deletionMu serializes starting a workspace purge with canceling the
 	// deletion (workspace_purge.go).
@@ -2536,6 +2537,9 @@ func (s *SQLiteStore) persistWorkspaceOnto(ctx context.Context, workspaceKey str
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.lockTerminalChatRun(ctx, tx); err != nil {
+		return err
+	}
 	// Failure records can commit independently of the workspace lock.
 	// Reserve the SQLite writer before rereading the webhook on retry.
 	if event != nil && (event.Type == "webhook.updated" || event.Type == "webhook.deleted") {

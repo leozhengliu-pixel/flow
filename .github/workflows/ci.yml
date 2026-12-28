@@ -753,7 +753,7 @@ jobs:
               echo "::endgroup::"
             done
             for dialect in postgres mysql; do
-              total=$(jq -r --arg package "$package" '.dialect[$package]' "$shards")
+              total=$(jq -r --arg package "$package" --arg db "$dialect" '.[$db][$package] // .dialect[$package]' "$shards")
               echo "::group::$package scale tests, $dialect, $total shards"
               GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE=$dialect ../scripts/ci/go-test-shard.sh check "$package" "$total"
               GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE=$dialect ../scripts/ci/go-test-shard.sh plan "$package" "$total"

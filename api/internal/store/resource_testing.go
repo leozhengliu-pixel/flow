@@ -287,3 +287,10 @@ func WithPointCascadeForTesting(ctx context.Context) context.Context {
 	}
 	return context.WithValue(ctx, pointCascadeKey{}, true)
 }
+
+type labelPointReadsKey struct{}
+
+// WithLabelPointReadsForTesting selects the original per-record reference reads.
+func WithLabelPointReadsForTesting(ctx context.Context) context.Context {
+	return context.WithValue(ctx, labelPointReadsKey{}, testing.Testing())
+}

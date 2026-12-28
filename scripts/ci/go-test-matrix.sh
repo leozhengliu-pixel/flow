@@ -10,6 +10,7 @@
 #   race / plain  shards of cmd/server and internal/store in the API test job
 #   dialect       shards of the scale tests per package in each of the
 #                 PostgreSQL and MySQL "Scale differentials" jobs
+#   mysql         package overrides for the MySQL jobs
 #
 # Writes mode=, api= and dialect= lines (compact JSON matrices) to stdout.
 set -euo pipefail
@@ -35,7 +36,7 @@ api=$(jq -c --arg mode "$mode" '
 
 dialect=$(jq -c '
   . as $config | { include: [ ("postgres", "mysql") as $dialect
-      | $config.dialect | to_entries[] | .key as $package | .value as $total
+      | ($config.dialect + $config[$dialect]) | to_entries[] | .key as $package | .value as $total
       | range(1; $total + 1) as $shard
       | { dialect: $dialect, package: $package, shard: $shard, shards: $total,
           name: "\($dialect), \($package | ltrimstr("./")) \($shard)/\($total)" } ] }

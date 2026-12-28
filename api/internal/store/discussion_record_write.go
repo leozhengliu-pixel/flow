@@ -1,9 +1,8 @@
 package store
 
 import (
-	"cmp"
+	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -342,35 +341,101 @@ func (r *discussionWriteInputs) lockNotifications(ctx context.Context) error {
 	if len(r.notificationRows) != r.notifications+r.deliveries || len(r.data.Notifications) < r.notifications || len(r.data.NotificationDeliveries) < r.deliveries {
 		return fmt.Errorf("%w: discussion callback removed a notification", ErrBoundedMetadataCoverage)
 	}
-	type preimage struct {
-		kind, resource, id string
-		raw                []byte
+	tx := r.small.tx
+	table := "workspace_content_records"
+	if tx.dialect == "mysql" {
+		table += " FORCE INDEX (PRIMARY)"
 	}
-	rows := make([]preimage, 0, len(r.notificationRows))
-	for i, raw := range r.notificationRows {
-		row := preimage{kind: "notification", resource: r.write.IssueID, raw: raw}
-		if i < r.notifications {
-			row.id = r.data.Notifications[i].ID
-		} else {
-			row.kind, row.resource, row.id = "delivery", "", r.data.NotificationDeliveries[i-r.notifications].ID
+	lock := func(kind, resource string, raw [][]byte, idAt func(int) string) error {
+		if len(raw) == 0 {
+			return nil
 		}
-		rows = append(rows, row)
+		expected := make(map[string][]byte, len(raw))
+		rowBytes := func(id string) int { return len(expected[id]) + 2*len(id) }
+		keyBytes, totalBytes := 0, 0
+		for i, body := range raw {
+			id := idAt(i)
+			if prior, duplicate := expected[id]; duplicate {
+				if !bytes.Equal(prior, body) {
+					return ErrConcurrentWrite
+				}
+				continue
+			}
+			expected[id] = body
+			keyBytes += len(id) + 8
+			totalBytes += rowBytes(id)
+		}
+		ids := sortedKeys(expected)
+		prefix := "SELECT id FROM " + table + " WHERE workspace_key=? AND kind=? AND resource_id=? AND "
+		scope := []any{r.small.workspace, kind, resource}
+		// A single locking query already orders by the primary key. Discover
+		// MySQL's column order before choosing boundaries between pages.
+		if tx.dialect == "mysql" && len(ids) > 1 && (len(ids) > recordFenceBatch || totalBytes > issueMutationRowsBatchBytes) {
+			var ordered []string
+			if keyBytes > 1<<20 || len(ids)+len(scope) > 65535 {
+				// Page the fixed scope when even the key list needs splitting.
+				where, args := "1=1", scope
+				for len(ordered) < len(ids) {
+					page, err := queryStrings(ctx, tx, prefix+where+" ORDER BY id LIMIT 500", args...)
+					if err != nil {
+						return err
+					}
+					for _, id := range page {
+						if _, ok := expected[id]; ok {
+							ordered = append(ordered, id)
+						}
+					}
+					if len(page) < 500 {
+						break
+					}
+					where, args = "id>?", append(scope, page[len(page)-1])
+				}
+			} else {
+				where, args := bindList("id", ids)
+				var err error
+				ordered, err = queryStrings(ctx, tx, prefix+where+" ORDER BY id", append(scope, args...)...)
+				if err != nil {
+					return err
+				}
+				for _, id := range ordered {
+					if _, ok := expected[id]; !ok {
+						return ErrConcurrentWrite
+					}
+				}
+			}
+			if len(ordered) != len(ids) {
+				return ErrConcurrentWrite
+			}
+			ids = ordered
+		}
+		for len(ids) > 0 {
+			end, bytes := 1, rowBytes(ids[0])
+			for end < min(len(ids), recordFenceBatch) && bytes+rowBytes(ids[end]) <= issueMutationRowsBatchBytes {
+				bytes += rowBytes(ids[end])
+				end++
+			}
+			page := ids[:end]
+			where, args := bindList("id", page)
+			// Compare in SQL so a resized row never enters the driver.
+			where += " AND CASE id" + strings.Repeat(" WHEN ? THEN data=?", end) + " END"
+			for _, id := range page {
+				args = append(args, id, expected[id])
+			}
+			locked, err := queryStrings(ctx, tx, prefix+where+" ORDER BY "+rowLockOrder(tx.dialect, "id")+r.small.lock, append(scope, args...)...)
+			if err != nil {
+				return err
+			}
+			if len(locked) != end {
+				return ErrConcurrentWrite
+			}
+			ids = ids[end:]
+		}
+		return nil
 	}
-	slices.SortFunc(rows, func(a, b preimage) int {
-		return cmp.Or(strings.Compare(a.kind, b.kind), strings.Compare(a.id, b.id))
-	})
-	for _, row := range rows {
-		var present int
-		err := r.small.tx.QueryRowContext(ctx, `SELECT 1 FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=? AND data=?`+r.small.lock,
-			r.small.workspace, row.kind, row.resource, row.id, row.raw).Scan(&present)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrConcurrentWrite
-		}
-		if err != nil {
-			return err
-		}
+	if err := lock("delivery", "", r.notificationRows[r.notifications:], func(i int) string { return r.data.NotificationDeliveries[i].ID }); err != nil {
+		return err
 	}
-	return nil
+	return lock("notification", r.write.IssueID, r.notificationRows[:r.notifications], func(i int) string { return r.data.Notifications[i].ID })
 }
 
 // persistSubscriptions writes the changed thread subscriptions. The returned

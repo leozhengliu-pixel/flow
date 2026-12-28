@@ -373,26 +373,32 @@ func (s *server) workerChatStoredReply(ctx context.Context, workspace, sessionID
 	if s.store.BoundedMetadataEnabled() {
 		return s.workerChatStoredReplyBounded(ctx, workspace, sessionID, owner, messageID)
 	}
-	data, ok := s.store.WorkspaceMetadataFields(workspace, "agentSessions")
-	if !ok {
-		return domain.AgentMessage{}, false, nil
+	if err := ctx.Err(); err != nil {
+		return domain.AgentMessage{}, false, err
+	}
+	data, _, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspace, "agentSessions")
+	if err := ctx.Err(); err != nil {
+		return domain.AgentMessage{}, false, err
 	}
 	for _, session := range data.AgentSessions {
-		if session.ID != sessionID || session.UserID != owner {
-			continue
-		}
-		for _, message := range session.Messages {
-			if message.ID == messageID {
-				return message, message.Status == agentMessageStreaming, nil
+		if session.ID == sessionID && session.UserID == owner {
+			for _, message := range session.Messages {
+				if message.ID == messageID {
+					return message, message.Status == agentMessageStreaming, nil
+				}
 			}
 		}
 	}
-	return domain.AgentMessage{}, false, nil
+	return domain.AgentMessage{}, false, err
 }
 
-// A refused read keeps a poll open. Writers still require a streaming message.
+// Keep the caller's deadline and cancellation while reading the latest installed reply.
+type workerReplyLifetime struct{ context.Context }
+
+func (workerReplyLifetime) Value(any) any { return nil }
+
 func (s *server) workerChatStoredReplyBounded(outputCtx context.Context, workspace, sessionID, owner, messageID string) (domain.AgentMessage, bool, error) {
-	ctx := context.Background()
+	ctx := workerReplyLifetime{outputCtx}
 	sessions, found, err := s.store.BeginAgentSessionRead(ctx, workspace)
 	if err != nil || !found {
 		return domain.AgentMessage{}, false, err
@@ -749,6 +755,7 @@ func (c *workerChatReply) save(ctx context.Context, stored domain.AgentMessage, 
 	if draft.activity != nil {
 		// Scoped to agentSessions alone, the mutation would drop the activity.
 		mutationCtx = withAgentReplyFields(mutationCtx)
+		mutationCtx = store.WithTerminalChatRun(mutationCtx, c.run)
 	}
 	mutate := func(data *domain.Bootstrap) error {
 		session, err := ownedAgentSession(data, c.run.SessionID)
@@ -1363,6 +1370,13 @@ func workerChatQuestionDelta(messageID string, input workerChatActivity) domain.
 // resolve is the activity as stored: with what applying it needs from Flow at the time it arrived.
 func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity) (workerChatStoredActivity, error) {
 	stored := workerChatStoredActivity{workerChatActivity: input}
+	recordStop := func(current store.AgentRun) {
+		stored.End = "stop"
+		// Replay and the terminal save must agree even on a repeated sequence.
+		if current.Attempts == c.run.Attempts {
+			c.run.CancelRequested = true
+		}
+	}
 	switch input.Type {
 	case "action", "action.result":
 		stored.Connector, stored.RemoteTool = c.connectorOf(ctx, input.Content.Action)
@@ -1386,7 +1400,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		if current, err := c.s.store.AgentRun(ctx, c.run.ID); err != nil {
 			return stored, err
 		} else if c.run.CancelRequested || current.CancelRequested || current.Status == store.AgentRunCanceled {
-			stored.End = "stop"
+			recordStop(current)
 			break
 		}
 		if input.Elicitation.Kind == "approval" {
@@ -1406,7 +1420,7 @@ func (c *workerChatReply) resolve(ctx context.Context, input workerChatActivity)
 		if current, err := c.s.store.AgentRun(ctx, c.run.ID); err != nil && !errors.Is(err, store.ErrAgentRunNotFound) {
 			return stored, err
 		} else if current.CancelRequested || current.Status == store.AgentRunCanceled {
-			stored.End = "stop"
+			recordStop(current)
 		} else if input.Type == "response" {
 			stored.End = "complete"
 			stored.Answer, stored.BudgetStop, err = c.s.workerChatCheckedAnswer(ctx, c.run, c.info, input.Body, true)

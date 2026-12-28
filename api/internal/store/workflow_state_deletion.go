@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -15,6 +16,7 @@ import (
 // The transaction keeps the state, issue records, list projections and counters
 // consistent; a failed batch cannot leave a partially migrated workflow.
 func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace, teamID string, validate func(*domain.Bootstrap, bool) (domain.WorkflowState, *domain.WorkflowState, error)) error {
+	workspace = s.ResolveWorkspaceKey(workspace)
 	var event domain.DomainEvent
 	apply := func(ctx context.Context) error {
 		var tx *sqlTx
@@ -40,11 +42,6 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 				base.release()
 				s.writeMu.Unlock()
 			}()
-			if workspace == "" {
-				s.mu.RLock()
-				workspace = s.lastWorkspaceKey
-				s.mu.RUnlock()
-			}
 			var reason string
 			if base, reason = s.captureColdPublishBase(ctx, workspace); base == nil {
 				noteColdPublishFallback(reason)
@@ -59,35 +56,13 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			defer s.mu.Unlock()
 		}
 		defer tx.Rollback()
-		if workspace == "" {
-			workspace = s.lastWorkspaceKey
-		}
 		current, ok := s.workspaces[workspace]
 		if !ok {
 			return ErrAuthForbidden
 		}
-		lock := ""
-		if s.dialect != "sqlite" {
-			lock = " FOR UPDATE"
-		}
-		metadata := domain.Bootstrap{}
-		metadata.Teams = slices.Clone(current.Teams)
-		metadata.TeamSettings = current.TeamSettings
-		teams := []string{teamID}
-		for candidateID, settings := range current.TeamSettings {
-			if !settings.InheritWorkflowStatuses || settings.ParentTeamID == "" {
-				continue
-			}
-			seen := map[string]bool{candidateID: true}
-			for parent := settings.ParentTeamID; parent != "" && !seen[parent]; parent = current.TeamSettings[parent].ParentTeamID {
-				seen[parent] = true
-				if parent == teamID {
-					teams = append(teams, candidateID)
-					break
-				}
-			}
-		}
-		teamClause, teamArgs := bindList("team_id", teams)
+		lock := s.lockClause()
+		metadata := domain.Bootstrap{Teams: slices.Clone(current.Teams), TeamSettings: current.TeamSettings}
+		teamClause, teamArgs := deletionTeamClause(current.TeamSettings, teamID)
 		rows, err := tx.QueryContext(ctx, `SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='states' ORDER BY `+rowLockOrder(tx.dialect, "record_key")+lock, workspace)
 		if err != nil {
 			return err
@@ -105,9 +80,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			}
 			metadata.States = append(metadata.States, state)
 		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
 		state, replacement, err := validate(&metadata, false)
@@ -139,7 +112,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			}
 			lastOrder, lastID, started := float64(0), "", false
 			for {
-				query := `SELECT data,sort_order,id FROM issue_records WHERE workspace_key=? AND state_id=? AND ` + teamClause
+				query := `SELECT data,sort_order,id,` + s.deletionTextIDSQL() + ` FROM issue_records WHERE workspace_key=? AND state_id=? AND ` + teamClause
 				args := append([]any{workspace, state.ID}, teamArgs...)
 				if started {
 					query += ` AND (sort_order>? OR (sort_order=? AND id>?))`
@@ -150,10 +123,12 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 					return err
 				}
 				batch := []domain.Issue{}
+				var page deletionIssuePage
 				for rows.Next() {
 					var raw []byte
 					var issue domain.Issue
-					if err := rows.Scan(&raw, &lastOrder, &lastID); err != nil {
+					var textID bool
+					if err := rows.Scan(&raw, &lastOrder, &lastID, &textID); err != nil {
 						rows.Close()
 						return err
 					}
@@ -161,18 +136,18 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 						rows.Close()
 						return err
 					}
+					page.add(lastID, raw, textID)
 					batch = append(batch, issue)
 				}
-				err = rows.Err()
-				rows.Close()
-				if err != nil {
+				if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 					return err
 				}
 				if len(batch) == 0 {
 					break
 				}
 				started = true
-				for _, issue := range batch {
+				for i := range batch {
+					issue := &batch[i]
 					now := time.Now().UTC()
 					if issue.Project != nil && issue.Project.ID != "" && issue.State.Type != replacement.Type {
 						progress[issue.Project.ID] = true
@@ -192,9 +167,9 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 					}
 					issue.Version++
 					issue.UpdatedAt = now
-					if err := s.writeIssueRecord(ctx, tx, workspace, issue); err != nil {
-						return err
-					}
+				}
+				if err := s.writeDeletionIssuePage(ctx, tx, workspace, batch, page); err != nil {
+					return err
 				}
 			}
 		}
@@ -235,4 +210,94 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 		sink(workspace, domain.RealtimeEvent{ID: event.ID, Type: event.Type, AggregateID: event.AggregateID, ActorID: actor.ID, ClientID: realtimeClientFromContext(ctx), Payload: event.Payload, CreatedAt: event.CreatedAt})
 	}
 	return nil
+}
+
+func deletionTeamClause(settings map[string]domain.TeamSettings, teamID string) (string, []any) {
+	teams := []string{teamID}
+	for candidateID, child := range settings {
+		if candidateID != teamID && child.InheritWorkflowStatuses && slices.Contains(teamChain(settings, child.ParentTeamID), teamID) {
+			teams = append(teams, candidateID)
+		}
+	}
+	return bindList("team_id", teams)
+}
+
+const deletionIssueMinBytes = 1360
+
+// DeletionTooLarge uses counters only as a hint and checks matching rows in one snapshot.
+// A refusal reflects the committed rows at the time of the check. A retry
+// after another deletion commits can succeed.
+func (s *SQLiteStore) DeletionTooLarge(ctx context.Context, workspace, id, teamID string, validate func(*domain.Bootstrap, bool) (domain.WorkflowState, *domain.WorkflowState, error)) bool {
+	limit := int64(s.db.maxTransactionBytes)
+	where, scope, args := "project_id=?", "scope_type='project' AND scope_id=?", []any{workspace, id}
+	if validate != nil {
+		scope, args = "scope_type='workspace' AND scope_id='' AND state_id IN (?,?)", append(args, teamID+"_"+id)
+	}
+	var count, minimum int64
+	if err := s.db.QueryRowContext(ctx, "SELECT COALESCE(SUM(total),0) FROM issue_scope_counts WHERE workspace_key=? AND "+scope, args...).Scan(&count); err != nil || count <= limit/2048 {
+		return false
+	}
+	if validate != nil {
+		read, release, err := s.BeginWorkspaceRead(WithMetadataRecords(ctx, MetadataRecordScope{}), workspace)
+		if err != nil {
+			return false
+		}
+		defer release()
+		ctx = read
+		_, data, _ := s.workspaceReadSource(ctx, workspace)
+		// Bound both collections across pages, leaving room in the 2 MiB
+		// snapshot reservation for the workspace root and validation copies.
+		const maxHeaders = 128
+		stringBytes := 0
+		data.TeamSettings = make(map[string]domain.TeamSettings)
+		flag := func(name string) string { return "COALESCE(" + s.jsonText("data", name) + ",'false')" }
+		parent, owner := s.writeNameSQL("parentTeamId"), s.writeNameSQL("teamId")
+		headers := "SELECT field,record_key,COALESCE(" + owner + ",''),COALESCE(" + s.writeNameSQL("type") + ",'')," + flag("default") + "," + flag("reserved") + ",COALESCE(" + parent + ",'')," + flag("inheritWorkflowStatuses") +
+			" FROM workspace_metadata_records WHERE workspace_key=? AND ((field='states' AND " + owner + "=?)" +
+			" OR (field='teamSettings' AND (" + owner + "=? OR " + parent + " IS NOT NULL))) ORDER BY field,record_key LIMIT ? OFFSET ?"
+		for offset, n := 0, MetadataRecordBatchMaxKeys; n == MetadataRecordBatchMaxKeys; offset += n {
+			rows, err := s.db.QueryContext(ctx, headers, workspace, teamID, teamID, MetadataRecordBatchMaxKeys, offset)
+			if err != nil {
+				return false
+			}
+			n = 0
+			for rows.Next() {
+				var field, key string
+				var state domain.WorkflowState
+				var settings domain.TeamSettings
+				if rows.Scan(&field, &key, &state.TeamID, &state.Type, &state.Default, &state.Reserved, &settings.ParentTeamID, &settings.InheritWorkflowStatuses) != nil {
+					rows.Close()
+					return false
+				}
+				stringBytes += len(key) + len(state.TeamID) + len(state.Type) + len(settings.ParentTeamID)
+				if offset+n >= maxHeaders || stringBytes > 128<<10 {
+					rows.Close()
+					return false
+				}
+				if field == "states" {
+					state.ID = key
+					data.States = append(data.States, state)
+				} else {
+					settings.TeamID = state.TeamID
+					data.TeamSettings[key] = settings
+				}
+				n++
+			}
+			if rows.Close() != nil || rows.Err() != nil {
+				return false
+			}
+		}
+		state, _, err := validate(&data, true)
+		if err != nil {
+			return false
+		}
+		clause, teams := deletionTeamClause(data.TeamSettings, teamID)
+		where, args = "state_id=? AND "+clause, append([]any{workspace, state.ID}, teams...)
+	}
+	// Detail and list with archivedAt or statusChangedAt cost >=525+542,
+	// issue tuple, scalars and dates 41+64+60, history tuple, kind, date
+	// and JSON >=21+19+20+80. Each string is in both JSONs and a column,
+	// with three more copies of the ID in history and two workspace keys.
+	query := "SELECT SUM(?+3*(2*LENGTH(id)+LENGTH(identifier)+LENGTH(team_id)+LENGTH(creator_id)+LENGTH(title))) FROM issue_records WHERE workspace_key=? AND " + s.deletionTextIDSQL() + " AND " + where
+	return s.db.QueryRowContext(ctx, query, append([]any{deletionIssueMinBytes + 2*len(workspace)}, args...)...).Scan(&minimum) == nil && minimum > limit
 }

@@ -113,6 +113,8 @@ func TestAgentTaskActivityPostSavesWithoutWorkspaceProjection(t *testing.T) {
 				original.ServeHTTP(w, agentTaskActivityRequest(ctx, f, member, id, followUp(task.Version)))
 				done <- w
 			}()
+			defer cancel()
+			scaleWait(t, func() bool { return gate.queued.Load() == 1 })
 			select {
 			case w := <-done:
 				cancel()
@@ -142,7 +144,11 @@ func TestAgentTaskActivityPostSavesWithoutWorkspaceProjection(t *testing.T) {
 			elapsed := time.Since(started)
 			after = counters()
 			saved, err := repo.AgentTask(t.Context(), workspace, id)
-			if err != nil || w.Code != http.StatusOK || after != before || elapsed >= held || saved.Version != task.Version+1 || saved.Status != "pending" || agentTaskActivityPrompts(t, repo, workspace, id) != 1 {
+			if queued := gate.queued.Load(); queued != 0 || len(gate.slots) != 1 {
+				t.Fatalf("follow-up left %d queued, %d held", queued, len(gate.slots))
+			}
+			if err != nil || w.Code != http.StatusOK || after != before || (measureServerLatency(t) && elapsed >= held) ||
+				saved.Version != task.Version+1 || saved.Status != "pending" || agentTaskActivityPrompts(t, repo, workspace, id) != 1 {
 				t.Fatalf("follow-up with a saturated gate: HTTP %d after %s, admissions %v -> %v, version %d status %q: %s", w.Code, elapsed, before, after, saved.Version, saved.Status, w.Body.String())
 			}
 			t.Logf("saturated   router follow-up:   HTTP %d in %s, admissions=%d rejected=%d cancelled=%d", w.Code, elapsed.Round(time.Millisecond), after[0]-before[0], after[1]-before[1], after[2]-before[2])

@@ -405,7 +405,11 @@ func (s *server) listLoops(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	readable := s.loopReadableFilter(&access)
-	counts := s.loopRunCounts(r.Context(), data.Workspace.URLKey)
+	counts, err := s.readLoopRunCounts(r.Context(), data.Workspace.URLKey)
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
 	loops := make([]domain.Loop, 0, len(data.Loops))
 	for _, loop := range data.Loops {
 		if readable(loop) {
@@ -434,7 +438,12 @@ func (s *server) getLoop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if loop := loopByID(&data, r.PathValue("id")); loop != nil {
-		writeJSON(w, http.StatusOK, presentLoop(s.loopRunCounts(r.Context(), data.Workspace.URLKey), *loop))
+		counts, err := s.readLoopRunCounts(r.Context(), data.Workspace.URLKey)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, presentLoop(counts, *loop))
 		return
 	}
 	writeError(w, http.StatusNotFound, "loop not found")

@@ -680,9 +680,13 @@ func (s *server) workspaceURLKey(r *http.Request) string {
 	return data.Workspace.URLKey
 }
 
+func (s *server) readLoopRunCounts(ctx context.Context, workspace string) (map[string]int, error) {
+	return s.store.LoopRunCounts(ctx, workspace, time.Now().Add(-30*24*time.Hour))
+}
+
 // loopRunCounts counts each loop's runs in the last 30 days.
 func (s *server) loopRunCounts(ctx context.Context, workspace string) map[string]int {
-	counts, err := s.store.LoopRunCounts(ctx, workspace, time.Now().Add(-30*24*time.Hour))
+	counts, err := s.readLoopRunCounts(ctx, workspace)
 	if err != nil {
 		log.Printf("Loop run counts workspace=%s: %v", workspace, err)
 		return nil

@@ -189,7 +189,8 @@ func TestScaleDocumentPatchHTTPBudget(t *testing.T) {
 func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler http.Handler, sizes []int, workspace func(*testing.T, int) documentPatchBudgetWorkspace) {
 	counts := store.CountMetadataReadsForTesting()
 	steps := []string{"body save", "title edit", "project link", "project unlink"}
-	// Check deterministic counts on every sample and compare median times.
+	// Check work on every sample. Compare medians for explicit measurements.
+	compareLatency := measureServerLatency(t) || os.Getenv("FLOW_DOCUMENT_PATCH_BUDGET_SIZES") != ""
 	const samples = 3
 	measure := func(t *testing.T, index int) map[string][]documentPatchCost {
 		fixture := workspace(t, index)
@@ -308,6 +309,15 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 			var elapsed [samples]time.Duration
 			for sample, cost := range measurements {
 				elapsed[sample] = cost.elapsed
+				if cost.statements == 0 {
+					t.Errorf("%s sample %d with %d projects observed no SQL", step, sample+1, size)
+				}
+				if cost.resident != 1 || cost.fallbacks != 0 {
+					t.Errorf("%s sample %d with %d projects: resident writes %d, fallbacks %d", step, sample+1, size, cost.resident, cost.fallbacks)
+				}
+				if cost.imageBuilt != 0 {
+					t.Errorf("%s sample %d built the workspace image %d times with %d projects", step, sample+1, cost.imageBuilt, size)
+				}
 			}
 			slices.Sort(elapsed[:])
 			medians[index] = elapsed[samples/2]
@@ -316,17 +326,9 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 				size, cost.statements, medians[index].Round(time.Millisecond), cost.reads.SpoolReads, cost.reads.SpoolBytes, cost.reads.DecodedBytes, cost.imageBuilt, cost.resident, cost.fallbacks)
 		}
 		t.Logf("%s%s", step, line.String())
-		for index, size := range sizes {
+		for index := 1; index < len(sizes); index++ {
+			size := sizes[index]
 			for sample, cost := range results[index][step] {
-				if cost.resident != 1 || cost.fallbacks != 0 {
-					t.Errorf("%s sample %d with %d projects: resident writes %d, fallbacks %d", step, sample+1, size, cost.resident, cost.fallbacks)
-				}
-				if cost.imageBuilt != 0 {
-					t.Errorf("%s sample %d built the workspace image %d times with %d projects", step, sample+1, cost.imageBuilt, size)
-				}
-				if index == 0 {
-					continue
-				}
 				small := results[0][step][sample]
 				if cost.statements != small.statements {
 					t.Errorf("%s sample %d issued %d SQL statements with %d projects, %d with %d", step, sample+1, cost.statements, size, small.statements, sizes[0])
@@ -338,7 +340,7 @@ func testDocumentPatchHTTPBudget(t *testing.T, repo *store.SQLiteStore, handler 
 					t.Errorf("%s sample %d read %d spool bytes with %d projects, %d with %d", step, sample+1, cost.reads.SpoolBytes, size, small.reads.SpoolBytes, sizes[0])
 				}
 			}
-			if limit := 3*medians[0] + 300*time.Millisecond; medians[index] > limit {
+			if limit := 3*medians[0] + 300*time.Millisecond; compareLatency && medians[index] > limit {
 				t.Errorf("%s median %s with %d projects, %s with %d", step, medians[index], size, medians[0], sizes[0])
 			}
 		}

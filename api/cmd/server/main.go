@@ -3923,7 +3923,7 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(projectIssueScope(r.Context(), id), "project", "delete", id, nil), "project.deleted")
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "project.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
+	mutate := func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
 		if index < 0 {
@@ -3961,12 +3961,13 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(data.ProjectUpdates, id)
 		return nil
-	})
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	workspace := s.store.ResolveWorkspaceKey(workspaceKey(r))
+	err := store.ErrTransactionWriteBudget
+	if !s.store.DeletionTooLarge(r.Context(), workspace, id, "", nil) {
+		err = s.store.MutateWorkspace(ctx, workspace, "project.deleted", id, map[string]string{"id": id}, mutate)
+	}
+	respondBudgetedMutation(w, err, http.StatusNoContent, nil, deletionAdvice)
 }
 
 func (s *server) createInitiative(w http.ResponseWriter, r *http.Request) {
