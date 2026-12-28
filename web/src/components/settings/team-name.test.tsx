@@ -93,3 +93,35 @@ it('keeps a team description through the name reload, refusal and next blur', as
   rerender(page('Next', 'Latest'))
   expect(box).toHaveValue('Latest')
 })
+
+it('keeps a cleared team description while its previous save is pending', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+  const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
+  const team = data.teams[0]
+  const page = (description: string) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: { [team.id]: { description } } as typeof data.teamSettings }}
+    team={team} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const { rerender } = render(page(''))
+  const input = screen.getByLabelText('Team description')
+  const save = vi.mocked(updateStructuredTeamSettings)
+  save.mockImplementation(() => new Promise(() => {}))
+  const change = (value: string) => {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+  }
+  const blur = () => act(() => { input.focus(); input.blur() })
+  blur()
+  expect(save).not.toHaveBeenCalled()
+  change('Two\nlines')
+  blur()
+  blur()
+  change('')
+  rerender(page('Two\nlines'))
+  expect(input).toHaveValue('')
+  blur()
+  expect(save.mock.calls.map(([, patch]) => patch.description)).toEqual(['Two\nlines', ''])
+  rerender(page(''))
+  rerender(page('Latest'))
+  expect(input).toHaveValue('Latest')
+})
