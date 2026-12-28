@@ -41,6 +41,7 @@ func (o *workerReplyObjects) Open(ctx context.Context, key string) (io.ReadClose
 		return io.NopCloser(strings.NewReader("bad")), "", 3, nil
 	}
 	if o.missing.Load() {
+		o.failedReads.Add(1)
 		return nil, "", 0, fs.ErrNotExist
 	}
 	if o.refused.Load() {
