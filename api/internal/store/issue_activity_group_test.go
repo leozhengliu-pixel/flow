@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -32,7 +33,7 @@ func TestIssueActivityGroupDifferential(t *testing.T) {
 		name string
 		n    int
 	}{
-		{"one", 1}, {"ten", 10}, {"hundred", 100}, {"lastSingle", 201}, {"mixed", 10}, {"repeat", 10}, {"budget", 10}, {"packet", 10},
+		{"one", 1}, {"ten", 10}, {"hundred", 100}, {"lastSingle", 201}, {"heads", 10}, {"merged", 10}, {"mixed", 10}, {"repeat", 10}, {"budget", 10}, {"packet", 10},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			items := map[string][]domain.ActivityEvent{}
@@ -43,6 +44,27 @@ func TestIssueActivityGroupDifferential(t *testing.T) {
 					event.Metadata = domain.ActivityMetadata{"initialCycle": "new"}
 				}
 				items[id] = []domain.ActivityEvent{event}
+			}
+			heads := map[string]domain.ActivityEvent{}
+			if test.name == "heads" || test.name == "merged" {
+				for id, rows := range items {
+					head := rows[0]
+					head.ID = "prior-" + id
+					head.Type = "issue.updated"
+					head.CreatedAt = at.Add(-2 * time.Hour)
+					head.Metadata = domain.ActivityMetadata{"priority": "2"}
+					heads[id] = head
+					rows[0].Type = "issue.updated"
+					rows[0].Metadata = domain.ActivityMetadata{"state": "Done"}
+					items[id] = append([]domain.ActivityEvent{head}, rows...)
+				}
+				if test.name == "merged" {
+					merged := heads["item-001"]
+					merged.Metadata = domain.ActivityMetadata{"priority": "2", "state": "Done"}
+					merged.UpdatedAt = &at
+					items["item-001"] = []domain.ActivityEvent{merged}
+					delete(items, "item-002")
+				}
 			}
 			if test.name == "repeat" {
 				edit := items["item-000"][0]
@@ -76,24 +98,48 @@ func TestIssueActivityGroupDifferential(t *testing.T) {
 						}
 					}
 				}
+				remaining := maps.Clone(heads)
+				for _, id := range sortedKeys(heads) {
+					if err := writeContentRecord(ctx, tx, ws, "activity", id, heads[id]); err != nil {
+						t.Fatal(err)
+					}
+				}
 				used := view.MetadataWorkUsedForTesting()
 				inserts := 0
-				observed := WithSQLStatementObserver(ctx, func(q string) {
+				writeCtx := ctx
+				if len(heads) > 0 {
+					writeCtx = withIssueRecordWriteAdmission(t.Context(), view)
+				}
+				observed := WithSQLStatementObserver(writeCtx, func(q string) {
 					if strings.HasPrefix(q, contentRecordUpsertPrefix) {
 						inserts++
 					}
 				})
 				if group {
-					if err := writeIssueActivities(observed, tx, ws, items); err != nil {
+					if err := writeIssueActivities(observed, tx, ws, items, remaining); err != nil {
 						t.Fatal(err)
 					}
 				} else {
 					for _, id := range sortedKeys(items) {
 						for _, item := range items[id] {
+							if head, exists := remaining[id]; exists && head.ID == item.ID {
+								delete(remaining, id)
+								if reflect.DeepEqual(head, item) {
+									continue
+								}
+							}
 							if err := writeContentRecord(observed, tx, ws, "activity", id, item); err != nil {
 								t.Fatal(err)
 							}
 						}
+					}
+				}
+				if group && test.name == "heads" && inserts != 1 {
+					t.Fatalf("appends with prior heads used %d upserts", inserts)
+				}
+				for id, head := range remaining {
+					if err := deleteIssueActivity(ctx, tx, ws, id, head.ID); err != nil {
+						t.Fatal(err)
 					}
 				}
 				if view.MetadataWorkUsedForTesting() != used {
@@ -158,7 +204,7 @@ func TestIssueActivityGroupPeerWrite(t *testing.T) {
 			}
 		}
 	})
-	if err := writeIssueActivities(observed, tx, ws, items); err != nil {
+	if err := writeIssueActivities(observed, tx, ws, items, nil); err != nil {
 		t.Fatal(err)
 	}
 	var raw []byte

@@ -240,13 +240,20 @@ type issueActivityPageKey struct{}
 
 // Only independent new activities share a page. Use the strict key check on
 // every database because cycle references are keyed by activity ID alone.
-func writeIssueActivities(ctx context.Context, tx *sqlTx, workspace string, activities map[string][]domain.ActivityEvent) error {
+func writeIssueActivities(ctx context.Context, tx *sqlTx, workspace string, activities map[string][]domain.ActivityEvent, heads map[string]domain.ActivityEvent) error {
+	if store := issueRecordWriteAdmission(ctx); store != nil && len(activities) > 1 {
+		ctx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+	}
 	resources := maps.Keys(activities)
 	page, release := issueContentPage(ctx, len(activities) > 1 && len(activities) <= 1000)
 	defer release()
 	if page != nil && page.limit > 1 {
-		for _, items := range activities {
-			if len(items) != 1 || items[0].UpdatedAt != nil {
+		for resource, items := range activities {
+			head, loaded := heads[resource]
+			if len(items) == 2 && loaded && reflect.DeepEqual(head, items[0]) {
+				items = items[1:]
+			}
+			if len(items) != 1 || items[0].UpdatedAt != nil || loaded && items[0].ID == head.ID {
 				page.limit = 1
 				break
 			}
@@ -263,6 +270,12 @@ func writeIssueActivities(ctx context.Context, tx *sqlTx, workspace string, acti
 	}
 	for resource := range resources {
 		for _, item := range activities[resource] {
+			if head, exists := heads[resource]; exists && item.ID == head.ID {
+				delete(heads, resource)
+				if reflect.DeepEqual(head, item) {
+					continue
+				}
+			}
 			write := func() error { return writeContentRecord(ctx, tx, workspace, "activity", resource, item) }
 			if err := page.writeRow(ctx, tx, release, write); err != nil {
 				return err
