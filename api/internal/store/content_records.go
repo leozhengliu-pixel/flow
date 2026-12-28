@@ -924,7 +924,9 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 			}
 		}
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
-		resources = slices.Values(sortedKeys(items))
+		if !rollover {
+			resources = slices.Values(sortedKeys(items))
+		}
 	}
 	var imports *issueContentBatch
 	if store, ok := ctx.Value(importContentKey{}).(*SQLiteStore); ok && base != nil && batch == nil && len(items) > 1 {

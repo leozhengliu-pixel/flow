@@ -354,6 +354,7 @@ func TestCycleRolloverWrites(t *testing.T) {
 	t.Run("activity-keys", func(t *testing.T) { rolloverActivityKeys(t, false) })
 	t.Run("activity-nul", func(t *testing.T) { rolloverActivityKeys(t, true) })
 	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("shared-link/refused=%t", refused), func(t *testing.T) { rolloverSharedLink(t, refused) })
 		t.Run(fmt.Sprintf("accent/refused=%t", refused), func(t *testing.T) { rolloverAccent(t, refused) })
 	}
 }
@@ -387,6 +388,33 @@ func rolloverCallback(t *testing.T, f automationCycleScheduleFixture, now time.T
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func rolloverSharedLink(t *testing.T, refused bool) {
+	now := time.Now().UTC()
+	f := seedRollover(t, 4, now)
+	refs := map[string]string{"move-0000": "next", "move-0001": "future"}
+	var order []string
+	rolloverCallback(t, f, now, refused, func(shape string, args []any) {
+		if shape == "lookup" && args[3] == "repeat" {
+			order = append(order, args[2].(string))
+		}
+	}, func(d *domain.Bootstrap) {
+		for issue, cycle := range refs {
+			a := &d.Activities[issue][0]
+			a.ID = "repeat"
+			a.Metadata = domain.ActivityMetadata{"cycle": cycle}
+		}
+	})
+	if len(order) != 2 || order[0] == order[1] {
+		t.Fatal("shared activity lookups", order)
+	}
+	rows := f.reader.query(t, "SELECT issue_id,cycle_id FROM issue_activity_cycles WHERE workspace_key=? AND activity_id='repeat'", f.data.Workspace.URLKey)
+	defer rows.Close()
+	var owner, cycle string
+	if !rows.Next() || rows.Scan(&owner, &cycle) != nil || owner != order[1] || cycle != refs[owner] || rows.Next() || rows.Err() != nil {
+		t.Fatal("shared activity link", order, owner, cycle, rows.Err())
 	}
 }
 
