@@ -164,8 +164,9 @@ func TestIssueUpdatePolicyFieldInventory(t *testing.T) {
 	neutral := []string{
 		"ExpectedVersion", "Title", "Description", "DescriptionState", "DescriptionData", "ContentState",
 		"ExpectedDocumentVersion", "DocumentUpdateIDs", "StateID", "Priority", "Estimate", "AssigneeID", "DelegateID",
-		"ProjectID", "ProjectMilestoneID", "CycleID", "DueDate", "SLABreachesAt", "SLAType", "LabelIDs", "SubscriberIDs",
+		"ProjectID", "ProjectMilestoneID", "CycleID", "DueDate", "SLABreachesAt", "SLAType", "LabelIDs", "SubscriberIDs", "AddedLabelIDs", "RemovedLabelIDs", "AddedLabelsRaw", "RemovedLabelsRaw", "ClearLabels",
 		"Archived", "SortOrder", "Icon", "Recurrence", "NextOccurrenceAt", "SnoozedUntil",
+		"AddedSubscriberIDs", "RemovedSubscriberIDs", "AddedSubscribersRaw", "RemovedSubscribersRaw", "ClearSubscribers",
 	}
 	if !IssueUpdatePolicyNeutral(domain.IssueUpdateInput{}) {
 		t.Fatal("an empty update changes no policy")

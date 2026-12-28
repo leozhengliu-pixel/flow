@@ -1,3 +1,4 @@
+import { useLabelPreview } from '@/lib/issue-label-choices'
 import { IssueWidgetAdornments } from '@/components/issues-split-view'
 import { useLabelColors } from '@/hooks/use-label-colors'
 import { CustomerRevenueRowChip, CustomersRowChip } from '@/components/customer/customer-row-properties'
@@ -7,7 +8,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import { Clock3, Link2, Plus } from 'lucide-react'
 import { EstimateChip, EstimateIcon } from '@/components/issue/estimate-icon'
-import { IssueEstimateContext, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
+import { IssueEstimateContext, RowLabelsContext, useTeamEstimateSettings } from '@/components/my-issues/use-issue-row-actions'
 import { formatEstimatePoints, sumEstimatePoints, teamUsesEstimates } from '@/lib/estimates'
 import { IssueReleaseChip } from '@/components/issue/issue-release-chip'
 import { Virtuoso } from 'react-virtuoso'
@@ -22,7 +23,7 @@ import { DueDatePicker } from '@/components/issue/due-date-picker'
 import { IssueSLAIndicator } from '@/components/issue/issue-sla-indicator'
 import { useI18n, useOptionalTranslate } from '@/i18n/i18n'
 import styles from './issue-board.module.css'
-import { labelChips, toggleGroupedLabelIds } from '@/lib/labels'
+import { labelChips } from '@/lib/labels'
 import { formatTimeInStatus, timeInStatusMinutes } from './issue-explorer-model'
 import { boardDropRejectReason } from './issue-board-drop'
 
@@ -47,9 +48,11 @@ export function IssueBoard(props: IssueBoardProps) {
 /** Drag-and-drop between a board's cards and columns (or row cells). */
 function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['canDrop'], onMove: IssueBoardProps['onMove']) {
   const { t } = useI18n()
-  const [draggingId, setDraggingId] = useState<string>()
+  const preview = useLabelPreview(undefined, false)
+  const [dragging, setDragging] = useState<{ id: string; groupId: string }>()
+  const draggingId = dragging?.id
   const [over, setOver] = useState<{ groupId: string; index: number }>()
-  const sourceGroup = draggingId ? groups.find(group => group.issues.some(issue => issue.id === draggingId)) : undefined
+  const sourceGroup = dragging && groups.find(group => group.id === dragging.groupId)
   const rejectMove = (issue: MyIssuesRowData, sourceId: string, targetId: string) => {
     const reason = canDrop?.(issue, sourceId, targetId)
       ?? boardDropRejectReason(issue, groups.find(group => group.id === sourceId), groups.find(group => group.id === targetId))
@@ -64,16 +67,19 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
     const issue = sourceGroup?.issues.find(item => item.id === draggingId)
     if (issue && sourceGroup) {
       if (rejectMove(issue, sourceGroup.id, group.id)) {
-        setDraggingId(undefined); setOver(undefined)
+        setDragging(undefined); setOver(undefined)
         return
       }
       const sourceIndex = sourceGroup.issues.findIndex(item => item.id === issue.id)
       const targetIndex = sourceGroup.id === group.id && sourceIndex < index ? index - 1 : index
-      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(issue, sourceGroup.id, group.id, targetIndex)
+      // Cells in different rows of the same column share the column property.
+      const source = group.parentGroupId && group.parentGroupId === sourceGroup.parentGroupId ? group.id : sourceGroup.id
+      const clearGroup = source !== group.id && group.id.split('::')[0] === 'labelgroup-none'
+      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(clearGroup ? { ...issue, labels: preview(issue) } : issue, source, group.id, targetIndex)
     }
-    setDraggingId(undefined); setOver(undefined)
+    setDragging(undefined); setOver(undefined)
   }
-  return { draggingId, setDraggingId, over, setOver, drop }
+  return { draggingId, setDragging, over, setOver, drop }
 }
 
 /**
@@ -108,7 +114,7 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
   const isHidden = (column: MyIssuesGroupData) => hiddenGroupIds.includes(column.id) || (!showEmptyGroups && !column.issues.length && !revealedIds.includes(column.id))
   const visibleColumns = columns.filter(column => !isHidden(column))
   const hiddenColumns = columns.filter(isHidden)
-  const { draggingId, setDraggingId, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
+  const { draggingId, setDragging, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const toggle = (id: string) => setCollapsed(current => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next })
   // A row header spans the visible board (plus the reference's 4px), never the whole grid.
@@ -169,8 +175,8 @@ function IssueBoardRows({ groups, hiddenGroupIds = [], showEmptyGroups = true, p
               over={over}
               onCreateIssue={onCreateIssue}
               onSelectIssue={onSelectIssue}
-              onDragStart={id => setDraggingId(id)}
-              onDragEnd={() => { setDraggingId(undefined); setOver(undefined) }}
+              onDragStart={setDragging}
+              onDragEnd={() => { setDragging(undefined); setOver(undefined) }}
               onSetOver={setOver}
               onDrop={drop}
               onOpenIssue={onOpenIssue}
@@ -235,7 +241,7 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
   onSelectIssue: (issueId: string, selected: boolean, range: boolean) => void
 }) {
   const { t } = useI18n()
-  const { draggingId, setDraggingId, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
+  const { draggingId, setDragging, over, setOver, drop } = useBoardDrop(groups, canDrop, onMove)
   const [revealed, setRevealed] = useState<{ setting: boolean; ids: string[] }>({ setting: showEmptyGroups, ids: [] })
   const revealedIds = revealed.setting === showEmptyGroups ? revealed.ids : []
   if (revealed.setting !== showEmptyGroups) setRevealed({ setting: showEmptyGroups, ids: [] })
@@ -260,8 +266,8 @@ function IssueBoardColumns({ groups, hiddenGroupIds = [], showEmptyGroups = true
       onCreateIssue={onCreateIssue}
       onHideGroup={onHideGroup}
       onSelectIssue={onSelectIssue}
-      onDragStart={id => setDraggingId(id)}
-      onDragEnd={() => { setDraggingId(undefined); setOver(undefined) }}
+      onDragStart={setDragging}
+      onDragEnd={() => { setDragging(undefined); setOver(undefined) }}
       onSetOver={setOver}
       onDrop={drop}
       onOpenIssue={onOpenIssue}
@@ -334,7 +340,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
   onCreateIssue?: (group: MyIssuesGroupData) => void
   onHideGroup?: (groupId: string) => void
   onSelectIssue: (issueId: string, selected: boolean, range: boolean) => void
-  onDragStart: (id: string) => void
+  onDragStart: (source: { id: string; groupId: string }) => void
   onDragEnd: () => void
   onSetOver: (value: { groupId: string; index: number } | undefined) => void
   onDrop: (event: DragEvent, group: MyIssuesGroupData, index: number) => void
@@ -349,7 +355,7 @@ function IssueBoardColumn({ cell, eagerCards = CARD_VIRTUALIZATION_THRESHOLD, gr
     <IssueBoardCard
       key={issue.id} issue={issue} properties={properties} propertyOptions={propertyOptions} selected={selectedIds.has(issue.id)} dragging={draggingId === issue.id}
       dropBefore={over?.groupId === group.id && over.index === index}
-      onDragStart={() => onDragStart(issue.id)} onDragEnd={onDragEnd}
+      onDragStart={() => onDragStart({ id: issue.id, groupId: group.id })} onDragEnd={onDragEnd}
       onDragOver={event => { event.preventDefault(); event.stopPropagation(); const rect = event.currentTarget.getBoundingClientRect(); onSetOver({ groupId: group.id, index: index + (event.clientY > rect.top + rect.height / 2 ? 1 : 0) }) }}
       onDrop={event => { event.stopPropagation(); onDrop(event, group, over?.groupId === group.id ? over.index : index) }}
       onOpen={() => onOpenIssue(issue)} onOpenSubIssue={onOpenIssue} onPropertyChange={(property, value) => onPropertyChange?.(issue, property, value)} onSelect={(selected, range) => onSelectIssue(issue.id, selected, range)}
@@ -448,7 +454,9 @@ function BoardStatus({ issue, options, change }: { issue: MyIssuesRowData; optio
 
 function CardProperties({ issue, properties, propertyOptions, onPropertyChange, onOpenSubIssue }: { issue: MyIssuesRowData; properties: ReadonlySet<MyIssuesProperty>; propertyOptions: MyIssuesRowPropertyOptions; onPropertyChange: (property: MyIssuesEditableProperty, value: string | string[]) => void | Promise<void>; onOpenSubIssue: (issue: MyIssuesRowData) => void }) {
   propertyOptions = useContext(BoardPickerOptions) ?? propertyOptions
-  const labels = properties.has('labels') ? issue.labels ?? [] : []
+  const preview = useLabelPreview(issue.id, properties.has('labels'))
+  const labelOptions = useContext(RowLabelsContext)
+  const labels = properties.has('labels') ? preview(issue) : []
   const chips = labelChips(labels)
   const shownLabels = chips.slice(0, 4)
   const hiddenLabelCount = chips.length - shownLabels.length
@@ -457,7 +465,7 @@ function CardProperties({ issue, properties, propertyOptions, onPropertyChange, 
   const showEstimate = properties.has('estimate') && issue.estimate != null && issue.estimate >= 0 && (!estimateSettingsFor || teamUsesEstimates(estimateSettings))
   const hasSubIssues = Boolean(issue.subIssueProgress && issue.subIssues?.length)
   const visible = properties.has('priority') || showEstimate || hasSubIssues || Boolean(properties.has('sla') && issue.sla) || Boolean(properties.has('project') && issue.project) || Boolean(properties.has('cycle') && issue.cycleId) || shownLabels.length > 0 || Boolean(properties.has('dueDate') && issue.dueDate) || Boolean(properties.has('release') && issue.releaseCount) || Boolean(properties.has('links') && issue.linkCount) || Boolean((properties.has('pullRequests') && issue.pullRequestCount) || issue.blockedByCount || issue.blockingCount) || Boolean(properties.has('timeInStatus') && issue.timeInStatusMinutes != null) || Boolean(properties.has('myActivity') && issue.myActivityAt) || Boolean(properties.has('customers') && issue.customerCount) || Boolean(properties.has('customerRevenue') && issue.customers?.some(customer => (customer.annualRevenue ?? 0) > 0))
-  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={() => propertyOptions.labels} onSelect={value => onPropertyChange('labels', toggleGroupedLabelIds(labels.map(label => label.id), value, propertyOptions.labels))} triggerClassName={styles.labelsTrigger} trigger={content}/>
+  const labelsPicker = (key: string, content: ReactNode) => <RowCommandPicker key={key} propertyLabel="Labels" kind="labels" multi label={`Change labels. ${labels.map(label => label.name).join(', ')} selected`} searchLabel="Change or add labels..." selectedIds={labels.map(label => label.id)} options={() => labelOptions(propertyOptions, issue.teamId)} onSelect={value => onPropertyChange(labels.some(label => label.id === value) ? 'removeLabel' : 'labels', value)} triggerClassName={styles.labelsTrigger} trigger={content}/>
   if (!visible) return null
   return <div className={styles.cardMeta}>
     {properties.has('priority') && <RowCommandPicker propertyLabel="Priority" label={`${priorityName(issue.priority)} priority`} searchLabel="Change priority to..." selectedIds={[String(issue.priority)]} options={propertyOptions.priority} onSelect={value => onPropertyChange('priority', value)} triggerClassName={`${styles.metaTrigger} ${styles.iconBadge}`} trigger={<PriorityIcon priority={issue.priority} size={14}/>}/>}

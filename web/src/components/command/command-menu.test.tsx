@@ -106,14 +106,25 @@ describe('context-aware command menu', () => {
   })
 
   it('selects only the searched label in a keyboard-opened command subgroup', async () => {
-    const { user, onUpdateIssue } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    const { user, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
     await user.click(screen.getByRole('option', { name: /Add labels…/ }))
     await user.hover(screen.getByRole('option', { name: /Type/ }))
     await user.keyboard('{Enter}')
     expect(input()).toHaveAttribute('placeholder', 'Type')
     await user.keyboard('Feature{Enter}')
-    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
-    expect(onUpdateIssue.mock.calls.map(([, value]) => value.labelIds)).toEqual([['label-1'], ['label-1']])
+    await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { addedLabelIds: ['label-1'] }))
+  })
+
+  it('uses the paged label selection for a shared removal across teams', async () => {
+    const shared = { ...first.labels[0], groupId: undefined }
+    const selection = [first, second].map((issue, i) => ({ ...issue, labels: [shared], team: { ...issue.team, id: 'team-' + i } }))
+    const { user, onUpdateIssues } = setup({ kind: 'issues', source: 'selection', issues: selection }, {}, {
+      ...data, issueCollectionPaged: true, issues: [], labels: [shared, { ...shared, id: 'private', scope: 'team-0', name: 'Team zero' }],
+    })
+    await user.click(screen.getByRole('option', { name: /Add labels…/ }))
+    expect(screen.queryByRole('option', { name: /Team zero/ })).toBeNull()
+    await user.click(screen.getByRole('option', { name: /Feature/ }))
+    expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { removedLabelIds: [shared.id] })
   })
 
   it('shows only global actions without a context', () => {
@@ -269,7 +280,7 @@ describe('context-aware command menu', () => {
     let fail!: (error: Error) => void
     const pending = new Promise<Issue>((_, reject) => { fail = reject })
     api.fetchIssueRecord.mockImplementation((id: string) => id === a.id ? Promise.resolve(a) : pending)
-    const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: refs }, {}, { ...data, issueCollectionPaged: true, issues: [] })
+    const { user, onUpdateIssue, onUpdateIssues, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: refs }, {}, { ...data, issueCollectionPaged: true, issues: [] })
     await waitFor(() => expect(api.fetchIssueRecord).toHaveBeenCalledTimes(2))
     if (action === 'labels') {
       await user.click(screen.getByRole('option', { name: /Add labels…/ }))
@@ -280,6 +291,7 @@ describe('context-aware command menu', () => {
       }
     } else await user.click(screen.getByRole('option', { name: /Subscribe/ }))
     expect(onUpdateIssue).not.toHaveBeenCalled()
+    expect(onUpdateIssues).not.toHaveBeenCalled()
     expect(onOpenChange).not.toHaveBeenCalled()
     expect(screen.getByText('Loading…')).toBeVisible()
     await act(async () => fail(new Error('Unavailable')))
@@ -288,19 +300,18 @@ describe('context-aware command menu', () => {
     if (action === 'labels') {
       await user.click(await screen.findByRole('option', { name: /Type/ }))
       await user.click(screen.getByRole('option', { name: /Feature/ }))
-      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { labelIds: ['label-1'] })
-      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { labelIds: ['other', 'label-1'] })
+      expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([a.id, b.id], { addedLabelIds: ['label-1'] })
+      expect(onUpdateIssue).not.toHaveBeenCalled()
     } else {
       await user.click(await screen.findByRole('option', { name: /Subscribe/ }))
-      expect(onUpdateIssue).toHaveBeenCalledWith(a.id, { subscriberIds: [viewer.id] })
-      expect(onUpdateIssue).toHaveBeenCalledWith(b.id, { subscriberIds: [teammate.id, viewer.id] })
+      expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([a.id, b.id], { addedSubscriberIds: [viewer.id] })
+      expect(onUpdateIssue).not.toHaveBeenCalled()
     }
-    expect(onUpdateIssue).toHaveBeenCalledTimes(2)
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('lists a label group as one row (mixed, naming its label) whose step sets the label on every selected issue', async () => {
-    const { user, onUpdateIssue, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
+    const { user, onUpdateIssues, onOpenChange } = setup({ kind: 'issues', source: 'selection', issues: [first, second] })
     await user.click(screen.getByRole('option', { name: /Add labels…/ }))
     const group = screen.getByRole('option', { name: /Type/ })
     expect(group).toHaveAttribute('aria-checked', 'mixed')
@@ -309,9 +320,7 @@ describe('context-aware command menu', () => {
     await user.click(group)
     expect(input()).toHaveAttribute('placeholder', 'Type')
     await user.click(screen.getByRole('option', { name: /Feature/ }))
-    await waitFor(() => expect(onUpdateIssue).toHaveBeenCalledTimes(2))
-    expect(onUpdateIssue).toHaveBeenCalledWith('issue-1', { labelIds: ['label-1'] })
-    expect(onUpdateIssue).toHaveBeenCalledWith('issue-2', { labelIds: ['label-1'] })
+    await waitFor(() => expect(onUpdateIssues).toHaveBeenCalledExactlyOnceWith([first.id, second.id], { addedLabelIds: ['label-1'] }))
     // Choosing a label of a group closes the menu, like the labels picker.
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })

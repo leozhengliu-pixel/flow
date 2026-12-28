@@ -78,7 +78,7 @@ func issueCASFields(payload any) ([]string, bool) {
 	}
 	// Field CAS only needs member presence. Use the input's JSON field
 	// rules without allocating an encoding of its potentially large body.
-	value := reflect.ValueOf(input)
+	value := reflect.ValueOf(input.SetReferences())
 	for _, plan := range metadataJSONWorkFields(value.Type()) {
 		if plan.omitEmpty && metadataJSONEmpty(value.Field(plan.index)) {
 			continue

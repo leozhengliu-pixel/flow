@@ -1458,6 +1458,11 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 			continue
 		}
 		if written || !errors.Is(err, ErrMetadataWorkBudget) || !s.awaitMetadataWork(ctx, demand, deadline) {
+			if !written && deleting && len(deletion.recordIDs) > 1 && MetadataWorkContended(err) && s.metadataResidency.work.needsReserve(demand) {
+				// Waiting did not make room for a selection of this size.
+				// Another try would end the same way; a smaller one can fit.
+				err = ErrMetadataWorkBudget
+			}
 			break
 		}
 		if updatingDocument && document.request.InstalledCopy {

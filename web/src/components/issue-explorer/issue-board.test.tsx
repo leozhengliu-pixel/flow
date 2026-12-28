@@ -246,6 +246,31 @@ describe('issue board cards', () => {
     expect(dataTransfer.setData).not.toHaveBeenCalled()
   })
 
+  it('uses the dragged column for an issue shown under two labels', () => {
+    const onMove = vi.fn()
+    const first = { ...row, id: 'other', title: 'Other card' }
+    const groups = [{ id: 'label-a', label: 'A', issues: [row] }, { id: 'label-b', label: 'B', issues: [first, row] }]
+    render(<I18nProvider><IssueBoard groups={groups} properties={new Set(['id'])} selectedIds={new Set()} onMove={onMove} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/></I18nProvider>)
+    const cards = within(screen.getByRole('listitem', { name: 'B' })).getAllByRole('link')
+    const event = { dataTransfer: { setData: vi.fn() } }
+    fireEvent.dragStart(cards[1], event)
+    fireEvent.drop(cards[0], event)
+    expect(onMove).toHaveBeenCalledExactlyOnceWith(row, 'label-b', 'label-b', 0)
+  })
+
+  it('keeps a drop between rows in one label column an order change', () => {
+    const onMove = vi.fn()
+    const groups = [
+      { id: 'label-a::one', label: 'One', parentGroupId: 'label-a', parentLabel: 'A', issues: [row] },
+      { id: 'label-a::two', label: 'Two', parentGroupId: 'label-a', parentLabel: 'A', issues: [{ ...row, id: 'other', title: 'Other card' }] },
+    ]
+    render(<I18nProvider><IssueBoard groups={groups} properties={new Set(['id'])} selectedIds={new Set()} onMove={onMove} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/></I18nProvider>)
+    const event = { dataTransfer: { setData: vi.fn() } }
+    fireEvent.dragStart(screen.getByRole('link', { name: /Inspect card/ }), event)
+    fireEvent.drop(screen.getByRole('link', { name: /Other card/ }), event)
+    expect(onMove).toHaveBeenCalledExactlyOnceWith(row, 'label-a::two', 'label-a::two', 0)
+  })
+
   it('retains cross-column drag-and-drop', () => {
     const actions = setup(); const dataTransfer = { setData: vi.fn(), effectAllowed: '' }
     fireEvent.pointerDown(actions.card)

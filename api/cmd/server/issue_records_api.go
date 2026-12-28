@@ -667,7 +667,8 @@ func (s *server) updateIssueRecord(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var input domain.IssueUpdateInput
-	if !decodeStrictJSON(w, r, &input) || !checkIssueUpdateInput(w, input) {
+	if !peekStrictRequestJSON(r, &input) || !checkIssueSetEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
+		writeAuthorizationBodyError(w, r)
 		return
 	}
 	_, query, err := s.issueRecordsQuery(r)
@@ -745,7 +746,7 @@ func prepareAdmittedIssueUpdate(s *server, w http.ResponseWriter, r *http.Reques
 		writeAuthorizationBodyError(w, r)
 		return false
 	}
-	if !checkIssueUpdateInput(w, input) {
+	if !checkIssueSetEdit(w, r, &input) || !checkIssueUpdateInput(w, input) {
 		return false
 	}
 	bound := r.WithContext(context.WithValue(r.Context(), writeAdmissionKey{}, admitted))
@@ -933,7 +934,10 @@ func (s *server) prepareIssueUpdate(w http.ResponseWriter, r *http.Request, inpu
 	// concurrent edit can introduce other references, which we omit unless
 	// this request already established their visibility.
 	before := page.Items[0]
-	references, err := s.loadIssueReferenceProjection(r.Context(), query, before, issueUpdateReferenceTargets(input))
+	var references *issueReferenceProjection
+	if !input.EditsLabels() {
+		references, err = s.loadIssueReferenceProjection(r.Context(), query, before, issueUpdateReferenceTargets(input))
+	}
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)
 		return nil
@@ -992,6 +996,10 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		if issuePermissionRank(issueRole(s, accessData, *issue)) < issuePermissionRank("editor") {
 			return store.ErrAuthForbidden
 		}
+		input := plan.input
+		if replay, ok := ctx.Value(agentLabelReplayKey{}).(*agentLabelReplay); ok {
+			replay.filter(data, issue, &input)
+		}
 		if input.ExpectedDocumentVersion != nil {
 			var version int64
 			if issue.DocumentContent != nil {
@@ -1012,7 +1020,7 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		if err := refuseNewFormerMemberDescriptionMentions(data, issue, input); err != nil {
 			return err
 		}
-		changes, err := applyUpdate(data, issue, input)
+		changes, err := applyUpdate(data, issue, input, &query)
 		if err != nil {
 			return err
 		}
@@ -1031,11 +1039,31 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 		stageIssueCollaborationWork(postCommit, query.Workspace, *issue, previousDocumentID, input.DocumentUpdateIDs)
 		return nil
 	})
+	if err == nil && pendingEmail {
+		s.queueNotificationEmails(query.Workspace)
+	}
 	if errors.Is(err, store.ErrIssueWriteShape) {
 		return false
 	}
 	if s.restartWrite(r, err) || deferAuthorizationRetry(r, err) {
 		return true
+	}
+	// Project the resolved labels once, including choices committed since admission.
+	if input.EditsLabels() && (err == nil || errors.Is(err, store.ErrIssueVersion)) {
+		if err == nil {
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Second)
+			defer cancel()
+			r = r.WithContext(readCtx)
+		}
+		var readErr error
+		if plan.references, readErr = s.loadIssueReferenceProjection(r.Context(), query, updated); readErr != nil {
+			if err == nil {
+				writeUnconfirmed(w, readErr)
+			} else {
+				issueRecordsErrorFor(w, r, readErr)
+			}
+			return true
+		}
 	}
 	if errors.Is(err, store.ErrIssueVersion) {
 		if updated.AgentSessionID == before.AgentSessionID {
@@ -1064,9 +1092,6 @@ func (s *server) commitIssueUpdate(w http.ResponseWriter, r *http.Request, ctx c
 	}
 	plan.references.apply(&updated, query)
 	respondMutation(w, err, http.StatusOK, updated)
-	if err == nil && pendingEmail {
-		s.queueNotificationEmails(query.Workspace)
-	}
 	return true
 }
 
@@ -1461,7 +1486,7 @@ func issueUpdateIsNoop(issue domain.Issue, input domain.IssueUpdateInput) bool {
 			return false
 		}
 	}
-	return true
+	return !input.EditsSet()
 }
 
 // decorateAgentSessionStates sets Issue.AgentSessionState from the delegated

@@ -1,3 +1,5 @@
+import { useBulkChoices } from '@/lib/issue-label-choices'
+import { isIssueChoice } from '@/lib/labels'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
 import { startTransition, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { IssueRowActionsProvider } from '@/components/my-issues/issue-row-actions'
@@ -499,7 +501,9 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     }
   }
 
+  const bulkChoices = useBulkChoices()
   const updateOne = async (row: MyIssuesRowData, input: IssueUpdateInput) => {
+    if (isIssueChoice(input)) return onUpdateIssue(row.id, input)
     const sequence = Symbol()
     mutationSequence.current.set(row.id, sequence); retryUpdates.current.set(row.id, input)
     const snapshot = rowOverrides.get(row.id)
@@ -935,6 +939,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
       />}</>}
     </IssueExplorerSurface>
     {!refreshing && <MyIssuesBulkActionBar selectedIssues={selection.selectedIssues} destructiveActions={['archive', 'delete']} actionOptions={action => explorerBulkOptions(action, rowOptions(), { data, teamIds: selection.selectedIssues.map(issue => issue.teamId) })} onAction={(action, deleteRows, value) => {
+      if (bulkChoices(action, deleteRows, value, selection.finishBulk)) return
       if (drillRows && action === 'estimate' && value) return void estimateDrillSelection(Number(value))
       void executeExplorerBulkAction({ action, deleteRows, ids: selection.selectedIssues.map(issue => issue.id), value, data, issuesById, onUpdateIssue, onUpdateIssues: data.issueCollectionPaged || drillRows ? (ids, input) => onUpdateIssues(ids, input, bulkRows) : onUpdateIssues, onDeleteIssues }).then(result => { if (result !== null) selection.finishBulk() }, () => {})
     }} onClear={selection.clearSelection}/>}

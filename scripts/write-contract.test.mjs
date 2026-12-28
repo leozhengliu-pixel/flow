@@ -4,6 +4,22 @@ import test from 'node:test'
 
 const read = name => readFileSync(new URL('../' + name, import.meta.url), 'utf8')
 
+test('issue choices document the archive rule for both sets', () => {
+  const guide = read('docs/api.md')
+  for (const kind of ['labels', 'subscribers']) {
+    const section = guide.split('## Editing issue ' + kind)[1].split('## ')[0]
+    assert.match(section, /archived issue[^.]*unchanged/i)
+    assert.doesNotMatch(section, /must be editable and unarchived/)
+  }
+})
+
+test('issue tools explain which lists they replace', () => {
+  const tools = JSON.parse(read('api/cmd/server/flow_mcp_tools.json'))
+  const properties = name => tools.find(tool => tool.name === 'mcp__flow.' + name).input_schema.properties
+  assert.match(properties('save_issue').labels.description ?? '', /replace.*all.*labels/i)
+  assert.match(properties('save_subscription').subscribed.description, /other subscribers/i)
+})
+
 test('write guidance distinguishes an unconfirmed commit from a retryable refusal', () => {
   for (const file of ['docs/api.md', 'docs/sdk.md', 'docs/telemetry.md', 'CHANGELOG.md']) {
     const text = read(file)
