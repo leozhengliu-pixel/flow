@@ -2384,6 +2384,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- The team project update prompt keeps newer text when an earlier save finishes.
+
 - The team identifier field keeps your edits when team settings refresh.
 
 - Members keeps eligible selections and the open invitation draft when permissions refresh, and checks available teams before sending.

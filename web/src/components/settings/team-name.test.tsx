@@ -155,3 +155,37 @@ it('keeps an identifier draft across settings refreshes and accepts the next sav
   expect(screen.getByLabelText('Identifier')).toHaveValue('NEXT')
   expect(save).toHaveBeenCalledOnce()
 })
+
+it('keeps the project update prompt through a fresh team snapshot and an earlier save', async ({ onTestFinished }) => {
+  onTestFinished(() => { vi.clearAllMocks() })
+  const data = makeBootstrap()
+  const team = data.teams[0]
+  const settings = (projectUpdatePrompt: string) => ({ projectUpdatePrompt } as typeof data.teamSettings[string])
+  const page = (prompt: string, id = team.id) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: { [id]: settings(prompt) } }} team={{ ...team, id }} section="ai-updates"
+    onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const save = vi.mocked(updateStructuredTeamSettings).mockClear()
+  let finish!: () => void
+  save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(settings('First')) }))
+  const { rerender } = render(page('Initial'))
+  const prompt = screen.getByLabelText('Project update prompt')
+  prompt.focus()
+  fireEvent.change(prompt, { target: { value: 'First' } })
+  rerender(page('Initial'))
+  expect(prompt).toHaveFocus()
+  expect(prompt).toHaveValue('First')
+  act(() => prompt.blur())
+  expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { projectUpdatePrompt: 'First' })
+  prompt.focus()
+  fireEvent.change(prompt, { target: { value: 'Second' } })
+  await act(async () => finish())
+  rerender(page('First'))
+  expect(prompt).toHaveValue('Second')
+  rerender(page('Second'))
+  rerender(page('Third'))
+  expect(prompt).toHaveValue('Third')
+  fireEvent.change(prompt, { target: { value: 'Draft' } })
+  rerender(page('', 'other'))
+  expect(screen.getByLabelText('Project update prompt')).toHaveValue('')
+  expect(save).toHaveBeenCalledOnce()
+})

@@ -423,7 +423,7 @@ export function TeamWorkflowSettings({
       )}
       {Content && (
         <Content
-          key={section === "general" ? JSON.stringify([data.workspace.id, data.viewer.id, team.id]) : undefined}
+          key={["general", "ai-updates"].includes(section) ? JSON.stringify([data.workspace.id, data.viewer.id, team.id]) : undefined}
           data={data}
           team={team}
           onReload={onReload}
@@ -2508,23 +2508,17 @@ function ProjectUpdatePromptSettings({
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const { settings, setSettings, save } = useTeamSettings(data, team, onReload);
+  const { save } = useTeamSettings(data, team, onReload);
+  const [prompt, setPrompt] = useServerDraft(data.teamSettings?.[team.id]?.projectUpdatePrompt ?? "");
   return (
     <TeamSection>
       <textarea
         className="team-prompt-textarea"
         aria-label={t("Project update prompt")}
         placeholder={t("Optional guidance...")}
-        value={settings.projectUpdatePrompt}
-        onChange={(event) =>
-          setSettings({
-            ...settings,
-            projectUpdatePrompt: event.target.value,
-          })
-        }
-        onBlur={() =>
-          void save({ projectUpdatePrompt: settings.projectUpdatePrompt })
-        }
+        value={prompt}
+        onChange={event => setPrompt(event.target.value)}
+        onBlur={() => void save({ projectUpdatePrompt: prompt })}
       />
     </TeamSection>
   );
