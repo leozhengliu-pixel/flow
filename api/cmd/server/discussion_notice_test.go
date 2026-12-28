@@ -24,7 +24,7 @@ type discussionSize struct {
 	recipients, replies int
 	suffix              string
 	deletedReply        bool
-	fresh               bool
+	fresh, status       bool
 }
 
 func (s discussionSize) issue() string {
@@ -85,6 +85,11 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 		d.Members, d.Users = members, nil
 		d.NotificationPreferences = map[string]domain.NotificationPreferences{}
 		channel := domain.NotificationChannelPreferences{Enabled: true, Categories: map[string]bool{"comments": true}}
+		for _, size := range sizes {
+			if size.status {
+				channel.Categories["statusChanges"] = true
+			}
+		}
 		for _, m := range members {
 			id := m.User.ID
 			d.Users = append(d.Users, m.User)
@@ -100,6 +105,10 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 		for i, size := range sizes {
 			id := size.issue()
 			issue := makeIssue(i, id)
+			if size.status {
+				issue.State = *firstStateOfType(d, team.ID, "unstarted")
+				issue.CreatedAt = at.Add(-time.Hour)
+			}
 			issue.SubscriberIDs = slices.Clone(ids[:size.recipients])
 			d.Issues = append(d.Issues, issue)
 			root := id + "_root"
@@ -119,6 +128,11 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 				n := fmt.Sprintf("notice_%s_%04d", id, j)
 				d.Notifications = append(d.Notifications, domain.Notification{ID: n, IssueID: id, RecipientID: user, Type: "comment", Category: "comments",
 					GroupKey: user + ":" + id + ":comments", OccurrenceCount: 1, Actor: f.data.Viewer, CommentID: root, CreatedAt: at, UpdatedAt: at})
+				if size.status {
+					item := &d.Notifications[len(d.Notifications)-1]
+					item.Type, item.Category, item.GroupKey = "activity", "statusChanges", user+":"+id+":statusChanges"
+					item.CommentID, item.SourceType, item.SourceID, item.ActivityID = "", "activity", n, n
+				}
 				for _, ch := range []string{"desktop", "chat"} {
 					d.NotificationDeliveries = append(d.NotificationDeliveries, domain.NotificationDelivery{ID: "delivery_" + n + "_" + ch,
 						NotificationID: n, RecipientID: user, Channel: ch, Status: "pending", CreatedAt: at, UpdatedAt: at})
@@ -163,7 +177,7 @@ type discussionSample struct {
 	tx, sql, notices, deliveries, children, order int
 	history, references, comments, subscriptions  int
 	probes, points, ranges, tails                 int
-	inboxWrites, inboxRows                        int
+	inboxWrites, inboxRows, versionLocks          int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
@@ -174,7 +188,15 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	id := size.issue()
 	method, path, status := "POST", "/api/issues/"+id+"/comments", http.StatusCreated
 	body := fmt.Sprintf(`{"body":"Message %d"}`, sample)
-	if op != "create" {
+	var target string
+	if op == "status" {
+		method, path, status = "PATCH", "/api/issues/"+id, http.StatusOK
+		// Neither target is the initial state. Merging successive activity
+		// records therefore always leaves a status change on the timeline.
+		state := []string{"started", "completed"}[sample%2]
+		target = firstStateOfType(&f.data, f.data.Teams[0].ID, state).ID
+		body = fmt.Sprintf(`{"stateId":%q,"expectedVersion":%d}`, target, sample+1)
+	} else if op != "create" {
 		method, path, status = "PATCH", path+"/"+id+"_root", http.StatusOK
 		switch op {
 		case "delete":
@@ -277,6 +299,33 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		}
 		group = "other"
 		switch {
+		case op == "status" && strings.HasPrefix(q, "SELECT id,data FROM issue_records ") && strings.Contains(q, " ORDER BY ") && (driver == "sqlite" || strings.HasSuffix(q, " FOR UPDATE")):
+			writer = true
+			group = "issueLock"
+		case op == "status" && strings.HasPrefix(q, "SELECT id,data") && strings.Contains(q, " FROM workspace_content_records ") && strings.Contains(q, "AND kind=? AND resource_id=? AND id IN ("):
+			if driver != "sqlite" && !strings.HasSuffix(q, " FOR UPDATE") {
+				t.Error("missing inbox lock")
+			}
+			if strings.Contains(q, "record_version") {
+				result.versionLocks++
+			}
+			switch args[1] {
+			case "notification":
+				group = "notificationLock"
+				result.notices++
+			case "delivery":
+				group = "deliveryLock"
+				result.deliveries++
+			default:
+				t.Errorf("unexpected lock %v", args[1])
+			}
+		case op == "status" && strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") && (args[len(args)-3] == "notification" || args[len(args)-3] == "delivery"):
+			group = "inboxLength"
+			if strings.Contains(q, "record_version") {
+				group = "inboxBody"
+			}
+		case (op == "status" || size.fresh) && strings.HasPrefix(q, "INSERT INTO workspace_content_records(") && (args[1] == "notification" || args[1] == "delivery"):
+			group = "inboxWrite"
 		case strings.Contains(q, "_flowCollections") && strings.HasSuffix(q, " FROM workspace_states WHERE workspace_key=?"):
 			// discussionWriteInputs.checkCollections precedes the issue lock.
 			writer = true
@@ -347,6 +396,17 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	}
 	if w.Code != status || !writer || acquired.IsZero() || timeLock && !committed.After(acquired) || result.tx == 0 {
 		t.Fatalf("%s %s n=%v HTTP %d discussion writer=%t issue header=%t tx=%d held=%s: %.160s", driver, op, size, w.Code, writer, !acquired.IsZero(), result.tx, result.held, w.Body)
+	}
+	if op == "status" {
+		var issue domain.Issue
+		n := size.recipients
+		if json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.ID != id || issue.State.ID != target || issue.Version != int64(sample+2) {
+			t.Fatalf("unexpected issue response for sample %d", sample)
+		}
+		if result.notices != (n+199)/200 || result.deliveries != (2*n+199)/200 || result.inboxWrites != 3*n || result.inboxRows != 3*n {
+			t.Fatalf("status n=%d lock pages=%d/%d writes=%d rows=%d", n, result.notices, result.deliveries, result.inboxWrites, result.inboxRows)
+		}
+		return result
 	}
 	if op == "edit" {
 		if result.children != 0 || result.comments != 1 || result.subscriptions != 0 {
@@ -588,5 +648,63 @@ func discussionCostSamples(t *testing.T, sizes []discussionSize, samples int, op
 	}
 	for _, line := range details {
 		t.Log(line)
+	}
+}
+
+func statusInboxSizes() []discussionSize {
+	return []discussionSize{{recipients: 5, status: true}, {recipients: 50, status: true}, {recipients: 799, status: true}}
+}
+
+func TestIssueStatusInboxStatements(t *testing.T) {
+	sizes := statusInboxSizes()
+	f, db := discussionFixture(t, sizes, false)
+	for _, size := range sizes {
+		s := discussionRequest(t, f, nil, db.driver, size, "status", 0)
+		t.Logf("%s n=%d sql=%d locks=%d/%d probes=%d", db.driver, size.recipients, s.sql, s.notices, s.deliveries, s.probes)
+		if s.probes != 0 || s.versionLocks != s.notices+s.deliveries {
+			t.Errorf("status n=%d repeated reads=%d version lock pages=%d", size.recipients, s.probes, s.versionLocks)
+		}
+	}
+}
+
+// Run this same test on each revision. Verify the observed writer for
+// every sample, including the full pair of point reads on the control.
+func TestIssueStatusInboxCost(t *testing.T) {
+	if run := flag.Lookup("test.run").Value.String(); run != "^"+t.Name()+"$" && run != t.Name() {
+		t.Skip("select by exact test name")
+	}
+	sizes := statusInboxSizes()
+	f, db := discussionFixture(t, sizes, true)
+	rec, err := telemetry.New(telemetry.Options{Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Start()
+	defer rec.Close(context.Background())
+	const samples = 7
+	arm := ""
+	for _, size := range sizes {
+		var walls, holds []time.Duration
+		var calls []int
+		for i := range samples {
+			s := discussionRequest(t, f, rec, db.driver, size, "status", i)
+			path := "locked"
+			switch {
+			case s.versionLocks == 0 && s.probes == 6*size.recipients:
+				path = "point"
+			case s.versionLocks != s.notices+s.deliveries || s.probes != 0:
+				t.Fatalf("incomplete status sample n=%d probes=%d version locks=%d", size.recipients, s.probes, s.versionLocks)
+			}
+			if arm != "" && path != arm {
+				t.Fatal("mixed status writers")
+			}
+			arm = path
+			walls, holds, calls = append(walls, s.wall), append(holds, s.held), append(calls, s.sql)
+			t.Logf("%s %s n=%d #%d wall=%s held=%s sql=%d probes=%d writes=%d stages=%v", db.driver, arm, size.recipients, i, s.wall, s.held, s.sql, s.probes, s.inboxWrites, s.times)
+		}
+		slices.Sort(walls)
+		slices.Sort(holds)
+		slices.Sort(calls)
+		t.Logf("%s %s n=%d requests=%d wall_p50=%s held_p50=%s sql_p50=%d", db.driver, arm, size.recipients, samples, walls[samples/2], holds[samples/2], calls[samples/2])
 	}
 }

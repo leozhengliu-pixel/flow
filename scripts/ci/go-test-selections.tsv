@@ -1132,6 +1132,8 @@ dialect	./cmd/server	TestIssueStatePointHTTP
 dialect	./cmd/server	TestIssueStatusHistoryDuringPeerLag
 dialect	./cmd/server	TestIssueStatusHistoryMemberStateTypes
 dialect	./cmd/server	TestIssueStatusHistorySharedIssue
+dialect	./cmd/server	TestIssueStatusInboxCost
+dialect	./cmd/server	TestIssueStatusInboxStatements
 dialect	./cmd/server	TestIssueSubscriberIntentAccess
 dialect	./cmd/server	TestIssueSubscriberIntentAdmissionRace
 dialect	./cmd/server	TestIssueSubscriberIntentArchived
@@ -3604,6 +3606,8 @@ dialect	./internal/store	TestIssueSettingsPublication
 dialect	./internal/store	TestIssueStatePoint
 dialect	./internal/store	TestIssueStatePointFamilyFallback
 dialect	./internal/store	TestIssueStatePointWorkflowContention
+dialect	./internal/store	TestIssueStatusInboxDifferential
+dialect	./internal/store	TestIssueStatusInboxStoredVersion
 dialect	./internal/store	TestIssueTeamMoveLocksDocumentBeforeIssue
 dialect	./internal/store	TestIssueTitlePriorityPoint
 dialect	./internal/store	TestIssueUncertainCommitKeepsUnknownSentinel
