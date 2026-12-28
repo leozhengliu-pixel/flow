@@ -192,6 +192,23 @@ it('opens both controls on the first Enter in tab order and restores focus after
   }
 })
 
+it('keeps emoji search focused when Comment options finishes closing', async ({ onTestFinished }) => {
+  vi.useFakeTimers()
+  onTestFinished(() => { vi.useRealTimers() })
+  render(<I18nProvider><ActivityTimeline {...props} events={[]} comments={[root]} onReaction={vi.fn()}/></I18nProvider>)
+  const reaction = screen.getByLabelText('Add reaction')
+  fireEvent.pointerDown(screen.getByLabelText('Comment options'), { button: 0, pointerType: 'mouse' })
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  fireEvent.click(reaction)
+  const search = screen.getByLabelText('Search emoji…')
+  expect(search).toHaveFocus()
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(search).toHaveFocus()
+  fireEvent.keyDown(search, { key: 'Escape' })
+  await act(() => vi.advanceTimersByTimeAsync(0))
+  expect(reaction).toHaveFocus()
+})
+
 it('opens reply options on the first right click', () => {
   render(<I18nProvider><ActivityTimeline {...props} events={[]} comments={[root, reply]} onReaction={vi.fn()}/></I18nProvider>)
   const options = screen.getAllByLabelText('Comment options')[1]

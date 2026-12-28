@@ -10,6 +10,8 @@ const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraf
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
 import * as titleEditor from '@/components/issue/issue-title-editor'
+import { IssueExplorerSurface } from '@/components/issue-explorer/issue-explorer-surface'
+import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
 import { issueTemplateCreateUrl } from '@/lib/issue-templates'
 import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
@@ -119,6 +121,33 @@ it.each(['Enter', 'c'])('returns focus to the control active before opening New 
   await settle()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(previous).toHaveFocus())
+})
+
+it.each(['desktop', 'phone'])('returns to the visible New issue button after switching from %s', async from => {
+  const user = userEvent.setup()
+  const data = workspace()
+  function Page() {
+    const [open, setOpen] = useState(false)
+    return <Shell data={data}>
+      <IssueExplorerSurface scopeName={teams[0].name} scopeTeam={teams[0]} activeView="all" viewHref={() => '#'}
+        filters={[]} displayOptions={createIssueDisplayOptions()} detailsOpen={false} onFilterToggle={vi.fn()}
+        onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()}
+        onCreateIssue={() => setOpen(true)}>Issues</IssueExplorerSurface>
+      <CreateIssueDialog open={open} data={data} onOpenChange={setOpen} onCreate={vi.fn()}/>
+    </Shell>
+  }
+  render(<Page/>)
+  const desktop = screen.getByText('New issue').closest('button')!
+  const phone = screen.getByLabelText('New issue')
+  const [opener, alternate] = from === 'desktop' ? [desktop, phone] : [phone, desktop]
+  alternate.style.display = 'none'
+  act(() => opener.focus())
+  await user.keyboard('{Enter}')
+  await settle()
+  opener.style.display = 'none'
+  alternate.style.display = ''
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(alternate).toHaveFocus())
 })
 
 it('keeps focus on the status field chosen while Create Issue opens', async () => {

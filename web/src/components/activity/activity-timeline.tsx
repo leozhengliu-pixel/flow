@@ -623,13 +623,16 @@ export function CommentMenu({
   const { t } = useI18n()
   const following = thread ? thread.state === 'subscribed' || (thread.participating && thread.state !== 'muted') : false
   const phone = usePhoneLayout()
-  const trigger = <CommentButton className={triggerClassName} aria-label="Comment options" aria-haspopup={phone ? 'dialog' : 'menu'}>
+  const trigger = <CommentButton className={triggerClassName} aria-label="Comment options" aria-haspopup={phone ? 'dialog' : 'menu'}
+    onClick={phone ? event => event.currentTarget.focus({ preventScroll: true }) : undefined}>
     <Ellipsis size={iconSize}/>
   </CommentButton>
   return <DeferredMenu trigger={trigger}>{slot => (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>{slot}</DropdownMenuTrigger>
-      <DropdownMenuContent className="comment-options" align="end">
+      <DropdownMenuContent className="comment-options" align="end" onCloseAutoFocus={event => {
+        if (document.activeElement?.closest('.emoji-picker[data-state="open"]')) event.preventDefault()
+      }}>
         <DropdownMenuItem onSelect={() => void navigator.clipboard.writeText(new URL(`${page}#comment-${id}`, location.href).href)}>
           <Copy size={14} />
           Copy link to comment
