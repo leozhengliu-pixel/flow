@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ProjectUpdateDates, useEntityUpdatesLoader } from '@/lib/entity-updates'
+import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project } from '@/test/fixtures'
 import type { ProjectUpdate } from '@/types/flow'
 import { useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
@@ -158,4 +159,27 @@ it('refreshes a known indicator after creation and deletion, including while awa
   const next = visit()
   await waitFor(() => expect(next.result.current(project, {})).toBe(false))
   expect(fetch).toHaveBeenCalledTimes(3)
+})
+
+it('checks again when a synced project version advances without a new timestamp', async () => {
+  const client = new SyncClient({
+    schema: 2, workspaceId: paged.workspace.id, viewerId: paged.viewer.id, core: paged,
+    authzEpoch: 'epoch', head: '0', capabilities: ['sync-v2'], collections: {},
+  }, paged.workspace.urlKey)
+  const install = (version: string) => client.install([{ key: { kind: 'project', id: project.id }, version, completeness: 'summary', value: { ...project } }])
+  install('1')
+  const data = client.adapt()
+  const fetch = vi.fn().mockResolvedValueOnce(page([project.id])).mockResolvedValueOnce(page([project.id], { [project.id]: at }))
+  vi.stubGlobal('fetch', fetch)
+  const { result: dates } = renderHook(() => useEntityUpdatesLoader(data, vi.fn()))
+  const { result, rerender } = renderHook(input => useProjectHasUpdates(useProjectUpdateIndicators(input, [project.id])), {
+    initialProps: data,
+    wrapper: ({ children }) => <ProjectUpdateDates.Provider value={dates.current}>{children}</ProjectUpdateDates.Provider>,
+  })
+  await waitFor(() => expect(result.current(project, {})).toBe(false))
+  install('2')
+  rerender(client.adapt(data))
+  await waitFor(() => expect(result.current(project, {})).toBe(true))
+  expect(fetch).toHaveBeenCalledTimes(2)
+  client.dispose()
 })
