@@ -49,16 +49,16 @@ export function SavedViewEditor({ actions, ariaLabel = 'New view', mode = 'creat
   onSave: (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => void
 }) {
   const { t } = useI18n()
-  const [name, setName] = useServerDraft(initialName), [description, setDescription] = useState(initialDescription)
+  const [name, setName] = useServerDraft(initialName), [description, setDescription] = useServerDraft(initialDescription)
   const [descriptionTouched, setDescriptionTouched] = useState(Boolean(initialDescription))
   const [visual, setVisual] = useState<ViewVisual>({ icon: initialIcon, color: initialColor })
   const [iconTouched, setIconTouched] = useState(initialIcon !== DEFAULT_VIEW_ICON)
   const [target, setTarget] = useState(initialTarget ?? saveTargets[0])
-  const initialKey = JSON.stringify([initialColor, initialDescription, initialIcon])
+  const initialKey = JSON.stringify([initialColor, initialIcon])
   const [seenInitialKey, setSeenInitialKey] = useState(initialKey)
   if (seenInitialKey !== initialKey) {
     setSeenInitialKey(initialKey)
-    setDescription(initialDescription); setDescriptionTouched(Boolean(initialDescription)); setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
+    setVisual({ icon: initialIcon, color: initialColor }); setIconTouched(initialIcon !== DEFAULT_VIEW_ICON)
   }
   const [seenInitialTarget, setSeenInitialTarget] = useState(initialTarget)
   if (seenInitialTarget !== initialTarget) {
