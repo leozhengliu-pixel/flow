@@ -59,7 +59,7 @@ function paragraphs({ body, data }: CommentProps) {
 // Preserve the editor's open paragraph slice for selections within one comment.
 function copyParagraphs(event: ClipboardEvent<HTMLDivElement>) {
   const selection = event.currentTarget.ownerDocument.getSelection()
-  if (!selection?.rangeCount || selection.isCollapsed || !event.clipboardData) return
+  if (selection?.rangeCount !== 1 || selection.isCollapsed || !event.clipboardData) return
   const range = selection.getRangeAt(0)
   if (!event.currentTarget.contains(range.commonAncestorContainer)) return
   const parts = Array.from(range.cloneContents().querySelectorAll('p'), p => p.textContent)
