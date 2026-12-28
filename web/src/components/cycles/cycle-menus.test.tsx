@@ -1,6 +1,7 @@
 import * as dropdown from '@radix-ui/react-dropdown-menu'
 vi.mock('@radix-ui/react-dropdown-menu', async load => ({ ...await load<typeof dropdown>() }))
-import { render, screen, waitFor, within } from '@testing-library/react'
+import type { Editor } from '@tiptap/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
@@ -288,4 +289,26 @@ it('keeps cycle options idle and uses a remote favorite and the latest action on
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Unfavorite' }))
     expect(current).toHaveBeenCalledWith({ favorite: false })
   } finally { root.mockRestore() }
+})
+
+it('keeps both cycle edits across refresh and resets the description on reopen', async () => {
+  const data = mentionFixture(), user = userEvent.setup(), save = vi.fn().mockResolvedValue(undefined)
+  const page = (name: string) => <MentionShell data={data}><CycleActions cycle={{ ...data.cycles[0], name, description: 'Old' }} onUpdate={save} onReload={vi.fn()}/></MentionShell>
+  const { rerender } = render(page('Initial'))
+  const open = async () => {
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: /Edit cycle name/ }))
+    return await screen.findByLabelText('Cycle description') as HTMLElement & { editor: Editor }
+  }
+  const box = await open()
+  const input = screen.getByLabelText('Cycle name')
+  await user.clear(input)
+  await user.type(input, 'Local')
+  act(() => { box.focus(); box.editor.commands.insertContent('Local ') })
+  rerender(page('Renamed'))
+  expect(box).toHaveFocus()
+  act(() => { box.editor.commands.insertContent('more ') })
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ name: 'Local', description: 'Local more Old' }))
+  expect(await open()).toHaveTextContent(/^Old$/)
 })

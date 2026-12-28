@@ -134,7 +134,7 @@ test('resumes a retained workspace with a byte-bounded catch-up and resets an ex
   const content: number[] = []
   for (let sample = 0; sample < 12; sample++) {
     await changed.waitForLoadState('load')
-    await changed.evaluate(() => document.fonts.ready.then(() => undefined))
+    await changed.evaluate(() => window.document.fonts.ready.then(() => undefined))
     const document = await navigate(changed, true)
     expect(await changed.evaluate(() => (performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming).type)).toBe('reload')
     if (production) {

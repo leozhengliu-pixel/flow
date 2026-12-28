@@ -74,3 +74,24 @@ it('shows directory status and lead names and saves the next status', async () =
   await user.click(await screen.findByRole('option', { name: /Next status/ }))
   expect(onUpdate).toHaveBeenCalledWith(project.id, { statusId: 'next' })
 })
+
+it('shows a removed lead consistently while a status save is pending', async () => {
+  const view = issuesPage()
+  let release!: () => void
+  const onUpdate = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+  const props = { projectStatuses: [project.status, { ...project.status, id: 'next', name: 'Next status' }], onUpdate }
+  const { rerender } = render(view(1, props))
+  await userEvent.click(screen.getByRole('combobox', { name: /Change Status/ }))
+  await userEvent.click(screen.getByRole('option', { name: /Next status/ }))
+  rerender(view(2, { ...props, users: [{ ...viewer, displayName: 'Renamed lead' }, teammate] }))
+  const lead = screen.getByRole('combobox', { name: /Change Lead.*Renamed lead/ })
+  rerender(view(3, { ...props, users: [teammate] }))
+  expect.soft(lead).toHaveTextContent('Add lead')
+  expect.soft(lead).toHaveAccessibleName('Change Lead. Current value is none')
+  await userEvent.click(lead)
+  expect(lead).toHaveTextContent('Add lead')
+  expect.soft(lead).toHaveAccessibleName('Change Lead. Current value is none')
+  release()
+  await userEvent.click(screen.getByRole('option', { name: /Teammate/ }))
+  expect(onUpdate).toHaveBeenLastCalledWith(project.id, { leadId: teammate.id })
+})

@@ -30,6 +30,6 @@ test('adapts the issue document and properties to the pane width', async ({ page
     expect(Math.abs(document!.width - sample.documentWidth)).toBeLessThanOrEqual(0.02)
     expect(Math.abs(rail!.width - sample.railWidth)).toBeLessThanOrEqual(0.02)
     expect(Math.abs(title!.width - (document!.width - 14))).toBeLessThanOrEqual(0.02)
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0)
+    expect(await page.evaluate(() => window.document.documentElement.scrollWidth - innerWidth)).toBe(0)
   }
 })

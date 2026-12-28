@@ -74,8 +74,8 @@ function useBoardDrop(groups: MyIssuesGroupData[], canDrop: IssueBoardProps['can
       const targetIndex = sourceGroup.id === group.id && sourceIndex < index ? index - 1 : index
       // Cells in different rows of the same column share the column property.
       const source = group.parentGroupId && group.parentGroupId === sourceGroup.parentGroupId ? group.id : sourceGroup.id
-      const clearGroup = source !== group.id && group.id.split('::')[0] === 'labelgroup-none'
-      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(clearGroup ? { ...issue, labels: preview(issue) } : issue, source, group.id, targetIndex)
+      const labelMove = source !== group.id && /^(label|labelgroup)-/.test(group.id)
+      if (sourceGroup.id !== group.id || sourceIndex !== targetIndex) onMove(labelMove ? { ...issue, labels: preview(issue) } : issue, source, group.id, targetIndex)
     }
     setDragging(undefined); setOver(undefined)
   }
@@ -431,7 +431,12 @@ export function IssueBoardCard({ issue, properties, propertyOptions, selected, d
     event.preventDefault(); onOpen()
   }
   const change = (property: MyIssuesEditableProperty, value: string | string[]) => onPropertyChange(property, value)
-  return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={onDrop}>
+  return <ContextMenu.Root><ContextMenu.Trigger asChild><a href={issue.href} className={styles.card} data-board-card tabIndex={0} draggable aria-grabbed={dragging} data-selected={selected} data-dragging={dragging} data-drop-before={dropBefore} aria-label={`${issue.identifier} ${issue.title}`} onClick={click} onPointerDownCapture={event => { pointerOnControl.current = Boolean((event.target as Element).closest(controls)); }} onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { if (!event.shiftKey && (event.metaKey || event.ctrlKey || event.altKey)) return; event.preventDefault(); if (event.shiftKey) onSelect(!selected, true); else onOpen() } }} onDragStart={event => { if (pointerOnControl.current) { event.preventDefault(); return } dragged.current = true; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', issue.id); onDragStart() }} onDragEnd={() => { onDragEnd(); requestAnimationFrame(() => { dragged.current = false }) }} onDragOver={event => { event.dataTransfer.dropEffect = 'move'; onDragOver(event) }} onDrop={event => {
+      if (!dragging) return onDrop(event)
+      event.preventDefault()
+      event.stopPropagation()
+      onDragEnd()
+    }}>
     <div className={styles.cardBody}>
     {(properties.has('id') || Boolean(issue.ancestors?.length)) && <div className={styles.cardTop}>
       {properties.has('id') && <span data-board-card-id data-i18n-ignore>{issue.identifier}</span>}

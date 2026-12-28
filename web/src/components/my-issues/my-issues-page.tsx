@@ -10,7 +10,7 @@ import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { focusCasesKey, groupSummaries, labelGroupOptions, pagedDisplayQuery, showDrillMatches, type IssueGroupSummary } from '@/components/issue-explorer/issue-grouping'
 import { boundedIssueSequence } from '@/lib/navigation-context'
 import { inaccessible } from '@/lib/realtime-entity-sync'
-import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
+import { ISSUE_QUERY_INVALIDATED, type IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
 import { PagedIssueList } from '@/components/issue-explorer/paged-issue-list'
 import { issueFiltersToQueryAst } from './my-issues-filter-types'
 import type { BootstrapData, Issue, IssueUpdateInput } from '@/types/flow'
@@ -246,7 +246,30 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
   const split = controller.display.layout === 'split'
   const listGroups = useMemo(() => displayedGroups.filter(group => !controller.display.hiddenGroupIds.includes(group.id) && !controller.display.hiddenGroupIds.includes(group.parentGroupId ?? '')), [displayedGroups, controller.display.hiddenGroupIds])
   const splitRowIds = useMemo(() => listGroups.flatMap(group => group.issues.map(issue => issue.id)), [listGroups])
-  if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) setPreviewIssueId(splitRowIds[0])
+  const [resumeDrill, setResumeDrill] = useState<string>()
+  const forcedEvent = useRef<string>(undefined)
+  useEffect(() => {
+    if (!data.issueCollectionPaged) return
+    const invalidate = (event: Event) => {
+      const { workspaceKey, force, reconnect, removedIssueIds, eventId } = (event as CustomEvent<IssueQueryInvalidation>).detail
+      if (workspaceKey !== workspaceSlug) return
+      const removed = removedIssueIds?.includes(previewIssueId ?? resumeDrill ?? '')
+      if (force && eventId && forcedEvent.current === eventId && !removed) return
+      if (force) forcedEvent.current = eventId
+      // Outside a drill the mounted preview verifies visibility on reconnect.
+      if (!removed && (!force || reconnect && !drillSnapshot)) return
+      setResumeDrill(reconnect && !removed ? previewIssueId ?? resumeDrill : undefined)
+      setPreviewIssueId(undefined)
+      setPagedPreview(undefined)
+      if (drillSnapshot) { setDrillRows([]); setPagedIssues([]) }
+    }
+    window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+    return () => window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
+  }, [data.issueCollectionPaged, workspaceSlug, previewIssueId, resumeDrill, drillSnapshot])
+  if (resumeDrill && (!drillRows || splitRowIds.length)) setResumeDrill(undefined)
+  if (split && !usesPagedList && (!previewIssueId || !splitRowIds.includes(previewIssueId)) && splitRowIds[0]) {
+    setPreviewIssueId(resumeDrill && splitRowIds.includes(resumeDrill) ? resumeDrill : splitRowIds[0])
+  }
   useEffect(() => {
     if (!split || usesPagedList) return
     const onKey = (event: KeyboardEvent) => {

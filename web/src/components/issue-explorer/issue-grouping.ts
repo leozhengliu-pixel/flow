@@ -579,6 +579,10 @@ export function nestedLinesByIssue<T extends { id: string; parentId?: string }>(
   return result
 }
 
+function addLabel(row: MyIssuesRowData, id: string) {
+  return row.labels?.some(label => label.id === id) ? undefined : { addedLabelIds: [id] }
+}
+
 /**
  * The issue update implied by dropping a card into a group (board DnD, drag between list groups).
  * Returns undefined when the target group does not map to an editable property (the move is order-only).
@@ -605,10 +609,11 @@ export function groupMoveUpdate(row: MyIssuesRowData, grouping: MyIssuesGrouping
     case 'team': return undefined
     case 'label':
       if (!id.startsWith('label-')) return undefined
-      return id === 'label-none' ? { clearLabels: true } : { addedLabelIds: [id.slice(6)] }
+      if (id === 'label-none') return { clearLabels: true }
+      return addLabel(row, id.slice(6))
     case 'labelGroup': {
       if (!id.startsWith('labelgroup-')) return undefined
-      if (id !== 'labelgroup-none') return { addedLabelIds: [id.slice(11)] }
+      if (id !== 'labelgroup-none') return addLabel(row, id.slice(11))
       const groupId = context.labelGroupId ?? (context.data && labelGroupOptions(context.data)[0]?.id)
       const removedLabelIds = row.labels?.filter(label => groupId && labelGroupIdOf(label, context.data) === groupId).map(label => label.id)
       return removedLabelIds?.length ? { removedLabelIds } : undefined

@@ -255,6 +255,9 @@ describe('issue board cards', () => {
     render(<I18nProvider><IssueBoard groups={groups} properties={new Set(['id'])} selectedIds={new Set()} onMove={onMove} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/></I18nProvider>)
     const cards = within(screen.getByRole('listitem', { name: 'B' })).getAllByRole('link')
     const event = { dataTransfer: { setData: vi.fn() } }
+    fireEvent.dragStart(within(screen.getByRole('listitem', { name: 'A' })).getByRole('link'), event)
+    fireEvent.drop(cards[1], event)
+    expect(onMove).not.toHaveBeenCalled()
     fireEvent.dragStart(cards[1], event)
     fireEvent.drop(cards[0], event)
     expect(onMove).toHaveBeenCalledExactlyOnceWith(row, 'label-b', 'label-b', 0)

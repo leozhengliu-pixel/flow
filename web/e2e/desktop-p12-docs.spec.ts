@@ -35,7 +35,7 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
   await page.keyboard.press('Escape')
   // Reproduce the reference owner name, rather than fitting the panel to its sampled width.
   const owner = { ...doc.creator, name: 'Skyler Anderson', displayName: 'Skyler Anderson' }
-  const edited = (item: FlowDocument): FlowDocument => ({ ...item, creator: owner, updatedBy: owner, updatedAt: '2026-10-29T06:26:00Z', revisions: [] })
+  const edited = <T extends object>(item: T) => ({ ...item, creator: owner, updatedBy: owner, updatedAt: '2026-10-29T06:26:00Z', revisions: [] })
   await page.route(url => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window', async route => {
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({ response })
@@ -50,7 +50,7 @@ test('document list aligns its metadata and opens intrinsic metadata and subscri
     const data = await response.json() as { items: SyncWireRecord[] }
     for (const item of data.items) {
       const { kind, id } = modelRecordKey(item.key)
-      if (kind === 'document' && id === doc.id && item.data) item.data = edited(item.data as FlowDocument)
+      if (kind === 'document' && id === doc.id && item.data) item.data = edited(item.data)
     }
     await route.fulfill({ response, json: data })
   })
@@ -162,7 +162,7 @@ test('the same non-owner role and one-version history omit inapplicable controls
   const doc = await response.json() as FlowDocument
   const creator = { ...doc.creator, id: 'audit-author', name: 'Skyler Anderson', displayName: 'Skyler Anderson' }
   const revisions = [{ id: 'audit-current', documentId: doc.id, title: doc.title, content: doc.content, createdAt: doc.updatedAt, author: creator }]
-  const edited = (item: FlowDocument) => ({ ...item, creator, revisions, permissions: [{ id: 'audit-edit', documentId: doc.id, subjectType: 'user', subjectId: doc.creator.id, role: 'editor', createdAt: doc.createdAt }] })
+  const edited = <T extends object>(item: T) => ({ ...item, creator, revisions, permissions: [{ id: 'audit-edit', documentId: doc.id, subjectType: 'user', subjectId: doc.creator.id, role: 'editor', createdAt: doc.createdAt }] })
   await page.route(url => url.pathname === '/api/sync/manifest' && url.searchParams.get('surface') === 'resource-window', async route => {
     const response = await route.fetch()
     if (!response.ok()) return route.fulfill({ response })
@@ -181,7 +181,7 @@ test('the same non-owner role and one-version history omit inapplicable controls
     const data = await response.json() as { items: SyncWireRecord[] }
     for (const item of data.items) {
       const { kind, id } = modelRecordKey(item.key)
-      if (kind === 'document' && id === doc.id && item.data) item.data = edited(item.data as FlowDocument)
+      if (kind === 'document' && id === doc.id && item.data) item.data = edited(item.data)
     }
     await route.fulfill({ response, json: data })
   })

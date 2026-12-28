@@ -8,14 +8,19 @@ function subscribe(refresh: () => void) {
     timer = window.setTimeout(() => { refresh(); schedule() }, next - Date.now())
   }
   schedule()
-  return () => window.clearTimeout(timer)
+  document.addEventListener('visibilitychange', refresh)
+  return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', refresh) }
 }
 
 const inactive = () => () => {}
 const localDay = () => new Date().setHours(0, 0, 0, 0)
 
+export function useLocalDay(enabled: boolean) {
+  return useSyncExternalStore(enabled ? subscribe : inactive, enabled ? localDay : () => 0)
+}
+
 // One midnight wake-up for the list. Only rows whose flag changes need to redraw.
 export function useMilestoneOverdue(visible: boolean) {
-  const today = useSyncExternalStore(visible ? subscribe : inactive, visible ? localDay : () => 0)
+  const today = useLocalDay(visible)
   return (date?: string) => visible && isMilestoneDateOverdue(date, today)
 }

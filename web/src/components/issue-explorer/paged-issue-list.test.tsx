@@ -2158,3 +2158,32 @@ describe('live page boundaries', () => {
     expect(minRows).toBe(10)
   })
 })
+
+it('ignores drops onto a second copy and an existing label, then reorders in the column', async () => {
+  const alpha = { ...label, id: 'a', name: 'Alpha', groupId: undefined }
+  const beta = { ...alpha, id: 'b', name: 'Beta' }
+  const shared = makeIssue({ title: 'Shared', labels: [alpha, beta], sortOrder: 10 })
+  const other = makeIssue({ id: 'other', title: 'Other issue', labels: [beta], sortOrder: 9.75 })
+  vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: 'a', count: 1 }, { value: 'b', count: 2 }] })
+  vi.mocked(listIssueRecords).mockImplementation(async query => ({
+    items: query?.groupValue === 'a' ? [shared] : [other, shared], hasMore: false, total: 3,
+  }))
+  const move = vi.fn().mockResolvedValue(shared)
+  const data = makeBootstrap({ issues: [], issueCollectionPaged: true, labels: [alpha, beta] })
+  render(<I18nProvider><PagedIssueList data={data} query={{ groupBy: 'labels', sort: 'sortOrder' }} layout="board" onMoveIssueRecord={move} onOpenIssueRecord={vi.fn()}/></I18nProvider>)
+  await waitFor(() => expect(screen.getAllByText('Shared')).toHaveLength(2))
+  const [source, copy] = screen.getAllByText('Shared').map(el => el.closest('[data-board-card]')!)
+  const target = screen.getByText('Other issue').closest('[data-board-card]')!
+  const drop = (from: Element, to: Element) => {
+    const event = { dataTransfer: { setData: vi.fn() } }
+    fireEvent.dragStart(from, event)
+    fireEvent.dragOver(to, event)
+    fireEvent.drop(to, event)
+    fireEvent.dragEnd(from, event)
+  }
+  drop(source, copy)
+  drop(source, target)
+  expect.soft(move).not.toHaveBeenCalled()
+  drop(copy, target)
+  expect(move).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: shared.id }), { sortOrder: 9.25 })
+})

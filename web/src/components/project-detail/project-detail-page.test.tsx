@@ -1,6 +1,8 @@
 import * as tips from '@/components/ui/tooltip'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { Editor } from '@tiptap/react'
+import { stubEditorEnvironment } from '@/test/mention-host-harness'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -55,6 +57,21 @@ beforeEach(() => { localStorage.clear(); vi.stubGlobal('ResizeObserver', class {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('project detail header and tabs', () => {
+  it('retries a refused project description on the next blur', async () => {
+    stubEditorEnvironment()
+    const real = await vi.importActual<typeof import('./project-overview')>('./project-overview')
+    await vi.mocked(ProjectOverview).withImplementation(real.ProjectOverview, async () => {
+      const onUpdate = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+      renderPage({ onUpdate })
+      const box = await screen.findByLabelText('Project description') as HTMLElement & { editor: Editor }
+      act(() => { box.focus(); box.editor.commands.setContent('Mine') })
+      await act(async () => box.blur())
+      expect(box).toHaveTextContent('Mine')
+      await act(async () => { box.focus(); box.blur() })
+      expect(onUpdate.mock.calls).toEqual([[project.id, { description: 'Mine' }], [project.id, { description: 'Mine' }]])
+    })
+  })
+
   it('commits the latest project name on blur after a previous save is refused', async () => {
     const real = await vi.importActual<typeof import('./project-overview')>('./project-overview')
     await vi.mocked(ProjectOverview).withImplementation(real.ProjectOverview, async () => {

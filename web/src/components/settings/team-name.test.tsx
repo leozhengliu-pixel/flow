@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { toast } from '@/lib/toast'
-import { updateTeam } from '@/lib/api'
+import { updateStructuredTeamSettings, updateTeam } from '@/lib/api'
 import { makeBootstrap } from '@/test/fixtures'
 import { MentionShell, stubEditorEnvironment } from '@/test/mention-host-harness'
 import { TeamWorkflowSettings } from './team-workflow-settings'
 
-vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), updateTeam: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('@/lib/api', async original => ({ ...await original<typeof import('@/lib/api')>(), updateStructuredTeamSettings: vi.fn(), updateTeam: vi.fn().mockResolvedValue(undefined) }))
 
 it('reports a refused team name and saves the next edit', async ({ onTestFinished }) => {
   stubEditorEnvironment()
@@ -62,4 +62,66 @@ it('keeps team name edits on Enter and Escape until blur or a team switch', ({ o
   rerender(<MentionShell data={data}><TeamWorkflowSettings data={data} team={{ ...team, id: 'another', name: 'Other' }} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>)
   expect(screen.getByLabelText('Name')).toHaveValue('Other')
   expect(updateTeam).toHaveBeenCalledTimes(2)
+})
+
+it('keeps a team description through the name reload, refusal and next blur', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  onTestFinished(() => { error.mockRestore(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+  const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
+  const team = data.teams[0]
+  const page = (name: string, description?: string) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: description === undefined ? {} : { [team.id]: { description } } as typeof data.teamSettings }}
+    team={{ ...team, name }} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const { rerender } = render(page('Before'))
+  const input = screen.getByLabelText('Name'), box = screen.getByLabelText('Team description')
+  vi.mocked(updateStructuredTeamSettings).mockRejectedValueOnce(new Error('Refused'))
+    .mockResolvedValue({ description: 'Mine' } as Awaited<ReturnType<typeof updateStructuredTeamSettings>>)
+  input.focus()
+  fireEvent.change(input, { target: { value: 'Next' } })
+  await act(async () => box.focus())
+  fireEvent.change(box, { target: { value: 'Mine' } })
+  rerender(page('Next'))
+  expect(box).toHaveValue('Mine')
+  await act(async () => box.blur())
+  expect(error).toHaveBeenCalledWith('Refused')
+  rerender(page('Next', 'Foreign'))
+  expect(box).toHaveValue('Mine')
+  await act(async () => { box.focus(); box.blur() })
+  expect(vi.mocked(updateStructuredTeamSettings).mock.calls).toEqual([[team.id, { description: 'Mine' }], [team.id, { description: 'Mine' }]])
+  rerender(page('Next', 'Mine'))
+  rerender(page('Next', 'Latest'))
+  expect(box).toHaveValue('Latest')
+})
+
+it('keeps a cleared team description while its previous save is pending', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+  const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
+  const team = data.teams[0]
+  const page = (description: string) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: { [team.id]: { description } } as typeof data.teamSettings }}
+    team={team} section="general" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const { rerender } = render(page(''))
+  const input = screen.getByLabelText('Team description')
+  const save = vi.mocked(updateStructuredTeamSettings)
+  save.mockImplementation(() => new Promise(() => {}))
+  const change = (value: string) => {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+  }
+  const blur = () => act(() => { input.focus(); input.blur() })
+  blur()
+  expect(save).not.toHaveBeenCalled()
+  change('Two\nlines')
+  blur()
+  blur()
+  change('')
+  rerender(page('Two\nlines'))
+  expect(input).toHaveValue('')
+  blur()
+  expect(save.mock.calls.map(([, patch]) => patch.description)).toEqual(['Two\nlines', ''])
+  rerender(page(''))
+  rerender(page('Latest'))
+  expect(input).toHaveValue('Latest')
 })

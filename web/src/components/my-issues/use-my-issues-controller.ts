@@ -10,6 +10,8 @@ import type { MyIssuesDisplayOptions, MyIssuesProperty, MyIssuesView } from './m
 import { matchesExplorerFilter } from '@/components/issue-explorer/issue-explorer-model'
 import { statusGroupIndex } from '@/lib/status-groups'
 import { buildIssueGroups, needsScopedIssueDisplay, type IssueGroupingContext } from '@/components/issue-explorer/issue-grouping'
+import { useLocalDay } from './use-milestone-overdue'
+import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useScopedIssueRecords } from '@/hooks/use-scoped-issue-records'
 import { useIssueRecordGroups } from '@/hooks/use-issue-record-groups'
 import type { BootstrapData, Issue } from '@/types/flow'
@@ -69,10 +71,12 @@ export function useMyIssuesController({ workspaceSlug, initialView, initialGroup
   } : undefined)
   const showTree = Boolean(hierarchyGroups?.some(group => group.count > 0))
   const useScopedDisplay = Boolean(pagedDisplay && !drillRows && (showTree || needsScopedIssueDisplay(display)))
+  const day = useLocalDay(useScopedDisplay && !showTree && filters.some(filter => ['dates', 'releases', 'ai', 'advanced'].includes(filter.field)))
+  const cutoff = useDepsSnapshot([day, display, filters, view, workspaceSlug, JSON.stringify(membership)], Date.now)
   const scopedDisplay = useScopedIssueRecords(data, {
     archived: display.showArchived ? 'all' : 'false',
     includeViewerActivity: view === 'activity' || display.ordering === 'myActivity' || display.grouping === 'activityDate' || display.subGrouping === 'activityDate' || display.properties.has('myActivity') || undefined,
-    filter: data && membership && !showTree ? { and: [issueFiltersToQueryAst(filters, { data }), membership] } : membership,
+    filter: data && membership && !showTree ? { and: [issueFiltersToQueryAst(filters, { data, now: cutoff }), membership] } : membership,
   }, undefined, useScopedDisplay, showTree ? 'tree' : true)
   const incomingGroups = useMemo(() => useScopedDisplay && groupsForIssues ? groupsForIssues(scopedDisplay.issues, scopedDisplay.hierarchy, showTree) : initialGroups, [useScopedDisplay, groupsForIssues, scopedDisplay.issues, scopedDisplay.hierarchy, initialGroups, showTree])
   const [seenInitialGroups, setSeenInitialGroups] = useState(incomingGroups)

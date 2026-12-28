@@ -23,7 +23,9 @@ async function syncReads(page: Page) {
       onerror: ((event: Event) => void) | null = null
       onmessage: ((event: MessageEvent) => void) | null = null
       readyState = 0
-      constructor(readonly url: string) {
+      readonly url: string
+      constructor(url: string) {
+        this.url = url
         streams.push(this)
         setTimeout(() => {
           if (this.readyState === 2) return

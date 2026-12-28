@@ -8,20 +8,7 @@ import { InitiativeDetailPage } from './initiative-detail-page'
 it('refreshes the untouched initiative view name and saves continued typing', async ({ onTestFinished }) => {
   stubEditorEnvironment()
   onTestFinished(() => { vi.unstubAllGlobals() })
-  const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
-  const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
-  const save = vi.fn().mockResolvedValue(undefined)
-  const page = (name: string) => {
-    const savedViews = [{ ...data.savedViews[0], name, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
-    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
-    return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
-  }
-  const { rerender } = render(page('Original'))
-  const open = async (name: string) => {
-    fireEvent.contextMenu(screen.getByRole('link', { name }), { clientX: 40, clientY: 40 })
-    await user.click(await screen.findByRole('menuitem', { name: /Edit…/ }))
-    return screen.findByLabelText('View name')
-  }
+  const { page, open, rerender, save, data, user } = viewEditor()
   const input = await open('Original')
   await user.click(input)
   rerender(page('Fresh'))
@@ -39,4 +26,68 @@ it('refreshes the untouched initiative view name and saves continued typing', as
   rerender(page('Later'))
   await user.keyboard(' here{Control>}{Enter}{/Control}')
   await waitFor(() => expect(save).toHaveBeenCalledWith(data.savedViews[0].id, expect.objectContaining({ name: 'Again here' })))
+})
+
+function viewEditor() {
+  const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
+  const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
+  const save = vi.fn().mockResolvedValue(undefined)
+  const page = (name: string, description = 'Old', color = '#123456') => {
+    const savedViews = !name ? [] : [{ ...data.savedViews[0], name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
+    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+    return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
+  }
+  const { rerender } = render(page('Original'))
+  const open = async (name: string) => {
+    fireEvent.contextMenu(screen.getByRole('link', { name }), { clientX: 40, clientY: 40 })
+    await user.click(await screen.findByRole('menuitem', { name: /Edit…/ }))
+    return screen.findByLabelText('View name')
+  }
+  return { page, open, rerender, save, data, user }
+}
+
+it('requires another Edit after a removed initiative view returns', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { page, open, rerender, save, user } = viewEditor()
+  await user.type(await open('Original'), 'Local')
+  rerender(page(''))
+  expect(screen.queryByLabelText('View name')).toBeNull()
+  rerender(page('Restored'))
+  expect(screen.queryByLabelText('View name')).toBeNull()
+  expect(await open('Restored')).toHaveValue('Restored')
+  expect(save).not.toHaveBeenCalled()
+})
+
+it('saves an initiative view rename with the latest untouched description and color', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { page, open, rerender, save, user } = viewEditor()
+  const name = await open('Original')
+  await user.clear(name)
+  await user.type(name, 'Local')
+  rerender(page('Remote', 'New', '#654321'))
+  const description = screen.getByLabelText('View description')
+  expect(description).toHaveValue('New')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ name: 'Local', description: 'New', color: '#654321' }))
+  await open('Remote')
+  await user.clear(screen.getByLabelText('View description'))
+  rerender(page('Again', 'Updated'))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(save).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ name: 'Again', description: '' }))
+})
+
+it('waits for composition to finish before saving an initiative view', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const { open, save, user } = viewEditor()
+  const name = await open('Original')
+  fireEvent.compositionStart(name)
+  fireEvent.keyDown(name, { key: 'Enter', ctrlKey: true, isComposing: true })
+  expect(save).not.toHaveBeenCalled()
+  fireEvent.compositionEnd(name)
+  await user.clear(name)
+  await user.type(name, 'Final{Control>}{Enter}{/Control}')
+  expect(save).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ name: 'Final' }))
 })
