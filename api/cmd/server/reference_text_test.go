@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -22,8 +23,7 @@ import (
 )
 
 // Only count the lookups inside the two reference readers and prompt selection.
-// Each fixture key has one row. Identifier probes against internal IDs have none.
-func textLookup(q string, args []any, keys map[string]bool) (string, int) {
+func textLookup(q string) string {
 	var pcs [64]uintptr
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
 	for {
@@ -31,46 +31,59 @@ func textLookup(q string, args []any, keys map[string]bool) (string, int) {
 		switch {
 		case strings.HasSuffix(frame.Function, ".ReadAgentPromptRecords"):
 			if strings.Contains(q, "JOIN auth_users u") {
-				return "members", textKeyCount(args, keys)
+				return "members"
 			}
 			if strings.Contains(q, "workspace_metadata_records") && strings.Contains(q, "_flowProgressCompact") {
 				if strings.Contains(q, "collection_order") && strings.Contains(strings.ToLower(q), "length(") {
-					return "lengths", textKeyCount(args, keys)
+					return "lengths"
 				}
-				return "projects", textKeyCount(args, keys)
+				return "projects"
 			}
 		case strings.HasSuffix(frame.Function, ".mentionReferencedIssues"), strings.HasSuffix(frame.Function, ".loopInstructionReferences"):
 			if strings.Contains(q, "FROM issue_records") {
 				if strings.HasPrefix(q, "SELECT id FROM issue_records WHERE workspace_key=? AND id=") {
-					return "id probes", 0
+					return "id probes"
 				}
-				if strings.Contains(q, "i.id=? LIMIT 1") {
-					return "issues", 1
-				}
-				return "issues", textKeyCount(args, keys)
+				return "issues"
 			}
 			if strings.Contains(q, "workspace_metadata_records") {
-				return "decoration", 0
+				return "decoration"
 			}
 		}
 		if !more {
-			return "other", 0
+			return "other"
 		}
 	}
 }
 
-func textKeyCount(args []any, keys map[string]bool) int {
-	seen := map[string]bool{}
-	for _, arg := range args {
-		id := fmt.Sprint(arg)
-		if keys[id] {
-			seen[id] = true
-		}
-	}
-	return len(seen)
+// These reads use immutable fixture rows. Replay outside the measured request
+// to count actual matches, including the misses on the point path.
+type textLookupRead struct {
+	group, query string
+	args         []any
 }
 
-func measureReferenceText(t *testing.T, rec *telemetry.Recorder, name string, keys map[string]bool, runs int, run func(context.Context) func()) map[string]int {
+func (read textLookupRead) count(t *testing.T, db scaleDB) int {
+	t.Helper()
+	if !strings.HasPrefix(read.query, "SELECT ") && !strings.HasPrefix(read.query, "WITH RECURSIVE ") {
+		t.Fatalf("unexpected %s statement", read.group)
+	}
+	rows, err := db.Query(read.query, read.args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return count
+}
+
+func measureReferenceText(t *testing.T, rec *telemetry.Recorder, db scaleDB, name string, size int, runs int, run func(context.Context) func()) map[string]int {
 	t.Helper()
 	counts, rows := map[string]int{}, map[string]int{}
 	var wall, held, sqlHeld []time.Duration
@@ -83,6 +96,7 @@ func measureReferenceText(t *testing.T, rec *telemetry.Recorder, name string, ke
 		ctx, _ = store.StartMutationTrace(ctx, time.Now())
 		trace := reflect.ValueOf(ctx).Elem().FieldByName("val").Elem().Elem()
 		var tx atomic.Int64
+		var reads []textLookupRead
 		var mu sync.Mutex
 		driver := map[string]time.Duration{}
 		group, last := "other", time.Duration(0)
@@ -93,11 +107,10 @@ func measureReferenceText(t *testing.T, rec *telemetry.Recorder, name string, ke
 				mu.Lock()
 				defer mu.Unlock()
 				split()
-				var n int
-				group, n = textLookup(q, args, keys)
+				group = textLookup(q)
 				counts[group]++
 				if group != "other" && group != "decoration" {
-					rows[group] += n
+					reads = append(reads, textLookupRead{group, q, slices.Clone(args)})
 				}
 			})
 		}
@@ -109,8 +122,11 @@ func measureReferenceText(t *testing.T, rec *telemetry.Recorder, name string, ke
 		if i == 0 {
 			mu.Lock()
 			split()
+			for _, read := range reads {
+				rows[read.group] += read.count(t, db)
+			}
 			wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait) + elapsed(telemetry.MetadataReadQueue)
-			t.Logf("%s size=%d transactions=%d statements=%v matchedRows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", name, len(keys), tx.Load(), counts, rows, driver, wait, took-last-wait, took)
+			t.Logf("%s size=%d transactions=%d statements=%v matchedRows=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s observedWall=%s", name, size, tx.Load(), counts, rows, driver, wait, took-last-wait, took)
 			mu.Unlock()
 		} else {
 			wall = append(wall, took)
@@ -122,7 +138,7 @@ func measureReferenceText(t *testing.T, rec *telemetry.Recorder, name string, ke
 		slices.Sort(wall)
 		slices.Sort(held)
 		slices.Sort(sqlHeld)
-		t.Logf("%s size=%d n=%d p50 request=%s workspaceLockHeld=%s instrumentedSQLLocksHeld=%s", name, len(keys), runs, wall[runs/2], held[runs/2], sqlHeld[runs/2])
+		t.Logf("%s size=%d n=%d p50 request=%s workspaceLockHeld=%s instrumentedSQLLocksHeld=%s", name, size, runs, wall[runs/2], held[runs/2], sqlHeld[runs/2])
 	}
 	return counts
 }
@@ -146,7 +162,7 @@ func referenceTextRequests(t *testing.T, runs int, check func(string, int, map[s
 		for i := range requests {
 			requests[i] = f.request(t, http.MethodPost, path, input)
 		}
-		counts := measureReferenceText(t, rec, path, keys, runs, func(ctx context.Context) func() {
+		counts := measureReferenceText(t, rec, f.db, path, len(keys), runs, func(ctx context.Context) func() {
 			w := httptest.NewRecorder()
 			r := requests[0]
 			requests = requests[1:]
@@ -188,7 +204,7 @@ func referenceTextRequests(t *testing.T, runs int, check func(string, int, map[s
 		for j := range n {
 			keys[referenceIssue(j)] = true
 		}
-		counts := measureReferenceText(t, rec, "loop prompt", keys, runs, func(ctx context.Context) func() {
+		counts := measureReferenceText(t, rec, f.db, "loop prompt", len(keys), runs, func(ctx context.Context) func() {
 			prompt, err := lc.systemPrompt(ctx)
 			return func() {
 				if err != nil {
@@ -373,6 +389,20 @@ func TestReferenceTextDifferential(t *testing.T) {
 		if !reflect.DeepEqual(d.Projects, projects) || size != wantBytes {
 			t.Fatalf("project projection or admission differs from points, held %d want %d", size, wantBytes)
 		}
+		for _, short := range []int{0, 1} {
+			release, err := f.repository.HoldMetadataReadWorkForTesting(f.repository.MetadataWorkReadRoomForTesting() - wantBytes + short)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := f.repository.ReadAgentPromptRecords(t.Context(), policy, sel)
+			if result != nil {
+				result.Close()
+			}
+			release()
+			if short == 0 && err != nil || short == 1 && !errors.Is(err, store.ErrMetadataWorkBudget) {
+				t.Fatalf("room %d, point total %d, error %v", wantBytes-short, wantBytes, err)
+			}
+		}
 		sel.Projects = append(sel.Projects, sel.Projects[0])
 		again, _ := read(sel)
 		if !reflect.DeepEqual(again.Projects, projects) {
@@ -380,6 +410,26 @@ func TestReferenceTextDifferential(t *testing.T) {
 		}
 	}
 
+	f.service.agent.Enabled = true
+	for _, kind := range []string{"project", "user"} {
+		var prior string
+		for _, n := range []int{1, 3} {
+			ids := []string{"missing"}
+			for i := 0; i < n-1; i++ {
+				if kind == "project" {
+					ids = append(ids, fmt.Sprintf("reference-project-%04d", i))
+				} else {
+					ids = append(ids, f.people[i])
+				}
+			}
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, f.request(t, http.MethodPost, "/api/agent/sessions", map[string]any{"message": "Summarize", kind + "Ids": ids}))
+			if w.Code != http.StatusBadRequest || n > 1 && w.Body.String() != prior {
+				t.Fatalf("different refusal for %s, HTTP %d", kind, w.Code)
+			}
+			prior = w.Body.String()
+		}
+	}
 	query := store.IssueRecordQuery{Workspace: ws.URLKey, Access: &store.IssueRecordAccess{WorkspaceID: ws.ID, UserID: f.viewer.ID, VisibleTeamIDs: []string{team.ID}}, TeamIDs: []string{"ignored"}, Archived: "false"}
 	known := []domain.Issue{{Identifier: label(4)}}
 	many := make([]string, 52)
