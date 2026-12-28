@@ -34,7 +34,9 @@ afterEach(() => {
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 const settle = async () => { for (let i = 0; i < 4; i++) await advance(3) }
 
-it.each(['list', 'board'])('keeps page ten through a local day change in the %s', async layout => {
+const cases = ['list', 'board'].flatMap(layout => [true, false].map(preview => ({ layout, preview })))
+
+it.each(cases)('keeps page ten through a local day change in the $layout (preview=$preview)', async ({ layout, preview }) => {
   vi.useFakeTimers({ now: new Date(2026, 10, 2, 23, 48) })
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(min-width: 801px)' || query.startsWith('(width >'), addEventListener: vi.fn(), removeEventListener: vi.fn() }))
   const key = 'workspace:issue-explorer:workspace'
@@ -57,8 +59,11 @@ it.each(['list', 'board'])('keeps page ten through a local day change in the %s'
       onOpenIssue={vi.fn()} onUpdateIssue={vi.fn()} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()} renderIssuePreview={issue => <b>Preview {issue.id}</b>}/>
   </TooltipProvider></I18nProvider></MemoryRouter>)
   await settle()
-  fireEvent.click(screen.getByText('Issue 0').closest('a')!)
-  await settle()
+  expect(records).toHaveBeenCalledTimes(1)
+  if (preview) {
+    fireEvent.click(screen.getByText('Issue 0').closest('a')!)
+    await settle()
+  }
   const openingReads = records.mock.calls.length
   const viewport = screen.getByTestId('viewport')
   for (let i = 1; i < 10; i++) {
@@ -76,7 +81,7 @@ it.each(['list', 'board'])('keeps page ten through a local day change in the %s'
     expect(viewport.scrollTop).toBe(900 * 44)
     expect(row).toHaveAttribute('data-selected', 'true')
     expect(row).toBeInTheDocument()
-    expect(screen.getByText('Preview 0')).toBeVisible()
+    if (preview) expect(screen.getByText('Preview 0')).toBeVisible()
     expect(picker).toBeVisible()
   }
   check()
@@ -94,7 +99,7 @@ it.each(['list', 'board'])('keeps page ten through a local day change in the %s'
   await advance(new Date().setHours(24, 0, 0, 0) - Date.now())
   check()
   await settle()
-  expect(groups).toHaveBeenCalledTimes(initial + 1)
+  expect(groups).toHaveBeenCalledTimes(initial + (preview ? 1 : 5))
   expect(records).toHaveBeenCalledTimes(openingReads + 10)
   expect(records.mock.calls.at(-1)?.[0]?.cursor).toBe('900')
   expect(records.mock.calls.at(-1)?.[0]?.filter).not.toEqual(records.mock.calls[openingReads][0]?.filter)
