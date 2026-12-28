@@ -48,14 +48,15 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 	}
 	for _, mode := range []string{"commit", "rollback", "refused", "peer"} {
 		t.Run(mode, func(t *testing.T) {
-			run := func(point bool) string {
+			run := func(source string) string {
 				t.Helper()
 				var head, epoch string
 				var eventHead int64
 				var peerBody json.RawMessage
+				var priorLabels, priorSubscribers [][]any
 				versions := map[store.RecordKey]int64{}
-				deletes := 0
-				got, started := f.run(t, "reopened", func(s *server) *httptest.ResponseRecorder {
+				subscribers, labels := 0, 0
+				got, started := f.run(t, source, func(s *server) *httptest.ResponseRecorder {
 					head = journalHead(t, s.store, ws.ID)
 					var err error
 					epoch, err = s.store.AuthzEpoch(t.Context(), ws.ID)
@@ -65,11 +66,9 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 						versions[store.RecordKey{Kind: r[0].(string), ID: r[1].(string)}] = scaleTeamMoveInt(t, r[2])
 					}
 					before, tables := f.state(t), indexDeleteTables(t, f)
+					priorLabels, priorSubscribers = before.IssueLabels, tables["issue_subscriber_records"]
 					ctx, cancel := context.WithCancel(t.Context())
 					defer cancel()
-					if point {
-						ctx = store.WithSingleIssueIndexDeletesForTesting(ctx)
-					}
 					expected := map[string]int64{}
 					for _, id := range ids {
 						expected[id] = 1
@@ -78,9 +77,16 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 						expected[ids[0]] = 2
 					}
 					var peer chan *httptest.ResponseRecorder
+					other := f.service
+					if mode == "peer" && source == "warm" {
+						other = &server{store: openScaleServerTestStore(t, f.reader.config)}
+					}
 					ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+						if strings.HasPrefix(q, "DELETE FROM issue_label_records ") {
+							labels++
+						}
 						if strings.HasPrefix(q, "DELETE FROM issue_subscriber_records ") {
-							deletes++
+							subscribers++
 							if mode == "peer" && peer == nil {
 								// The first server already holds every selected issue.
 								peer = make(chan *httptest.ResponseRecorder, 1)
@@ -89,12 +95,12 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 								peerCtx := store.WithSQLStatementObserver(t.Context(), func(string) { signal() })
 								go func() {
 									defer signal()
-									peer <- f.batchRequest(peerCtx, f.service, f.data.Viewer, nil, ids, map[string]any{"subscriberIds": []string{f.data.Viewer.ID}}, expected, false)
+									peer <- f.batchRequest(peerCtx, other, f.data.Viewer, nil, ids, map[string]any{"subscriberIds": []string{f.data.Viewer.ID}}, expected, false)
 								}()
 								<-entered
 							}
 						}
-						if mode == "rollback" && deletes > 0 && strings.Contains(q, " FROM issue_permission_records ") {
+						if mode == "rollback" && subscribers > 0 && strings.Contains(q, " FROM issue_permission_records ") {
 							cancel()
 						}
 					})
@@ -132,20 +138,30 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 					return w
 				})
 				want := 1
-				if point {
-					want = len(ids)
-				}
 				if mode == "refused" {
 					want = 0
 				}
-				if deletes != want {
-					t.Fatalf("subscriber deletes=%d want=%d", deletes, want)
+				if subscribers != want || labels != want {
+					t.Fatalf("subscriber deletes=%d label deletes=%d want=%d each", subscribers, labels, want)
 				}
 				page, err := f.repository.ReadCommittedChanges(t.Context(), ws.ID, head, 10, 0)
 				if err != nil || page.HasMore || page.ResyncRequired || page.AuthzEpoch != epoch {
 					t.Fatalf("journal page: %v", err)
 				}
+				after := indexDeleteTables(t, f)
 				if got.Code == 200 {
+					// Compare both physical indexes with the exact selected rows removed.
+					check := func(prior, actual [][]any, suffix string) {
+						t.Helper()
+						want := slices.DeleteFunc(prior, func(row []any) bool {
+							return slices.Contains(ids, row[0].(string)) && row[1] == suffix
+						})
+						if len(prior)-len(want) != len(ids) || !slices.EqualFunc(want, actual, slices.Equal[[]any]) {
+							t.Fatalf("unexpected index rows for %s", suffix)
+						}
+					}
+					check(priorLabels, got.State.IssueLabels, "triage-l-public")
+					check(priorSubscribers, after["issue_subscriber_records"], f.principals[2].user.ID)
 					f.checkIssueGoldenEvents(t, eventHead, got, "issue.batch_updated")
 					if len(page.Transactions) != 1 {
 						t.Fatalf("journal transactions=%d", len(page.Transactions))
@@ -185,11 +201,11 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 						t.Fatal("unexpected committed transaction")
 					}
 				}
-				return scaleIssueUpdateNormalize(t, []any{got, indexDeleteTables(t, f), page.Transactions, peerBody}, started)
+				return scaleIssueUpdateNormalize(t, []any{got, after, page.Transactions, peerBody}, started)
 			}
-			before, after := run(true), run(false)
-			if before != after {
-				t.Fatal(policyFirstDifference(before, after))
+			warm, reopened := run("warm"), run("reopened")
+			if warm != reopened {
+				t.Fatal(policyFirstDifference(warm, reopened))
 			}
 		})
 	}

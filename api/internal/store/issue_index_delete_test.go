@@ -60,69 +60,57 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 				want = append(want, keep...)
 			}
 			ids := []string{"b", "c", "a"}
-			run := func(point bool) ([][]string, int, string) {
+			// The two stale keys are known from the seed, independent of the diff.
+			var keys []any
+			for _, row := range [][]string{seed[1], seed[0]} {
+				keys = append(keys, ws)
+				for _, value := range row[:spec.arity] {
+					keys = append(keys, value)
+				}
+			}
+			predicate := "workspace_key=?"
+			for _, column := range columns[:spec.arity] {
+				predicate += " AND " + column + "=?"
+			}
+			single := "DELETE FROM " + spec.table + " WHERE " + predicate
+			run := func(point bool) ([]string, int, string) {
 				ctx := t.Context()
-				tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-				if err != nil {
+				tx := projectFixtureTx(t, f)
+				defer tx.Rollback()
+				if err := syncIssueIndexRows(ctx, tx, ws, spec.table, columns, spec.arity, ids, seed); err != nil {
 					t.Fatal(err)
 				}
-				defer tx.Rollback()
-				syncRows := func(ctx context.Context, desired [][]string) {
-					t.Helper()
-					if err := syncIssueIndexRows(ctx, tx, ws, spec.table, columns, spec.arity, ids, desired); err != nil {
-						t.Fatal(err)
-					}
-				}
-				syncRows(ctx, seed)
-				if point {
-					ctx = WithSingleIssueIndexDeletesForTesting(ctx)
+				expect := 1
+				if point || spec.table == "issue_permission_records" {
+					expect = 2
 				}
 				var deleted []any
 				calls := 0
 				observe := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 					if strings.HasPrefix(q, "DELETE FROM "+spec.table+" ") {
 						calls++
-						if strings.Contains(strings.ToUpper(q), "SELECT") {
-							t.Errorf("unexpected subquery: %s", q)
+						if strings.Contains(strings.ToUpper(q), "SELECT") || expect == 2 && q != single {
+							t.Errorf("unexpected delete: %s", q)
 						}
 						deleted = append(deleted, args...)
 					}
 				})
 				before := tx.writtenBytes
-				syncRows(observe, want)
-				cost := tx.writtenBytes - before
-				expect := 1
-				if point || spec.table == "issue_permission_records" {
-					expect = 2
-				}
-				var keys []any
-				for _, r := range [][]string{seed[1], seed[0]} {
-					keys = append(keys, ws)
-					for _, v := range r[:spec.arity] {
-						keys = append(keys, v)
+				if point {
+					for args := range slices.Chunk(keys, spec.arity+1) {
+						if _, err := tx.ExecContext(observe, single, args...); err != nil {
+							t.Fatal(err)
+						}
 					}
-				}
-				if calls != expect || !reflect.DeepEqual(deleted, keys) {
-					t.Fatalf("calls=%d keys=%v want %v", calls, deleted, keys)
-				}
-				rows, err := tx.QueryContext(ctx, "SELECT "+spec.fields+" FROM "+spec.table+" WHERE workspace_key=? ORDER BY "+spec.fields, ws)
-				if err != nil {
+				} else if err := syncIssueIndexRows(observe, tx, ws, spec.table, columns, spec.arity, ids, want); err != nil {
 					t.Fatal(err)
 				}
-				defer rows.Close()
-				var got [][]string
-				for rows.Next() {
-					values := make([]string, len(columns))
-					dest := make([]any, len(columns))
-					for i := range values {
-						dest[i] = &values[i]
-					}
-					if err := rows.Scan(dest...); err != nil {
-						t.Fatal(err)
-					}
-					got = append(got, values)
+				cost := tx.writtenBytes - before
+				if calls != expect || !reflect.DeepEqual(deleted, keys) {
+					t.Fatalf("calls=%d want %d keys=%v want %v", calls, expect, deleted, keys)
 				}
-				if err := rows.Err(); err != nil {
+				got, err := sharedLookupRead(ctx, tx, "SELECT "+spec.fields+" FROM "+spec.table+" WHERE workspace_key=? ORDER BY "+spec.fields, []any{ws})
+				if err != nil {
 					t.Fatal(err)
 				}
 				epoch, err := readAuthzEpoch(ctx, tx, f.data.Workspace.ID)
@@ -137,8 +125,8 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 				t.Fatal("authorization epoch differs from point deletes")
 			}
 			slices.SortFunc(want, slices.Compare[[]string])
-			if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(after, want) || cost != oldCost {
-				t.Fatalf("point rows=%v charge=%d grouped rows=%v charge=%d want=%v", before, oldCost, after, cost, want)
+			if !slices.Equal(before, after) || !slices.Equal(after, slices.Concat(want...)) || cost != oldCost {
+				t.Fatalf("point rows=%v charge=%d writer rows=%v charge=%d want=%v", before, oldCost, after, cost, want)
 			}
 		})
 	}
@@ -152,12 +140,7 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 		}
 	})
 	t.Run("label guard", func(t *testing.T) {
-		ctx := t.Context()
-		tx, err := f.db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
+		ctx, tx := t.Context(), beginFenceTx(t, f.SQLiteStore)
 		if err := tombstoneIssueLabels(ctx, tx, ws, []string{"removed"}); err != nil {
 			t.Fatal(err)
 		}
@@ -176,12 +159,7 @@ func TestIssueIndexDeleteDifferential(t *testing.T) {
 		}
 	})
 	t.Run("text and budget", func(t *testing.T) {
-		ctx := t.Context()
-		tx, err := f.db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback()
+		ctx, tx := t.Context(), beginFenceTx(t, f.SQLiteStore)
 		var seed [][]string
 		for i := range 200 {
 			seed = append(seed, []string{"long", fmt.Sprintf("%03d", i) + strings.Repeat("界", 180)})
@@ -444,10 +422,7 @@ func checkIndexDeleteRange(t *testing.T, f scaleFixture, opts *sql.TxOptions, ta
 func indexOwnerOutcome(t *testing.T, f scaleFixture, owner [2]string, base bool) []any {
 	t.Helper()
 	ctx, ws := t.Context(), f.data.Workspace.URLKey
-	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tx := projectFixtureTx(t, f)
 	defer tx.Rollback()
 	issue := domain.Issue{ID: "case", Identifier: "INDEX-1", Number: 1, Title: "Index", Version: 1, Creator: f.data.Viewer, Team: f.data.Teams[0], State: f.data.States[0]}
 	if err := f.writeIssueRecord(ctx, tx, ws, issue); err != nil {
@@ -461,7 +436,7 @@ func indexOwnerOutcome(t *testing.T, f scaleFixture, owner [2]string, base bool)
 	}
 	read := func(q string, args ...any) []string {
 		t.Helper()
-		got, err := queryStrings(ctx, tx, q, args...)
+		got, err := sharedLookupRead(ctx, tx, q, args)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -473,23 +448,8 @@ func indexOwnerOutcome(t *testing.T, f scaleFixture, owner [2]string, base bool)
 	}
 	exec("INSERT INTO issue_permission_records(workspace_key,issue_id,subject_type,subject_id,role) VALUES(?,?,'user','reader','viewer')", owner[0], owner[1])
 	if base {
-		rows, err := tx.QueryContext(ctx, "SELECT issue_id,user_id FROM issue_subscriber_records WHERE workspace_key=? AND issue_id IN (?)", ws, "case")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var keys [][2]string
-		for rows.Next() {
-			var pair [2]string
-			if err := rows.Scan(&pair[0], &pair[1]); err != nil {
-				rows.Close()
-				t.Fatal(err)
-			}
-			keys = append(keys, pair)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			t.Fatal(err)
-		}
-		for _, pair := range keys {
+		keys := read("SELECT issue_id,user_id FROM issue_subscriber_records WHERE workspace_key=? AND issue_id IN (?)", ws, "case")
+		for pair := range slices.Chunk(keys, 2) {
 			exec("DELETE FROM issue_subscriber_records WHERE workspace_key=? AND issue_id=? AND user_id=?", ws, pair[0], pair[1])
 		}
 		for _, id := range read("SELECT issue_id FROM issue_permission_records WHERE workspace_key=? AND issue_id IN (?)", ws, "case") {
@@ -527,6 +487,31 @@ func checkIndexDeletePromotion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peer.Close()
+	// Reproduce the point transaction for this one-issue migration page.
+	pointStep := func(ctx context.Context) error {
+		tx, err := f.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		id := f.ids[0]
+		hashes, err := queryStrings(ctx, tx, "SELECT url_hash FROM issue_attachment_records WHERE workspace_key=? AND issue_id=? ORDER BY url_hash", ws, id)
+		if err != nil {
+			return err
+		}
+		for _, hash := range hashes {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM issue_attachment_records WHERE workspace_key=? AND issue_id=? AND url_hash=?", ws, id, hash); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO issue_attachment_records(workspace_key,issue_id,url_hash) VALUES(?,?,?)", ws, id, attachmentKey("https://example.test/0")); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE issue_attachment_migrations SET last_id=?,complete=1 WHERE workspace_key=?", id, ws); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	var point typedAttachmentOutcome
 	for _, single := range []bool{true, false} {
 		f.reset(t)
@@ -551,12 +536,13 @@ func checkIndexDeletePromotion(t *testing.T) {
 				}
 			}
 		})
+		step, want := f.probe.migrateTypedAttachmentIndex, 2
 		if single {
-			work = WithSingleIssueIndexDeletesForTesting(work)
+			step, want = pointStep, 3
 		}
 		err := mutationAttempts(work, 2, func(ctx context.Context) error {
 			attempts++
-			err := f.run(ctx, true)
+			err := step(ctx)
 			if attempts == 1 {
 				if !errors.Is(err, ErrConcurrentWrite) || DatabaseErrorCode(err) != "sqlite_517" {
 					t.Fatalf("point=%t first write: %v", single, err)
@@ -567,10 +553,6 @@ func checkIndexDeletePromotion(t *testing.T) {
 			}
 			return err
 		}, nil)
-		want := 2
-		if single {
-			want = 3
-		}
 		if err != nil || attempts != 2 || deletes != want {
 			t.Fatalf("point=%t attempts=%d deletes=%d err=%v", single, attempts, deletes, err)
 		}
@@ -590,13 +572,6 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 	t.Helper()
 	ctx, ws := t.Context(), f.data.Workspace
 	t.Logf("capture=%s triggers=%t", f.RecordJournalCapture(), f.db.captureTriggers.Load())
-	begin := func() *sqlTx {
-		tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tx
-	}
 	epoch := func(tx *sqlTx) int64 {
 		var n int64
 		if err := tx.QueryRowContext(ctx, "SELECT epoch FROM workspace_authz_epochs WHERE workspace_id=?", ws.ID).Scan(&n); err != nil {
@@ -612,7 +587,7 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 	}
 	run := func(point bool) int64 {
 		t.Helper()
-		seed := begin()
+		seed := projectFixtureTx(t, f)
 		defer seed.Rollback()
 		insert(seed, ids[0], "b\x00user\x00c")
 		insert(seed, ids[1], "c")
@@ -624,7 +599,7 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 			t.Fatal(err)
 		}
 		head := scaleHead(t, f)
-		tx := begin()
+		tx := projectFixtureTx(t, f)
 		defer tx.Rollback()
 		before := epoch(tx)
 		deletes := 0
@@ -674,7 +649,7 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 	}
 	// Other bulk statements keep their own per-statement capture semantics.
 	bulk := func(where string, args ...any) int64 {
-		tx := begin()
+		tx := projectFixtureTx(t, f)
 		defer tx.Rollback()
 		insert(tx, "one", "x")
 		insert(tx, "two", "x")
@@ -697,10 +672,7 @@ func checkIndexPermissionCapture(t *testing.T, f scaleFixture) {
 
 func checkIndexDeletePackets(t *testing.T, f scaleFixture) {
 	ctx, ws := t.Context(), f.data.Workspace.URLKey
-	tx, err := f.db.BeginTx(ctx, f.recordTxOptions())
-	if err != nil {
-		t.Fatal(err)
-	}
+	tx := projectFixtureTx(t, f)
 	defer tx.Rollback()
 	syncRows := func(ctx context.Context, ids []string, rows [][]string) {
 		t.Helper()

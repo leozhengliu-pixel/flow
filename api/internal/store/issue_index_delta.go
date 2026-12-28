@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"testing"
 
 	"flow/api/internal/domain"
 )
@@ -95,13 +94,6 @@ func syncIssueIndexes(ctx context.Context, tx *sqlTx, workspace string, issues [
 
 func syncIssueIndexRows(ctx context.Context, tx *sqlTx, workspace, table string, columns []string, keyColumns int, ids []string, desired [][]string) error {
 	return syncIssueIndexRowsGuarded(ctx, tx, workspace, table, columns, keyColumns, ids, desired, issueIndexGuard{})
-}
-
-type singleIndexDeleteKey struct{}
-
-// WithSingleIssueIndexDeletesForTesting runs the point statements for comparison.
-func WithSingleIssueIndexDeletesForTesting(ctx context.Context) context.Context {
-	return context.WithValue(ctx, singleIndexDeleteKey{}, true)
 }
 
 type issueIndexGuard struct {
@@ -193,16 +185,14 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 		single := "DELETE FROM " + table + " WHERE workspace_key=? AND " + strings.Join(columns[:keyColumns], "=? AND ") + "=?"
 		keys := slices.SortedFunc(maps.Values(previous), slices.Compare[[]string])
 		// Keep one journal capture and epoch change per permission.
-		limit := 200
-		point := table == "issue_permission_records" || testing.Testing() && ctx.Value(singleIndexDeleteKey{}) != nil
-		if len(keys) > 1 && !point {
+		limit := 1
+		if len(keys) > 1 && table != "issue_permission_records" {
 			if err := tx.readImportPacket(ctx); err != nil {
 				return err
 			}
-		}
-		// Leave room for escaped keys.
-		if point || tx.dialect == "mysql" && tx.importPacket < 1<<20 {
-			limit = 1
+			if tx.dialect != "mysql" || tx.importPacket >= 1<<20 {
+				limit = 200
+			}
 		}
 		for len(keys) > 0 {
 			args := make([]any, 0, min(limit, len(keys))*(keyColumns+1))
