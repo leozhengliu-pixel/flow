@@ -472,6 +472,84 @@ describe('usePagedInbox', () => {
     await waitFor(() => expect(result.current.notifications.find(item => item.id === 'pulse-1')?.readAt).toBe('2026-10-02T00:00:00.000Z'))
   })
 
+  it('combines live first pages, finishes the last read and catches up after hiding', async () => {
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.notifications).toHaveLength(2))
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const read = vi.mocked(fetchInboxNotifications).mockClear()
+    const change = () => window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'comment.created', actorId: teammate.id } }))
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    vi.useFakeTimers()
+    try {
+      for (let i = 0; i < 20; i++) {
+        read.mockResolvedValue(list([{ ...dailyPulse, title: String(i) }]))
+        change()
+        await advance(500)
+        if (i === 7) expect(read.mock.calls.length).toBeGreaterThan(1)
+      }
+      await advance(2500)
+      expect(read.mock.calls.length).toBeLessThanOrEqual(6)
+      expect(result.current.notifications.find(item => item.id === dailyPulse.id)?.title).toBe('19')
+      read.mockClear()
+      visibility.mockReturnValue('hidden')
+      change()
+      await advance(4000)
+      change()
+      await advance(1000)
+      expect(read).not.toHaveBeenCalled()
+      visibility.mockReturnValue('visible')
+      document.dispatchEvent(new Event('visibilitychange'))
+      await advance(3000)
+      expect(read).toHaveBeenCalledOnce()
+    } finally { visibility.mockRestore(); vi.useRealTimers() }
+  })
+
+  it('finishes a slow first page before reading the final comment and keeps own changes immediate', async () => {
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, viewerId: viewer.id, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.notifications).toHaveLength(2))
+    let finish!: (value: NotificationList) => void
+    const read = vi.mocked(fetchInboxNotifications).mockClear()
+      .mockImplementationOnce(() => new Promise<NotificationList>(resolve => { finish = resolve }))
+      .mockResolvedValue(list([{ ...dailyPulse, title: 'Final' }]))
+    const change = (detail: object) => window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail }))
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        for (let i = 0; i < 6; i++) {
+          change({ type: 'comment.created', actorId: teammate.id })
+          await vi.advanceTimersByTimeAsync(500)
+        }
+      })
+      expect(read).toHaveBeenCalledOnce()
+      await act(async () => { finish(list([dailyPulse])); await vi.advanceTimersByTimeAsync(0) })
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(result.current.notifications.find(item => item.id === dailyPulse.id)?.title).toBe('Final')
+      const entity = { ...dailyPulse, readAt: '2026-10-03T00:00:00.000Z' }
+      act(() => { change({ type: 'notification.updated', actorId: viewer.id, payload: { entity } }) })
+      expect(result.current.notifications.find(item => item.id === dailyPulse.id)).toEqual(entity)
+      await act(async () => { await vi.advanceTimersByTimeAsync(3000) })
+      expect(read).toHaveBeenCalledTimes(2)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('bounds the wait for a stalled first page and ignores its late answer', async () => {
+    const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
+    await waitFor(() => expect(result.current.notifications).toHaveLength(2))
+    let finish!: (value: NotificationList) => void
+    const read = vi.mocked(fetchInboxNotifications).mockClear()
+      .mockImplementationOnce(() => new Promise<NotificationList>(resolve => { finish = resolve }))
+      .mockResolvedValue(list([{ ...dailyPulse, title: 'Final' }]))
+    const change = () => window.dispatchEvent(new CustomEvent(INBOX_ACTIVITY_EVENT, { detail: { type: 'comment.created', actorId: teammate.id } }))
+    vi.useFakeTimers()
+    try {
+      await act(async () => { change(); await vi.advanceTimersByTimeAsync(500); change(); await vi.advanceTimersByTimeAsync(3000) })
+      expect(read).toHaveBeenCalledTimes(2)
+      await act(async () => { finish(list([dailyPulse])); await vi.advanceTimersByTimeAsync(3000) })
+      expect(read).toHaveBeenCalledTimes(2)
+      expect(result.current.notifications.find(item => item.id === dailyPulse.id)?.title).toBe('Final')
+    } finally { vi.useRealTimers() }
+  })
+
   it('reads twice for a thousand access changes and shows the last state', async () => {
     const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'workspace', live: [], loadedIssues: [] }))
     await waitFor(() => expect(result.current.notifications).toHaveLength(2))

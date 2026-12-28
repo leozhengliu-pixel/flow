@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { liveReads } from '@/lib/live-reads'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
@@ -170,12 +171,12 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   }, [activePage, enabled, loadMore])
 
   /** Re-reads the first page and merges it in (new rows on top, older pages kept). */
-  const refreshFirstPage = useCallback(async () => {
+  const refreshFirstPage = useCallback(async (signal?: AbortSignal) => {
     const run = generation.current
     const targetScope = scopeKey
     try {
       const result = await fetchInboxNotifications(query(INBOX_PAGE_SIZE))
-      if (run !== generation.current || scopeRef.current !== targetScope) return
+      if (signal?.aborted || run !== generation.current || scopeRef.current !== targetScope) return
       applyCount(result.unreadCount)
       setPage(current => current.scope === targetScope ? { ...current, items: upsertAll(current.items, result.notifications ?? []) } : current)
     } catch { /* the next event retries */ }
@@ -229,23 +230,30 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     let timer: ReturnType<typeof setTimeout> | undefined
     let full = false
     const access = accessReadWindow()
+    const activity = liveReads(refreshFirstPage)
+    let direct = false
+    const schedule = () => {
+      if (direct || full) activity.cancel()
+      if (timer) return
+      timer = setTimeout(() => {
+        timer = undefined
+        if (full) void reload()
+        else if (direct) void refreshFirstPage()
+        else activity.refresh(true)
+        direct = full = false
+      }, 500)
+    }
     const onActivity = (event: Event) => {
       if (inboxUnread.overlayEnabled(workspaceKey)) return
       const detail = (event as CustomEvent<RealtimeEvent>).detail
       const entity = detail?.payload?.entity as Notification | undefined
       if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
-      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => void reload()); return }
+      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => { activity.cancel(); void reload() }); return }
       const removed = detail?.payload?.removedIssueIds
       if (detail?.type?.startsWith('notifications.')
         || removed?.length && pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId))) full = true
-      // One re-read per window while events keep coming (never postponed indefinitely).
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        const reloadAll = full
-        full = false
-        void (reloadAll ? reload() : refreshFirstPage())
-      }, 500)
+      direct ||= detail?.actorId === viewerId || Boolean(detail?.type?.startsWith('notification.'))
+      schedule()
     }
     const onState = (event: Event) => {
       const detail = (event as CustomEvent<InboxStateActivity>).detail
@@ -255,18 +263,14 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       // A changed row can be on an older loaded page. Re-read that window;
       // fetching just page one would leave mark/read/archive state stale.
       full = full || state.invalidated || Boolean(state.changedIds?.some(id => pageRef.current.items.some(item => item.id === id)))
-      if (timer) return
-      timer = setTimeout(() => {
-        timer = undefined
-        const reloadAll = full
-        full = false
-        void (reloadAll ? reload() : refreshFirstPage())
-      }, 500)
+      direct = true
+      schedule()
     }
     window.addEventListener(INBOX_ACTIVITY_EVENT, onActivity)
     window.addEventListener(INBOX_STATE_EVENT, onState)
     return () => {
       if (timer) clearTimeout(timer)
+      activity.cancel()
       access.cancel()
       window.removeEventListener(INBOX_ACTIVITY_EVENT, onActivity)
       window.removeEventListener(INBOX_STATE_EVENT, onState)
