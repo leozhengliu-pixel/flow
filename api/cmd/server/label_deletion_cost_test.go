@@ -106,9 +106,19 @@ type labelDeletionSample struct {
 	transactions                          int64
 }
 
-// Count project key bindings only in the cascade's canonical reads and
-// writes. The postimage check below verifies every affected ID outside SQL timing.
+// Count canonical project keys and catalog tuples separately. The postimage
+// check below verifies every affected ID outside SQL timing.
 func labelDeletionShape(q string, args []any) (string, int) {
+	if len(args) >= 3 && args[1] == "projects" {
+		switch {
+		case strings.HasPrefix(q, "INSERT INTO metadata_catalog("):
+			return "catalog", len(args) / 11
+		case strings.HasPrefix(q, "DELETE FROM metadata_catalog_relations "):
+			return "clearRelations", len(args) - 2
+		case strings.HasPrefix(q, "INSERT INTO metadata_catalog_relations("):
+			return "relations", len(args) / 6
+		}
+	}
 	if !strings.Contains(q, "workspace_metadata_records") {
 		return "other", 0
 	}
