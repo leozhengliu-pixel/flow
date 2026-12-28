@@ -477,6 +477,7 @@ dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingCleanupReadRetry
 dialect	./cmd/server	TestCodingDecisionChecksMembershipAfterAppend
+dialect	./cmd/server	TestCodingDecisionFindsKeyAcrossActivityPages
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingEnvironmentDuringPeerLag
