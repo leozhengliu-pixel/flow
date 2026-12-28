@@ -92,7 +92,7 @@ export function mergeIssueRecords(current: Issue[], incoming: Issue[], limit = 2
       result.set(issue.id, { ...previous, ...issue, isSummary: false,
         needsDetailRefresh: Boolean(previous.needsDetailRefresh || (issue.version ?? 0) > (previous.version ?? 0)),
         description: previous.description, descriptionState: previous.descriptionState, documentContent: previous.documentContent,
-        reactions: previous.reactions, subscriberIds: previous.subscriberIds,
+        reactions: previous.reactions, subscriberIds: issue.version > previous.version ? issue.subscriberIds ?? previous.subscriberIds : previous.subscriberIds,
       })
     } else result.set(issue.id, issue.isSummary ? issueCacheSummary(issue) : issue.needsDetailRefresh ? { ...issue, needsDetailRefresh: false } : issue)
   }

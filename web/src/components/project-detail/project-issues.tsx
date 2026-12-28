@@ -690,7 +690,7 @@ export function ProjectIssues({
               const eligible = new Set(ids);
               setEditingLists(true);
               try {
-                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || (row.isSummary && !row.subscriberIds.length));
+                const missing = ids.map(id => rowIssues.get(id)!).filter(row => row.needsDetailRefresh || row.isSummary);
                 await readBulkIssues(missing.map(row => row.id), issueData.workspace.urlKey, session, issue => {
                   const { id, version } = issue;
                   const row = rowIssues.get(id)!;

@@ -86,7 +86,8 @@ export function mergeRefreshedIssues(current: BootstrapData, refreshed: Issue[])
     const issue = incoming.get(previous.id)
     if (!issue || (previous.version ?? 0) > (issue.version ?? 0)) return previous
     if (issue.isSummary && !previous.isSummary) {
-      return { ...previous, ...issue, isSummary: false, description: previous.description, descriptionState: previous.descriptionState, documentContent: previous.documentContent, reactions: previous.reactions, subscriberIds: previous.subscriberIds }
+      return { ...previous, ...issue, isSummary: false, description: previous.description, descriptionState: previous.descriptionState, documentContent: previous.documentContent, reactions: previous.reactions,
+        subscriberIds: issue.version > previous.version ? issue.subscriberIds ?? previous.subscriberIds : previous.subscriberIds }
     }
     return issue
   })
