@@ -565,6 +565,7 @@
       "TestIssueDeleteFamilyWithLimitedKey": 2.23,
       "TestIssueDeleteForRequester": 2.3,
       "TestIssueDeletePartialUndo": 2.15,
+      "TestIssueDeleteSelectionContentPeak": 124.5,
       "TestIssueDeleteSelectionEventWork": 7.4,
       "TestIssueDeleteSelectionLimit": 65.33,
       "TestIssueDeleteSelectionLongDescriptions": 66.53,
