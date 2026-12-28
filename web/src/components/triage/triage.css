@@ -12,7 +12,7 @@
   color: var(--text);
 }
 
-.flow-triage-refresh { flex: none; text-align: center; font-size: 13px; line-height: 44px; }
+.flow-triage-refresh { display: none; flex: none; text-align: center; font-size: 13px; line-height: 44px; }
 .flow-triage-refresh button { min-height: 44px; padding: 0 12px; color: var(--accent-primary); text-decoration: underline; }
 
 .flow-triage-list {
@@ -181,6 +181,7 @@
 }
 
 @media (max-width: 800px) {
+  .flow-triage-refresh { display: block; }
   .flow-triage-page:not([data-triage-selected='true']) [data-split-view='triage'] > [data-split-view-list] { display: flex; }
   .flow-triage-page:not([data-triage-selected='true']) [data-split-view='triage'] > [data-split-view-detail] { display: none; }
 }

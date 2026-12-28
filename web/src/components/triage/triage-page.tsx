@@ -222,7 +222,7 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
 
   if (!enabled) return <TriageDisabledPage team={team} onOpenSettings={onNavigate ? () => onNavigate(settingsPath(data.workspace.urlKey, 'team', team.key, 'triage')) : undefined}/>
 
-  const rows = shown && pending ? null : error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
+  const rows = error ? <MyIssuesListError message={error} onRetry={retry}/> : loading && !issues.length ? <TriageSkeleton/> : visible.length ? visible.map(issue => <TriageRow
     key={issue.id}
     id={issue.id}
     href={issuePath(data.workspace.urlKey, issue)}
@@ -255,8 +255,11 @@ export function TriagePage({ data, team, onReload, onCreateIssue, onNavigate, se
     : active.length === 0 ? <TriageEmptyPage onCreate={onCreateIssue}/> : <TriageNotSelectedPage issueCount={active.length} onCreate={onCreateIssue}/>)
 
   return <section className="flow-triage-page" aria-label={t('Triage')} data-triage-selected={Boolean(shown)}>
-    {shown && <div className="flow-triage-refresh" role="status" tabIndex={loading ? 0 : undefined}>{loading && t('Loading triage')}</div>}
-    {shown && error && <div className="flow-triage-refresh" role="alert">{t(error)} <button type="button" onClick={retry}>{t('Try again')}</button></div>}
+    {/* Only narrow windows show this: they hide the list with its own loading and error states. */}
+    {shown && <div className="flow-triage-refresh">
+      <div className="sr-only" role="status">{loading && t('Loading triage')}</div>
+      {error && <div role="alert">{t(error)} <button type="button" onClick={retry}>{t('Try again')}</button></div>}
+    </div>}
     <IssuesSplitViewPage surface="triage" list={list} detail={rightPane} aria-label={t('Triage split view')}/>
     {menuAction ? <TriageActionDialogs issue={menuAction.issue} data={data} open={menuAction.kind} onOpenChange={kind => setMenuAction(kind ? { ...menuAction, kind } : undefined)} onDone={settle}/> : null}
     {responsibilityOpen ? <TriageResponsibilityDialog data={data} team={team} open onOpenChange={setResponsibilityOpen} onSaved={() => onReload?.()}/> : null}
