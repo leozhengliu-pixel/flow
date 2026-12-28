@@ -37,6 +37,24 @@ afterEach(() => {
 })
 
 describe('project write and bootstrap ordering', () => {
+  it('keeps the second summary when a later rename arrives between summary replies', () => {
+    const first = edit('Alpha')
+    const second = edit('Beta')
+    const rename = beginProjectEdit(scope, project.id, { name: 'Renamed' })
+    const alpha = { ...row('Alpha'), updatedAt: '2026-11-01T00:00:00.123001Z' }
+    const beta = { ...row('Beta'), updatedAt: '2026-11-01T00:00:00.123002Z' }
+    const renamed = { ...beta, name: 'Renamed', updatedAt: '2026-11-01T00:00:00.123003Z' }
+    first.observe(response(tag + '.7'))
+    first.complete(alpha)
+    const visible = first.merge(project, alpha)
+    rename.complete(renamed)
+    const next = rename.merge(visible, renamed)
+    second.observe(response(tag + '.8'))
+    second.complete(beta)
+    expect(second.current(scope)).toBe(true)
+    expect(second.merge(next, beta)).toEqual(renamed)
+  })
+
   it('keeps the newer summary through a rename and a delayed summary receipt', () => {
     const delayed = edit('mine')
     const answer = { ...row('mine'), updatedAt: '2026-11-01T00:00:00.123001Z' }

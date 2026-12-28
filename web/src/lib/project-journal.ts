@@ -181,6 +181,7 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
         const { [proofKey]: _, ...rest } = current as Stamped
         return { ...rest, summary: incoming.summary }
       }
+      if (!summaryOnly && typeof incoming.summary === 'string' && isOlderTimestamp(current.updatedAt, incoming.updatedAt)) return incoming
       const latest = state.writes.get(id)
       if (typeof incoming.summary !== 'string' || !summaryOnly && (latest ? latest !== accepted && latest.delivered > started : state.retiredThrough > started)) {
         const next: Stamped = { ...incoming, summary: current.summary }
