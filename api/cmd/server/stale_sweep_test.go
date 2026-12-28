@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -166,19 +168,16 @@ func (f staleSweepFixture) changedRows(t *testing.T, round int) int {
 	return changed
 }
 
-type staleSweepSample struct {
-	counts                               map[string]int
-	wall, total, longest, save, saveWait time.Duration
-}
-
-func (f staleSweepFixture) measure(t *testing.T, rec *telemetry.Recorder, round int, edit bool) staleSweepSample {
+func (f staleSweepFixture) diagnose(t *testing.T, rec *telemetry.Recorder, edit bool) (map[string]int, time.Duration) {
 	t.Helper()
 	ctx := rec.BeginRequest(store.WithColdWork(t.Context(), "delivery-scheduler"), "team maintenance", "POST")
 	stages := reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
 	elapsed := func(stage telemetry.Stage) time.Duration {
 		return time.Duration(stages.Index(int(stage)).FieldByName("total").Int())
 	}
-	sample := staleSweepSample{counts: map[string]int{}}
+	counts := map[string]int{}
+	var start time.Time
+	var firstBody, save, saveWait time.Duration
 	var tx atomic.Int64
 	var mu sync.Mutex
 	var teammate sync.WaitGroup
@@ -197,25 +196,25 @@ func (f staleSweepFixture) measure(t *testing.T, rec *telemetry.Recorder, round 
 		defer mu.Unlock()
 		split()
 		group = staleSweepSQL(q)
-		sample.counts[group]++
+		counts[group]++
 		// Start a save on an unrelated issue during the first write.
 		if edit && !started && group == "issueBody" {
 			started = true
+			firstBody = time.Since(start)
 			ready := make(chan struct{})
 			teammate.Go(func() {
 				var lock, queue time.Duration
-				sample.save, lock, queue = inviteCostPatch(t, t.Context(), f.scalePlatformFixture, rec, "/api/issue-records/sweep-editor", 1+round%2, func() { close(ready) })
-				sample.saveWait = lock + queue
+				save, lock, queue = inviteCostPatch(t, t.Context(), f.scalePlatformFixture, rec, "/api/issue-records/sweep-editor", 1, func() { close(ready) })
+				saveWait = lock + queue
 			})
 			<-ready
 		}
 	})
 	finish := store.MeasureWriterHoldsForTesting("UpdateIssueRecord")
-	start := time.Now()
-	err := f.service.maintainTeamSettings(ctx, f.data.Workspace.URLKey, f.now.AddDate(0, 0, round))
-	sample.wall = time.Since(start)
+	start = time.Now()
+	err := f.service.maintainTeamSettings(ctx, f.data.Workspace.URLKey, f.now)
+	wall := time.Since(start)
 	holds, total, longest := finish()
-	sample.total, sample.longest = total, longest
 	teammate.Wait()
 	mu.Lock()
 	defer mu.Unlock()
@@ -228,13 +227,15 @@ func (f staleSweepFixture) measure(t *testing.T, rec *telemetry.Recorder, round 
 	if !f.archive && holds == 0 {
 		t.Fatalf("recorded %d stale writer holds for %d issues", holds, f.n)
 	}
-	t.Logf("round=%d changedRows=%d tx=%d statements=%v driverSQL=%v admissionWait=%s serverLessSQLAndWait=%s wall=%s holds=%d total=%s longest=%s save=%s saveWaitIncludingLockSQL=%s", round, f.changedRows(t, round), tx.Load(), sample.counts, sqlTime, wait, sample.wall-last-wait, sample.wall, holds, total, longest, sample.save, sample.saveWait)
-	return sample
+	begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
+	residual := wall - last - begin - commit - wait
+	t.Logf("diagnostic changedRows=%d tx=%d statements=%v driverSQL=%v begin=%s commit=%s admissionWait=%s residual=%s wall=%s holds=%d total=%s longest=%s save=%s saveWaitIncludingLockSQL=%s firstBody=%s", f.changedRows(t, 0), tx.Load(), counts, sqlTime, begin, commit, wait, residual, wall, holds, total, longest, save, saveWait, firstBody)
+	// Cap a slow first read so the save still starts early in a clean sweep.
+	return counts, min(firstBody, wall/4)
 }
 
 func staleSweepRecorder(t *testing.T) *telemetry.Recorder {
 	t.Helper()
-	useProductionAggregateLookups(t)
 	rec, err := telemetry.New(telemetry.Options{Enabled: true})
 	if err != nil {
 		t.Fatal(err)
@@ -244,49 +245,98 @@ func staleSweepRecorder(t *testing.T) *telemetry.Recorder {
 	return rec
 }
 
+func (f staleSweepFixture) timeRound(t *testing.T, round int, offset time.Duration) (time.Duration, time.Duration) {
+	t.Helper()
+	const path = "/api/issue-records/sweep-editor"
+	priority := 1 + round%2
+	r := httptest.NewRequest("PATCH", path, strings.NewReader(fmt.Sprintf(`{"priority":%d}`, priority)))
+	r.Header = scaleSmallReadRequest(f.scalePlatformFixture, path).Header
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	ctx := store.WithColdWork(t.Context(), "delivery-scheduler")
+	now := f.now.AddDate(0, 0, round)
+
+	var saveStart, saveEnd time.Time
+	done := make(chan struct{})
+	time.AfterFunc(offset, func() {
+		defer close(done)
+		admission, _ := store.WithInteractiveWrite(t.Context(), time.Time{}, f.repository)
+		request := r.WithContext(admission)
+		saveStart = time.Now()
+		f.host.Config.Handler.ServeHTTP(w, request)
+		saveEnd = time.Now()
+	})
+	start := time.Now()
+	err := f.service.maintainTeamSettings(ctx, f.data.Workspace.URLKey, now)
+	end := time.Now()
+	<-done
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		ID       string
+		Priority int
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &saved) != nil || saved.ID != "sweep-editor" || saved.Priority != priority {
+		t.Fatalf("round=%d PATCH HTTP %d, want sweep-editor priority %d", round, w.Code, priority)
+	}
+	wall, save := end.Sub(start), saveEnd.Sub(saveStart)
+	t.Logf("round=%d changedRows=%d offset=%s sweep=[0,%s] save=[%s,%s] saveWall=%s", round, f.changedRows(t, round), offset, wall, saveStart.Sub(start), saveEnd.Sub(start), save)
+	if !saveStart.Before(end) || !start.Before(saveEnd) {
+		t.Fatalf("round=%d save and sweep did not overlap", round)
+	}
+	return wall, save
+}
+
 func TestStaleSweepCost(t *testing.T) {
 	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
 		t.Skip("opt in by exact name")
 	}
-	rec := staleSweepRecorder(t)
+	useProductionAggregateLookups(t)
 	for _, archive := range []bool{false, true} {
 		for _, size := range [][2]int{{5, 1}, {1000, 20}} {
 			t.Run(fmt.Sprintf("archive=%t/candidates=%d/teams=%d", archive, size[0], size[1]), func(t *testing.T) {
-				f := seedStaleSweep(t, size[0], size[1], 7, archive, "")
-				var wall, held, peak, save, wait []time.Duration
-				for round := range 7 {
-					m := f.measure(t, rec, round, true)
-					wall = append(wall, m.wall)
-					held = append(held, m.total)
-					peak = append(peak, m.longest)
-					save = append(save, m.save)
-					wait = append(wait, m.saveWait)
+				const rounds = 7
+				var offset time.Duration
+				if !t.Run("diagnostic", func(t *testing.T) {
+					f := seedStaleSweep(t, size[0], size[1], rounds, archive, "")
+					_, offset = f.diagnose(t, staleSweepRecorder(t), true)
+				}) {
+					return
+				}
+				f := seedStaleSweep(t, size[0], size[1], rounds, archive, "")
+				var wall, save []time.Duration
+				for round := range rounds {
+					sweepTime, saveTime := f.timeRound(t, round, offset)
+					wall = append(wall, sweepTime)
+					save = append(save, saveTime)
 				}
 				p50 := func(v []time.Duration) time.Duration { slices.Sort(v); return v[len(v)/2] }
-				t.Logf("%s issues=20000 projects=2500 members=800 n=7 p50 wall=%s workspaceHeld=%s longestHold=%s save=%s saveWaitIncludingLockSQL=%s maxSingleHold=%s", f.db.driver, p50(wall), p50(held), p50(peak), p50(save), p50(wait), slices.Max(peak))
+				t.Logf("%s issues=20000 projects=2500 members=800 n=%d p50 wall=%s save=%s", f.db.driver, rounds, p50(wall), p50(save))
 			})
 		}
 	}
 }
 
 func TestStaleSweepStatements(t *testing.T) {
+	useProductionAggregateLookups(t)
 	rec := staleSweepRecorder(t)
 	for _, archive := range []bool{false, true} {
 		for _, size := range [][2]int{{5, 1}, {120, 6}} {
 			t.Run(fmt.Sprintf("archive=%t/issues=%d", archive, size[0]), func(t *testing.T) {
 				f := seedStaleSweep(t, size[0], size[1], 1, archive, "")
-				m := f.measure(t, rec, 0, false)
-				if m.counts["candidates"] != (f.teams+4)/5 || m.counts["issueBody"] != f.n || m.counts["issueWrite"] != f.n {
-					t.Fatalf("want one page per five teams and one locked body and write per issue, got %v", m.counts)
+				counts, _ := f.diagnose(t, rec, false)
+				if counts["candidates"] != (f.teams+4)/5 || counts["issueBody"] != f.n || counts["issueWrite"] != f.n {
+					t.Fatalf("want one page per five teams and one locked body and write per issue, got %v", counts)
 				}
 			})
 		}
 		t.Run(fmt.Sprintf("archive=%t/large-then-small", archive), func(t *testing.T) {
 			body := strings.Repeat("x", 64<<10)
 			f := seedStaleSweep(t, 2, 1, 1, archive, body)
-			m := f.measure(t, rec, 0, false)
-			if m.counts["issueBody"] != 3 || m.counts["issueWrite"] != 2 {
-				t.Fatalf("want a reread for the large issue only, got %v", m.counts)
+			counts, _ := f.diagnose(t, rec, false)
+			if counts["issueBody"] != 3 || counts["issueWrite"] != 2 {
+				t.Fatalf("want a reread for the large issue only, got %v", counts)
 			}
 			row, err := f.repository.IssueRecord(t.Context(), f.data.Workspace.URLKey, "sweep-00000")
 			if err != nil || row.Description != body {
