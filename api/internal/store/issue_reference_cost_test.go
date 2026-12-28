@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"reflect"
 	"slices"
@@ -115,9 +114,6 @@ func TestIssueReferenceWindowBytes(t *testing.T) {
 }
 
 func TestIssueReferenceCost(t *testing.T) {
-	if flag.Lookup("test.run").Value.String() != "^"+t.Name()+"$" {
-		t.Skip("select ^TestIssueReferenceCost$ to measure both readers")
-	}
 	compareReferenceLists(t, 30)
 }
 
@@ -198,7 +194,10 @@ func compareReferenceLists(t *testing.T, rounds int) {
 				tc.name == "small" && old.bytes != current.bytes {
 				t.Errorf("reference SQL old=%+v new=%+v", old, current)
 			}
-			if rounds > 1 && s.dialect == "mysql" {
+			if rounds > 1 && median[1]*2 > median[0]*3 {
+				t.Errorf("list p50 old=%s new=%s, want at most 1.5 times old", median[0], median[1])
+			}
+			if rounds > 1 && s.dialect == "mysql" && measureStoreLatency(t) {
 				if tc.name == "wide" && median[1]*4 > median[0]*3 || tc.name == "small" && median[1]-median[0] > 300*time.Microsecond {
 					t.Errorf("list p50 old=%s new=%s", median[0], median[1])
 				}
