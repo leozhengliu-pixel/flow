@@ -165,10 +165,9 @@ function resolveExplorerPullRequestLifecycle(
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
-export function explorerRowDependencies(data: BootstrapData, issue?: Issue): unknown[] {
-  const index = issue && explorerDataIndex(data)
-  const directory = index ? [index.projectsById.get(issue.project?.id ?? ''), index.cyclesById.get(issue.cycleId ?? ''), index.users.get(issue.creator.id), index.users.get(issue.assignee?.id ?? ''), index.users.get(issue.delegate?.id ?? ''), ...(issue.labels ?? []).map(label => index.labels.get(label.id))] : [data.projects, data.cycles, data.labels, data.users]
-  return [data.workspace?.urlKey, data.viewer?.id, ...directory, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, issue && !data.issueCollectionPaged ? data.issues : undefined]
+export function explorerRowDependencies(data: BootstrapData, perRow = false): unknown[] {
+  const directory = perRow ? [] : [data.projects, data.cycles, data.labels, data.users]
+  return [data.workspace?.urlKey, data.viewer?.id, ...directory, data.releases, data.releasePipelines, data.reviews, data.issueSlas, data.slaRules, data.customers, data.customerRequests, data.workspaceSettings?.featureSettings, data.teamSettings, data.activities, data.states, data.issueCollectionPaged, perRow && !data.issueCollectionPaged ? data.issues : undefined]
 }
 
 /** An issue whose row can show, or be shown on, another issue's row (hierarchy, milestone progress). */
@@ -218,7 +217,7 @@ export function createExplorerRowCache(project: (issue: Issue, hierarchy: Issue[
   }
 }
 
-function explorerDataIndex(data: BootstrapData) {
+export function explorerDataIndex(data: BootstrapData) {
   const cached = DATA_INDEX_CACHE.get(data)
   if (cached) return cached
   const index = buildExplorerDataIndex(data)

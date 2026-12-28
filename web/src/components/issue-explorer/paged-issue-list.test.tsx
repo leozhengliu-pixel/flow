@@ -52,6 +52,7 @@ describe('server-backed issue groups', () => {
 
   it('redraws only the five cards using a renamed label across 300 mounted cards', async () => {
     const card = vi.spyOn(board, 'IssueBoardCard'), projectRow = vi.spyOn(explorer, 'issueToExplorerRow')
+    const dependencies = vi.spyOn(explorer, 'explorerRowDependencies')
     const original = { ...label, groupId: undefined }, other = { ...original, id: 'other', name: 'Other' }
     const data = makeBootstrap({ issues: [], issueCollectionPaged: true, labels: [original, other] })
     const pages = data.states.map(state => Array.from({ length: 100 }, (_, i) => makeIssue({
@@ -75,15 +76,18 @@ describe('server-backed issue groups', () => {
       expect(screen.getAllByText(label.name)).toHaveLength(5)
       card.mockClear()
       projectRow.mockClear()
+      dependencies.mockClear()
       rerender(view({ ...data, labels: [{ ...original, name: 'Cerulean', color: '#007ba7' }, other] }, open))
       expect.soft(card.mock.calls.map(([props]) => props.issue.id)).toEqual(pages[0].slice(0, 5).map(issue => issue.id))
       expect.soft(projectRow.mock.calls.length).toBe(5)
+      expect.soft(dependencies).toHaveBeenCalledTimes(1)
       expect(screen.queryAllByText('Cerulean')).toHaveLength(5)
       fireEvent.click(screen.getByText(pages[0][6].title))
       expect(open.mock.calls[0][0].id).toBe(pages[0][6].id)
       fireEvent.click(screen.getAllByText('Other')[0])
       expect(await screen.findByRole('option', { name: /Cerulean/ })).toBeVisible()
     } finally {
+      dependencies.mockRestore()
       viewport.cards = 10
       card.mockRestore()
       projectRow.mockRestore()
@@ -110,6 +114,59 @@ describe('server-backed issue groups', () => {
       rerender(view({ ...data, projects: [], labels: [], users: [], states: [] }))
       expect(projectRow.mock.results.at(-1)?.value).toMatchObject({ project, labels: [label], assignee: { name: teammate.displayName }, state: started })
     } finally { projectRow.mockRestore() }
+  })
+
+  it('uses current selection, drag target and delegate on a retained board', async () => {
+    const agent = { ...teammate, id: 'agent', app: true, displayName: 'Agent' }
+    const first = makeIssue({ state: backlog, delegate: agent, agentSessionState: 'active' })
+    const second = makeIssue({ id: 'second', title: 'Second', state: started, sortOrder: 4 })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true, users: [viewer, teammate, agent] })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [backlog, started].map(state => ({ value: state.id, count: 1 })) })
+    vi.mocked(listIssueRecords).mockImplementation(async query => ({ items: [query?.groupValue === backlog.id ? first : second], total: 1, hasMore: false }))
+    const move = vi.fn().mockResolvedValue(undefined), select = vi.fn()
+    const view = (snapshot: BootstrapData, selected = false) => <I18nProvider>
+      <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()}
+        selectedIds={new Set(selected ? [first.id] : [])} onSelectIssue={select} onMoveIssueRecord={move}
+        displayProperties={new Set(selected ? ['id','assignee','status'] : ['assignee'])} propertyOptions={explorer.explorerPropertyOptions(snapshot)}/>
+    </I18nProvider>
+    const { rerender } = render(view(data))
+    const source = (await screen.findByText(first.title)).closest('a')!
+    const target = (await screen.findByText(second.title)).closest('a')!
+    rerender(view({ ...data, users: [viewer, teammate, { ...agent, displayName: 'New agent' }] }, true))
+    expect(source).toHaveTextContent(first.identifier)
+    expect(source.querySelector('[data-delegated]')).toHaveTextContent('NA')
+    fireEvent.keyDown(source, { key: 'Enter', shiftKey: true })
+    expect(select).toHaveBeenCalledWith(first.id, false, true)
+    const dataTransfer = { setData: vi.fn() }
+    fireEvent.dragStart(source, { dataTransfer })
+    expect(source).toHaveAttribute('aria-grabbed', 'true')
+    fireEvent.dragOver(target, { dataTransfer })
+    expect(target).toHaveAttribute('data-drop-before', 'false')
+    fireEvent.drop(target, { dataTransfer })
+    fireEvent.dragEnd(source)
+    expect(source).toHaveAttribute('aria-grabbed', 'false')
+    expect(move).toHaveBeenCalledWith({ ...first, isSummary: true, description: '', descriptionState: undefined, documentContent: undefined, reactions: {}, subscriberIds: [] }, { stateId: started.id, sortOrder: 3.5 })
+  })
+
+  it.each([['s','Status','Ready'], ['a','Assignee','Ari'], ['l','Labels','Berry'], ['p','Priority','High']])('opens the current board menu with %s and ArrowRight', async (key, menu, option) => {
+    const issue = makeIssue({ state: backlog, labels: [] })
+    const data = makeBootstrap({ issues: [], issueCollectionPaged: true })
+    vi.mocked(listIssueRecordGroups).mockResolvedValue({ groups: [{ value: backlog.id, count: 1 }] })
+    vi.mocked(listIssueRecords).mockResolvedValue({ items: [issue], total: 1, hasMore: false })
+    const view = (snapshot: BootstrapData) => <I18nProvider>
+      <ApplicationStoreContext.Provider value={{ data: snapshot, account: null, session: null, userSettings: undefined, workspaceSettings: snapshot.workspaceSettings }}>
+        <PagedIssueList data={snapshot} query={{ groupBy: 'status' }} layout="board" onOpenIssueRecord={vi.fn()} propertyOptions={explorer.explorerPropertyOptions(snapshot)}/>
+      </ApplicationStoreContext.Provider>
+    </I18nProvider>
+    const { rerender } = render(view(data))
+    const card = (await screen.findByText(issue.title)).closest('a')!
+    rerender(view({ ...data, users: [viewer, { ...teammate, displayName: 'Ari' }], labels: [{ ...label, groupId: undefined, name: 'Berry' }], states: [backlog, { ...started, name: 'Ready' }] }))
+    fireEvent.contextMenu(card)
+    const item = await screen.findByRole('menuitem', { name: new RegExp('^' + menu) })
+    await userEvent.keyboard(key)
+    await waitFor(() => expect(item).toHaveFocus())
+    await userEvent.keyboard('{ArrowRight}')
+    expect(await screen.findByText(option)).toBeVisible()
   })
 
   it('does not redraw retained board cards on viewport updates and still handles new selections', async () => {
