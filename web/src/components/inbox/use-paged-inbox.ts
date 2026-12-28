@@ -5,7 +5,7 @@ import { liveReads } from '@/lib/live-reads'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
-import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, accessReadWindow, inboxAccessChanged, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
+import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, accessReadWindow, inboxAccessChanged, inboxSummaryBaseline, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
 import type { Issue, Notification, RealtimeEvent } from '@/types/flow'
 
 /** Notifications per page (the server caps a page at 500). */
@@ -266,9 +266,26 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       if (inboxUnread.overlayEnabled(workspaceKey)) return
       const detail = (event as CustomEvent<RealtimeEvent>).detail
       const entity = detail?.payload?.entity as Notification | undefined
-      if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
-      if (detail?.type && inboxAccessChanged(detail, viewerId)) { access.changed(() => { activity.cancel(); void reload() }); return }
       const removed = detail?.type ? removedIssueIds(detail) : []
+      const edited = detail?.payload?.issue?.id ?? (detail?.type?.startsWith('issue.') ? detail.aggregateId : undefined)
+      for (const id of [edited, ...removed, ...(detail?.payload?.issueIds ?? [])]) {
+        if (id && requested.current.get(id) !== 'answered') requested.current.delete(id)
+      }
+      if (detail?.type?.startsWith('notification.') && entity && 'recipientId' in entity) { upsert(entity); return }
+      if (detail?.type && inboxAccessChanged(detail, viewerId)) {
+        access.changed(() => {
+          activity.cancel()
+          // Only carry pending reads begun after this same reconnect was announced.
+          const baseline = inboxSummaryBaseline(workspaceKey)
+          if (detail.type === 'resync' && detail.id && detail.id === baseline?.eventId) {
+            for (const batch of requested.current.values()) {
+              if (batch !== 'answered' && batch.pending && batch.baseline === baseline && batch.run === generation.current) batch.run++
+            }
+          }
+          void reload()
+        })
+        return
+      }
       if (detail?.type?.startsWith('notifications.')
         || removed.length && (firstPageChanges.current || pageRef.current.loading || pageRef.current.loadingMore || pageRef.current.items.some(item => item.issueId && removed.includes(item.issueId)))) full = true
       direct ||= detail?.actorId === viewerId || mixedIssueEdits.has(detail) || removed.length > 0 || Boolean(detail?.type?.startsWith('notification.'))
@@ -299,7 +316,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
   // Issue summaries for notifications whose issue the app has not loaded.
   const [fetchedIssues, setFetchedIssues] = useState<{ scope: string; items: Map<string, Issue> }>(() => ({ scope: scopeKey, items: new Map() }))
   // Only returned issues count across reloads. An omitted id waits until the next generation.
-  const requested = useRef(new Map<string, { run: number; done: Promise<void> } | 'answered'>())
+  const requested = useRef(new Map<string, { run: number; done: Promise<void>; pending: boolean; baseline: ReturnType<typeof inboxSummaryBaseline> } | 'answered'>())
   const loadedIds = useMemo(() => new Set(loadedIssues.map(issue => issue.id)), [loadedIssues])
   useEffect(() => {
     if (!enabled) return
@@ -313,21 +330,24 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
     if (!missing.length) return
     for (let start = 0; start < missing.length; start += ISSUE_BATCH) {
       const ids = missing.slice(start, start + ISSUE_BATCH)
-      const done = listIssueRecords({ filter: { field: 'id', operator: 'in', values: ids }, archived: 'all', limit: ids.length }, undefined, workspaceKey)
+      const baseline = inboxSummaryBaseline(workspaceKey)
+      const done: Promise<void> = listIssueRecords({ filter: { field: 'id', operator: 'in', values: ids }, archived: 'all', limit: ids.length }, undefined, workspaceKey)
         .then(result => {
-          if (run !== generation.current || scopeRef.current !== targetScope) return
-          for (const issue of result.items ?? []) requested.current.set(issue.id, 'answered')
+          if (batch.run !== generation.current || scopeRef.current !== targetScope || baseline !== inboxSummaryBaseline(workspaceKey)) return
+          const items = (result.items ?? []).filter(issue => requested.current.get(issue.id) === batch)
+          if (!items.length) return
+          for (const issue of items) requested.current.set(issue.id, 'answered')
           setFetchedIssues(current => {
             const next = current.scope === targetScope ? new Map(current.items) : new Map<string, Issue>()
-            for (const issue of result.items ?? []) next.set(issue.id, issue)
+            for (const issue of items) next.set(issue.id, issue)
             return { scope: targetScope, items: next }
           })
         })
         .catch(() => {
-          if (run !== generation.current || scopeRef.current !== targetScope) return
-          ids.forEach(id => requested.current.delete(id))
-        })
-      ids.forEach(id => requested.current.set(id, { run, done }))
+          for (const id of ids) if (requested.current.get(id) === batch) requested.current.delete(id)
+        }).finally(() => { batch.pending = false })
+      const batch = { run, done, pending: true, baseline }
+      ids.forEach(id => requested.current.set(id, batch))
     }
   }, [activePage.items, enabled, loadedIds, scopeKey, scopeRef, workspaceKey])
   const issues = useMemo(() => {
