@@ -51,10 +51,12 @@ async function openBoard() {
 }
 
 it('renders only new card estimates when another column arrives and follows inherited changes', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-09-01T12:00:30Z'))
   const chip = vi.spyOn(estimates, 'EstimateChip')
   const { finish, disableEstimates } = await openBoard()
   expect(screen.getByLabelText('Estimate 3')).toBeVisible()
   chip.mockClear()
+  now.mockReturnValue(Date.now() + 60_000)
   await finish()
   expect(chip.mock.calls.map(([props]) => props.value)).toEqual([5])
   disableEstimates()

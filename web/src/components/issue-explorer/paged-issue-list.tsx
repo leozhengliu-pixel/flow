@@ -12,7 +12,7 @@ import { useIdentifierColumnWidth } from '@/components/my-issues/identifier-colu
 import { MyIssuesGroupHeader, MyIssuesListEmpty, MyIssuesListError, MyIssuesRow, type MyIssuesGroupData, type MyIssuesListProps, type MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { useIssueRowShortcuts } from '@/components/my-issues/use-issue-row-actions'
 import { issueIndex } from './issue-index'
-import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, issueToExplorerRow } from './issue-explorer-model'
+import { currentIssueDisplay, explorerDataIndex, currentStatusTime, explorerRowDependencies, formatTimeInStatus, issueToExplorerRow, noteIssueReply } from './issue-explorer-model'
 import { issuePageHierarchy, nestedIssuePage, nestedPageLines, type IssuePageBlock } from './paged-issue-cache'
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
@@ -42,11 +42,14 @@ type ListRequest = { removals: Set<Set<string>>; signature: string; session: Abo
 const listRequestBusy = (request: ListRequest) => !request.abort.signal.aborted && (!request.settled || request.pending.size > 0)
 
 /** One group page; a nested query's page comes back as rows with each sub-issue under its parent. */
-async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, includeHierarchy = true, part = readParts()): Promise<{ page: IssuePageBlock; removed: Set<string> }> {
+async function fetchIssuePage(request: ListRequest, query: IssueQueryInput, signal: AbortSignal, workspaceKey: string, directory: BootstrapData, includeHierarchy = true, part = readParts()): Promise<{ page: IssuePageBlock; removed: Set<string> }> {
   const { page, removed } = await part(JSON.stringify(query), async () => {
     const removed = new Set<string>()
     request.removals.add(removed)
-    return { page: await listIssueRecords(query, signal, workspaceKey).catch(error => { request.removals.delete(removed); throw error }), removed }
+    const page = await listIssueRecords(query, signal, workspaceKey).catch(error => { request.removals.delete(removed); throw error })
+    for (const issue of page.items) noteIssueReply(issue, directory)
+    for (const issue of page.descendants ?? []) noteIssueReply(issue, directory)
+    return { page, removed }
   })
   const projected = query.nested ? nestedIssuePage(page) : page
   const related = includeHierarchy ? await readIssueHierarchy(projected.items, workspaceKey, signal, false, part) : []
@@ -179,16 +182,18 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   const staleKeys = useRef(new Set<string>())
   // Row models keep their identity between renders so the memoised rows can be skipped.
   const dependencies = explorerRowDependencies(data, true)
-  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
+  const rowModels = useRef(new WeakMap<Issue, { dependencies: unknown[]; project: unknown; cycle: unknown; history: unknown; hierarchy?: Issue[]; row: ReturnType<typeof issueToExplorerRow> }>())
   const rowFor = (issue: Issue, items: Issue[]) => {
     issue = currentIssueDisplay(issue, data)
     const index = explorerDataIndex(data), project = index.projectsById.get(issue.project?.id ?? ''), cycle = index.cyclesById.get(issue.cycleId ?? '')
+    const history = data.activities?.[issue.id]?.length ? data.states : undefined
     const cached = rowModels.current.get(issue)
     const hierarchy = issue.parentId || issue.subIssueIds?.length ? items : undefined
-    if (cached && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy && currentStatusTime(cached.row) &&
+    if (cached && cached.history === history && cached.project === project && cached.cycle === cycle && cached.hierarchy === hierarchy &&
+      (layout === 'board' && !rowProps.displayProperties?.has('timeInStatus') || currentStatusTime(cached.row)) &&
       dependencies.every((value, index) => value === cached.dependencies[index])) return cached.row
     const row = issueToExplorerRow(issue, data.workspace.urlKey, items, data)
-    rowModels.current.set(issue, { dependencies, project, cycle, hierarchy, row })
+    rowModels.current.set(issue, { dependencies, project, cycle, history, hierarchy, row })
     return row
   }
   const renderedSignature = useRef(signature)
@@ -243,7 +248,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (readRefused(error)) readFailed(request, error)
       throw error
     }
-    const firstPage = (value: string, part: ReadPart) => fetchIssuePage(request, { ...pagedGroupQuery(initialQuery, value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey, true, part).catch(checkRefusal)
+    const firstPage = (value: string, part: ReadPart) => fetchIssuePage(request, { ...pagedGroupQuery(initialQuery, value, dataRef.current), limit: PAGE_SIZE, includeTotal: false }, request.abort.signal, workspaceKey, dataRef.current, true, part).catch(checkRefusal)
     const separateTotal = totalRef.current && (initialQuery.nested || initialQuery.groupBy === 'labels' || initialQuery.groupBy === 'customer' || initialQuery.groupBy === 'labelGroup')
     let haveCounts = false
     void retryRead(request.abort.signal, async part => {
@@ -454,7 +459,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
       if (!signal.aborted) setPageErrors(current => new Map(current).set(key, { message, onRetry }))
     }
     const query = { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }
-    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, true, part), showError).then(({ page, removed }) => {
+    void retryRead(signal, part => fetchIssuePage(request, query, signal, workspaceKey, dataRef.current, true, part), showError).then(({ page, removed }) => {
       if (signal.aborted) return
       clearError()
       request.removals.delete(removed)
@@ -481,7 +486,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     const cursor = cache.cursors.get(key)
     const signal = AbortSignal.any([request.abort.signal])
     const part = request.pageParts.get(key) ?? readParts()
-    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, true, part)).then(({ page, removed }) => {
+    void singleReadAttempt(signal, () => fetchIssuePage(request, { ...pagedGroupQuery(queryRef.current, group, dataRef.current), cursor, limit: PAGE_SIZE, includeTotal: false }, signal, workspaceKey, dataRef.current, true, part)).then(({ page, removed }) => {
       if (request.abort.signal.aborted) return
       request.pageParts.delete(key)
       staleKeys.current.delete(key)
@@ -689,7 +694,7 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
     let cursor: string | undefined
     try {
       do {
-        const { page, removed } = await fetchIssuePage(request, { ...pagedGroupQuery(query, group.value, data), limit: PAGE_SIZE, includeTotal: false, cursor }, request.abort.signal, workspaceKey, false)
+        const { page, removed } = await fetchIssuePage(request, { ...pagedGroupQuery(query, group.value, data), limit: PAGE_SIZE, includeTotal: false, cursor }, request.abort.signal, workspaceKey, dataRef.current, false)
         pages.push({ page, cursor, removed })
         cursor = page.hasMore ? page.nextCursor : undefined
       } while (cursor)
@@ -801,9 +806,10 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
             {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
               if (!issue) return missingPage(group.value, pageIndex)
-              const row = rowFor(issue, issuePageHierarchy(page!))
+              const items = issuePageHierarchy(page!), row = rowFor(issue, items)
+              const inputs = [issue, issue.parentId || issue.subIssueIds?.length ? items : undefined, ...dependencies]
               const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
-              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
+              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard inputs={inputs} issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
             }}/>}
             <button className={boardStyles.addIssue} data-board-add-issue type="button" onClick={() => onCreateIssue?.(groupData)}><span className={boardStyles.desktopIcon}><Plus size={14}/></span><span className={boardStyles.phoneIcon}><BoardPlusIcon size={16}/></span>{translate('Add new issue')}</button>
           </div>
@@ -836,9 +842,15 @@ export function PagedIssueList({ data, query: listQuery, collapsedGroupIds, onGr
   return <LastContent key={authority + (hideGroupHeaders ? 'flat' : 'grouped')} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
 }
 
-function PagedCard(props: React.ComponentProps<typeof IssueBoardCard>) {
+function PagedCard({ inputs, ...props }: React.ComponentProps<typeof IssueBoardCard> & { inputs: unknown[] }) {
   const latest = useLatestRef(props)
-  return useDepsSnapshot([props.issue, props.selected, props.dragging, props.dropBefore, ...props.properties], () =>
+  // The record and hierarchy cover edits. Directory changes only affect the fields shown on the card.
+  const { issue, properties } = props
+  const project = properties.has('project') && issue.project
+  return useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties,
+    ...(properties.has('labels') ? issue.labels ?? [] : []), properties.has('status') && issue.state, properties.has('cycle') && issue.cycleName,
+    project && project.name, project && project.icon, project && project.color, properties.has('timeInStatus') && issue.timeInStatusMinutes != null && formatTimeInStatus(issue.timeInStatusMinutes),
+    ...(properties.has('assignee') ? [issue.assignee?.name, issue.assignee?.avatarUrl, issue.delegate?.name, issue.delegate?.avatarUrl] : [])], () =>
     <IssueBoardCard {...props} onOpen={() => latest.current.onOpen()} onOpenSubIssue={child => latest.current.onOpenSubIssue(child)}
       onDragStart={() => latest.current.onDragStart()} onDrop={event => latest.current.onDrop(event)} onSelect={(selected, range) => latest.current.onSelect(selected, range)} onPropertyChange={(key, value) => latest.current.onPropertyChange(key, value)}/>)
 }

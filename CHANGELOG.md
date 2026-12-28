@@ -28,6 +28,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Project totals combine updates from other people and catch up when the tab becomes visible.
 - Issue property tooltips follow quick focus changes and open promptly when you move between controls.
 - Sidebar triage badges update when a loaded snooze ends and keep teammate updates grouped after your own edits.
+- Time in status updates on visible board cards and catches up when you return to the tab.
+- Issue boards and lists keep names, avatars and colours current when a teammate makes changes while a page loads.
 - Issue boards show the first card sooner and keep existing card properties and the Display menu from redrawing when another column loads.
 - Issue lists load and scroll with less work by preparing property menus when you first use them.
 - Saved issue lists use the saved SLA deadlines and pause times for SLA and Focus groups. When those details are missing, the list leaves that grouping off.

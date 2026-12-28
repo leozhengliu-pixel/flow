@@ -1,6 +1,6 @@
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { registerSessionCacheClearer } from '@/lib/session-cache-registry'
-import { explorerDataIndex } from '@/components/issue-explorer/issue-explorer-model'
+import { explorerDataIndex, formatTimeInStatus } from '@/components/issue-explorer/issue-explorer-model'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useLabelColors } from '@/hooks/use-label-colors'
@@ -111,11 +111,12 @@ export interface MyIssuesRowData {
   priority: 0 | 1 | 2 | 3 | 4
   state: { id: string; teamId?: string; name: string; type: MyIssuesStateType; color: string }
   labels?: { id: string; name: string; color: string; description?:string; issueCount?:number; scope?:string; groupId?: string }[]
-  project?: { id: string; name: string; color: string }
+  project?: { id: string; name: string; color: string; icon?: string }
   assignee?: { id: string; name: string; avatarUrl?: string; color?: string }
   delegate?: { id: string; name: string; avatarUrl?: string; color?: string }
   creatorId?: string
   creatorName?: string
+  creatorAvatarUrl?: string
   isAssignedToViewer?: boolean
   cycleId?: string
   cycleName?: string
@@ -531,7 +532,7 @@ const MyIssuesRowView = memo(function MyIssuesRowView({ issue, active = false, s
             /> : null}
             {displayProperties.has('sla') && issue.sla && <IssueSLAIndicator compact sla={issue.sla} ruleName={issue.sla.ruleName}/>}
             {showEstimate && <EstimateChip className={styles.estimateChip} value={issue.estimate!} settings={estimateSettings} label={`Estimate ${issue.estimate}`}/>}
-            {displayProperties.has('creator') && issue.creatorId ? <span className={styles.creatorAvatar} data-row-creator aria-label={`Creator ${issue.creatorName ?? creator?.displayName ?? ''}`.trim()}><UserAvatar avatarUrl={creator?.avatarUrl} className={styles.avatar} color={avatarColor(issue.creatorId)} name={issue.creatorName ?? creator?.displayName ?? ''}/></span> : null}
+            {displayProperties.has('creator') && issue.creatorId ? <span className={styles.creatorAvatar} data-row-creator aria-label={`Creator ${issue.creatorName ?? creator?.displayName ?? ''}`.trim()}><UserAvatar avatarUrl={'creatorAvatarUrl' in issue ? issue.creatorAvatarUrl : creator?.avatarUrl} className={styles.avatar} color={avatarColor(issue.creatorId)} name={issue.creatorName ?? creator?.displayName ?? ''}/></span> : null}
             {displayProperties.has('assignee') ? <RowPickerOptions.Consumer>{propertyOptions => <IssueAssigneeSlot issue={issue} options={propertyOptions.assignee} onChange={value => change('assignee', value)} avatarClassName={styles.avatar} emptyClassName={styles.noAssignee} sessionLabel={sessionLabel}/>}</RowPickerOptions.Consumer> : null}
             {mutationError && <button type="button" className={styles.rowError} title={mutationError} onClick={() => onRetryMutation?.(issue)}>Retry</button>}
           </span>
@@ -709,10 +710,3 @@ const FULL_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { month: 'short', day:
 function formatRowDate(value: string) { return ROW_DATE_FORMAT.format(new Date(value)) }
 function formatFullDate(value: string) { return FULL_DATE_FORMAT.format(new Date(value)) }
 function formatDueDate(value: string) { return ROW_DATE_FORMAT.format(new Date(`${value}T00:00:00`)) }
-function formatTimeInStatus(minutes: number) {
-  if (minutes < 60) return `${Math.max(0, minutes)}m`
-  const hours = minutes / 60
-  if (hours < 24) return `${Math.round(hours * 10) / 10}h`
-  const days = hours / 24
-  return `${Math.round(days * 10) / 10}d`
-}

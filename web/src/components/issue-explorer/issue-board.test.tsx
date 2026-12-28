@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -38,20 +39,22 @@ describe('issue board cards', () => {
   it('ticks only visible time in status badges with one clock and no card redraw', () => {
     vi.useFakeTimers()
     const show = editorViewport()
-    const interval = vi.spyOn(window, 'setInterval')
+    const interval = vi.spyOn(window, 'setInterval'), hidden = vi.spyOn(document, 'hidden', 'get')
+    function setHidden(value: boolean) { hidden.mockReturnValue(value); fireEvent(document, new Event('visibilitychange')) }
     try {
       const statusChangedAt = new Date().toISOString()
-      const title = vi.fn(() => row.title)
+      const title = vi.fn(() => row.title), redraw = vi.fn()
       const issues = [1, 2, 3].map(id => ({
         ...issueToExplorerRow(makeIssue({ id: String(id), identifier: `TST-${id}`, statusChangedAt }), 'workspace'),
         get title() { return title() },
       }))
-      const { unmount } = render(<I18nProvider>
+      const { unmount } = render(<I18nProvider><Profiler id="clock" onRender={redraw}>
         <IssueBoard groups={[{ id: 'started', label: 'In progress', issues }]} properties={new Set(['timeInStatus'])}
           selectedIds={new Set()} onMove={vi.fn()} onOpenIssue={vi.fn()} onSelectIssue={vi.fn()}/>
-      </I18nProvider>)
+      </Profiler></I18nProvider>)
       const cards = screen.getAllByRole('link', { name: /Inspect card behavior/ })
       expect(screen.getAllByText('0m')).toHaveLength(3)
+      expect.soft(vi.getTimerCount()).toBe(0)
       show(cards.slice(0, 2))
       title.mockClear()
       act(() => { vi.advanceTimersByTime(60_000) })
@@ -66,9 +69,23 @@ describe('issue board cards', () => {
       expect(cards[2]).toHaveTextContent('2m')
       expect(title).not.toHaveBeenCalled()
       expect(interval.mock.calls.filter(([, ms]) => ms === 60_000)).toHaveLength(1)
+      setHidden(true)
+      expect.soft(vi.getTimerCount()).toBe(0)
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect(cards[2]).toHaveTextContent('2m')
+      setHidden(false)
+      expect.soft(cards[2]).toHaveTextContent('3m')
+      act(() => { vi.advanceTimersByTime(57 * 60_000) })
+      expect(cards[2]).toHaveTextContent('1h')
+      redraw.mockClear()
+      act(() => { vi.advanceTimersByTime(60_000) })
+      expect.soft(redraw).not.toHaveBeenCalled()
+      show([])
+      expect.soft(vi.getTimerCount()).toBe(0)
       unmount()
       expect(vi.getTimerCount()).toBe(0)
     } finally {
+      hidden.mockRestore()
       interval.mockRestore()
       vi.unstubAllGlobals()
       vi.useRealTimers()
