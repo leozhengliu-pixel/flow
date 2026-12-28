@@ -98,6 +98,17 @@ type TeamMembershipChangeResult struct {
 	Kept    *domain.TeamMemberKept
 }
 
+type individualMembershipSQLKey struct{}
+
+// WithIndividualMembershipSQLForTesting selects the original statement order
+// for comparisons through the same request and transaction boundaries.
+func WithIndividualMembershipSQLForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, individualMembershipSQLKey{}, true)
+}
+
 type teamMembershipWriteHookKey struct{}
 
 // WithTeamMembershipWriteHookForTesting runs hook in every membership change
@@ -327,7 +338,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		// Re-adding an existing member also restores parent-team memberships
 		// it is missing (as the former upsert did), where the caller may add
 		// people.
-		if missing, err = addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, "", true); err != nil {
+		if missing, err = addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, "", true, nil); err != nil {
 			return result, err
 		}
 	}
@@ -398,7 +409,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	if inTeam {
 		if len(missing) > 0 {
 			restored := slices.DeleteFunc(slices.Clone(chain), func(id string) bool { return refused[id] != nil })
-			inherited, err := addTeamAncestorMemberships(ctx, tx, data, restored, userID, workspaceRole, nextOrigin, request.DryRun)
+			inherited, err := addTeamAncestorMemberships(ctx, tx, data, restored, userID, workspaceRole, nextOrigin, request.DryRun, nil)
 			if err != nil {
 				return result, err
 			}
@@ -409,7 +420,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		}
 		return result, tx.Commit()
 	}
-	inherited, err := addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, origin, request.DryRun)
+	inherited, err := addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, origin, request.DryRun, nil)
 	if err != nil {
 		return result, err
 	}
@@ -431,16 +442,22 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 // just joined the first team of chain: they become an ordinary member of every
 // other one (its parent teams) they are not on yet, with the same origin.
 // Guests and applications have direct memberships only.
-func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, chain []string, userID, workspaceRole, origin string, dryRun bool) ([]domain.TeamMemberChange, error) {
+func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, chain []string, userID, workspaceRole, origin string, dryRun bool, confirmed map[string]bool) ([]domain.TeamMemberChange, error) {
 	if !domain.InheritsParentTeams(workspaceRole) {
 		return nil, nil
 	}
 	changes := []domain.TeamMemberChange{}
 	stamp := formatStoredTime(time.Now())
 	for _, parent := range chain[1:] {
+		if confirmed[parent] {
+			continue
+		}
 		var role string
 		err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, data.Workspace.ID, parent, userID).Scan(&role)
 		if err == nil {
+			if confirmed != nil {
+				confirmed[parent] = true
+			}
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -455,6 +472,9 @@ func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Boot
 				return nil, err
 			} else if count == 0 {
 				continue
+			}
+			if confirmed != nil {
+				confirmed[parent] = true
 			}
 		}
 		teamKey := ""

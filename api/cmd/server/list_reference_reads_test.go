@@ -27,6 +27,7 @@ import (
 type referenceFixture struct {
 	scalePlatformFixture
 	db     scaleDB
+	owner  *http.Client
 	viewer domain.User
 	people []string
 	config store.DatabaseConfig
@@ -62,6 +63,7 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
 	client, viewer := resourceAccessScaleJoin(t, f, "Editor", idgen.New("editor-")+"@example.test", "member", team.ID)
+	owner := f.admin
 	f.admin = client
 	db := replayLimitDB(t, &scaleDatabase{config: cfg})
 	t.Cleanup(func() { db.Close() })
@@ -120,7 +122,7 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 			t.Fatal(err)
 		}
 	}
-	return referenceFixture{scalePlatformFixture: f, db: db, viewer: viewer, people: ids, config: cfg}
+	return referenceFixture{scalePlatformFixture: f, db: db, owner: owner, viewer: viewer, people: ids, config: cfg}
 }
 
 func (f referenceFixture) request(t *testing.T, method, path string, input any) *http.Request {
