@@ -5,9 +5,9 @@ import { waitForVisibility } from '@/lib/wait-for-visibility'
 import { readParts, retryRead, stopWithReadSession } from '@/lib/read-retry'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError } from '@/lib/api-client'
-import { buildInsightCounts, type InsightData } from './insight-data'
+import { buildInsightCounts } from './insight-data'
 import type { SavedViewInsightsConfig } from './insight-config'
-import { listInsightCounts, listIssueRecords, type IssueQueryInput } from '@/lib/api'
+import { listInsightCounts, listIssueRecords, type InsightCounts, type IssueQueryInput } from '@/lib/api'
 import type { BootstrapData, IssueQueryPage } from '@/types/flow'
 import type { MyIssuesRowData } from '@/components/my-issues/my-issues-list'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
@@ -38,7 +38,7 @@ export async function readInsightPages(query: IssueQueryInput, signal: AbortSign
 // Keep the parent list scoped to the drill until its last page arrives.
 export const loadingDrillRows: MyIssuesRowData[] = []
 export type InsightQuery = IssueQueryInput | ((now: number) => IssueQueryInput)
-type InsightRead = { page?: Awaited<ReturnType<typeof readInsightPages>>; insight?: InsightData }
+type InsightRead = { page?: Awaited<ReturnType<typeof readInsightPages>>; answer?: InsightCounts }
 
 async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfig, data: BootstrapData, signal: AbortSignal) {
   const { slice, segment, hideEmptySlice, hideEmptySegment } = config
@@ -59,7 +59,7 @@ async function readCounts(query: IssueQueryInput, config: SavedViewInsightsConfi
   try {
     const answer = await listInsightCounts({ q, teamId, includeSubTeams, projectId, stateId, filter, archived }, { slice, segment, hideEmptySlice, hideEmptySegment }, signal, data.workspace.urlKey)
     signal.throwIfAborted()
-    if (answer?.complete === true) return buildInsightCounts(answer, config, data)
+    if (answer?.complete === true && buildInsightCounts(answer, config, data)) return answer
   } catch (error) {
     if (!(error instanceof ApiError && (error.status === 400 && error.message === 'Unsupported aggregate' || [413, 414].includes(error.status)))) throw error
   }
@@ -78,7 +78,7 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
   const axes = config && [config.slice, config.segment, config.hideEmptySlice, config.hideEmptySegment]
   const base = JSON.stringify([generation, data.workspace.urlKey, data.workspace.id, data.viewer.id, data.sync?.authzEpoch, scope, moving, axes])
   // A fallback already has the complete pages. Only an aggregate needs a new walk on selection.
-  const key = query && drilled && config && !(state?.key === base && !state.insight) ? base + ':pages' : base
+  const key = query && drilled && config && !(state?.key === base && !state.answer) ? base + ':pages' : base
   useResetOnChange([key], () => setState(undefined))
   useResetOnChange([refresh], () => { if (state?.error) setState(undefined) })
   const queryRef = useLatestRef({ query, data, config, drilled })
@@ -115,8 +115,8 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       const { data: snapshot, config, drilled } = queryRef.current
       const count = config && !drilled && !moving ? readCounts.bind(null, query, config, snapshot, controller.signal) : undefined
       void retryRead<InsightRead>(controller.signal, async part => {
-        const insight = count && await part('counts', count)
-        if (insight) return { insight }
+        const answer = count && await part('counts', count)
+        if (answer) return { answer }
         return { page: await readInsightPages(query, controller.signal, data.workspace.urlKey, (cursor, read) => part('page:' + cursor, read)) }
       }, error => {
         if (active === controller) setState(current => current?.key === key ? current : { key, error })
@@ -188,7 +188,9 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
     previous.current = data.issues
   }, [data.issues, data.projects, data.states, data.teams, data.teamSettings, data.cycles, data.releases, data.customerRequests, data.labels, data.users])
   useEffect(() => request.current?.(true), [key, refresh, data.issueCollectionRevision])
-  const ready = state?.key === key && Boolean(state.page || state.insight || state.error)
+  // Reapply workflow membership and order when the directory catches up with the counts.
+  const insight = useMemo(() => state?.answer && config && buildInsightCounts(state.answer, config, data), [state?.answer, config, data])
+  const ready = state?.key === key && Boolean(state.page || insight || state.error)
   const { rows, detail } = useMemo(() => {
     const page = ready && state.page
     if (!page) return { rows: [] }
@@ -207,5 +209,5 @@ export function useInsightSource(data: BootstrapData, query: InsightQuery | unde
       detail: (row: MyIssuesRowData) => fullRow(issueIndex(page.items).get(row.id)!),
     }
   }, [ready, state, data, countsOnly])
-  return { rows, detail, openingDrill: key !== base && !ready, pending: Boolean(query) && pending, insight: ready ? state.insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
+  return { rows, detail, openingDrill: key !== base && !ready, pending: Boolean(query) && pending, insight: ready ? insight : undefined, loading: Boolean(query) && !ready, error: ready ? state.error : undefined }
 }

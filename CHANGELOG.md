@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Insights regroups counts when workflow names or team order change.
 - Insights reads chart counts and workflow names together on current servers.
 
 - Insights can count issues by status, status type or priority in one request and load matching issues when you select a bar.
