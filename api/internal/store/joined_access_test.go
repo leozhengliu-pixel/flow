@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -39,10 +40,39 @@ func checkJoinedViewer(t *testing.T, f scaleFixture, ctx context.Context, worksp
 	if !errors.Is(err, wantErr) || !reflect.DeepEqual(user, want) || !reflect.DeepEqual(membership, teams) {
 		t.Fatalf("viewer role=%q status=%q: got %+v %v, want %+v %v", role, status, membership, err, teams, wantErr)
 	}
+	if f.dialect == "sqlite" {
+		joined, grants, joinErr := f.joinedIssueViewer(ctx, workspaceID, id, nil, false)
+		slices.SortFunc(grants.Teams, byTeam)
+		if !errors.Is(joinErr, err) || !reflect.DeepEqual(joined, user) || !reflect.DeepEqual(grants, membership) {
+			t.Fatalf("joined viewer: got %+v %v, want %+v %v", grants, joinErr, membership, err)
+		}
+	}
 	want, wantErr = f.UserByID(ctx, id)
-	actor, gotRole, gotStatus, err := f.AgentRunActor(ctx, workspaceID, id)
+	roleReads := 0
+	traced := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.Contains(q, "FROM workspace_memberships WHERE workspace_id=? AND user_id=?") {
+			roleReads++
+		}
+	})
+	actor, gotRole, gotStatus, err := f.AgentRunActor(traced, workspaceID, id)
 	if !errors.Is(err, wantErr) || !reflect.DeepEqual(actor, want) {
 		t.Fatalf("run account: got %v, want %v", err, wantErr)
+	}
+	if f.dialect == "sqlite" {
+		wantReads := 0
+		if wantErr == nil && want.Active && !want.App {
+			wantReads = 1
+		}
+		if roleReads != wantReads {
+			t.Fatalf("run membership reads=%d, want %d", roleReads, wantReads)
+		}
+		joined, r, st, joinErr := f.joinedRunActor(ctx, workspaceID, id)
+		if !errors.Is(joinErr, err) || !reflect.DeepEqual(joined, actor) {
+			t.Fatalf("joined run account: got %v, want %v", joinErr, err)
+		}
+		if err == nil && actor.Active && !actor.App && (r != gotRole || st != gotStatus) {
+			t.Fatalf("joined run membership: got %q/%q, want %q/%q", r, st, gotRole, gotStatus)
+		}
 	}
 	if wantErr == nil && want.Active && !want.App {
 		role, status, roleErr = f.WorkspaceRole(ctx, workspaceID, want.ID)
@@ -50,6 +80,30 @@ func checkJoinedViewer(t *testing.T, f scaleFixture, ctx context.Context, worksp
 			t.Fatalf("run membership: got %q/%q, want %q/%q (%v)", gotRole, gotStatus, role, status, roleErr)
 		}
 	}
+}
+
+func TestSQLiteAccessMissingAccount(t *testing.T) {
+	config := DatabaseConfig{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "access.db")}
+	f := openJournalScaleDatabase(t, config)
+	// Only the fixture connection inserts rows without a parent account.
+	db, err := sql.Open("sqlite", config.Path+"?_pragma=foreign_keys(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(t.Context(), query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws, id, now := f.data.Workspace.ID, idgen.New("missing-"), time.Now().UTC()
+	exec("INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at) VALUES(?,?,'member','active',?)", ws, id, formatStoredTime(now))
+	checkJoinedSessionCases(t, f, ws, id, now, exec)
+	exec("UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?", ws, id)
+	checkJoinedViewer(t, f, t.Context(), ws, id)
+	exec("DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws, id)
+	checkJoinedViewer(t, f, t.Context(), ws, id)
 }
 
 func TestJoinedAccessDifferential(t *testing.T) {
@@ -185,6 +239,21 @@ func checkJoinedSessionCases(t *testing.T, f scaleFixture, workspaceID, id strin
 				want = domain.User{}
 			}
 		}
+		if f.dialect == "sqlite" {
+			critical := f.db.withCriticalReads(ctx)
+			for _, point := range []bool{false, true} {
+				var until, joinedUntil time.Time
+				expiry, joinedExpiry := &until, &joinedUntil
+				if point {
+					expiry, joinedExpiry = nil, nil
+				}
+				user, seen, err := f.readSessionIdentity(critical, hash, expiry)
+				joined, joinedSeen, joinErr := f.sessionIdentity(critical, hash, joinedExpiry, false)
+				if !errors.Is(joinErr, err) || !reflect.DeepEqual(joined, user) || seen != joinedSeen || !until.Equal(joinedUntil) {
+					t.Fatalf("%s identity point=%t: joined %v, separate %v", session, point, joinErr, err)
+				}
+			}
+		}
 		got, _, gotErr := f.AuthenticateSessionDeferredActivity(ctx, token)
 		if !reflect.DeepEqual(got, want) || !errors.Is(gotErr, wantErr) {
 			t.Fatalf("%s session: got %v, want %v", session, gotErr, wantErr)
@@ -205,8 +274,31 @@ func checkJoinedSessionCases(t *testing.T, f scaleFixture, workspaceID, id strin
 			}
 			for _, days := range []int{30, 1} {
 				age := f.CheckSessionDuration(ctx, token, days)
-				joined, r, st, err := f.EnforceReadSession(ctx, token, days, workspaceID, id, true)
-				if !errors.Is(err, age) || err == nil && (r != role || st != status || !reflect.DeepEqual(auth, joined)) {
+				wantAuth := auth
+				if f.dialect == "sqlite" {
+					other := token
+					if errors.Is(age, ErrAuthExpired) {
+						// Each enforcement must delete its own expired session.
+						other = idgen.New("session-")
+						exec("INSERT INTO auth_sessions(token_hash,user_id,expires_at,created_at,last_seen_at) SELECT ?,user_id,expires_at,created_at,last_seen_at FROM auth_sessions WHERE token_hash=?", tokenHash(other), hash)
+						exec("INSERT INTO auth_session_security(token_hash,provider,issuer,mfa_verified_at) SELECT ?,provider,issuer,mfa_verified_at FROM auth_session_security WHERE token_hash=?", tokenHash(other), hash)
+					}
+					joined, r, st, joinErr := f.enforceJoinedReadSession(ctx, other, days, workspaceID, id, true)
+					if !errors.Is(joinErr, age) || joinErr == nil && (r != role || st != status || !reflect.DeepEqual(auth, joined)) {
+						t.Fatalf("%s joined policy, role=%s status=%s days=%d: got %v want %v", session, role, status, days, joinErr, age)
+					}
+					if errors.Is(age, ErrAuthExpired) {
+						if _, err := f.SessionCreatedAt(ctx, other); !errors.Is(err, sql.ErrNoRows) {
+							t.Fatalf("joined age cleanup: %v", err)
+						}
+					}
+					if status != "active" {
+						// A separate document read stops at the membership decision.
+						wantAuth = SessionAuthentication{}
+					}
+				}
+				gotAuth, r, st, err := f.EnforceReadSession(ctx, token, days, workspaceID, id, true)
+				if !errors.Is(err, age) || err == nil && (r != role || st != status || !reflect.DeepEqual(wantAuth, gotAuth)) {
 					t.Fatalf("%s, role=%s status=%s days=%d evidence=%t: got %v want %v", session, role, status, days, evidence, err, age)
 				}
 				if errors.Is(age, ErrAuthExpired) {
