@@ -175,7 +175,8 @@ export function triggerSummary(loop: Pick<Loop, "triggerType" | "triggerConfig">
     const names: Record<string, [string, string]> = { hour: ["Hourly", "hours"], day: ["Daily", "days"], week: ["Weekly", "weeks"], month: ["Monthly", "months"] };
     const [single, plural] = names[unit] ?? names.day;
     const weekdays = configStrings(config, "weekdays");
-    if (unit === "day" && interval === 1 && weekdays.length === 5 && ["mon", "tue", "wed", "thu", "fri"].every((day) => weekdays.includes(day))) return t("Every weekday");
+    if (unit === "day" && weekdays.length === 5 && ["mon", "tue", "wed", "thu", "fri"].every((day) => weekdays.includes(day))) return t("Every weekday");
+    if (unit === "day" && weekdays.length) return [t("Weekly"), ...WEEKDAYS.filter(day => weekdays.includes(day.id)).map(day => t(day.short))].join(" · ");
     return interval === 1 ? t(single) : t(`Every {count} ${plural}`).replace("{count}", () => String(interval));
   }
   const event = loopEvent(config);
