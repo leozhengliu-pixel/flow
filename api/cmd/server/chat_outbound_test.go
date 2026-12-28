@@ -605,7 +605,7 @@ func TestChatCursorRetriesOnlyMatchingBinding(t *testing.T) {
 		personalCheck(t, repo.PutChatBinding(ctx, key, public))
 		chat := &chatWorkflowFixture{s: f.service, record: record}
 		chat.followEvents(t)
-		create := func(team string) string {
+		create := func(t *testing.T, team string) string {
 			return authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records", map[string]any{"title": "Notify", "teamId": team}, key, http.StatusCreated).ID
 		}
 		claim := func(binding, issue string) {
@@ -617,13 +617,13 @@ func TestChatCursorRetriesOnlyMatchingBinding(t *testing.T) {
 			}
 			personalCheck(t, repo.FinishChatJob(ctx, jobs[0], "completed", time.Time{}, ""))
 		}
-		one := create(public.TeamID)
+		one := create(t, public.TeamID)
 		fault := failRoleRead(ctx, "TeamRole")
 		if err := f.service.queueCommittedChatEvents(fault, key); err != nil || fault.fired.Load() || len(chat.pendingEvents(t)) != 0 {
 			t.Fatal("unrelated binding delayed delivery", err)
 		}
 		claim(public.ID, one)
-		two := create(private)
+		two := create(t, private)
 		err := f.service.queueCommittedChatEvents(fault, key)
 		pending := chat.pendingEvents(t)
 		if !accessReadFailed(err) || !fault.fired.Load() || len(pending) == 0 || pending[0].AggregateID != two {
@@ -637,5 +637,64 @@ func TestChatCursorRetriesOnlyMatchingBinding(t *testing.T) {
 			t.Fatal("cursor did not advance")
 		}
 		claim(first.ID, two)
+
+		t.Run("project updates", func(t *testing.T) {
+			projects := map[string]string{public.TeamID: idgen.New("project_"), private: idgen.New("project_")}
+			personalCheck(t, repo.MutateWorkspace(workspaceFixtureContext(ctx), key, "test.chat_projects", "", nil, func(data *domain.Bootstrap) error {
+				for team, id := range projects {
+					data.Projects = append(data.Projects, domain.Project{ID: id, Name: id, TeamIDs: []string{team}, Health: "onTrack", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()})
+				}
+				return nil
+			}))
+			for _, binding := range []domain.ChatBinding{public, first} {
+				binding.Events = append(binding.Events, "project.update_created")
+				personalCheck(t, repo.PutChatBinding(ctx, key, binding))
+			}
+			post := func(team string) string {
+				return authRequest[domain.ProjectUpdate](t, f.admin, http.MethodPost, f.host.URL+"/api/projects/"+projects[team]+"/updates", map[string]any{"body": "Progress", "health": "onTrack"}, key, http.StatusCreated).ID
+			}
+			checkJobs := func(binding domain.ChatBinding, update, issue string) {
+				t.Helper()
+				jobs, err := repo.ClaimChatJobs(ctx, key, "notification", 10, time.Now().Add(time.Second))
+				personalCheck(t, err)
+				for _, job := range jobs {
+					var payload chatNotificationJob
+					personalCheck(t, json.Unmarshal(job.Payload, &payload))
+					switch {
+					case payload.BindingID != binding.ID:
+						t.Fatal("unexpected binding")
+					case update != "" && payload.Kind == "project.update_created" && payload.ProjectID == projects[binding.TeamID] && payload.UpdateID == update:
+						update = ""
+					case issue != "" && payload.Kind == "issue.created" && payload.IssueID == issue:
+						issue = ""
+					default:
+						t.Fatal("unexpected notification")
+					}
+					personalCheck(t, repo.FinishChatJob(ctx, job, "completed", time.Time{}, ""))
+				}
+				if update != "" || issue != "" {
+					t.Fatal("missing notification")
+				}
+			}
+			update := post(public.TeamID)
+			issue := create(t, public.TeamID)
+			fault := failRoleRead(ctx, "TeamRole")
+			if err := f.service.queueCommittedChatEvents(fault, key); err != nil || fault.fired.Load() || len(chat.pendingEvents(t)) != 0 {
+				t.Fatal("unrelated team delayed the project update or following issue", err)
+			}
+			checkJobs(public, update, issue)
+			update = post(private)
+			err := f.service.queueCommittedChatEvents(fault, key)
+			pending := chat.pendingEvents(t)
+			if !accessReadFailed(err) || !fault.fired.Load() || len(pending) == 0 || pending[0].AggregateID != projects[private] {
+				t.Fatal("expected pending project update", err)
+			}
+			checkJobs(first, "", "")
+			personalCheck(t, f.service.queueCommittedChatEvents(ctx, key))
+			if len(chat.pendingEvents(t)) != 0 {
+				t.Fatal("project cursor did not advance")
+			}
+			checkJobs(first, update, "")
+		})
 	}
 }
