@@ -177,7 +177,7 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 			where += " AND (collection_order>? OR (collection_order=? AND id>?))"
 			args = append(args, cursorOrder, cursorOrder, cursorID)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id,collection_order,data FROM issue_records WHERE `+where+` ORDER BY collection_order,id LIMIT 32`+lock, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT id,collection_order,data,`+s.deletionTextIDSQL()+` FROM issue_records WHERE `+where+` ORDER BY collection_order,id LIMIT 32`+lock, args...)
 		if err != nil {
 			return err
 		}
@@ -185,7 +185,8 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 		var locked deletionIssuePage
 		for rows.Next() {
 			var raw []byte
-			if err := rows.Scan(&cursorID, &cursorOrder, &raw); err != nil {
+			var textID bool
+			if err := rows.Scan(&cursorID, &cursorOrder, &raw, &textID); err != nil {
 				rows.Close()
 				return err
 			}
@@ -194,7 +195,7 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 				rows.Close()
 				return err
 			}
-			locked.add(cursorID, raw)
+			locked.add(cursorID, raw, textID)
 			page.Issues = append(page.Issues, issue)
 		}
 		err = rows.Err()

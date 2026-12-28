@@ -2863,6 +2863,7 @@ dialect	./internal/store	TestDeleteProjectWithOverlongID
 dialect	./internal/store	TestDeleteRechecksListedRows
 dialect	./internal/store	TestDeletedReleaseEditConflicts
 dialect	./internal/store	TestDeletedTeamSettingsStayDeleted
+dialect	./internal/store	TestDeletionIssuePageSQLiteStorageClass
 dialect	./internal/store	TestDeliveryClaimUsesCurrentConnection
 dialect	./internal/store	TestDeliveryEmbeddedFieldResolution
 dialect	./internal/store	TestDeliveryEntrySourceAndPrecedence

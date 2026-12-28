@@ -139,7 +139,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 			}
 			lastOrder, lastID, started := float64(0), "", false
 			for {
-				query := `SELECT data,sort_order,id FROM issue_records WHERE workspace_key=? AND state_id=? AND ` + teamClause
+				query := `SELECT data,sort_order,id,` + s.deletionTextIDSQL() + ` FROM issue_records WHERE workspace_key=? AND state_id=? AND ` + teamClause
 				args := append([]any{workspace, state.ID}, teamArgs...)
 				if started {
 					query += ` AND (sort_order>? OR (sort_order=? AND id>?))`
@@ -154,7 +154,8 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 				for rows.Next() {
 					var raw []byte
 					var issue domain.Issue
-					if err := rows.Scan(&raw, &lastOrder, &lastID); err != nil {
+					var textID bool
+					if err := rows.Scan(&raw, &lastOrder, &lastID, &textID); err != nil {
 						rows.Close()
 						return err
 					}
@@ -162,7 +163,7 @@ func (s *SQLiteStore) DeleteWorkflowStateRecords(ctx context.Context, workspace,
 						rows.Close()
 						return err
 					}
-					page.add(lastID, raw)
+					page.add(lastID, raw, textID)
 					batch = append(batch, issue)
 				}
 				err = rows.Err()

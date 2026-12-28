@@ -155,8 +155,8 @@ var deletionGroups = []string{"previous", "history-read", "history-write", "issu
 // Upserts count tuples. Page reads include the terminal empty result.
 func deletionStatement(q string, args []any) (string, int) {
 	switch {
-	case strings.HasPrefix(q, "SELECT data,sort_order,id FROM issue_records") && strings.Contains(q, "LIMIT 100"),
-		strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records") && strings.Contains(q, "LIMIT 32"):
+	case strings.HasPrefix(q, "SELECT data,sort_order,id") && strings.Contains(q, " FROM issue_records ") && strings.Contains(q, "LIMIT 100"),
+		strings.HasPrefix(q, "SELECT id,collection_order,data") && strings.Contains(q, " FROM issue_records ") && strings.Contains(q, "LIMIT 32"):
 		return "page", 0
 	case strings.HasPrefix(q, "SELECT data FROM issue_records WHERE workspace_key=? AND id=?"),
 		strings.HasPrefix(q, "SELECT id,collection_order,data FROM issue_records") && strings.Contains(q, "AND id IN ("),

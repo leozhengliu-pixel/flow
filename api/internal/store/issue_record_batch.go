@@ -204,6 +204,13 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	return written, nil
 }
 
+func (s *SQLiteStore) deletionTextIDSQL() string {
+	if s.dialect == "sqlite" {
+		return "typeof(id)='text'"
+	}
+	return "TRUE"
+}
+
 // deletionIssuePage retains only one batch of already locked payloads.
 // Larger pages keep the original per-issue reads and encoding lifetime.
 type deletionIssuePage struct {
@@ -212,9 +219,11 @@ type deletionIssuePage struct {
 	size     int
 }
 
-func (p *deletionIssuePage) add(id string, raw []byte) {
+func (p *deletionIssuePage) add(id string, raw []byte, textID bool) {
 	p.size += len(raw)
-	if p.size > issueRecordBatchBytes {
+	// A non-TEXT key cannot supply the point lookup's prior row.
+	// Leave this page incomplete so every issue gets a point read.
+	if !textID || p.size > issueRecordBatchBytes {
 		p.previous = nil
 		return
 	}
