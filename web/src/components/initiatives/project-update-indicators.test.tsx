@@ -1,10 +1,11 @@
+import { useState } from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ISSUE_QUERY_INVALIDATED } from '@/components/issue-explorer/paged-issue-invalidation'
 import { ProjectUpdateDates, useEntityUpdatesLoader } from '@/lib/entity-updates'
 import { SyncClient } from '@/lib/sync-client'
 import { makeBootstrap, project } from '@/test/fixtures'
-import type { ProjectUpdate } from '@/types/flow'
+import type { BootstrapData, ProjectUpdate } from '@/types/flow'
 import { useProjectHasUpdates, useProjectUpdateIndicators } from './project-update-indicators'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -200,4 +201,23 @@ it('checks again when a synced project version advances without a new timestamp'
   await waitFor(() => expect(result.current(project, {})).toBe(true))
   expect(fetch).toHaveBeenCalledTimes(2)
   client.dispose()
+})
+
+it('reads a visible indicator again after reconnect even with a retained empty history', async () => {
+  const fetch = vi.fn().mockResolvedValue(page([project.id], { [project.id]: at }))
+  vi.stubGlobal('fetch', fetch)
+  const loader = renderHook(() => {
+    const [data, setData] = useState<BootstrapData | null>({ ...paged, projectUpdates: { [project.id]: [] } })
+    return { data: data!, dates: useEntityUpdatesLoader(data, setData) }
+  })
+  const indicator = renderHook(() => {
+    const { data } = loader.result.current
+    return useProjectHasUpdates(useProjectUpdateIndicators(data, [project.id]))(project, data.projectUpdates)
+  }, { wrapper: ({ children }) => <ProjectUpdateDates.Provider value={loader.result.current.dates}>{children}</ProjectUpdateDates.Provider> })
+  expect(indicator.result.current).toBe(false)
+  expect(fetch).not.toHaveBeenCalled()
+  await act(async () => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: 'workspace', reconnect: true } })) })
+  indicator.rerender()
+  expect(fetch).toHaveBeenCalledTimes(1)
+  await waitFor(() => expect(indicator.result.current).toBe(true))
 })
