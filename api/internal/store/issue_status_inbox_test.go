@@ -62,7 +62,14 @@ func statusInboxPeer(t *testing.T, f issueRowsFixture) func(string, string, stri
 }
 
 func TestIssueStatusInboxDifferential(t *testing.T) {
-	checkIssueStatusInbox(t, 5, false)
+	t.Run("default", func(t *testing.T) { checkIssueStatusInbox(t, 5, false) })
+	if cfg := journalScaleDatabaseConfig(t); cfg.Driver == "mysql" {
+		t.Run("application", func(t *testing.T) {
+			repo := openApplicationFixture(t, cfg)
+			defer repo.Close()
+			checkIssueStatusInbox(t, 5, false)
+		})
+	}
 }
 
 func TestIssueStatusInboxBudget(t *testing.T) {
@@ -77,6 +84,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 	t.Helper()
 	useProductionAggregateLookups(t)
 	f := issueRows(t, true, count)
+	t.Logf("driver=%s capture=%s", f.edit.dialect, f.edit.RecordJournalCapture())
 	limit := contentRecordWriteBatchSize
 	if f.edit.dialect == "sqlite" {
 		limit = 90
@@ -108,9 +116,14 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		return snapshot(tx)
 	}
 	initial := committed()
+	type result struct {
+		issueBatchSnapshot
+		journal                  string
+		contentBytes, totalBytes int
+	}
 	// Zero keeps the mixed update/insert case. Otherwise use only existing
 	// rows, with each kind independently reaching the same page boundary.
-	run := func(mode string, n int, bill int) (issueBatchSnapshot, int) {
+	run := func(mode string, n, bill int) result {
 		t.Helper()
 		ctx, plan := WithPostCommitPlan(withIssueRecordWriteAdmission(f.context(t), f.edit), "issue.updated")
 		if pressure {
@@ -198,6 +211,9 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 				}
 			}
 		}
+		if mode == "declined" {
+			release = f.edit.SetMetadataWorkLimitForTesting(f.edit.MetadataWorkUsedForTesting() + 4<<20)
+		}
 		if mode == "packet" {
 			tx.importPacket = 1024
 		}
@@ -249,6 +265,9 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 				reads++
 			}
 		})
+		// Match the exact single-row allowance through the last upsert.
+		// Restore the fixture budget before SQLite selects its journal path.
+		originalLimit := tx.maxTransactionBytes
 		if bill > 0 {
 			tx.maxTransactionBytes = bill
 		}
@@ -264,9 +283,20 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 					t.Fatal(err)
 				}
 			}
+		} else if mode == "short" {
+			err := b.writeChanged(writeCtx, tx, f.workspace, ns, ds)
+			if !errors.Is(err, ErrTransactionWriteBudget) || writes != 1 || tuples != len(ns) || reads != 0 {
+				t.Fatalf("delivery page budget: writes=%d tuples=%d reads=%d err=%v", writes, tuples, reads, err)
+			}
+			if err := tx.Rollback(); err != nil || !reflect.DeepEqual(initial, committed()) || f.edit.MetadataWorkUsedForTesting() != beforeLocks {
+				t.Fatal("failed flush left rows or work", err)
+			}
+			return result{}
 		} else if err := b.writeChanged(writeCtx, tx, f.workspace, ns, ds); err != nil {
 			t.Fatal(err)
 		}
+		got := result{contentBytes: tx.writtenBytes}
+		tx.maxTransactionBytes = originalLimit
 		if f.edit.MetadataWorkUsedForTesting() != beforeLocks || len(b.notices)+len(b.channels) != 0 {
 			t.Fatal("status write retained inbox work")
 		}
@@ -286,7 +316,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 			switch mode {
 			case "grouped":
 				wantReads, wantWrites = 0, 2*((n+limit-1)/limit)
-			case "packet":
+			case "packet", "declined":
 				wantReads = 0
 			case "prefix":
 				wantReads -= 4
@@ -299,13 +329,12 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		if _, err := insertDomainEvent(ctx, tx, domainEventRow{ID: eventID, WorkspaceKey: f.workspace, WorkspaceID: workspaceID, AggregateID: f.issue.ID, Type: "issue.updated", Payload: json.RawMessage(`{"stateId":"next"}`), CreatedAt: at.Format(time.RFC3339Nano)}); err != nil {
 			t.Fatal(err)
 		}
-		var got issueBatchSnapshot
 		stop := errors.New("rollback after status journal")
 		hooks := &commitHooks{beforeCommit: func(current *sqlTx) {
 			if current != tx {
 				return
 			}
-			got = snapshot(tx)
+			got.issueBatchSnapshot = snapshot(tx)
 			var raw []byte
 			if err := tx.QueryRowContext(ctx, `SELECT j.payload FROM domain_events d LEFT JOIN record_journal_events e ON e.event_id=d.id AND e.workspace_id=d.workspace_id JOIN record_journal j ON j.id=COALESCE(e.journal_id,`+singleJournalID(f.edit, "d.id")+`) AND j.workspace_id=d.workspace_id WHERE d.id=?`, eventID).Scan(&raw); err != nil {
 				t.Fatal(err)
@@ -313,6 +342,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 			if err := json.Unmarshal(raw, &got.change); err != nil {
 				t.Fatal(err)
 			}
+			got.journal = strings.Replace(string(raw), got.change.TxID, "", 1)
 			got.change.TxID = ""
 			tx.writeErr = stop
 		}}
@@ -320,16 +350,20 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		if err := tx.Commit(); !errors.Is(err, stop) || len(got.events) != 1 || len(got.signals) != signals || !reflect.DeepEqual(initial, committed()) {
 			t.Fatal("status rollback", err)
 		}
-		return got, tx.writtenBytes
+		got.totalBytes = tx.writtenBytes
+		return got
 	}
 	start := f.edit.MetadataWorkUsedForTesting()
 	compare := func(n int, modes ...string) {
 		t.Helper()
-		want, bill := run("scalar", n, 0)
+		want := run("scalar", n, 0)
+		if n == 5 {
+			run("short", n, want.contentBytes-1)
+		}
 		for _, mode := range modes {
-			got, charged := run(mode, n, bill)
-			if !reflect.DeepEqual(want, got) || charged != bill {
-				t.Fatalf("%s n=%d content=%t versions=%t signals=%t events=%t journal=%t bytes=%d/%d", mode, n, reflect.DeepEqual(want.content, got.content), reflect.DeepEqual(want.versions, got.versions), slices.Equal(want.signals, got.signals), reflect.DeepEqual(want.events, got.events), reflect.DeepEqual(want.change, got.change), charged, bill)
+			got := run(mode, n, want.contentBytes)
+			if !reflect.DeepEqual(want, got) {
+				t.Fatalf("%s n=%d content=%t versions=%t signals=%t events=%t journal=%t bytes=%d/%d total=%d/%d", mode, n, reflect.DeepEqual(want.content, got.content), reflect.DeepEqual(want.versions, got.versions), slices.Equal(want.signals, got.signals), reflect.DeepEqual(want.events, got.events), want.journal == got.journal, got.contentBytes, want.contentBytes, got.totalBytes, want.totalBytes)
 			}
 		}
 	}
@@ -342,7 +376,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		compare(limit+1, "grouped")
 	default:
 		compare(0, "locked", "budget")
-		modes := []string{"grouped"}
+		modes := []string{"grouped", "declined"}
 		if f.edit.dialect == "mysql" {
 			modes = append(modes, "packet")
 		}
@@ -360,9 +394,9 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 }
 
 func TestIssueStatusInboxStoredVersion(t *testing.T) {
-	f := issueRows(t, true, 1)
+	f := issueRows(t, true, 3)
 	ctx := withIssueRecordWriteAdmission(f.context(t), f.edit)
-	for _, mode := range []string{"current", "legacy", "repeat", "resource"} {
+	for _, mode := range []string{"current", "legacy", "repeat", "resource", "page-current", "page-legacy", "page-resource"} {
 		t.Run(mode, func(t *testing.T) {
 			tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
 			if err != nil {
@@ -370,7 +404,7 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 			}
 			defer tx.Rollback()
 			version := 1
-			if mode == "legacy" {
+			if strings.HasSuffix(mode, "legacy") {
 				version = 0
 			}
 			const where = " WHERE workspace_key=? AND kind='notification' AND resource_id=? AND id=?"
@@ -378,37 +412,51 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			b, err := loadIssueInbox(ctx, tx, f.workspace, f.issue.ID)
-			if err != nil || len(b.notifications) != 1 {
+			if err != nil || len(b.notifications) != 3 {
 				t.Fatal("missing group", err)
 			}
 			b.owner = &ResourceRead{store: f.edit}
 			defer b.owner.Close()
+			slices.SortFunc(b.notifications, func(a, b domain.Notification) int { return strings.Compare(a.ID, b.ID) })
 			n := b.notifications[0]
 			// A change in memory that encodes to the same stored bytes.
 			n.GroupKey += "\x00"
 			next := []domain.Notification{n}
-			wantReads, wantWrites := 0, 1-version
+			wantReads, wantRows := 0, 1-version
 			switch mode {
 			case "repeat":
 				first := n
 				first.OccurrenceCount++
 				next = []domain.Notification{first, n}
-				wantReads, wantWrites = 2, 2
+				wantReads, wantRows = 2, 2
 			case "resource":
 				next[0].IssueID = "different"
-				wantReads, wantWrites = 1, 1
+				wantReads, wantRows = 1, 1
+			}
+			wantWrites := wantRows
+			if strings.HasPrefix(mode, "page-") {
+				first, second := b.notifications[1], b.notifications[2]
+				first.OccurrenceCount++
+				second.OccurrenceCount++
+				next = []domain.Notification{first, second, n}
+				wantRows, wantWrites = 2+wantRows, 1
+				if mode == "page-resource" {
+					next[2].IssueID = "different"
+					wantReads, wantRows, wantWrites = 1, 3, 2
+				}
 			}
 			ns, ds, err := b.lockChanged(ctx, tx, f.workspace, next, b.deliveries)
 			if err != nil || len(ns) != len(next) {
 				t.Fatal("comparison", err)
 			}
-			reads, writes := 0, 0
+			reads, writes, tuples := 0, 0, 0
 			writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 				if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") {
 					reads++
 				}
 				if strings.HasPrefix(q, contentRecordUpsertPrefix) && args[1] == "notification" {
 					writes++
+					tuples += len(args) / 10
 				}
 			})
 			if err := b.writeChanged(writeCtx, tx, f.workspace, ns, ds); err != nil {
@@ -420,8 +468,8 @@ func TestIssueStatusInboxStoredVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got domain.Notification
-			if err := json.Unmarshal(raw, &got); err != nil || got.OccurrenceCount != n.OccurrenceCount || stored != 1 || reads != wantReads || writes != wantWrites {
-				t.Fatalf("version=%d reads=%d writes=%d occurrences=%d: %v", stored, reads, writes, got.OccurrenceCount, err)
+			if err := json.Unmarshal(raw, &got); err != nil || got.OccurrenceCount != n.OccurrenceCount || stored != 1 || reads != wantReads || writes != wantWrites || tuples != wantRows {
+				t.Fatalf("version=%d reads=%d writes=%d tuples=%d occurrences=%d: %v", stored, reads, writes, tuples, got.OccurrenceCount, err)
 			}
 		})
 	}
