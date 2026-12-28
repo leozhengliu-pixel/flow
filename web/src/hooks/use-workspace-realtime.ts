@@ -50,7 +50,9 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
   onRemoteSync: (event: RealtimeEvent) => Promise<void | string>
 }) {
   const presenceVersion = useRef(0)
-  const [presence, setPresence] = useState<Presence[]>([])
+  const [presence, publishPresence] = useState<Presence[]>([])
+  const roster = useRef(presence)
+  function setPresence(rows: Presence[]) { roster.current = rows; publishPresence(rows) }
   const [connected, setConnected] = useState(false)
   const syncRef = useLatestRef(onRemoteSync)
   const journalRef = useLatestRef(onJournalActivity)
@@ -323,7 +325,7 @@ export function useWorkspaceRealtime({ workspaceKey, snapshot, viewerId, issueId
     const heartbeat = (signal?: AbortSignal) => {
       const run = ++presenceVersion.current
       return updatePresence(clientId, issueId, requested).then(rows => {
-        if (active && run === presenceVersion.current && !signal?.aborted && Array.isArray(rows)) setPresence(rows)
+        if (active && run === presenceVersion.current && !signal?.aborted && Array.isArray(rows) && (rows.length || roster.current.length)) setPresence(rows)
       }).catch(() => undefined)
     }
     const routes = liveReads(heartbeat)
