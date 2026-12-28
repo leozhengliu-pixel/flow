@@ -255,10 +255,10 @@ func TestPinnedRequestStatements(t *testing.T) {
 		{"document", doc, "", 12, 12, 12},
 		{"list", "/api/projects", "", 11, 11, 11},
 		// Baselines with a warm directory, including both preparation readers.
-		{"title", doc, `{"title":"Saved"}`, 39, 63, 53},
+		{"title", doc, `{"title":"Saved"}`, 39, 62, 52},
 		// The live age check includes copy freshness; the directory is warm.
-		{"save", doc, `{"content":"New body"}`, 44, 68, 58},
-		{"both", doc, `{"title":"Together","content":"Combined body"}`, 44, 68, 58},
+		{"save", doc, `{"content":"New body"}`, 44, 67, 57},
+		{"both", doc, `{"title":"Together","content":"Combined body"}`, 44, 67, 57},
 		{"issue", "/api/issue-records/" + f.issue.ID, `{"title":"Edited issue"}`, 43, 67, 65},
 		{"project", "/api/projects/" + f.project.ID, `{"summary":"Edited project"}`, 81, 105, 103},
 	} {
@@ -355,7 +355,7 @@ func TestPinnedRequestStatements(t *testing.T) {
 			got, sites := count.snapshot()
 			t.Logf("%s %d statements, limit %d", f.config.Driver, got, limit)
 			if tc.path == doc && tc.body != "" && f.config.Driver != "sqlite" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureTriggers {
-				// Derived from 63/68 (MySQL) and 53/58 (PostgreSQL).
+				// Derived from 62/67 (MySQL) and 52/57 (PostgreSQL).
 				// Remove duration, session evidence, provider policy and
 				// directory epoch. The two readers share one snapshot.
 				want := limit - 4

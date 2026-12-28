@@ -52,6 +52,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Passkey listing and verification use one workspace at a time, keeping only matching keys for the request.
 - Issue, project and initiative notifications keep moving when an unrelated team’s authorization cannot be read.
 - Coding follow-ups reach the session without an approval check. Invited members can answer coding approvals. Membership is checked again after saving the reply.
+- Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
 - Agent chat retries temporary reply read failures, including when a run pauses for approval.
 - Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
 - Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
