@@ -113,7 +113,13 @@ func TestDirectoryMembersDifferential(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r := f.put(t, g, ids).WithContext(ctx)
+			var order []string
+			observed := store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if strings.HasPrefix(q, "UPDATE workspace_memberships SET role=? WHERE workspace_id=? AND user_id=?") {
+					order = append(order, args[0].(string))
+				}
+			})
+			r := f.put(t, g, ids).WithContext(observed)
 			r.Header.Set("If-Match", scimGroupVersion(current))
 			w := httptest.NewRecorder()
 			f.host.Config.Handler.ServeHTTP(w, r)
@@ -127,6 +133,13 @@ func TestDirectoryMembersDifferential(t *testing.T) {
 				}
 				result = append(result, w.Body.String())
 				return
+			}
+			wantOrder := []string{"admin", "admin", "guest", "guest"}
+			if len(ids) == 0 {
+				wantOrder = []string{"guest"}
+			}
+			if !slices.Equal(order, wantOrder) {
+				t.Fatalf("role write order %v", order)
 			}
 			var body scimGroupPayload
 			if json.Unmarshal(w.Body.Bytes(), &body) != nil || !slices.Equal(body.memberValues(), ids) || body.DisplayName != g.DisplayName || w.Header().Get("ETag") != scimGroupVersion(saved) || scimGroupVersion(saved) == scimGroupVersion(current) {

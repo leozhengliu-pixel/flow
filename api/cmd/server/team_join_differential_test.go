@@ -27,6 +27,7 @@ func TestTeamJoinDifferential(t *testing.T) {
 		return i
 	}
 	first, second := invite("member", a, archived, b, a), invite("member", a, archived, b, a)
+	unavailable := invite("guest", archived)
 	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), ws.URLKey, "test.teams", "", nil, func(d *domain.Bootstrap) error {
 		now := time.Now().UTC()
 		for i := range d.Teams {
@@ -104,15 +105,41 @@ func TestTeamJoinDifferential(t *testing.T) {
 	f.versionSQL(t, "UPDATE workspace_memberships SET role='guest' WHERE workspace_id=? AND user_id=?", ws.ID, f.viewer.ID)
 	guest := func(c context.Context) []any {
 		clearTeams()
-		unavailable := invite("guest", archived)
-		if _, err := repo.AcceptInvitationWithChanges(c, unavailable.Token, f.viewer.ID); err == nil {
-			t.Fatal("guest accepted without an available team")
+		_, err := repo.AcceptInvitationWithChanges(c, unavailable.Token, f.viewer.ID)
+		if err == nil || !strings.Contains(err.Error(), "No team is available") {
+			t.Fatalf("unavailable guest team: %v", err)
 		}
-		return accept(c, invite("guest", a, b), []string{a, b})
+		return append(accept(c, invite("guest", a, b), []string{a, b}), err.Error())
 	}
 	if !reflect.DeepEqual(guest(old), guest(ctx)) {
 		t.Fatal("guest invitation differs")
 	}
+
+	// Both children are still present. A restored parent takes the first
+	// child's origin. An existing parent keeps its own.
+	f.versionSQL(t, "UPDATE team_memberships SET origin='sync' WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, a, f.viewer.ID)
+	promote := func(c context.Context, probes int, origin string) {
+		t.Helper()
+		reads := 0
+		c = store.WithSQLStatementArgsObserverForTesting(c, func(q string, args []any) {
+			if strings.HasPrefix(q, "SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?") && args[1] == parent {
+				reads++
+			}
+		})
+		if err := repo.UpdateMemberRole(c, ws.ID, f.viewer.ID, "member"); err != nil || reads != probes {
+			t.Fatalf("promotion with %d parent reads: %v", reads, err)
+		}
+		member(f.viewer.ID, parent, true, origin)
+		if err := repo.UpdateMemberRole(ctx, ws.ID, f.viewer.ID, "guest"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	promote(old, 2, domain.TeamMemberOriginSync)
+	f.versionSQL(t, "DELETE FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, parent, f.viewer.ID)
+	promote(ctx, 1, domain.TeamMemberOriginSync)
+	f.versionSQL(t, "UPDATE team_memberships SET origin='manual' WHERE workspace_id=? AND team_id=? AND user_id=?", ws.ID, parent, f.viewer.ID)
+	promote(old, 2, domain.TeamMemberOriginManual)
+	promote(ctx, 1, domain.TeamMemberOriginManual)
 
 	input := domain.ApplicationInstallation{ClientID: "join-test", Name: "Join test", InstalledBy: f.data.Viewer.ID, Scopes: []string{"read"}, TeamIDs: []string{a}, Active: true}
 	initial, err := repo.InstallApplication(ctx, ws.URLKey, input, "")
