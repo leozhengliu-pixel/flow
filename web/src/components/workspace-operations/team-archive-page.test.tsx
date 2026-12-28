@@ -1,4 +1,5 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -36,7 +37,58 @@ beforeEach(() => {
   api.restoreTrashEntry.mockReset().mockResolvedValue(undefined)
   confirm.mockReset().mockResolvedValue(true)
 })
-afterEach(() => { vi.useRealTimers(); localStorage.clear() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear() })
+
+function issueTrash(count: number) {
+  return Array.from({ length: count }, (_, i): TrashEntry => ({
+    id: `trash-${i}`, resourceId: `issue-${i}`, resourceType: 'issue', teamIds: ['team-1'],
+    title: `Issue ${i}`, deletedBy: viewer, deletedAt: minutesAgo(i), expiresAt: minutesAgo(-60),
+  }))
+}
+
+function issueArchive(trash: TrashEntry[], onReload = vi.fn().mockResolvedValue(undefined)) {
+  const data = makeBootstrap({ trash })
+  return <I18nProvider><VirtuosoMockContext.Provider value={{ itemHeight: 45, viewportHeight: 450 }}>
+    <TeamArchivePage data={data} team={data.teams[0]} tab="recently-deleted" onNavigate={vi.fn()} onOpenSidebar={vi.fn()} onReload={onReload}/>
+  </VirtuosoMockContext.Provider></I18nProvider>
+}
+
+it('windows only lists over 80 entries and keeps the full count', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const { container, rerender } = render(issueArchive(issueTrash(80)))
+  const size = () => container.querySelectorAll('[data-trash-id]').length
+  expect(size()).toBe(80)
+  rerender(issueArchive(issueTrash(81)))
+  expect(size()).toBeLessThan(40)
+  rerender(issueArchive(issueTrash(500)))
+  expect(container.querySelector('.archive-count')).toHaveTextContent('500')
+  expect(screen.getByText('Issue 0')).toBeVisible()
+  expect(size()).toBeLessThan(40)
+})
+
+it('keeps a remote edit, focus and the first open menu on the same trash entry as rows move', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  const rows = issueTrash(100)
+  const { container, rerender } = render(issueArchive(rows))
+  const edited = { ...rows[2], title: 'Edited elsewhere', deletedBy: { ...viewer, displayName: 'New name' } }
+  const onReload = vi.fn().mockResolvedValue(undefined)
+  rerender(issueArchive(rows.with(2, edited), onReload))
+  const row = screen.getByText(edited.title).closest<HTMLElement>('[data-trash-id]')!
+  expect(within(row).getByText('New name')).toBeVisible()
+  const button = within(row).getByRole('button')
+  act(() => button.focus())
+  const list = container.querySelector('.archive-list')!
+  fireEvent.scroll(list, { target: { scrollTop: 1800 } })
+  expect(button).toHaveFocus()
+  fireEvent.contextMenu(row)
+  await screen.findByRole('menuitem', { name: 'Restore' })
+  rerender(issueArchive([...rows.slice(3, 75), edited, ...rows.slice(75)], onReload))
+  expect(row).toBeInTheDocument()
+  expect(list.scrollTop).toBe(1800)
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Restore' }))
+  await waitFor(() => expect(api.restoreTrashEntry).toHaveBeenCalledWith(edited.id))
+  await waitFor(() => expect(onReload).toHaveBeenCalledWith([edited.resourceId]))
+})
 
 it('lists deleted documents like the documents list: glyph, title, muted parent and a relative date', () => {
   const base = makeBootstrap()
