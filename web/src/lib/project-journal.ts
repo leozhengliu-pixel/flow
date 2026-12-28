@@ -1,5 +1,6 @@
 import type { ProjectMutationInput } from '@/components/projects-page/projects-page'
 import type { BootstrapData, Project } from '@/types/flow'
+import { isOlderTimestamp } from './updated-at'
 import { registerSessionCacheClearer } from './session-cache-registry'
 
 const header = 'X-Flow-Journal-Head'
@@ -173,8 +174,10 @@ export function beginProjectEdit(scope: Scope, id: string, input: ProjectMutatio
     // PATCH returns the whole row. Preserve concurrent changes to fields
     // outside the summary edit, irrespective of which response arrived first.
     merge(current: Project, incoming: Project) {
+      if (isOlderTimestamp(incoming.updatedAt, current.updatedAt)) return current
       // The read and PATCH may be queued in the very same React batch.
       if (summaryOnly && covers(snapshot(state, current), receipt)) return current
+      if (typeof incoming.summary === 'string' && isOlderTimestamp(current.updatedAt, incoming.updatedAt)) return incoming
       if (summaryOnly && (state.otherEdits.get(id) ?? state.otherThrough) > started) {
         const { [proofKey]: _, ...rest } = current as Stamped
         return { ...rest, summary: incoming.summary }

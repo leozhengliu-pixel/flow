@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api-client'
 import { createProjectDocument, hasCreatedDocumentBody, refreshAfterConfirmedWrite, withCreatedDocument, withCreatedProject, withCreatedProjectResource, withUpdatedInitiative, withUpdatedProject } from './confirmed-write'
 import { upsertDocument, upsertProject } from './realtime-entity-sync'
-import { makeBootstrap, viewer } from '@/test/fixtures'
+import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
 import type { FlowDocument, Initiative, Project, ProjectResource } from '@/types/flow'
 
 const created: FlowDocument = {
@@ -134,6 +134,15 @@ describe('withUpdatedProject', () => {
     expect(withUpdatedProject(data, answer, {}).projects).toEqual([answer, other])
   })
 
+  it('keeps a separately confirmed milestone description when a project rename arrives later', () => {
+    const milestone = { id: 'm', projectId: held.id, name: 'One', description: 'New', createdAt: '', updatedAt: '2026-12-01T10:00:03Z' }
+    const current = { ...held, updatedAt: '2026-12-01T10:00:01Z', milestones: [milestone] }
+    const answer = { ...held, name: 'After', updatedAt: '2026-12-01T10:00:02Z',
+      milestones: [{ ...milestone, description: 'Old', updatedAt: current.updatedAt }] }
+    const next = withUpdatedProject(makeBootstrap({ projects: [current] }), answer, {})
+    expect(next.projects[0]).toEqual({ ...answer, milestones: [milestone] })
+  })
+
   it('keeps the teams and links when the answer leaves them out', () => {
     const answer = { id: 'project-1', name: 'After' } as unknown as Project
     expect(withUpdatedProject(data, answer, {}).projects).toEqual([{ ...held, name: 'After' }, other])
@@ -156,6 +165,21 @@ describe('withUpdatedInitiative', () => {
   const other = { id: 'initiative-2', name: 'Other', contributingTeamIds: [], projectIds: [], parentInitiativeIds: [] } as unknown as Initiative
   const projects = [{ id: 'project-1', initiatives: ['initiative-1'] }, { id: 'project-2', initiatives: [] }] as unknown as Project[]
   const data = makeBootstrap({ projects, initiatives: [held, other] })
+
+  it('keeps the complete initiative summary row when the owner reply arrives last', () => {
+    const first = { ...held, summary: 'Old', priority: 1, priorityLabel: 'Urgent', owner: viewer, updatedAt: '2026-12-01T10:00:00.123001Z' }
+    const second = { ...first, owner: teammate, updatedAt: '2026-12-01T10:00:00.123002Z' }
+    const third = { ...second, summary: 'New', updatedAt: '2026-12-01T10:00:00.123003Z' }
+    const prioritized = withUpdatedInitiative(data, first, {})
+    const saved = withUpdatedInitiative(prioritized, third, {})
+    expect(withUpdatedInitiative(saved, second, {}).initiatives[0]).toEqual(third)
+  })
+
+  it('keeps both sides of the links when a delayed rename predates the held initiative', () => {
+    const current = { ...data, initiatives: [{ ...held, updatedAt: '2026-12-01T10:00:02Z' }, other] }
+    const answer = { ...held, name: 'Earlier', projectIds: ['project-2'], updatedAt: '2026-12-01T10:00:01Z' }
+    expect(withUpdatedInitiative(current, answer, {})).toEqual(current)
+  })
 
   it('takes the links that the answer names, on both sides', () => {
     const answer = { ...held, name: 'After', projectIds: ['project-2'], parentInitiativeIds: [] }

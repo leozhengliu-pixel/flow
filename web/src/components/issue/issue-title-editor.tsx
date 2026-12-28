@@ -1,5 +1,6 @@
 import { EditorContent, useEditor, type Editor } from '@tiptap/react'
 import Placeholder from '@tiptap/extension-placeholder'
+import { replaceLocalContent } from './editor/replace-local-content'
 import { FlowStarterKit } from '@/components/editor/flow-starter-kit'
 import { useEffect } from 'react'
 import { useI18n } from '@/i18n/i18n'
@@ -69,7 +70,7 @@ export function IssueTitleEditor({ value, onChange, onBlur, onEnter, onSubmit, a
     if (!editor || editor.isDestroyed || editor.getText() === value) return
     const doc = editor.state.doc
     const sync = () => {
-      if (!editor.isDestroyed && editor.state.doc === doc) editor.chain().setMeta('addToHistory', false).setContent(titleDocument(value), { emitUpdate: false }).run()
+      if (!editor.isDestroyed && editor.state.doc === doc) replaceLocalContent(editor, titleDocument(value))
     }
     if (!editor.isFocused) return sync()
     editor.on('blur', sync)

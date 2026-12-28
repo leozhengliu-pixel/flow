@@ -242,13 +242,15 @@ export function ProjectNewView({
   savedView?: SavedView;
   editingView?: boolean;
 }) {
+  const t = useOptionalTranslate();
+  const nameInput = useRef<HTMLInputElement>(null);
+  const openedSettings = useDepsSnapshot([JSON.stringify([savedView?.filters, savedView?.display])], () => ({ filters: filters.map(filterSnapshot), display }));
   const [name, setName] = useServerDraft(savedView?.name ?? "", "until-close");
   const [saving, setSaving] = useState(false);
   const [issueGroups, setIssueGroups] = useState<IssueGroupSummary[]>();
-  const [visual, setVisual] = useState({
-    icon: savedView?.icon || "CustomView",
-    color: savedView?.color || "#8a8f98",
-  });
+  const [icon, setIcon] = useServerDraft(savedView?.icon || "CustomView", "until-close");
+  const [color, setColor] = useServerDraft(savedView?.color || "#8a8f98", "until-close");
+  if (saving) { onFiltersChange = () => {}; onDisplayChange = () => {}; }
   const save = async () => {
     if (saving) return;
     setSaving(true);
@@ -260,19 +262,23 @@ export function ProjectNewView({
         projectId: project.id,
         scope: "workspace" as const,
         view: "all" as const,
-        ...visual,
+        icon,
+        color,
         filters: filters.map(filterSnapshot),
         display: displaySnapshot(display),
       };
+      if (savedView && input.name === savedView.name.trim() && icon === (savedView.icon || "CustomView") && color.toLowerCase() === (savedView.color || "#8a8f98").toLowerCase() &&
+        issueDisplayEqual(display, openedSettings.display) && JSON.stringify(input.filters) === JSON.stringify(openedSettings.filters)) return onOpenSavedView ? onOpenSavedView(savedView) : onTabChange("issues");
       const created =
         savedView && onUpdateSavedView
           ? await onUpdateSavedView(savedView.id, input)
           : await onCreateSavedView(input);
-      toast.success("Project view saved");
+      if (!nameInput.current) return;
+      toast.success(t("Project view saved"));
       if (onOpenSavedView) onOpenSavedView(created);
       else onTabChange("issues");
     } catch (error) {
-      toast.error("Could not save project view", {
+      toast.error(t("Could not save project view"), {
         description: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -283,13 +289,18 @@ export function ProjectNewView({
     <div className="project-new-view" data-paged={props.issueData?.issueCollectionPaged || undefined}>
       <div className="project-new-view__name">
         <ViewIconPicker
-          color={visual.color}
-          icon={visual.icon}
-          onChange={setVisual}
+          disabled={saving}
+          color={color}
+          icon={icon}
+          onChange={next => {
+            if (next.icon !== icon) setIcon(next.icon);
+            if (next.color !== color.toLowerCase()) setColor(next.color);
+          }}
           triggerClassName="project-new-view__icon"
         />
         <input
           autoFocus
+          ref={nameInput} readOnly={saving}
           aria-label="View name"
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
@@ -318,7 +329,7 @@ export function ProjectNewView({
           {saving ? "Saving…" : editingView ? "Save changes" : "Save"}
         </button>
       </div>
-      <div className="project-new-view__tools">
+      <div className="project-new-view__tools" inert={saving}>
         <ProjectIssueFilterMenu
           issueData={props.issueData}
           projectId={project.id}
@@ -520,7 +531,7 @@ export function ProjectIssues({
     editReads.current = controller;
     return () => controller.abort();
   }, []);
-  const bulkChoices = useBulkChoices();
+  const bulkChoices = useBulkChoices(), latestBulk = useRef(0);
   const [editingLists, setEditingLists] = useState(false);
   const [nestedRoots, setNestedRoots] = useState(new Map<string, Issue>());
   const [selectionRows] = useState(createExplorerRowCache);
@@ -681,7 +692,8 @@ export function ProjectIssues({
           destructiveActions={["archive", "delete"]}
           actionOptions={(action) => explorerBulkOptions(action, explorerPropertyOptions(issueData, projectIssues), { data: issueData, teamIds: selectedRows.map((row) => rowIssues.get(row.id)?.team.id) })}
           onAction={async (action, deleteRows, value) => {
-            const finish = (keep: Set<string>) => setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id))));
+            const submission = ++latestBulk.current;
+            const finish = (keep: Set<string>) => submission === latestBulk.current && setSelected(current => new Set([...current].filter(id => !selected.has(id) || keep.has(id))));
             if (action === "labels" && bulkChoices(action, deleteRows, value, finish)) return;
             if (editingLists) return;
             let ids = selectedRows.map(row => row.id);
@@ -726,7 +738,7 @@ export function ProjectIssues({
                 if (latestSelection.current !== selected) { toast.error(t("Selection changed. Nothing was deleted.")); return null; }
                 return onDeleteIssues(targets, versions);
               },
-            }).then(result => { if (result !== null && !session.aborted) clearActed(); }, () => {});
+            }).then(result => { if (result !== null && !session.aborted && submission === latestBulk.current) clearActed(); }, () => {});
           }}
           onClear={() => setSelected(new Set())}
         />

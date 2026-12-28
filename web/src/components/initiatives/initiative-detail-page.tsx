@@ -1,6 +1,6 @@
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useServerDraft } from '@/hooks/use-server-draft'
-import { useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
+import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
 import { sameProjectRow, useRowInput } from './use-row-input'
 import { firstById } from '@/lib/first-by-id'
 import * as Dialog from '@radix-ui/react-dialog'
@@ -188,7 +188,7 @@ export function InitiativeDetailPage(props: Props) {
   const storedViews = useMemo(() => props.savedViews.filter(view => savedViewMatchesInitiative(view, initiative.id)).map(initiativeViewFromSavedView), [initiative.id, props.savedViews])
   const [editingViewId, setEditingViewId] = useState<string>()
   const editVisit = useRef(0)
-  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId])
+  useLayoutEffect(() => () => { editVisit.current++ }, [editingViewId, initiative.id, tab])
   const editingView = storedViews.find(view => view.id === editingViewId)
   if (editingViewId && !editingView) setEditingViewId(undefined)
   const [deletingView, setDeletingView] = useState<InitiativeStoredView>()
@@ -213,8 +213,9 @@ export function InitiativeDetailPage(props: Props) {
   }
 
   const createStoredView = async (draft: InitiativeViewDraft) => {
+    const visit = editVisit.current
     const created = await props.onCreateSavedView(initiativeViewMutation(initiative.id, draft))
-    props.onOpenView(initiativeViewFromSavedView(created).slugId)
+    if (visit === editVisit.current) props.onOpenView(initiativeViewFromSavedView(created).slugId)
   }
   const updateStoredView = async (view: InitiativeStoredView) => {
     await props.onUpdateSavedView(view.id, initiativeViewMutation(initiative.id, view))
@@ -391,7 +392,9 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
   const projectColumns = useMemo(() => ['health', 'priority', 'lead', 'target', 'status'].filter(property => projectProperties.has(property)), [projectProperties])
   const projectGrid = useMemo(() => ({ gridTemplateColumns: `minmax(200px,1fr) ${projectColumns.map(property => `var(--li-project-${property}, ${property === 'health' ? '115px' : property === 'priority' ? '90px' : property === 'lead' ? '80px' : '105px'})`).join(' ')}` }), [projectColumns])
   const openProject = useStableCallback(onOpenProject)
-  return <div className={`li-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={overviewShellRef}>
+  const scope = JSON.stringify([props.data.viewer.id, props.data.workspace.id, 'initiative', initiative.id])
+  const recovery = useMemo(() => ({ scope, updatedAt: initiative.updatedAt }), [scope, initiative.updatedAt])
+  return <OverviewRecovery key={scope} value={recovery}><div className={`li-overview inline-comment-host${inlineComments.gutter ? ' has-comment-gutter' : ''}`} ref={overviewShellRef}>
     <div className="li-overview-title"><ViewIconPicker surface="page" color={initiative.color} icon={initiative.icon || 'Initiative'} onChange={update} triggerClassName="li-overview-icon"/><InitiativeEditableText className="li-title-input" label="Initiative name" value={initiative.name} onCommit={name => update({ name })}/><InitiativeEditableText allowEmpty className="li-summary-input" label="Initiative summary" placeholder="Add a short summary…" value={initiative.summary} onCommit={summary => update({ summary })}/></div>
     <InitiativeContributesTo initiative={initiative} initiatives={props.initiatives} onOpen={props.onOpenInitiative} onUpdate={props.onUpdate}/>
     <section><h3>Properties</h3><div className="li-overview-properties"><InitiativeProperties initiative={initiative} teams={props.teams} users={users} onUpdate={update}/><DropdownMenu.Root><DropdownMenu.Trigger asChild><button aria-label="More properties" className="li-more-properties" type="button"><MoreHorizontal className="li-detail-desktop-icon" size={14}/><FlowOptionsIcon className="li-detail-phone-icon"/></button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="li-menu"><DropdownMenu.Item onSelect={() => document.querySelector<HTMLElement>('.li-detail-sidebar [aria-label="Add labels"]')?.click()}>Labels</DropdownMenu.Item></DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root></div></section>
@@ -410,7 +413,7 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
     </div>
     <EntityInlineComments state={inlineComments} entity={commentEntity} data={props.data} railOpen={props.sidePanelOpen || props.resolvedCommentsOpen} onReload={reloadComments}/>
     {props.resolvedCommentsOpen && <EntityResolvedCommentsPanel state={inlineComments} entity={commentEntity} data={props.data} onReload={reloadComments} onClose={props.onResolvedCommentsClose}/>}
-  </div>
+  </div></OverviewRecovery>
 }
 
 export function InitiativeActivity(props: Props & { display: { updates: boolean; comments: boolean; activity: boolean } }) {
@@ -692,9 +695,12 @@ function InitiativeNewView(props: Props & { onCancel: () => void; onSave: (view:
     try {
       await props.onSave({ name: viewName, description: description.trim(), ...visual, zoom, query, health, properties })
       toast.success(`View “${viewName}” created`)
+    } catch {
+      // The request reports the error. Keep the form available for retry.
     } finally { setSaving(false) }
   }
-  return <div className="li-new-view"><div className="li-new-view__editor"><ViewIconPicker color={visual.color} icon={visual.icon} onChange={setVisual}/><input autoFocus aria-label="All projects" className="li-new-view__name" placeholder="All projects" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save(); if (event.key === 'Escape') props.onCancel() }}/><button disabled={saving} onClick={props.onCancel} type="button">Cancel</button><button disabled={saving} onClick={() => void save()} type="button">Save</button><input aria-label="Description (optional)" className="li-new-view__description" placeholder="Description (optional)" value={description} onChange={event => setDescription(event.target.value)}/><div className="li-new-view__controls"><RoadmapFilterMenu health={health} query={query} onHealth={setHealth} onQuery={setQuery}/><span/><button onClick={() => document.querySelector<HTMLElement>('.li-new-view .li-roadmap [aria-label="Center the timeline on today’s date"]')?.click()} type="button">Today</button><ZoomMenu onZoom={setZoom} zoom={zoom}/><RoadmapDisplayMenu properties={properties} onChange={setProperties}/></div></div><InitiativeRoadmap {...props} healthFilter={health} properties={properties} query={query} zoom={zoom} onZoom={setZoom}/></div>
+  const locked = saving ? () => {} : undefined
+  return <div className="li-new-view"><div className="li-new-view__editor"><ViewIconPicker disabled={saving} color={visual.color} icon={visual.icon} onChange={setVisual}/><input autoFocus readOnly={saving} aria-label="All projects" className="li-new-view__name" placeholder="All projects" value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') void save(); if (event.key === 'Escape') props.onCancel() }}/><button disabled={saving} onClick={props.onCancel} type="button">Cancel</button><button disabled={saving} onClick={() => void save()} type="button">Save</button><input readOnly={saving} aria-label="Description (optional)" className="li-new-view__description" placeholder="Description (optional)" value={description} onChange={event => setDescription(event.target.value)}/><div className="li-new-view__controls" inert={saving}><RoadmapFilterMenu health={health} query={query} onHealth={locked ?? setHealth} onQuery={locked ?? setQuery}/><span/><button onClick={() => document.querySelector<HTMLElement>('.li-new-view .li-roadmap [aria-label="Center the timeline on today’s date"]')?.click()} type="button">Today</button><ZoomMenu onZoom={locked ?? setZoom} zoom={zoom}/><RoadmapDisplayMenu properties={properties} onChange={locked ?? setProperties}/></div></div><InitiativeRoadmap {...props} healthFilter={health} properties={properties} query={query} zoom={zoom} onZoom={locked ?? setZoom}/></div>
 }
 
 /** The sidebar's creation row: its creator, or "Flow … on behalf of <creator>" when the agent created it. */
@@ -772,8 +778,18 @@ function StoredViewEditDialog({ view, open, onOpenChange, onSave }: { view?: Ini
   const [color, setColor] = useServerDraft(view?.color ?? '#8a8f98')
   const [saving, setSaving] = useState(false)
   if (!view) return null
-  const save = async () => { if (saving) return; const nextName = name.trim() || view.name; setSaving(true); try { await onSave({ ...view, icon, color, name: nextName, description: description.trim(), slugId: `${slugifyView(nextName)}-${view.id.replaceAll('-', '').slice(-12)}` }) } finally { setSaving(false) } }
-  return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" aria-describedby="initiative-view-edit-description" className="li-link-dialog li-stored-view-dialog"><Dialog.Title>Edit view</Dialog.Title><Dialog.Description className="sr-only" id="initiative-view-edit-description">Change the view name, description, icon, or color.</Dialog.Description><div><ViewIconPicker color={color} icon={icon} onChange={next => { setIcon(next.icon); setColor(next.color) }}/><input aria-label="View name" autoFocus value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (!event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') void save() }}/></div><label><span>Description</span><input aria-label="View description" value={description} onChange={event => setDescription(event.target.value)}/></label><footer><Dialog.Close asChild><button disabled={saving} type="button">Cancel</button></Dialog.Close><button disabled={!name.trim() || saving} onClick={() => void save()} type="button">Save</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
+  const save = async () => {
+    if (saving) return
+    const nextName = name.trim() || view.name
+    if (nextName === view.name.trim() && description.trim() === view.description.trim() && icon === view.icon && color.toLowerCase() === view.color.toLowerCase()) return onOpenChange(false)
+    setSaving(true)
+    try {
+      await onSave({ ...view, icon, color, name: nextName, description: description.trim(), slugId: `${slugifyView(nextName)}-${view.id.replaceAll('-', '').slice(-12)}` })
+    } catch {
+      // The request reports the error. Keep the form available for retry.
+    } finally { setSaving(false) }
+  }
+  return <Dialog.Root onOpenChange={onOpenChange} open={open}><Dialog.Portal><Dialog.Overlay data-flow-motion="backdrop" className="li-dialog-overlay"/><Dialog.Content data-flow-motion="dialog" onEscapeKeyDown={event => { if (event.isComposing) event.preventDefault() }} aria-describedby="initiative-view-edit-description" className="li-link-dialog li-stored-view-dialog"><Dialog.Title>Edit view</Dialog.Title><Dialog.Description className="sr-only" id="initiative-view-edit-description">Change the view name, description, icon, or color.</Dialog.Description><div><ViewIconPicker disabled={saving} color={color} icon={icon} onChange={next => { setIcon(next.icon); setColor(next.color) }}/><input readOnly={saving} aria-label="View name" autoFocus value={name} onChange={event => setName(event.target.value)} onKeyDown={event => { if (!event.nativeEvent.isComposing && (event.metaKey || event.ctrlKey) && event.key === 'Enter') void save() }}/></div><label><span>Description</span><input readOnly={saving} aria-label="View description" value={description} onChange={event => setDescription(event.target.value)}/></label><footer><Dialog.Close asChild><button disabled={saving} type="button">Cancel</button></Dialog.Close><button disabled={!name.trim() || saving} onClick={() => void save()} type="button">Save</button></footer></Dialog.Content></Dialog.Portal></Dialog.Root>
 }
 
 function StoredViewDeleteDialog({ view, open, onOpenChange, onDelete }: { view?: InitiativeStoredView; open: boolean; onOpenChange: (open: boolean) => void; onDelete: () => Promise<void> }) {
@@ -787,7 +803,7 @@ function InitiativeEditableText({ value, placeholder, label, className, onCommit
   return <input aria-label={label} className={className} placeholder={placeholder} {...input}/>
 }
 export function EditableArea({ value, placeholder, label, onCommit, selectionActions, editorRef }: { value: string; placeholder?: string; label: string; onCommit: (value: string) => Promise<unknown>; selectionActions?: DescriptionSelectionActions; editorRef?: (editor: Editor | null) => void }) {
-  const draft = useBlurDraft(value, onCommit, text => text)
+  const draft = useBlurDraft(value, onCommit, text => text, undefined, 'description')
   return <MentionTextField ariaLabel={label} className="li-description-field" editorRef={editorRef} placeholder={placeholder} selectionActions={selectionActions} {...draft}/>
 }
 /** The initiative description: selecting text offers "Ask agent" and "Create issue from selection", as in an issue description. */

@@ -1,3 +1,4 @@
+import { isOlderTimestamp as isDraftOlder } from './updated-at'
 import { ClientStorage } from './client-storage'
 import { localViewer } from './local-store-db'
 import type { Draft } from '@/types/flow'
@@ -119,12 +120,7 @@ export function draftFingerprint(input: DraftSaveInput) {
   return JSON.stringify(stable({ type: input.type, resourceId: input.resourceId, title: input.title ?? '', body: input.body, metadata: input.metadata ?? {} }))
 }
 
-export function isDraftOlder(current?: string, updatedAt?: string) {
-  if (!current || !updatedAt) return false
-  const delta = Date.parse(updatedAt) - Date.parse(current)
-  const fraction = (time: string) => (time.match(/\.(\d+)/)?.[1] ?? '').padEnd(9, '0')
-  return delta === 0 ? fraction(updatedAt) > fraction(current) : delta > 0
-}
+export { isDraftOlder }
 
 function pristine(generation: Generation) {
   return !generation.id && !generation.wanted && !generation.inflight && !generation.uncertainCreate
