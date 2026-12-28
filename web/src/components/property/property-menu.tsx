@@ -292,8 +292,10 @@ export function PropertyMenu({ label, value, icon, options: sourceOptions, onCha
     const previous = focusedRow.current
     if (!previous || (open && previous.isConnected)) return
     focusedRow.current = null
-    if (open && previous.id && document.activeElement === document.body) {
-      document.getElementById(previous.id)?.focus({ preventScroll: true })
+    if (open && document.activeElement === document.body) {
+      const replacement = previous.id ? document.getElementById(previous.id) : null
+      const target = replacement ?? commandInputRef.current
+      target?.focus({ preventScroll: true })
     }
   })
   const noProject = projectOptions.filter(option => !option.id)

@@ -510,3 +510,17 @@ it.each(['Labels', 'Milestone', 'Status'])('counts the %s create row after a bro
   expect(create).toHaveAttribute('aria-posinset', '82')
   expect(create).toHaveAttribute('aria-setsize', '82')
 })
+
+it('returns to search without scrolling when the focused label disappears', () => {
+  const menu = (count: number) => <I18nProvider><PropertyMenu label="Labels" multiple options={projects.slice(0, count)}/></I18nProvider>
+  const view = render(menu(81))
+  fireEvent.click(screen.getByRole('combobox'))
+  const input = screen.getByRole('textbox')
+  const row = screen.getByText('Project 80').closest('button')!
+  act(() => row.focus())
+  const focus = vi.spyOn(input, 'focus')
+  view.rerender(menu(80))
+  expect(input).toHaveFocus()
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true })
+  expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toHaveTextContent('Project 79')
+})
