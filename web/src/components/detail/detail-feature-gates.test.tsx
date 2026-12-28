@@ -349,3 +349,31 @@ it('keeps copy success and reports one edit error for the detail branch shortcut
     expect(error).toHaveBeenCalledExactlyOnceWith('Could not update issue')
   } finally { success.mockRestore(); error.mockRestore() }
 })
+
+it('uses the newest untouched issue title while focused', async () => {
+  const { props, view } = titlePane()
+  const page = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => field.focus())
+  page.rerender(view({ ...props.issue, title: 'Renamed' }))
+  expect(field).toHaveTextContent('Renamed')
+  act(() => field.blur())
+  expect(props.onUpdate).not.toHaveBeenCalled()
+})
+
+it('cancels unsent issue title typing on Escape', async () => {
+  const { props, view } = titlePane()
+  const page = render(view())
+  const field = await screen.findByLabelText('Issue title') as HTMLElement & { editor: Editor }
+  act(() => { field.focus(); field.editor.commands.insertContent('Local ') })
+  page.rerender(view({ ...props.issue, title: 'Latest' }))
+  expect(field).toHaveTextContent('Local')
+  fireEvent.keyDown(field, { key: 'Escape' })
+  expect(field).toHaveTextContent('Latest')
+  expect(field).not.toHaveFocus()
+  await act(async () => { await flushBeforeSessionEnd() })
+  expect(props.onUpdate).not.toHaveBeenCalled()
+  act(() => { field.focus(); field.editor.commands.setContent('Next') })
+  await act(async () => field.blur())
+  expect(props.onUpdate).toHaveBeenCalledExactlyOnceWith({ title: 'Next' })
+})
