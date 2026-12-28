@@ -57,3 +57,69 @@ for (const [Page, save, label, body] of [
     expect(save).toHaveBeenCalledTimes(1)
   })
 }
+
+for (const [Page, save, label, key] of [
+  [WelcomeMessageSettingsPage, updateWorkspacePreferences, 'Welcome message title', 'welcomeMessageTitle'],
+  [WelcomeMessageSettingsPage, updateWorkspacePreferences, 'Welcome message content', 'welcomeMessage'],
+  [CodingToolsSettingsPage, updateUserSettings, 'Custom link URL', 'customDeepLinkUrlTemplate'],
+  [CodingToolsSettingsPage, updateUserSettings, 'Prompt template', 'codingPromptTemplate'],
+] as const) {
+  const mine = 'https://mine.test'
+  const peer = 'https://peer.test'
+  const data = makeBootstrap()
+  const page = (value: string, workspace = data.workspace) => {
+    const current = {
+      ...data, workspace, workspaceSettings: { ...data.workspaceSettings, [key]: value },
+      userSettings: { [data.viewer.id]: { enabledCodingTools: ['customUrl'], [key]: value } as UserSettings },
+    }
+    return <I18nProvider><MemoryRouter><Page data={current} onBack={vi.fn()} onReload={vi.fn()}/></MemoryRouter></I18nProvider>
+  }
+  const change = (input: HTMLElement, value: string) => {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+  }
+  it(`${label} sends refused text again only after another edit`, async () => {
+    vi.mocked(save).mockRejectedValueOnce(new Error('Refused'))
+    const { rerender } = render(page(''))
+    const input = screen.getByLabelText(label)
+    change(input, mine)
+    await act(async () => input.blur())
+    rerender(page(peer))
+    expect(input).toHaveValue(mine)
+    await act(async () => { input.focus(); input.blur() })
+    expect(save).toHaveBeenCalledOnce()
+    change(input, mine + '/edit')
+    await act(async () => input.blur())
+    expect(save).toHaveBeenCalledTimes(2)
+  })
+  it.each([true, false])(`${label} preserves a reversal, early blur %s`, async early => {
+    let finish!: () => void
+    vi.mocked(save).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }) as never)
+    const { rerender } = render(page(''))
+    const input = screen.getByLabelText(label)
+    change(input, mine)
+    act(() => input.blur())
+    change(input, '')
+    if (early) act(() => input.blur())
+    expect(save).toHaveBeenCalledOnce()
+    await act(async () => finish())
+    rerender(page(mine))
+    expect(input).toHaveValue('')
+    if (!early) await act(async () => input.blur())
+    expect(vi.mocked(save).mock.calls.map(call => call[0])).toEqual([{ [key]: mine }, { [key]: '' }])
+    rerender(page(''))
+    rerender(page(peer))
+    expect(input).toHaveValue(peer)
+  })
+  if (key === 'customDeepLinkUrlTemplate') it('follows another tab after a trimmed link save without resending', async () => {
+    const { rerender } = render(page(''))
+    const input = screen.getByLabelText(label)
+    change(input, mine + ' ')
+    await act(async () => input.blur())
+    rerender(page(mine))
+    rerender(page(peer))
+    await act(async () => { input.focus(); input.blur() })
+    expect(save).toHaveBeenCalledExactlyOnceWith({ customDeepLinkUrlTemplate: mine }, data.workspace.urlKey)
+    expect(input).toHaveValue(peer)
+  })
+}

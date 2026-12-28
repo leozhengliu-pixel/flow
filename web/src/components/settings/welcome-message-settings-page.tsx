@@ -1,6 +1,5 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
-import { useServerDraft } from '@/hooks/use-server-draft'
-import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { useSettingsText } from './use-settings-text'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { toast } from '@/lib/toast'
@@ -32,13 +31,7 @@ export function WelcomeMessageSettingsPage({
   const navigate = useNavigate()
   const onOpenInbox = () => navigate(inboxPath(data.workspace.urlKey))
   const settings = data.workspaceSettings
-  const [title, setTitle] = useServerDraft(settings.welcomeMessageTitle ?? '')
-  const [content, setContent] = useServerDraft(settings.welcomeMessage ?? '')
   const [sending, setSending] = useState(false)
-  useResetOnChange([data.workspace.id, data.viewer.id], () => {
-    setTitle(settings.welcomeMessageTitle ?? '')
-    setContent(settings.welcomeMessage ?? '')
-  })
   const save = async (patch: Parameters<typeof updateWorkspacePreferences>[0], success?: string) => {
     try {
       await updateWorkspacePreferences(patch)
@@ -46,8 +39,12 @@ export function WelcomeMessageSettingsPage({
       if (success) toast.success(t(success))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save welcome message'))
+      return false
     }
   }
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id])
+  const title = useSettingsText(settings.welcomeMessageTitle ?? '', scope, text => save({ welcomeMessageTitle: text }))
+  const content = useSettingsText(settings.welcomeMessage ?? '', scope, text => save({ welcomeMessage: text }))
   const editor = data.users.find(user => user.id === settings.welcomeMessageEditedById)
   const sendTest = async () => {
     setSending(true)
@@ -88,11 +85,9 @@ export function WelcomeMessageSettingsPage({
             className="welcome-message-editor__title"
             maxLength={200}
             placeholder={t('Welcome to {workspace}').replace('{workspace}', () => data.workspace.name)}
-            value={title}
-            onChange={event => setTitle(event.target.value)}
-            onBlur={() => {
-              if (title !== (settings.welcomeMessageTitle ?? '')) void save({ welcomeMessageTitle: title })
-            }}
+            value={title.value}
+            onChange={event => title.onChange(event.target.value)}
+            onBlur={title.onBlur}
           />
           <textarea
             aria-label={t('Welcome message content')}
@@ -100,11 +95,9 @@ export function WelcomeMessageSettingsPage({
             maxLength={4000}
             placeholder={t('Share a greeting, team norms, or links to help new members get started…')}
             rows={8}
-            value={content}
-            onChange={event => setContent(event.target.value)}
-            onBlur={() => {
-              if (content !== (settings.welcomeMessage ?? '')) void save({ welcomeMessage: content })
-            }}
+            value={content.value}
+            onChange={event => content.onChange(event.target.value)}
+            onBlur={content.onBlur}
           />
           {editor && settings.welcomeMessageEditedAt && (
             <p className="welcome-message-editor__meta">
@@ -122,7 +115,7 @@ export function WelcomeMessageSettingsPage({
           <button
             className="settings-action"
             type="button"
-            disabled={sending || !content.trim()}
+            disabled={sending || !content.value.trim()}
             onClick={() => void sendTest()}
           >
             {t('Send test notification')}

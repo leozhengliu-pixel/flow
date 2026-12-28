@@ -1,4 +1,4 @@
-import { useServerDraft } from "@/hooks/use-server-draft";
+import { useSettingsText } from "./use-settings-text";
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
@@ -490,7 +490,9 @@ function useTeamSettings(
           JSON.stringify(persisted[key as keyof TeamSettings]),
       ),
     ) as Partial<TeamSettings>;
-    if (!Object.keys(changed).length) return;
+    if (Object.keys(changed).length) await saveText(changed);
+  };
+  const saveText = async (changed: Partial<TeamSettings>) => {
     const previous = settings;
     setSettings({ ...settings, ...changed });
     try {
@@ -501,9 +503,10 @@ function useTeamSettings(
     } catch (error) {
       setSettings(previous);
       toast.error(t(message(error)));
+      return false;
     }
   };
-  return { settings, setSettings, save };
+  return { settings, save, saveText };
 }
 
 function TeamOverview({
@@ -840,7 +843,6 @@ function GeneralSettings({
   const initial =
     data.teamSettings?.[team.id] ?? defaultTeamSettings(team.id, data.states);
   const [settings, setSettings] = useState(initial);
-  const [identifier, setIdentifier] = useServerDraft(team.key);
   const [icon, setIcon] = useState(team.icon || "Team");
   const [color, setColor] = useState(team.color);
   useResetOnChange(
@@ -864,15 +866,12 @@ function GeneralSettings({
     refreshAfterConfirmedWrite(onReload);
   };
   const save = async (
-    patch: Partial<TeamSettings> & { identifier?: string },
+    patch: Partial<TeamSettings>,
   ) => {
     const persisted = data.teamSettings?.[team.id] ?? initial;
     const changed = Object.fromEntries(
       Object.entries(patch).filter(([key, value]) =>
-        key === "identifier"
-          ? !Object.is(value, team.key)
-          : JSON.stringify(value) !==
-            JSON.stringify(persisted[key as keyof TeamSettings]),
+        JSON.stringify(value) !== JSON.stringify(persisted[key as keyof TeamSettings]),
       ),
     ) as Partial<TeamSettings> & { identifier?: string };
     if (!Object.keys(changed).length) return;
@@ -882,6 +881,7 @@ function GeneralSettings({
     toast.error(message(error));
     throw error;
   };
+  const identifier = useSettingsText(team.key, team.id, value => writeSettings({ identifier: value }).catch(error => { toast.error(message(error)); return false }));
   const saveVisual = async ({
     icon: nextIcon,
     color: nextColor,
@@ -925,16 +925,8 @@ function GeneralSettings({
         <InputRow
           title="Identifier"
           description="Used in issue IDs"
-          value={identifier}
-          onChange={(value) =>
-            setIdentifier(
-              value
-                .toUpperCase()
-                .replace(/[^A-Z0-9]/g, "")
-                .slice(0, 5),
-            )
-          }
-          onCommit={(value) => save({ identifier: value })}
+          {...identifier}
+          onChange={value => identifier.onChange(value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 5))}
         />
       </TeamSection>
       <TeamSection
@@ -1439,13 +1431,13 @@ function SlackSettings({
   const { t } = useI18n();
   const navigate = useNavigate();
   const chat = useChatPlatform(data);
-  const { settings, save } = useTeamSettings(data, team, onReload);
+  const { settings, save, saveText } = useTeamSettings(data, team, onReload);
   const slack = data.integrationConnections.find(
     (item) =>
       item.provider.toLowerCase() === "slack" && item.status === "connected",
   );
-  const [channel, setChannel] = useServerDraft(data.teamSettings?.[team.id]?.slackChannelName ?? "");
-  useResetOnChange([data.workspace.id, data.viewer.id, team.id, slack?.id, chat.provider], () => setChannel(data.teamSettings?.[team.id]?.slackChannelName ?? ""));
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id, team.id, slack?.id, chat.provider]);
+  const channel = useSettingsText(data.teamSettings?.[team.id]?.slackChannelName ?? "", scope, value => saveText({ slackChannelName: value }), true);
   const choices = [
     ["projectUpdates", "New project update is posted"],
     ["issueCreated", "An issue is added to the team"],
@@ -1463,9 +1455,7 @@ function SlackSettings({
           <InputRow
             title="Connect a Slack channel"
             description="Connect a channel to broadcast notifications from this team, for example #engineering"
-            value={channel}
-            onChange={setChannel}
-            onCommit={(value) => save({ slackChannelName: value })}
+            {...channel}
           />
         ) : (
           <TeamRow
@@ -1484,7 +1474,7 @@ function SlackSettings({
         )}
       </TeamSection>
       <>
-        <TeamSection title="Notifications" disabled={!slack || !channel}>
+        <TeamSection title="Notifications" disabled={!slack || !channel.value}>
           {choices.map(([key, label]) => (
             <ToggleRow
               key={key}
@@ -2508,17 +2498,17 @@ function ProjectUpdatePromptSettings({
   onReload: () => Promise<void>;
 }) {
   const { t } = useI18n();
-  const { save } = useTeamSettings(data, team, onReload);
-  const [prompt, setPrompt] = useServerDraft(data.teamSettings?.[team.id]?.projectUpdatePrompt ?? "");
+  const { saveText } = useTeamSettings(data, team, onReload);
+  const prompt = useSettingsText(data.teamSettings?.[team.id]?.projectUpdatePrompt ?? "", team.id, value => saveText({ projectUpdatePrompt: value }), true);
   return (
     <TeamSection>
       <textarea
         className="team-prompt-textarea"
         aria-label={t("Project update prompt")}
         placeholder={t("Optional guidance...")}
-        value={prompt}
-        onChange={event => setPrompt(event.target.value)}
-        onBlur={() => void save({ projectUpdatePrompt: prompt })}
+        value={prompt.value}
+        onChange={event => prompt.onChange(event.target.value)}
+        onBlur={prompt.onBlur}
       />
     </TeamSection>
   );
@@ -3591,29 +3581,23 @@ function InputRow({
   description,
   value,
   onChange,
-  onCommit,
+  onBlur,
 }: {
   title: string;
   description?: string;
   value: string;
   onChange: (value: string) => void;
-  onCommit: (value: string) => void | Promise<void>;
+  onBlur: () => void;
 }) {
   const { t } = useI18n();
-  const initialOnFocus = useRef(value);
   return (
     <TeamRow title={title} description={description}>
       <input
         aria-label={t(title)}
         className="settings-input"
         value={value}
-        onFocus={() => {
-          initialOnFocus.current = value;
-        }}
         onChange={(event) => onChange(event.target.value)}
-        onBlur={() => {
-          if (value !== initialOnFocus.current) void onCommit(value);
-        }}
+        onBlur={onBlur}
       />
     </TeamRow>
   );

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { expect, it, vi } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { toast } from '@/lib/toast'
 import { updateStructuredTeamSettings, updateTeam } from '@/lib/api'
 import { makeBootstrap } from '@/test/fixtures'
@@ -188,4 +188,57 @@ it('keeps the project update prompt through a fresh team snapshot and an earlier
   rerender(page('', 'other'))
   expect(screen.getByLabelText('Project update prompt')).toHaveValue('')
   expect(save).toHaveBeenCalledOnce()
+})
+
+it.each(['general', 'ai-updates'] as const)('orders a %s correction after its pending save', async section => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals(); vi.clearAllMocks() })
+  const data = makeBootstrap({ viewerRole: 'admin', teamSettings: {}, teamMembers: [], emailIntakeAddresses: [] })
+  const team = data.teams[0]
+  const general = section === 'general'
+  const key = general ? 'identifier' : 'projectUpdatePrompt'
+  const settings = (projectUpdatePrompt: string) => ({ projectUpdatePrompt } as typeof data.teamSettings[string])
+  const page = (value: string) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: general ? {} : { [team.id]: settings(value) } }} team={{ ...team, key: value }}
+    section={section} onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const save = vi.mocked(updateStructuredTeamSettings).mockReset()
+  let finish!: () => void
+  save.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(settings('DEF')) }))
+    .mockResolvedValueOnce(settings('ABC'))
+  const { rerender } = render(page('ABC'))
+  const field = screen.getByLabelText(general ? 'Identifier' : 'Project update prompt')
+  for (const value of ['DEF', 'ABC']) {
+    field.focus()
+    fireEvent.change(field, { target: { value } })
+    act(() => field.blur())
+  }
+  expect(save).toHaveBeenCalledOnce()
+  await act(async () => finish())
+  rerender(page('DEF'))
+  expect(field).toHaveValue('ABC')
+  expect(save.mock.calls).toEqual([[team.id, { [key]: 'DEF' }], [team.id, { [key]: 'ABC' }]])
+})
+
+it('adopts a normalized team prompt and keeps a refused edit without resubmitting', async ({ onTestFinished }) => {
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  onTestFinished(() => { error.mockRestore(); vi.clearAllMocks() })
+  const data = makeBootstrap()
+  const team = data.teams[0]
+  const settings = (projectUpdatePrompt: string) => ({ projectUpdatePrompt } as typeof data.teamSettings[string])
+  const page = (value: string) => <MentionShell data={data}><TeamWorkflowSettings
+    data={{ ...data, teamSettings: { [team.id]: settings(value) } }} team={team}
+    section="ai-updates" onReload={vi.fn()} onNavigate={vi.fn()}/></MentionShell>
+  const save = vi.mocked(updateStructuredTeamSettings).mockReset().mockResolvedValueOnce(settings('Mine')).mockRejectedValueOnce(new Error('Refused'))
+  const { rerender } = render(page('Initial'))
+  const input = screen.getByLabelText('Project update prompt')
+  for (const value of ['Mine ', 'Another']) {
+    input.focus()
+    fireEvent.change(input, { target: { value } })
+    await act(async () => input.blur())
+    if (value === 'Mine ') rerender(page('Mine'))
+    rerender(page('Peer ' + value))
+    await act(async () => { input.focus(); input.blur() })
+    expect(input).toHaveValue(value === 'Mine ' ? 'Peer Mine ' : 'Another')
+  }
+  expect(save.mock.calls.map(([, patch]) => patch.projectUpdatePrompt)).toEqual(['Mine', 'Another'])
 })

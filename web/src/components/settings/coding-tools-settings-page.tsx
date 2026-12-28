@@ -1,6 +1,5 @@
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
-import { useServerDraft } from '@/hooks/use-server-draft'
-import { useResetOnChange } from '@/hooks/use-reset-on-change'
+import { useSettingsText } from './use-settings-text'
 import { toast } from '@/lib/toast'
 
 import { useI18n } from '@/i18n/i18n'
@@ -25,25 +24,23 @@ export function CodingToolsSettingsPage({
   const { t } = useI18n()
   const settings = data.userSettings?.[data.viewer.id]
   const enabled = new Set(settings?.enabledCodingTools ?? [])
-  const [customLink, setCustomLink] = useServerDraft(settings?.customDeepLinkUrlTemplate ?? '')
-  const [prompt, setPrompt] = useServerDraft(settings?.codingPromptTemplate ?? '')
-  useResetOnChange([data.workspace.id, data.viewer.id], () => {
-    setCustomLink(settings?.customDeepLinkUrlTemplate ?? '')
-    setPrompt(settings?.codingPromptTemplate ?? '')
-  })
   const save = async (patch: Partial<UserSettings>) => {
     try {
       await updateUserSettings(patch, data.workspace.urlKey)
       refreshAfterConfirmedWrite(onReload)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : t('Could not save coding tools'))
+      return false
     }
   }
+  const scope = JSON.stringify([data.workspace.id, data.viewer.id])
+  const customLink = useSettingsText(settings?.customDeepLinkUrlTemplate ?? '', scope, text => save({ customDeepLinkUrlTemplate: text }), true)
+  const prompt = useSettingsText(settings?.codingPromptTemplate ?? '', scope, text => save({ codingPromptTemplate: text }))
   const toggle = (id: CodingToolId, on: boolean) => {
     const next = CODING_TOOLS.map(tool => tool.id).filter(toolId => (toolId === id ? on : enabled.has(toolId)))
     void save({ enabledCodingTools: next })
   }
-  const customLinkInvalid = customLink.trim() !== '' && !/^https?:\/\//i.test(customLink.trim())
+  const customLinkInvalid = customLink.value.trim() !== '' && !/^https?:\/\//i.test(customLink.value.trim())
   return (
     <div className="welcome-message-page">
       <SettingsCrumb onClick={onBack}>{t('Code & reviews')}</SettingsCrumb>
@@ -65,11 +62,11 @@ export function CodingToolsSettingsPage({
               aria-invalid={customLinkInvalid}
               className="welcome-message-editor__title"
               placeholder="https://example.com/new?prompt={{prompt}}"
-              value={customLink}
-              onChange={event => setCustomLink(event.target.value)}
+              value={customLink.value}
+              onChange={event => customLink.onChange(event.target.value)}
               onBlur={() => {
                 if (customLinkInvalid) toast.error(t('The link must start with http:// or https://'))
-                else if (customLink.trim() !== (settings?.customDeepLinkUrlTemplate ?? '')) void save({ customDeepLinkUrlTemplate: customLink.trim() })
+                else customLink.onBlur()
               }}
             />
             <p className="welcome-message-editor__meta">
@@ -86,11 +83,9 @@ export function CodingToolsSettingsPage({
             maxLength={8000}
             placeholder={DEFAULT_CODING_PROMPT_TEMPLATE}
             rows={6}
-            value={prompt}
-            onChange={event => setPrompt(event.target.value)}
-            onBlur={() => {
-              if (prompt !== (settings?.codingPromptTemplate ?? '')) void save({ codingPromptTemplate: prompt })
-            }}
+            value={prompt.value}
+            onChange={event => prompt.onChange(event.target.value)}
+            onBlur={prompt.onBlur}
           />
           <p className="welcome-message-editor__meta">
             {t('Used by Copy as prompt and when opening an issue in a coding tool. Variables:')}{' '}
