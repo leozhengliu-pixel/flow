@@ -1,5 +1,5 @@
 import { draftCleanup, issueDraft, issueDraftPrefix, issueDraftSession } from '@/lib/composer-drafts'
-import { useLatestRef } from '@/hooks/use-latest-ref'
+import { useLatestRef, useStableCallback } from '@/hooks/use-latest-ref'
 import { useLocalDraftSave } from '@/hooks/use-local-draft-save'
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from 'react'
 import { assigneeMenuOptions } from '@/components/issue/assignee-menu-options'
@@ -136,7 +136,11 @@ export function CreateIssueDialog(props: CreateIssueDialogProps) {
   if (opening.open !== props.open) setOpening({ open: props.open, id: opening.id + (props.open ? 1 : 0) })
   return <IssueDialogForViewer key={issueDraftPrefix(props.data.viewer.id, props.data.workspace.id) + opening.id} {...props}/>
 }
-function IssueDialogForViewer({ suspended, data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange, onUpload, onUploadError, open }: CreateIssueDialogProps) {
+function IssueDialogForViewer({ suspended, data, draftId, initialContext, initialExpanded = false, initialProjectId, initialProjectMilestoneId, initialTeamId, initialStateId, initialTemplateId, onCreate, onCreateLabel, onDraftDeleted, onDraftSaved, onOpenChange: changeVisibility, onUpload, onUploadError, open }: CreateIssueDialogProps) {
+  // Only the front composer can pop its layer. A covered save may finish first.
+  const [finished, setFinished] = useState(false)
+  const onOpenChange = useStableCallback((next: boolean) => !next && suspended ? setFinished(true) : changeVisibility(next))
+  useLayoutEffect(() => { if (finished && open && !suspended) changeVisibility(false) }, [changeVisibility, finished, open, suspended])
   const phone = usePhoneLayout()
   const { t, locale } = useI18n()
   // "Auto-assign to self" (Settings › Preferences) is off by default, so a new issue starts unassigned.
@@ -710,11 +714,11 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
       editor.view.focus()
     })
   }
-  const dialogOpen = open && !submissionHidden && !suspended
+  const dialogOpen = open && !finished && !submissionHidden && !suspended
   const createMotionRef = useCreateMotion(dialogOpen);
   const descriptionPreview = <div className={styles.descriptionField} aria-hidden="true"><div className="tiptap description-editor"><p className={description?.markdown ? undefined : 'is-editor-empty'} data-placeholder={t('Add description...')}>{description?.markdown}</p></div></div>
   return <Dialog.Root open={dialogOpen} onOpenChange={changeOpen}>
-    {!submissionHidden && !suspended && <Dialog.Portal>
+    {!finished && !submissionHidden && !suspended && <Dialog.Portal>
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
       <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onFocusCapture={event => {
           if (event.currentTarget.contains(event.target)) returnControl.current = event.target.getAttribute('aria-label')

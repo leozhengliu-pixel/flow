@@ -511,3 +511,29 @@ it('cancels the pending command menu on Escape and reuses the loaded menu on the
     expect(load).toHaveBeenCalledOnce()
   } finally { DeferredMenu = undefined; vi.doUnmock('@/components/command/command-menu') }
 })
+
+it('keeps the front issue and its file when a suspended issue finishes saving', async () => {
+  realComposer = true
+  customerCommands = true
+  try {
+    await openIssueWorkspace()
+    let finish!: (issue: Issue) => void
+    const create = vi.spyOn(api, 'createIssue').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await act(async () => { window.dispatchEvent(new CustomEvent('flow-create-issue-from-selection', { detail: { text: 'Earlier issue', teamId: 'team-1' } })) })
+    fireEvent.click(screen.getByRole('button', { name: 'Create issue' }))
+    expect(create).toHaveBeenCalledOnce()
+    fireEvent.keyDown(screen.getByRole('combobox', { name: /^Change priority/ }), { key: 'k', metaKey: true })
+    await act(async () => { fireEvent.click(screen.getByText('Issue command')) })
+    const title = screen.getByLabelText('Issue title') as HTMLElement & { editor: import('@tiptap/core').Editor }
+    act(() => { title.editor.commands.setContent('Next issue') })
+    fireEvent.change(document.querySelector<HTMLInputElement>('input[type=file]')!, { target: { files: [file] } })
+    expect(screen.getByText(file.name)).toBeVisible()
+    await act(async () => finish(makeIssue({ id: 'earlier', identifier: 'TST-5', title: 'Earlier issue' })))
+    expect(screen.queryByLabelText('Issue title')).toHaveTextContent('Next issue')
+    expect(screen.getByText(file.name)).toBeVisible()
+    fireEvent.keyDown(title, { key: 'Escape' })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Discard' })) })
+    await waitFor(() => expect(screen.queryByLabelText('Issue title')).toBeNull())
+    expect(screen.queryByText('Earlier issue', { selector: '[contenteditable]' })).toBeNull()
+  } finally { realComposer = false; customerCommands = false; vi.restoreAllMocks() }
+})
