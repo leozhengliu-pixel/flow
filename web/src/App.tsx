@@ -947,6 +947,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   const requestedWorkspaceKey = "workspaceSlug" in route ? route.workspaceSlug : "";
   useEffect(() => localStoreShadow.navigate(session?.user.id, requestedWorkspaceKey), [localStoreShadow, location.pathname, requestedWorkspaceKey, session?.user.id]);
   const [aboveIssue, setAboveIssue] = useState<"agent" | "release" | "page">();
+  const [pageIssueDepth, setPageIssueDepth] = useState(0);
   const [issueLayers, setIssueLayers] = useState<{ context?: MyIssuesCreateContext; expanded: boolean }[]>([]);
   const createPresent = useExitPresence(createOpen);
   const changeCreateOpen = useCallback((open: boolean) => {
@@ -6122,12 +6123,15 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
     setIssueLayers(layers => [...layers, { context, expanded }]);
   };
   const commandCreatePage = (path: string) => {
-    if (createOpen) setAboveIssue("page");
+    if (createOpen) {
+      setAboveIssue("page");
+      setPageIssueDepth(issueLayers.length);
+    }
     navigateTo(path);
   };
   // Keep each draft mounted across route loads. Only the front dialog owns a focus trap.
   const covered = route.kind === "settings" || route.kind === "new-team"
-    || (aboveIssue === "page" && (creatingFromRoute || route.kind === "workspace-views-new"))
+    || (aboveIssue === "page" && issueLayers.length <= pageIssueDepth && (creatingFromRoute || route.kind === "workspace-views-new"))
     || (aboveIssue === "release" && !!releaseComposer) || (aboveIssue === "agent" && !!floatingAgentOpen);
   const issueComposer = (
     <Suspense fallback={null}>

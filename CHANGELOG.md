@@ -18,6 +18,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Mention and property menus wait for text composition to finish before accepting a choice.
 - Replies in an existing Agent chat keep the unsent text of a new chat.
 - Commands opened from New issue return to the draft and its previous control when closed.
+- A new issue opened from a customer dialog takes focus above the customer draft.
 - Agent shortcuts follow keyboard focus and remain available while the pointer is over the message field.
 - Cmd+K waits for every selected issue before changing labels or subscribers and offers Retry if loading fails.
 - Inbox keeps a separate draft and health choice for each project and initiative as you switch between notifications.
