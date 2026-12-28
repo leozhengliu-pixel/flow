@@ -1,4 +1,5 @@
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints'
+import { MemoryRouter } from 'react-router-dom'
 import type { ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -6,13 +7,15 @@ import { VirtuosoMockContext } from 'react-virtuoso'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { toast } from '@/lib/toast'
-import { applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { MyIssuesPage } from '@/components/my-issues/my-issues-page'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { applyLabelStateRename, applyRealtimePatch } from '@/store/apply-realtime-patch'
 import * as surface from './issue-explorer-surface'
 import { MyIssuesFilterMenu } from '@/components/my-issues/my-issues-filter-menu'
 import * as api from '@/lib/api'
 import { clearPagedIssueListCache } from './paged-issue-list-cache'
 import { backlog, started, label, project, viewer, makeBootstrap, makeIssue } from '@/test/fixtures'
-import type { BootstrapData, SavedView } from '@/types/flow'
+import type { BootstrapData, IssueLabel, RealtimeEvent, SavedView } from '@/types/flow'
 import type { MyIssuesDisplayOptions } from '@/components/my-issues/my-issues-surface'
 import * as issueList from '@/components/my-issues/my-issues-list'
 import { getCommandContext } from '@/components/command/command-context'
@@ -315,6 +318,41 @@ describe('complete issue grouping', () => {
     expect(update({ viewerRole: 'guest' }).assignee.map(option => option.id)).not.toContain(agent.id)
   })
 
+  it.each(['workspace', 'assigned'])('keeps a realtime rename through a delayed add-label reply in the %s list', async scope => {
+    const list = vi.spyOn(issueList, 'MyIssuesList')
+    const requests = vi.spyOn(globalThis, 'fetch')
+    onTestFinished(() => { list.mockRestore(); requests.mockRestore() })
+    const props = () => list.mock.lastCall![0]
+    const row = () => props().groups.flatMap(group => group.issues)[0]
+    const berry = { ...label, name: 'Berry', groupId: undefined }
+    const item = makeIssue({ version: 1, labels: [] })
+    const data = makeBootstrap({ issues: [item], labels: [berry], teamSettings: {}, issueSlas: [], slaRules: [] })
+    const saved = { ...item, version: 2, updatedAt: '2026-12-22T16:00:00Z', labels: [{ ...berry }] }
+    let finish!: () => void
+    const onUpdateIssue = vi.fn(async () => {
+      await new Promise<void>(resolve => { finish = resolve })
+      model.noteIssueReply(saved, data)
+      return saved
+    })
+    const view = (snapshot: BootstrapData) => scope === 'workspace' ? page(snapshot, { onUpdateIssue }) :
+      <MemoryRouter><I18nProvider><TooltipProvider><MyIssuesPage data={snapshot} onOpenIssue={vi.fn()} onDeleteIssues={vi.fn()}
+        onUpdateIssue={onUpdateIssue} onUpdateIssues={vi.fn()}/></TooltipProvider></I18nProvider></MemoryRouter>
+    const { rerender } = render(view(data))
+    await act(async () => { props().onPropertyChange!(row(), 'labels', [berry.id]) })
+    expect(onUpdateIssue).toHaveBeenCalledExactlyOnceWith(item.id, { labelIds: [berry.id] })
+    expect(row().labels).toEqual([berry])
+    const optimistic = { ...data, issues: [{ ...item, updatedAt: '2026-12-22T15:59:59Z', labels: [berry] }] }
+    const rename: RealtimeEvent & { payload: { label: IssueLabel } } = {
+      type: 'label.updated', id: 'rename', actorId: 'other', createdAt: saved.updatedAt,
+      aggregateId: berry.id, payload: { label: { ...berry, name: 'Blueberry' } },
+    }
+    rerender(view(applyLabelStateRename(optimistic, rename)))
+    expect.soft(row().labels?.[0].name).toBe('Blueberry')
+    await act(async () => finish())
+    expect.soft(row()).toMatchObject({ version: 2, labels: [{ id: berry.id, name: 'Blueberry' }] })
+    expect(screen.queryByLabelText('Change labels. Blueberry selected')).toBeVisible()
+    expect(requests).not.toHaveBeenCalled()
+  })
 
   it.each(['before', 'after'])('drops a restored override when a newer row arrives %s the second failure', async timing => {
     const list = vi.spyOn(issueList, 'MyIssuesList')

@@ -66,6 +66,20 @@ function displayEntry<T extends { id: string; name: string; deleted?: boolean; c
   const next = directory.get(item.id)
   return !next?.name || next.deleted || next === item || beforeRequest.get(item) === next || (next.name === item.name && next.color === item.color && next.type === item.type && next.groupId === item.groupId && next.displayName === item.displayName && next.avatarUrl === item.avatarUrl) ? item : next
 }
+
+// Overrides can outlive the directory that supplied the optimistic edit or reply.
+export function displayRowOverrides(rows: Map<string, MyIssuesRowData>, labels: BootstrapData['labels']) {
+  if (!rows.size || !labels?.length) return rows
+  const directory = new Map(labels.map(label => [label.id, label]))
+  const result = new Map(rows)
+  for (const [id, row] of rows) {
+    if (row.labels?.some(label => displayEntry(label, directory) !== label)) {
+      result.set(id, { ...row, labels: row.labels.map(label => displayEntry(label, directory)) })
+    }
+  }
+  return result
+}
+
 export function currentIssueDisplay(issue: Issue, data: BootstrapData): Issue {
   const { labels, users, states, teams } = explorerDataIndex(data)
   const team = displayEntry(issue.team, teams)

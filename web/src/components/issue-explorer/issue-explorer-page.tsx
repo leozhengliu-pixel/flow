@@ -43,7 +43,7 @@ import { InsightHiddenNotice, SavedViewDetailsPanel, SavedViewInsightsPanel, typ
 import { confirmAction } from '@/components/ui/action-dialog-service'
 import type { ViewVisual } from '@/components/views/view-icon-picker'
 import {
-  ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions,
+  ISSUE_FILTER_LABELS, applyExplorerFilters, buildExplorerIssueGroups, createExplorerRowCache, displayRowOverrides, executeExplorerBulkAction, explorerBoardGroupUpdate, explorerBulkOptions,
   explorerUpdateForAction, explorerUpdateForProperty, issueToExplorerRow, optimisticExplorerRow,
   stateIdForExplorerGroup, teamEstimateChanges, withMapKey, withoutMapKey,
 } from './issue-explorer-model'
@@ -241,13 +241,14 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const [explorerRows] = useState(() => createExplorerRowCache())
   const hierarchyData = useMemo(() => scopedDisplay ? { ...data, issues: scopedDisplayResult.hierarchy } : data, [data, scopedDisplay, scopedDisplayResult.hierarchy])
   const trackStatusTime = display.properties.has('timeInStatus') || display.ordering === 'timeInStatus'
-  const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData, trackStatusTime).map((row, index) => rowOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, rowOverrides, visibleIssues, trackStatusTime])
+  const displayedOverrides = useMemo(() => displayRowOverrides(rowOverrides, data.labels), [rowOverrides, data.labels])
+  const baseRows = useMemo(() => explorerRows(visibleIssues, hierarchyData, trackStatusTime).map((row, index) => displayedOverrides.get(visibleIssues[index].id) ?? row), [hierarchyData, explorerRows, displayedOverrides, visibleIssues, trackStatusTime])
   const rows = useMemo(() => drillRows?.map(row => {
     const current = issuesById.get(row.id)
     return current && current.version > (row.version ?? 0)
       ? issueToExplorerRow(current, data.workspace.urlKey, data.issues, data) : row
   }) ?? baseRows, [baseRows, data, drillRows, issuesById])
-  const insightRows = useMemo(() => insightsOpen ? applyExplorerFilters(insightIssues, effectiveFilters, data).map(issue => rowOverrides.get(issue.id) ?? issueToExplorerRow(issue, data.workspace.urlKey,data.issues,data)) : [], [data, effectiveFilters, insightIssues, insightsOpen, rowOverrides])
+  const insightRows = useMemo(() => insightsOpen ? applyExplorerFilters(insightIssues, effectiveFilters, data).map(issue => displayedOverrides.get(issue.id) ?? issueToExplorerRow(issue, data.workspace.urlKey,data.issues,data)) : [], [data, effectiveFilters, insightIssues, insightsOpen, displayedOverrides])
   const activeInsightRows = useMemo(() => insightRows.filter(row => !row.archivedAt), [insightRows])
   const groups = useMemo(() => buildExplorerIssueGroups(rows, display, data, view, manualOrder), [data, display, manualOrder, rows, view])
   const summaryRows = useMemo(() => [...new Map(groups.flatMap(group => group.issues).map(row => [row.id, row])).values()], [groups])
