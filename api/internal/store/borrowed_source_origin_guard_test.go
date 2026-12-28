@@ -348,7 +348,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"delivery_context.go":              "8c9fd54810c7fee9bed4a6ba96b9308f1c6aad3bdd1e3d14a7a41d1d88770268",
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
-		"document_directory_read.go":       "ecd85f0962d6df00feec029910e78b24ecae0048d843ef6e08f0973e2bd66277",
+		"document_directory_read.go":       "8f5aca8f8bd3b435343fe1e355de192fdbc22b49c11cfc3b1fd673e2c7b5e0bb",
 		"document_read.go":                 "6f74b3b4c4e5735c821712d0dd52627e1a13cbf27d2f3c07a0baab9a2985ef30",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
@@ -390,7 +390,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// frames from its SQL snapshot and retain the caller's handoff rules.
 		// Document pages and label or initiative pages retain separate SQL bindings.
 		// Each borrows only the request transaction through output validation.
-		"resource_directory_read.go": "da61c4c86b063caece25172b1427261d3e9d730d2467c2591430e98196ef3217",
+		"resource_directory_read.go": "5af3e53e79397f4d0f0f570730465e13573e325727596a460ac50bfabd257ad8",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",

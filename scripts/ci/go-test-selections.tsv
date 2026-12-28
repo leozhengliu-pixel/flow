@@ -760,6 +760,7 @@ dialect	./cmd/server	TestDocumentListConnectionFilters
 dialect	./cmd/server	TestDocumentListDuringPeerLag
 dialect	./cmd/server	TestDocumentListHeaderFilters
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
+dialect	./cmd/server	TestDocumentListWithoutIndex
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentMetadataLateCheckpoint
 dialect	./cmd/server	TestDocumentMetadataPendingCheckpoint
@@ -879,6 +880,7 @@ dialect	./cmd/server	TestFallbackAuthorizationOutcomes
 dialect	./cmd/server	TestFamilyCloseActivityStatements
 dialect	./cmd/server	TestFamilyCloseCost
 dialect	./cmd/server	TestFamilyCloseDifferential
+dialect	./cmd/server	TestFamilyClosePeerScratch
 dialect	./cmd/server	TestFamilyCloseUsesLockedChild
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
@@ -4970,6 +4972,8 @@ dialect	./internal/store	TestScaleResourceDirectoryBodyGrowthAndFailure
 dialect	./internal/store	TestScaleResourceDirectoryFilterActorAndSearchOwnership
 dialect	./internal/store	TestScaleResourceDirectoryMemoAuthorityBoundaries
 dialect	./internal/store	TestScaleResourceDirectoryMemoSourcePrecedence
+dialect	./internal/store	TestScaleResourceDirectoryPermissionHandoff
+dialect	./internal/store	TestScaleResourceDirectoryPolicyWork
 dialect	./internal/store	TestScaleResourceDirectoryProjectedHandoff
 dialect	./internal/store	TestScaleResourceDirectorySnapshotAuthorityAndAdmission
 dialect	./internal/store	TestScaleResourceDirectorySourcesAndOwnership

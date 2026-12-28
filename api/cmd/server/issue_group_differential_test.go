@@ -299,6 +299,127 @@ func TestIssueGroupSecondPartRollback(t *testing.T) {
 	}
 }
 
+// A title edit forces the single-row path. Roll it back after measuring the
+// child's columns and old row so the status-only PATCH sees the same family.
+func peerFamilyRowPeak(t *testing.T, p *issueUpdatePeers, parent string) int {
+	t.Helper()
+	var columns, decode, writes int
+	stop := p.installed.ObserveMetadataWorkForTesting(func(_, requested int, refused bool) {
+		if refused || !calledFrom(".writeIssueRecordLocked") {
+			return
+		}
+		if calledFrom(".reserveIssueRecordColumns") {
+			columns = max(columns, requested)
+		}
+		if calledFrom(".reserveIssueRecordDecoding") {
+			decode = max(decode, requested)
+		}
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	w := p.send(ctx, p.peer, p.admin, "/api/issue-records/", parent, `{"stateId":"edit-next-done","expectedVersion":1,"title":"Closing"}`, func(q string) {
+		if strings.HasPrefix(q, "INSERT INTO issue_records(") {
+			writes++
+			if writes == 2 {
+				cancel()
+			}
+		}
+	})
+	stop()
+	// The old detail alone needs 16 copies of the escaped description.
+	// Only one decode remains after both columns and the first decode.
+	const descriptionWork = 16 * (1400*31 + 2)
+	if w.Code < 400 || writes != 2 || columns < descriptionWork || decode == 0 || decode >= descriptionWork {
+		t.Fatalf("single-row probe HTTP %d, writes %d, columns %d, decode %d", w.Code, writes, columns, decode)
+	}
+	return columns + 2*decode
+}
+
+func TestFamilyClosePeerScratch(t *testing.T) {
+	for _, mode := range []string{"held", "free"} {
+		t.Run(mode, func(t *testing.T) {
+			const child, parent = "a-child", "z-parent"
+			p := newIssueUpdatePeers(t)
+			p.childText = strings.Repeat("<p>OK</p>\n", 1400)
+			p.seed(t, "edit-next", [2]string{parent}, [2]string{child, parent})
+			peak := peerFamilyRowPeak(t, p, parent)
+			reader := replayLimitDB(t, &scaleDatabase{config: p.config})
+			defer reader.Close()
+			var raw []byte
+			if err := reader.QueryRow("SELECT data FROM issue_records WHERE workspace_key=? AND id=?", p.workspace, child).Scan(&raw); err != nil || len(raw) > 64<<10 {
+				t.Fatalf("stored child %d bytes: %v", len(raw), err)
+			}
+
+			repo := p.installed
+			limit := repo.MetadataWorkLimitForTesting()
+			trace := &issueGroupTrace{counts: map[string]int{}}
+			var release func()
+			var widths []int
+			var reserved, refused, full bool
+			stop := repo.ObserveMetadataWorkForTesting(func(held, requested int, denied bool) {
+				if requested > peak && calledFrom(".persistChanges") && !calledFrom(".writeIssueRecordBatch") {
+					reserved, refused = !denied, denied
+				}
+				if !denied && held+requested == limit && calledFrom(".syncApplicationTask") {
+					full = true
+				}
+			})
+			p.statement = func(q string, args []any) {
+				// The authority lock follows the callback and precedes history.
+				if mode == "held" && release == nil && calledFrom(".lockWriteAuthority") && calledFrom(".(*issueRowWrite).apply") {
+					var err error
+					release, err = repo.HoldMetadataWorkForTesting(limit - repo.MetadataWorkUsedForTesting() - peak)
+					if err != nil {
+						t.Errorf("hold concurrent work: %v", err)
+					}
+				}
+				if !calledFrom(".persistChanges") {
+					// The issue rows and task checks precede activity publication.
+					if release != nil && issueGroupSQL(q, args) == "activities" {
+						release()
+						release = nil
+					}
+					return
+				}
+				trace.observe(q, args)
+				switch issueGroupSQL(q, args) {
+				case "historyRead":
+					if !reserved && !refused {
+						t.Error("history read before scratch admission")
+					}
+				case "upsert":
+					widths = append(widths, len(args))
+				}
+			}
+			w := p.patch(t, p.peer, p.admin, parent, `{"stateId":"edit-next-done","expectedVersion":1}`, nil)
+			stop()
+			if release != nil {
+				release()
+			}
+			if w.Code != http.StatusOK {
+				t.Fatalf("close HTTP %d with single-row peak %d", w.Code, peak)
+			}
+			counts := trace.counts
+			if mode == "held" {
+				if !refused || !full || !reflect.DeepEqual(widths, []int{20, 20}) || counts["historyWrite"] != 2 {
+					t.Fatalf("scratch refused %t, task reached limit %t, upserts %v, counts %v", refused, full, widths, counts)
+				}
+			} else if !reserved || !reflect.DeepEqual(widths, []int{40}) || counts["historyRead"] != 1 || counts["historyWrite"] != 1 || counts["indexRead"] != 6 {
+				t.Fatalf("scratch admitted %t, upserts %v, counts %v", reserved, widths, counts)
+			}
+			for _, id := range []string{parent, child} {
+				var issue domain.Issue
+				if err := reader.QueryRow("SELECT data FROM issue_records WHERE workspace_key=? AND id=?", p.workspace, id).Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if json.Unmarshal(raw, &issue) != nil || issue.State.ID != "edit-next-done" || issue.Version != 2 || id == child && issue.Description != p.childText {
+					t.Fatalf("%s state %q version %d description length %d", id, issue.State.ID, issue.Version, len(issue.Description))
+				}
+			}
+		})
+	}
+}
+
 func TestFamilyCloseUsesLockedChild(t *testing.T) {
 	p := newIssueUpdatePeers(t)
 	const child, parent = "a-child", "z-parent"

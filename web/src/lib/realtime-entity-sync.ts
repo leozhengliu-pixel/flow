@@ -1,7 +1,8 @@
 import { ApiError } from '@/lib/api-client'
-import { retainCreatedDocumentBody, withCreatedDocumentLinks } from '@/lib/confirmed-write'
+import { retainCreatedDocumentBody, updatedMilestones, withCreatedDocumentLinks } from '@/lib/confirmed-write'
 import { retainProjectRead } from '@/lib/project-journal'
 import { deriveResourceCounts } from '@/lib/resource-counts'
+import { isOlderTimestamp } from '@/lib/updated-at'
 import { archiveProjectUpdateReminders, syncIssueProjectSummaries } from '@/lib/workspace-metadata-refresh'
 import type { BootstrapData, Comment, DocumentContentDraft, Draft, FlowDocument, Initiative, InitiativeUpdate, Project, ProjectUpdate, RealtimeEvent, Team } from '@/types/flow'
 
@@ -182,11 +183,12 @@ export function supersedingEntityKey(event: RealtimeEvent): string | undefined {
   return undefined
 }
 
-/** An incoming copy older than the held one: a lower version, else an earlier updatedAt. */
+/** Versions take precedence because timestamps can differ in precision. */
 function older(incoming: { version?: number; updatedAt?: string }, held: { version?: number; updatedAt?: string }): boolean {
-  if (typeof incoming.version === 'number' && typeof held.version === 'number' && incoming.version !== held.version) return incoming.version < held.version
-  const next = Date.parse(incoming.updatedAt ?? ''), previous = Date.parse(held.updatedAt ?? '')
-  return Number.isFinite(next) && Number.isFinite(previous) && next < previous
+  if (typeof incoming.version === 'number' && typeof held.version === 'number' && incoming.version !== held.version) {
+    return incoming.version < held.version
+  }
+  return isOlderTimestamp(incoming.updatedAt, held.updatedAt)
 }
 
 const list = <T,>(value: T[] | null | undefined): T[] => Array.isArray(value) ? value : []
@@ -310,7 +312,7 @@ export function upsertProject(current: BootstrapData, incoming: Project, archive
     if (older(project, held)) return archiveReminders ? archiveProjectUpdateReminders(current, incoming.id) : current
     const updated = projects.slice()
     // The issue count is the viewer's own (from their issue queries): the server leaves it out.
-    updated[index] = { ...project, issueCount: held.issueCount }
+    updated[index] = { ...project, milestones: updatedMilestones(held, project), issueCount: held.issueCount }
     next = { ...current, projects: updated }
   }
   next = deriveResourceCounts({ ...next, issues: syncIssueProjectSummaries(next.issues, project) })

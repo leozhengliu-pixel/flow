@@ -1,3 +1,4 @@
+import { summaryIssuesChanged } from '@/store/apply-realtime-patch'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { retryRead, transientReadFailure, type ReadPart } from '@/lib/read-retry'
 import { waitForVisibility } from '@/lib/wait-for-visibility'
@@ -16,10 +17,20 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
   const countScope = counts?.scope
   const reading = counts?.reading
   const { scope, onRemoval, pending } = summary ?? {}
+  const queueSummary = useRef<(source: 'revision' | 'patch') => void>(undefined)
+  const previous = useRef(summary)
+  useEffect(() => {
+    const before = previous.current
+    previous.current = summary
+    if (!before || !summary || before.scope !== scope || before.retry !== summary.retry) return
+    if (before.revision !== summary.revision) queueSummary.current?.('revision')
+    else if (before.issues && summary.issues && summaryIssuesChanged(before.issues, summary.issues)) queueSummary.current?.('patch')
+  }, [summary, scope])
   useEffect(() => {
     if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     let cleared = false
+    let awaitingRevision = false
     if (countScope) queueCounts.current = () => {
       if (timer !== undefined) return
       timer = setTimeout(() => {
@@ -28,8 +39,29 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         setRefresh(value => value + 1)
       }, 1000)
     }
-    const schedule = () => {
-      timer = setTimeout(() => { cleared = false; setRefresh(value => value + 1) }, 300)
+    let deadline: number | undefined
+    const run = () => {
+      clearTimeout(timer)
+      deadline = undefined
+      awaitingRevision = false
+      cleared = false
+      if (pending?.current) pending.current.schedule = run
+      else setRefresh(value => value + 1)
+    }
+    const schedule = (delay = 300) => {
+      clearTimeout(timer)
+      timer = setTimeout(run, deadline === undefined ? delay : Math.min(delay, deadline - Date.now()))
+    }
+    if (pending) queueSummary.current = source => {
+      // An off-cache edit announces its IDs before advancing the collection revision.
+      if (source === 'revision') {
+        if (!awaitingRevision) return run()
+        awaitingRevision = false
+        if (pending.current?.schedule === schedule) pending.current.schedule = undefined
+      }
+      if (cleared || pending.current?.schedule === run) return
+      deadline ??= Date.now() + 10_000
+      schedule(1100)
     }
     const invalidate = (event: Event) => {
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
@@ -40,30 +72,29 @@ export function useIssueQueryRefresh(workspaceKey: string, enabled: boolean, pat
         if (ids.length) return patch.current(ids)
       }
       if (queueCounts.current) return detail.force ? undefined : queueCounts.current()
-      // A repeated force starts no read, so cleared counts keep waiting for theirs.
-      if (detail.force && cleared) return
+      // Only a new generation supersedes a queued summary.
+      if (detail.force) return pending ? undefined : clearTimeout(timer)
       const removal = Boolean(onRemoval && detail.removedIssueIds?.length)
       if (removal) onRemoval?.current?.()
       // Edits after a removal keep its deadline; only another removal restarts it.
       if (cleared && !removal) return
-      clearTimeout(timer)
-      if (detail.force) return
       cleared = removal
-      // Let the current summary finish, then debounce a single refresh for edits it missed.
-      if (!removal && pending?.current) pending.current.schedule = schedule
+      awaitingRevision = !removal && Boolean(detail.issueIds?.length || detail.issueId)
+      if (removal) deadline = undefined
+      if (pending?.current) pending.current.schedule ??= schedule
       else schedule()
     }
     window.addEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
     return () => {
-      queueCounts.current = undefined
+      queueCounts.current = queueSummary.current = undefined
       window.removeEventListener(ISSUE_QUERY_INVALIDATED, invalidate)
       clearTimeout(timer)
     }
-  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval, pending, scope])
+  }, [enabled, workspaceKey, patch, countScope, reading, onRemoval, pending, scope, summary?.retry])
   return refresh
 }
 
-type SummaryRefresh = { scope: string; onRemoval: React.RefObject<(() => void) | undefined>; pending: React.RefObject<{ schedule?: () => void } | undefined> }
+type SummaryRefresh = { issues?: BootstrapData['issues']; revision?: number; retry: number; scope: string; onRemoval: React.RefObject<(() => void) | undefined>; pending: React.RefObject<{ schedule?: () => void } | undefined> }
 type FilterCounts = { reading: React.RefObject<boolean>; scope: string; issues: BootstrapData['issues']; revision?: number }
 
 type IssueGroupScope = Pick<BootstrapData, 'viewer' | 'workspace' | 'issueCollectionPaged' | 'issueCollectionRevision' | 'sync'>

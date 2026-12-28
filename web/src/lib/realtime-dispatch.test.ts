@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { applyLabelStateRename, applyRealtimePatch } from '@/store/apply-realtime-patch'
+import { applyLabelStateRename, applyRealtimePatch, onlyRemoteListIssues } from '@/store/apply-realtime-patch'
 import { makeBootstrap, makeIssue } from '@/test/fixtures'
 import type { RealtimeEvent } from '@/types/flow'
 
@@ -74,6 +74,25 @@ describe('classifyRealtimeEvent', () => {
 
 describe('applyRealtimePatch for server envelopes', () => {
   const paged = () => makeBootstrap({ issues: [issueA, issueB], issueCollectionPaged: true })
+
+  it('links teammate batches to individual edits until a local change or page fill', () => {
+    const initial = paged()
+    const batch = (actorId?: string) => event('issue.batch_updated', { actorId, payload: {
+      issueIds: [issueA.id, issueB.id], issues: [issueA, issueB],
+    } })
+    const apply = (data: typeof initial, change: RealtimeEvent) => {
+      const result = applyRealtimePatch(data, change)
+      if (!result.handled) throw Error('Expected issue patch')
+      return result.data
+    }
+    const single = event('issue.updated', { actorId: 'other', payload: { issue: issueA } })
+    const next = apply(apply(initial, single), batch('other'))
+    expect(onlyRemoteListIssues(initial.issues, apply(next, single).issues)).toBe(true)
+    const fill = { ...next, issues: [...next.issues, makeIssue({ id: 'page' })] }
+    for (const change of [fill, apply(next, batch(initial.viewer.id)), apply(next, batch())]) {
+      expect(onlyRemoteListIssues(next.issues, apply(change, batch('other')).issues)).toBe(false)
+    }
+  })
 
   it('drops a deleted issue together with its trashed sub-issues', () => {
     const result = applyRealtimePatch(paged(), event('issue.deleted', { aggregateId: 'issue-a', payload: { issueIds: ['issue-a', 'issue-b'] } }))

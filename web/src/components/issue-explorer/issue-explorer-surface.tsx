@@ -40,10 +40,11 @@ const SAVED_VIEW_VIRTUALIZATION_THRESHOLD = 40
 export type ViewEditorControls = { filterButton: ReactNode; displayButton: ReactNode; resourceTabs: ReactNode }
 
 export function IssueExplorerSurface({
-  children, scopeName, scopeHref, scopeTeam, activeView, viewHref, filters, filterBar, footer, viewEditor, viewEditorMode, draftName, draftPlaceholder, draftVisual, viewActions, displayOptions, detailsOpen, itemCount = 0,
+  children, viewSaving, scopeName, scopeHref, scopeTeam, activeView, viewHref, filters, filterBar, footer, viewEditor, viewEditorMode, draftName, draftPlaceholder, draftVisual, viewActions, displayOptions, detailsOpen, itemCount = 0,
   creatingView = false, favorite = false, filterActive = false, filterOpenSignal = 0, filterOptions, issueCountScope, insightsOpen = false, pendingView, refreshing = false, savedView, savedViews = [], savedViewHref, onAddView, onAdvancedFilter, onSavedViewSelect, onToggleFavorite, onFilterToggle, onDisplayOptionsChange, onDetailsOpenChange, onInsightsOpenChange, onNavigateView, onNewViewResourceChange, onOpenSidebar, onCreateIssue, displayMenuProps, resourceHeader, className, insightsLabel = 'view insights', teamFavorite = false, onToggleTeamFavorite, teamNotificationsHref,
 }: {
   children: ReactNode
+  viewSaving?: boolean
   scopeName: string
   scopeHref?: string
   scopeTeam?: Team
@@ -108,6 +109,7 @@ export function IssueExplorerSurface({
   const mode = pendingView ? 'view' : viewEditor && viewEditorMode === 'edit' && savedView ? 'edit' : creatingView || (viewEditor && viewEditorMode !== 'edit') ? 'create' : 'view'
   // The reference app: F opens the filter menu, ⇧V the display options.
   useEffect(() => {
+    if (viewSaving) return
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || event.repeat) return
       const target = event.target as HTMLElement | null
