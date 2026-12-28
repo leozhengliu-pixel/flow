@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { useServerDraft } from '@/hooks/use-server-draft'
 import { OverviewRecovery, useBlurDraft, useBlurText } from '@/hooks/use-blur-text'
@@ -363,7 +364,7 @@ const OverviewProjectRow = memo(function OverviewProjectRow({ project, inherited
     {projectColumns.map(property => property === 'health' ? <ProjectRowHealth key={property} project={project} known={hasUpdates}/>
       : property === 'priority' ? <span key={property}><PriorityIcon priority={project.priority} size={13}/>{project.priorityLabel}</span>
       : property === 'lead' ? <span key={property}>{project.lead ? <Avatar avatarUrl={project.lead.avatarUrl} id={project.lead.id} name={project.lead.displayName || project.lead.name}/> : ''}</span>
-      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph color={project.status.color} name={project.status.name} type={project.status.type}/><span>{project.status.name}</span></span>)}
+      : property === 'target' ? <span key={property}>{project.targetDate ? formatTarget(project.targetDate) : ''}</span> : <span key={property}><ProjectStatusGlyph color={project.status.color} name={project.status.name} type={project.status.type}/><StatusName projectStatus={project.status}/></span>)}
   </button>
 }, sameProjectRow)
 
@@ -408,7 +409,7 @@ function InitiativeOverview(props: Props & { update: (input: InitiativeMutationI
         onCreateReminder={props.onCreateReminder} onDelete={props.onDelete} onUpdate={props.onUpdate}/>
       <section aria-labelledby="initiative-projects" className="li-overview-list li-initiative-projects">
         <header><h2 id="initiative-projects">{t('Projects')}</h2>{linked.length > 0 && <><OverviewProjectDisplayMenu properties={projectProperties} onChange={setProjectProperties}/><AddProjectMenu initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button aria-label={t('Add a project')} className="li-overview-add" type="button"><Plus size={14}/></button>}/></>}</header>
-        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><span>{group.name}</span><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <OverviewProjectRow key={project.id} project={project} inherited={!initiative.projectIds.includes(project.id)} hasUpdates={props.data.issueCollectionPaged && !projectUpdates[project.id] ? undefined : Boolean(projectUpdates[project.id]?.length)} projectColumns={projectColumns} projectGrid={projectGrid} onOpenProject={openProject}/>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
+        {linked.length ? <div className="li-initiative-projects__list"><div className="li-project-columns" style={projectGrid}><button onClick={() => setProjectSort('name')} type="button">{t('Name')}</button>{projectColumns.map(property => property === 'lead' ? <span key={property}>{t('Lead')}</span> : <button key={property} onClick={() => setProjectSort(property as typeof projectSort)} type="button">{t(property === 'target' ? 'Target date' : titleCase(property))}</button>)}</div>{projectStatusGroups(linked).map(group => <div className="li-project-group" key={group.key}><button aria-expanded={!collapsedProjectGroups.has(group.key)} aria-label={t(collapsedProjectGroups.has(group.key) ? 'Expand group' : 'Collapse group')} type="button" onClick={() => setCollapsedProjectGroups(current => { const next = new Set(current); if (next.has(group.key)) next.delete(group.key); else next.add(group.key); return next })}><ChevronDown size={12} style={collapsedProjectGroups.has(group.key) ? { transform: 'rotate(-90deg)' } : undefined}/><ProjectStatusGlyph name={group.name} type={group.type}/><StatusName projectStatus={group}/><span className="li-project-group__count">{group.projects.length}</span></button>{!collapsedProjectGroups.has(group.key) && group.projects.map(project => <OverviewProjectRow key={project.id} project={project} inherited={!initiative.projectIds.includes(project.id)} hasUpdates={props.data.issueCollectionPaged && !projectUpdates[project.id] ? undefined : Boolean(projectUpdates[project.id]?.length)} projectColumns={projectColumns} projectGrid={projectGrid} onOpenProject={openProject}/>)}</div>)}</div> : <div className="li-projects-empty"><div className="li-projects-empty__art"><ProjectsPageEmptyIcon/></div><span className="li-projects-empty__text">{t('No projects in this initiative')}</span><AddProjectMenu align="start" initiative={initiative} projects={projects} onCreateNew={props.onCreateNewProject} onUpdate={update} trigger={<button className="li-projects-empty__add" type="button"><Plus size={14}/>{t('Add project to initiative')}</button>}/></div>}
       </section>
     </div>
     <EntityInlineComments state={inlineComments} entity={commentEntity} data={props.data} railOpen={props.sidePanelOpen || props.resolvedCommentsOpen} onReload={reloadComments}/>
@@ -741,8 +742,13 @@ function ProgressBreakdown({ linked, projectUpdates, tab, updateMissing }: { lin
     return <><div className="li-progress-summary"><strong>{updateMissing}</strong><span>{updateMissing === 1 ? 'project needs an update' : 'projects need updates'}</span></div><ProgressRows rows={counts}/></>
   }
   if (tab === 'status') {
-    const counts = [...new Set(linked.map(project => project.status.name))].map(label => ({ key: label, label, count: linked.filter(project => project.status.name === label).length }))
-    return <ProgressRows entity rows={counts}/>
+    const counts = new Map<string, { key: string; label: string; status: Project['status']; count: number }>()
+    for (const { status } of linked) {
+      const row = counts.get(status.name)
+      if (row) row.count++
+      else counts.set(status.name, { key: status.name, label: status.name, status, count: 1 })
+    }
+    return <ProgressRows rows={[...counts.values()]}/>
   }
   const counts = new Map<string, { key: string; label: string; count: number }>()
   for (const { lead } of linked) {
@@ -754,9 +760,9 @@ function ProgressBreakdown({ linked, projectUpdates, tab, updateMissing }: { lin
   return <ProgressRows entity rows={[...counts.values()]}/>
 }
 
-function ProgressRows({ rows, entity = false }: { rows: { key: string; label: string; count: number }[]; entity?: boolean }) {
+function ProgressRows({ rows, entity = false }: { rows: { key: string; label: string; status?: Project['status']; count: number }[]; entity?: boolean }) {
   const maximum = Math.max(...rows.map(item => item.count))
-  return <div className="li-progress-rows">{rows.map(row => <div key={row.key}><span data-i18n-ignore={entity ? '' : undefined}>{row.label}</span><i style={{ width: `${Math.max(8, row.count / maximum * 100)}%` }}/><small>{row.count}</small></div>)}</div>
+  return <div className="li-progress-rows">{rows.map(row => <div key={row.key}>{row.status ? <StatusName projectStatus={row.status}/> : <span data-i18n-ignore={entity ? '' : undefined}>{row.label}</span>}<i style={{ width: `${Math.max(8, row.count / maximum * 100)}%` }}/><small>{row.count}</small></div>)}</div>
 }
 
 function InitiativeHealthMenu({ health, onHealth }: { health: Project['health']; onHealth: (health: Project['health']) => void }) { return <DropdownMenu.Root><DropdownMenu.Trigger asChild><button className={`li-health is-${health}`} type="button"><i/>{healthLabel(health)}</button></DropdownMenu.Trigger><DropdownMenu.Portal><DropdownMenu.Content data-flow-motion="floating" className="li-menu">{(['onTrack', 'atRisk', 'offTrack'] as Project['health'][]).map(item => <DropdownMenu.Item key={item} onSelect={() => onHealth(item)}><span className={`li-update-health is-${item}`}/>{healthLabel(item)}{item === health && <Check className="li-menu-end" size={13}/>}</DropdownMenu.Item>)}</DropdownMenu.Content></DropdownMenu.Portal></DropdownMenu.Root> }

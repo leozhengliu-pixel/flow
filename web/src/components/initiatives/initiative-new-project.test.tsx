@@ -79,6 +79,19 @@ describe('a new project of an initiative', () => {
     expect(avatar).toHaveAttribute('aria-label', viewer.displayName)
   })
 
+  it('matches project status headings and counts to the overview rows', async ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const detail = linkedDetail('overview')
+    const view = render(detail({ projectStatuses: [{ ...project.status, name: 'Review' }] }))
+    expect.soft(view.container.querySelector('.li-project-group > button')).toHaveTextContent('Review')
+    view.rerender(detail())
+    const toggle = screen.queryByRole('button', { name: '打开目标详情' })
+    if (toggle) await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('tab', { name: '状态' }))
+    expect(view.container.querySelector('.li-progress-rows')).toHaveTextContent('进行中')
+  })
+
   it('shows the current status in the overview and falls back to the project status', () => {
     const detail = linkedDetail('overview')
     const view = render(detail({ projectStatuses: [{ ...project.status, name: 'Ongoing' }] }))
