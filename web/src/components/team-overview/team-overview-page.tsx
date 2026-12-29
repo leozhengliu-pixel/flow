@@ -1,3 +1,4 @@
+import { captureWriteScope } from '@/lib/api-client';
 import { firstById } from '@/lib/first-by-id';
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
@@ -263,6 +264,7 @@ export function TeamOverviewPage({
   }, [view]);
   const newDocument = async (projectId?: string, sectionId?: string) => {
     if (creatingDocument.current) return;
+    const isCurrent = captureWriteScope();
     const creation = { stayOnTeam: false };
     creatingDocument.current = creation;
     const source = window.location.pathname;
@@ -273,6 +275,7 @@ export function TeamOverviewPage({
     try {
       // New documents start untitled; lists show "Untitled" and the page a placeholder.
       const document = await createDocument({ title: '', teamIds: draft.teamIds, ...(projectId ? { projectIds: draft.projectIds } : {}) });
+      if (!isCurrent()) { setPendingDocument(undefined); return; }
       if (sectionId !== undefined) {
         void pinResource(team.id, resources, {
           sectionId,

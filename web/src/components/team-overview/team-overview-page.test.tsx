@@ -29,6 +29,7 @@ vi.mock('@/lib/api', async importOriginal => ({
 }))
 
 import { TeamOverviewPage } from './team-overview-page'
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { ApiError } from '@/lib/api-client'
 import { toast } from '@/lib/toast'
 
@@ -281,6 +282,19 @@ describe('team overview', () => {
       const menu = await screen.findByRole('menu');
       expect(within(menu).getAllByRole('menuitem').map(item => item.textContent)).toEqual(['Copy link', 'Unpin', 'Edit', 'Delete']);
     });
+
+    it('checks the session before pinning a new team document', async () => {
+      const user = userEvent.setup()
+      api.createDocument.mockImplementationOnce(async () => {
+        clearSessionCaches(viewer.id)
+        return document
+      })
+      renderOverview({ documents: [] })
+      await user.click(await screen.findByRole('button', { name: 'Add resources' }))
+      await user.click(await screen.findByRole('menuitem', { name: 'New document' }))
+      expect(api.createDocument).toHaveBeenCalledOnce()
+      expect(api.pinTeamResource).not.toHaveBeenCalled()
+    })
 
     it('creates an untitled document when adding a new pinned document', async () => {
       const user = userEvent.setup();
