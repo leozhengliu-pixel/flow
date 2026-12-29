@@ -1564,7 +1564,9 @@ function WorkflowSettings({
       states.find((item) => item.type === "completed")?.id ?? "",
     );
   const savePR = async (key: string, value: string) => {
+    const isCurrent = captureWriteScope();
     await save({ prAutomations: { ...settings.prAutomations, [key]: value } });
+    if (!isCurrent()) return;
     const existing = data.gitAutomationStates.find(
       (item) =>
         item.teamId === team.id &&
