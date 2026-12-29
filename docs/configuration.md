@@ -1331,18 +1331,23 @@ routing, authentication, rate limits and static file handling. This check is
 always on, including during startup. Configure proxies to forward the original
 escaped path. Flow can only check what reaches its listener.
 
-Flow inspects up to five decoding passes. The path must be stable after the
-first pass. A literal percent sign is fine unless it starts another two-digit
-hex escape. Flow rejects whole `.` and `..` segments, backslashes, control
-characters (including NUL), semicolons and single or double quotes. Rejected
-requests receive HTTP 400 with the JSON code `invalid_path`. The check leaves
-the query string alone, including callback state, file signatures and SCIM
-filters. It preserves the original path and the router's doubled-slash redirect.
+Encode each path value once. For example, send the label `100%ab` as
+`100%25ab`. Routing and authorization use the value after one decoding pass.
 An escaped slash inside an identifier stays in that identifier for routing.
+The check preserves the router's doubled-slash redirect and ignores the query
+string, including callback state, file signatures and SCIM filters.
 
-The following routes allow quotes and semicolons in the indicated value only.
-All other checks still apply, including the segment checks on both sides of
-an escaped slash.
+For validation, Flow decodes until no escapes remain, allowing at most five
+passes including the first. At each pass, only `%` followed by two hex digits
+starts an escape. Other percent signs are literal. Flow rejects paths that
+still contain an escape after five passes. Later passes may produce bytes
+that are invalid UTF-8. Flow still checks those paths.
+
+Every decoded form must be free of whole `.` and `..` segments, backslashes
+and control characters (including NUL). Flow checks segments on both sides
+of an escaped slash. No later pass may add a slash. Single and double quotes
+and semicolons are allowed only on the first pass, in the stored values
+listed below. Rejected requests receive HTTP 400 with JSON code `invalid_path`.
 
 | Stored value | Where it can appear |
 | --- | --- |

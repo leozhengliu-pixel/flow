@@ -260,9 +260,16 @@ parameter; an unknown field or comparator is an `INVALID_INPUT` error.
 
 Before routing, Flow returns HTTP 400 with `type` set to `INVALID_INPUT` and
 `code` set to `invalid_path` for a rejected [request path](configuration.md#request-paths).
-This JSON response also applies to OAuth, SCIM and MCP paths. Encode each
-path parameter once. Pass the original value to the SDK, which encodes it
-for you. The path check ignores query parameters.
+This JSON response also applies to OAuth, SCIM and MCP paths. The path check
+ignores query parameters.
+
+Encode each path parameter once, or pass the original value to the SDK.
+For example, send the directory ID `staff%de` as `staff%25de`. Routing and
+authorization use `staff%de`. Flow checks up to five decoding passes and
+requires no remaining `%HH` escapes after the fifth, where `HH` is two hex
+digits. Each pass checks for dot segments, backslashes, controls, quotes and
+semicolons. Only the first pass allows the documented punctuation exceptions
+or an escaped slash.
 
 REST errors under `/api/` and `/uploads/` share these string fields.
 Some responses include additional data, such as the current record.

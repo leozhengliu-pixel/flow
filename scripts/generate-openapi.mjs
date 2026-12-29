@@ -316,7 +316,7 @@ const document = {
       'Lists return connections (`nodes`, `pageInfo`) paged with `first`/`after` or `last`/`before`, ordered newest first by `orderBy` (createdAt or updatedAt), filtered with a `filter` object.',
       'Routes marked `x-flow-internal` serve the web app and are not part of the contract. Payloads Flow sends to webhook endpoints are described in the `webhooks` section.',
       'REST errors use `error`, `code`, `type` and `requestId`. Check the current record after a 409 conflict. A temporary refusal can return 503 with Retry-After. A 503 with code write_unconfirmed omits Retry-After because the change may have committed. Requests are rate limited per user or application (X-RateLimit-* headers, HTTP 429 with type RATELIMITED).',
-      'Before routing, invalid or repeatedly encoded paths return HTTP 400 with the JSON error type INVALID_INPUT and code invalid_path on every endpoint, including OAuth, SCIM and MCP. Encode path parameters once. See docs/configuration.md#request-paths.',
+      'Encode path parameters once. Routing and authorization use the once-decoded values. Flow checks each decoded path for dot segments, backslashes, controls, quotes and semicolons. Only the first pass allows escaped slashes and the documented punctuation exceptions. No percent escape (a percent sign followed by two hex digits) may remain after five passes. Invalid paths return HTTP 400 before routing with JSON error type INVALID_INPUT and code invalid_path on every endpoint, including OAuth, SCIM and MCP. See docs/configuration.md#request-paths.',
       'The API is unversioned: changes are additive, deprecated operations are flagged and kept for at least six months. See docs/api.md.',
     ].join('\n'),
     license: { name: 'Proprietary' },
