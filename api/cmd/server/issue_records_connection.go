@@ -17,8 +17,6 @@ import (
 // filter and ordering it was issued for; pageInfo.startCursor and endCursor
 // serve before and after alike.
 
-const maxIssuePageSize = publicapi.MaxIssuePageSize
-
 // issueOrderings are the orderBy values of the connection form.
 var issueOrderings = []string{"createdAt", "updatedAt", "priority", "title", "sortOrder"}
 
@@ -41,8 +39,8 @@ func parseIssueConnectionArgs(r *http.Request) (issueConnectionArgs, error) {
 				continue
 			}
 			value, err := strconv.Atoi(raw)
-			if err != nil || value < 1 || value > maxIssuePageSize {
-				return 0, true, fmt.Errorf("%w: %s must be between 1 and %d", errPageArgs, name, maxIssuePageSize)
+			if err != nil || value < 1 || value > maxPageSize {
+				return 0, true, fmt.Errorf("%w: %s must be between 1 and %d", errPageArgs, name, maxPageSize)
 			}
 			return value, true, nil
 		}

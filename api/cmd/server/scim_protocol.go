@@ -27,8 +27,7 @@ const (
 	scimMessageBulkResponse  = "urn:ietf:params:scim:api:messages:2.0:BulkResponse"
 	scimBulkMaxOperations    = 1000
 	scimBulkMaxPayload       = 1 << 20
-	scimDefaultCount         = 100
-	scimMaxCount             = 1000
+	scimDefaultCount         = maxPageSize
 	scimFilterScanLimit      = 100000
 	scimInvalidFilter        = "invalidFilter"
 	scimInvalidValue         = "invalidValue"
@@ -140,7 +139,7 @@ func readSCIMListParams(r *http.Request) scimListParams {
 	}
 	if raw := strings.TrimSpace(query.Get("count")); raw != "" {
 		if value, err := strconv.Atoi(raw); err == nil {
-			params.count = min(max(value, 0), scimMaxCount)
+			params.count = listPageSize(r, max(value, 0))
 		}
 	}
 	if sortBy := strings.TrimSpace(query.Get("sortBy")); sortBy != "" {
@@ -272,7 +271,7 @@ func (s *server) scimServiceProviderConfig(w http.ResponseWriter, r *http.Reques
 		"schemas":        []string{scimSchemaSPC},
 		"patch":          map[string]bool{"supported": true},
 		"bulk":           map[string]any{"supported": true, "maxOperations": scimBulkMaxOperations, "maxPayloadSize": scimBulkMaxPayload},
-		"filter":         map[string]any{"supported": true, "maxResults": scimMaxCount},
+		"filter":         map[string]any{"supported": true, "maxResults": maxPageSize},
 		"changePassword": map[string]bool{"supported": false},
 		"sort":           map[string]bool{"supported": true},
 		"etag":           map[string]bool{"supported": true},

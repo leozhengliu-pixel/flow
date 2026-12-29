@@ -32,9 +32,7 @@ func (s *server) searchWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	if limit < 1 || limit > 100 {
-		limit = 30
-	}
+	limit = listPageSize(r, limit, 30)
 	types := searchTypes(r.URL.Query().Get("types"))
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok && key.Actor == "app" {
 		if !apiKeyHasScope(key, "initiative:read") && !apiKeyHasScope(key, "initiative:write") {

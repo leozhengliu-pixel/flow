@@ -101,7 +101,8 @@ export function SavedViewDetailsPanel({ viewerId, viewerRole, authzEpoch, belowF
   useResetOnChange([scope], () => setRemote({}))
   useResetOnChange([remote, estimatesKey, pointsRetry], () => setRemotePoints({}))
   useEffect(() => {
-    if (remote.refresh !== refresh) return
+    // A removal can retire the count after it renders but before this effect starts.
+    if (!invalidate.current || remote.refresh !== refresh) return
     if (!estimatesKey) return finish()
     const owner = pending.current ??= {}
     const abort = new AbortController()

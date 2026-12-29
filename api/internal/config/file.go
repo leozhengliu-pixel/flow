@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -65,6 +66,7 @@ type File struct {
 // set nor override them. Every new server setting goes here; the older ones
 // keep their variables. A zero value is unset (Load applies the default).
 type FileSettings struct {
+	listReads                     ListReadLimits
 	AuthorizationStatementTimeout time.Duration
 	// UploadMaxBytes is server.storage.uploadMaxBytes (Config.UploadMaxBytes).
 	UploadMaxBytes int64
@@ -81,6 +83,15 @@ type FileSettings struct {
 	ProjectProgressCompaction   bool
 	telemetry                   fileTelemetry
 }
+
+type ListReadLimits struct {
+	Signal, Refusal, WindowSeconds int64
+	Refuse                         bool
+}
+
+var defaultListReads = ListReadLimits{Signal: 1_700_000, Refusal: 4_200_000, WindowSeconds: 600}
+
+func ListReads() ListReadLimits { return cmp.Or(fileSettings().listReads, defaultListReads) }
 
 // loadedFileSettings are the file-only settings of the file LoadFileFromArgs
 // read last; Load takes them from here, as it takes the other file settings
@@ -180,7 +191,7 @@ func ReadFile(path string) (*File, error) {
 // the wrong type, values outside their allowed set and secrets are errors
 // naming the file, the line and the key.
 func ParseFile(path string, content []byte) (*File, error) {
-	file := &File{Path: path, Env: map[string]string{}}
+	file := &File{Path: path, Env: map[string]string{}, Settings: FileSettings{listReads: defaultListReads}}
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
@@ -203,6 +214,9 @@ func ParseFile(path string, content []byte) (*File, error) {
 	parser := fileParser{path: path, file: file, labels: labelNames{}}
 	if err := parser.section(root, "", fileSchema); err != nil {
 		return nil, err
+	}
+	if l := file.Settings.listReads; l.Signal >= l.Refusal {
+		return nil, parser.errorf(root, "server.listReads", "signal must be below refusal")
 	}
 	if telemetry := file.Settings.telemetry; telemetry.enabled != nil && *telemetry.enabled {
 		if err := telemetry.validate(); err != nil {
@@ -421,6 +435,12 @@ func SecretEnvName(name string) bool {
 var fileSchema = map[string]*field{
 	"version": {kind: kindInt, min: 1, max: 1, limited: true},
 	"server": section(map[string]*field{
+		"listReads": section(map[string]*field{
+			"windowSeconds": fileInt(1, 86400, func(s *FileSettings, v int64) { s.listReads.WindowSeconds = v }),
+			"signal":        fileInt(1, math.MaxInt32, func(s *FileSettings, v int64) { s.listReads.Signal = v }),
+			"refusal":       fileInt(1, math.MaxInt32, func(s *FileSettings, v int64) { s.listReads.Refusal = v }),
+			"refuse":        fileBool(func(s *FileSettings, v bool) { s.listReads.Refuse = v }),
+		}),
 		"httpAddr":    envString("FLOW_HTTP_ADDR"),
 		"appUrl":      {kind: kindString, env: "FLOW_APP_URL", check: httpURL},
 		"staticPath":  envString("FLOW_STATIC_PATH"),
@@ -805,10 +825,10 @@ func (p fileParser) value(node *yaml.Node, path string, spec *field) error {
 		}
 		decoded, env = text, text
 	case kindBool:
-		if node.Kind != yaml.ScalarNode || node.Tag != "!!bool" {
+		var value bool
+		if node.Kind != yaml.ScalarNode || node.Tag != "!!bool" || node.Decode(&value) != nil {
 			return p.errorf(node, path, "must be true or false (got %s)", describe(node))
 		}
-		value := node.Value == "true"
 		decoded, env = value, strconv.FormatBool(value)
 		if spec.onOff {
 			env = map[bool]string{true: "on", false: "off"}[value]

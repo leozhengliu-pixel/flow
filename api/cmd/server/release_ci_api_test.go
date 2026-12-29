@@ -161,6 +161,12 @@ func TestReleaseCIContinuousSyncAttachesIssuesLinksDocumentsAndNotes(t *testing.
 	if len(notes) != 1 || notes[0].Body != "Shipped the first change" {
 		t.Fatalf("CI release notes did not create a note record: %#v", notes)
 	}
+	for _, tc := range []struct {
+		limit  string
+		status int
+	}{{"50", 200}, {"51", 400}, {"101", 400}} {
+		releaseCICall[any](t, handler, http.MethodGet, "/api/release-ci/releases?limit="+tc.limit, key.Secret, nil, tc.status)
+	}
 	recent := releaseCICall[[]releaseCIRelease](t, handler, http.MethodGet, "/api/release-ci/releases?limit=5", key.Secret, nil, http.StatusOK)
 	if len(recent) != 1 || recent[0].ID != release.ID || recent[0].CommitSHA != "0123456789abcdef" {
 		t.Fatalf("recent releases = %#v", recent)

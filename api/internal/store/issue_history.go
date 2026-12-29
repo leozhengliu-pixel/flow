@@ -58,9 +58,9 @@ type IssueHistory struct {
 
 func readContentPage[T any](ctx context.Context, s *SQLiteStore, workspace, resource, kind, cursor string, limits ...int) ([]T, string, error) {
 	items := []T{}
-	limit := 100
+	limit := domain.MaxListPageSize
 	if len(limits) > 0 {
-		limit = min(100, max(1, limits[0]))
+		limit = min(domain.MaxListPageSize, max(1, limits[0]))
 	}
 	if cursor == "-" {
 		return items, "", nil

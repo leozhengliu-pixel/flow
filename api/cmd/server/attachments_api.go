@@ -294,7 +294,7 @@ func (s *server) listAttachmentsConnection(w http.ResponseWriter, r *http.Reques
 		issueRecordsError(w, err)
 		return
 	}
-	ids, err := s.store.AttachmentIssueIDs(r.Context(), query, link, maxPageSize)
+	ids, err := s.store.AttachmentIssueIDs(r.Context(), query, link, maxRequestedPageSize)
 	if err != nil {
 		issueRecordsError(w, err)
 		return

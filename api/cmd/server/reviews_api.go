@@ -41,7 +41,7 @@ func (s *server) listReviews(w http.ResponseWriter, r *http.Request) {
 	if key, ok := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); ok {
 		credential = &key
 	}
-	page, err := s.store.ReviewListPage(r.Context(), workspace, authUser(r).ID, credential, s.authDisabled, limit, query.Get("cursor"))
+	page, err := s.store.ReviewListPage(r.Context(), workspace, authUser(r).ID, credential, s.authDisabled, listPageSize(r, limit), query.Get("cursor"))
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return

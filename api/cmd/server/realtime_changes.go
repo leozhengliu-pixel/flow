@@ -12,8 +12,8 @@ import (
 
 const (
 	changeCursorHeader   = "X-Flow-Change-Cursor"
-	defaultChangesLimit  = 200
-	maxChangesLimit      = 500
+	defaultChangesLimit  = maxPageSize
+	maxReplayPageSize    = 500
 	maxChangesScanRounds = 8
 )
 
@@ -65,7 +65,7 @@ func (s *server) realtimeChanges(w http.ResponseWriter, r *http.Request) {
 	limit := defaultChangesLimit
 	if raw := r.URL.Query().Get("limit"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
-			limit = min(n, maxChangesLimit)
+			limit = listPageSize(r, n)
 		}
 	}
 	since, parseErr := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("since")), 10, 64)
@@ -124,7 +124,7 @@ func (s *server) realtimeChanges(w http.ResponseWriter, r *http.Request) {
 
 const (
 	maxReplayPages   = 20
-	maxReplayChanges = maxReplayPages * maxChangesLimit
+	maxReplayChanges = maxReplayPages * maxReplayPageSize
 )
 
 // replayChanges writes the persisted changes after since to an SSE stream,

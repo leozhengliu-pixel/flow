@@ -20,9 +20,7 @@ func pageRequest(r *http.Request) (int, int) {
 	if limit < 1 {
 		limit = 50
 	}
-	if limit > 200 {
-		limit = 200
-	}
+	limit = listPageSize(r, limit)
 	start, _ := strconv.Atoi(r.URL.Query().Get("cursor"))
 	if start < 0 {
 		start = 0

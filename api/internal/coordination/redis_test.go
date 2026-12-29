@@ -178,7 +178,7 @@ func TestRedisLeaderLockElectsSingleClient(t *testing.T) {
 }
 
 func TestClusterModeBuildsClusterClient(t *testing.T) {
-	client, err := newClient(Config{Mode: "cluster", Addrs: []string{"redis-1:6379", "redis-2:6379"}})
+	client, err := newRedisClient(Config{Mode: "cluster", Addrs: []string{"redis-1:6379", "redis-2:6379"}}, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,5 +238,36 @@ func TestRedisWorkspaceLockBusyIsTypedError(t *testing.T) {
 		return nil
 	}); err != nil || !ran {
 		t.Fatal("the workspace lock must be available after release")
+	}
+}
+
+func TestListReadRedisClient(t *testing.T) {
+	if _, err := new(Redis).CountList(t.Context(), []string{"a"}, 1, time.Now(), time.Minute); err == nil {
+		t.Fatal("expected unavailable list counter")
+	}
+	host := miniredis.RunT(t)
+	cfg := Config{Mode: "standalone", Addrs: []string{host.Addr()}}
+	cfg.Cache.Disabled, cfg.Cache.OpTimeout = true, time.Second
+	c, err := Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	opts := c.listClient.(*redisclient.Client).Options()
+	if !opts.ContextTimeoutEnabled || opts.MaxRetries != 0 || opts.DialerRetries != 1 || opts.DialTimeout > 100*time.Millisecond || opts.ReadTimeout > 100*time.Millisecond || opts.WriteTimeout > 100*time.Millisecond || opts.PoolTimeout > 100*time.Millisecond {
+		t.Fatal("list client must bound waits and send each command once")
+	}
+	if _, err := c.CountList(t.Context(), []string{"a"}, 1, time.Now(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Mode = "cluster"
+	cluster, err := newRedisClient(cfg, 100*time.Millisecond, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cluster.Close()
+	options := cluster.(*redisclient.ClusterClient).Options()
+	if !options.ContextTimeoutEnabled || options.MaxRedirects != 0 || options.MaxRetries != -1 || options.DialerRetries != 1 {
+		t.Fatal("unexpected cluster retry policy")
 	}
 }

@@ -291,6 +291,7 @@ version: 1
 # a key wins over the chart's value for the same variable; the keys marked
 # "not with Helm" follow from the chart's Pod and stay commented out there.
 server:
+  listReads: {windowSeconds: 600, signal: 1700000, refusal: 4200000, refuse: false}
   appUrl: https://flow.example.com          # FLOW_APP_URL
   # httpAddr: ":8080"                       # FLOW_HTTP_ADDR (not with Helm: port 8080)
   log:
@@ -1324,6 +1325,44 @@ assets:
 With more than one replica, the chart requires the shared claim to be
 ReadWriteMany (or an `existingClaim`).
 
+## Request paths
+
+The public and coding runtime listeners check the escaped URL path before
+routing, authentication, rate limits and static file handling. This check is
+always on, including during startup. Configure proxies to forward the original
+escaped path. Flow can only check what reaches its listener.
+
+Encode each path value once. For example, send the label `100%ab` as
+`100%25ab`. Routing and authorization use the value after one decoding pass.
+An escaped slash inside an identifier stays in that identifier for routing.
+The check preserves the router's doubled-slash redirect and ignores the query
+string, including callback state, file signatures and SCIM filters.
+
+For validation, Flow decodes until no escapes remain, allowing at most five
+passes including the first. At each pass, only `%` followed by two hex digits
+starts an escape. Other percent signs are literal. Flow rejects paths that
+still contain an escape after five passes. Later passes may produce bytes
+that are invalid UTF-8. Flow still checks those paths.
+
+Every decoded form must be free of whole `.` and `..` segments, backslashes
+and control characters (including NUL). Flow checks segments on both sides
+of an escaped slash. No later pass may add a slash. Single and double quotes
+and semicolons are allowed only on the first pass, in the stored values
+listed below. Rejected requests receive HTTP 400 with JSON code `invalid_path`.
+
+| Stored value | Where it can appear |
+| --- | --- |
+| Attachment filename | GET and HEAD on `/uploads/{name}` and `/api/files/signed/{name}` with an attachment or MCP storage key, plus OPTIONS with `Origin` and `Access-Control-Request-Method: GET` |
+| Directory ID | `/scim/v2/{workspace}/Users/{id}` and `/scim/v2/{workspace}/Groups/{id}` |
+| Team key | `/api/teams/{key}`, its settings and membership routes, and the workspace's `team/{key}` and `settings/teams/{key}` pages |
+| Issue identifier ending in a number | The workspace's `issue/{identifier}` page, `/api/issue-records/{identifier}` and its context, history, related, similar and suggestions reads, and `/api/issues/{identifier}/suggestions` |
+| Label name | Workspace pages under `issue-label`, `project-label` and `initiative-label` |
+| Connector ID | `/api/application-policies/{id}` and its authorization, OAuth start, headers and connect routes, and `/internal/coding-runtime/mcp/{id}` |
+
+Export downloads and coding environments use record IDs. Upload tokens,
+workspace URL keys, environment variable names and Git relay repository
+segments have restricted formats. They need no exception.
+
 ## Security response headers
 
 Flow adds security headers to every response it sends: pages, static files,
@@ -1675,19 +1714,119 @@ text. Set `FLOW_CONNECTOR_SECRET_KEY` before upgrading:
 Losing every key that encrypted a value makes it unreadable: integrations and
 accounts must be connected again and signing secrets rotated.
 
+## List page sizes
+
+Public REST connections return at most 100 rows. Most other pages also
+return at most 100, with smaller limits on some routes. Use the continuation
+even on a short page. The following GET requests keep larger ceilings.
+
+| Path under `/api/` | Browser session | API key or OAuth token | Reason |
+| --- | ---: | ---: | --- |
+| `issue-records` outside connection mode | 500 | 100 | Insights and scoped issue reads use batches of 500. |
+| `projects/{id}/history`, `initiatives/{id}/history`, `documents/{id}/history` including summary | 200 | 100 | Each panel reads one consistent history window. |
+| `notifications` | 500 | 100 | The Inbox reads up to 500 rows per request with the unread count. It can fetch one linked item separately. |
+| `issue-records/{id}/related` | 500 | 500 | The array covers the first 500 IDs and has no cursor. |
+| `workspace/audit-log` array | 1,000 | 1,000 | Settings reads the newest matching entries in sequence order within each timestamp. The array has no cursor. |
+| `loops/{id}/runs/{runId}/events` | 1,000 | 1,000 | The array has no continuation flag. Readers can supply the last sequence as `after`. |
+| `issue-records/search-ids` | 20,000 | 20,000 | One search returns IDs and `truncated` without a cursor. The default is 5,000. |
+| `events` | 500 | 500 | Domain event consumers use batches of 500 per aggregate. |
+
+Issue context can include 500 related issues from up to 1,000 IDs, plus
+100 comments and 100 activities per page.
+
+**Exception.** `webhooks/{id}/failures` can return more than 100 entries
+without a cursor. It lists failed attempts from up to 50 deliveries plus
+older failures. The counter charges 50 rows (51 points).
+
+These sizes apply only to authorized callers. See the
+[list inventory](list-pages.md) for input ranges and continuation fields.
+Page sizes are fixed in code. Changing an hourly budget leaves them unchanged.
+
+## List read limits
+
+By default Flow **signals high volume and keeps serving lists**. The hourly
+API budgets apply independently. Use list refusal to cap sustained bulk reads
+on deployments where you have checked that normal use stays below the cap.
+
+Each counted GET costs one point for the page plus one per requested row
+after page defaults and caps apply. A short or empty page costs the same
+as a full one. Fixed lists usually count as 100 rows, including directory
+schemas, resource types and project or initiative update arrays. Update
+windows count their page size, and a fragment of one update costs nothing.
+Directory user and group lists with `count=0` cost one point.
+
+Flow counts each HTTP request once, including internal retries. Startup
+record and draft pages and list refreshes triggered by live events count.
+Writes, HEAD requests, bootstrap endpoints, change feeds, manifests,
+streams, presence, notification state and the exact badge request
+`GET /api/notifications?limit=1` are excluded.
+
+Counts span workspaces and start over every ten minutes by default.
+A session or credential and its client address each signal on reaching
+1,700,000 points. A shared address can signal for many signed-in users.
+With `refuse: true`, only a session or credential **above** 4,200,000
+points receives a list 429. Anonymous reads use a separate address
+counter for both thresholds.
+
+A screen with many Insights views open all day can approach these thresholds
+during frequent refreshes within a single window. With refusal enabled,
+repeated Insights refreshes can reach 429, showing a hidden tab can restart
+a paused read early, and draft recovery can repeat the first page.
+
+**Investigating a signal.** Check the `list read signal` warning for the
+subject type, pages and requested rows. With telemetry enabled, alert on
+increases in `flow.api.list_read.signals`. Each counter signals once per
+window while retained.
+An authorized workspace request that crosses the signal threshold can record a
+`signal` action on `list_read` in that workspace. The audit uses the usual
+actor and IP settings and identifies directory sync by connection ID.
+One worker handles up to 32 pending batches, including the current one.
+The worker sets a one-second deadline per batch. A database commit can
+run longer. The worker logs overflow counts between batches. Shutdown
+requests cancellation. When the active batch returns, the worker drops
+up to 31 waiting batches and logs the number of dropped entries.
+
+Redis coordination shares counters across servers. The list counter has a
+100 ms deadline and no retries. If counting fails, the list guard lets the
+request through. Without coordination each server tracks up to 200,000
+subjects per window. Requests needing more space pass uncounted. A warning
+about unavailable counting or capacity appears at most once per minute.
+
+**Tuning.** The YAML defaults below correspond to
+`config.file.server.listReads` in Helm. Apply the same values on all
+replicas and restart them. Choose a window of 1–86,400 seconds and
+positive integer thresholds up to 2,147,483,647 with `signal` below
+`refusal`. Omitted or null settings keep their defaults.
+
+```yaml
+server:
+  listReads:
+    windowSeconds: 600
+    signal: 1700000
+    refusal: 4200000
+    refuse: false
+```
+
+The browser test replays 20,000 issues with simulated responses. Insights
+first requests counts (101 points), then falls back to 40 × 501 points.
+Scrolling the list requests 200 × 101 plus 101 for its group list. Ten
+tabs repeating both reads within one window cost 404,420 points across
+2,420 requests. Four times that is 1,617,680 and ten times is 4,044,200.
+The defaults round up to 1,700,000 and 4,200,000 respectively.
+
 ## API rate limits
 
 Public API requests are rate limited per credential subject with leaky
 buckets (see [api.md](api.md#rate-limits)). Buckets are kept in memory, or in
 Redis when Redis coordination is enabled so limits hold across instances.
-Browser sessions are exempt unless a session budget is set. Set
+Browser sessions have no hourly budget by default. The separate list read limits still apply. Set
 `FLOW_TRUST_PROXY_HEADERS=true` behind a trusted proxy so unauthenticated
 budgets apply per client address rather than to the proxy (see
 [HTTPS detection and trusted proxies](#https-detection-and-trusted-proxies)).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_API_RATE_LIMIT` | on | `off` disables API rate limiting. |
+| `FLOW_API_RATE_LIMIT` | on | `off` disables API rate limiting, including list read limits. |
 | `FLOW_API_RATE_LIMIT_API_KEY_REQUESTS` / `_COMPLEXITY` | `2500` / `3000000` | Hourly budgets per user for personal API keys. |
 | `FLOW_API_RATE_LIMIT_OAUTH_REQUESTS` / `_COMPLEXITY` | `5000` / `2000000` | Hourly budgets per user (or app user) and OAuth application. |
 | `FLOW_API_RATE_LIMIT_UNAUTHENTICATED_REQUESTS` / `_COMPLEXITY` | `600` / `100000` | Hourly budgets per client address and public route class: MCP (`/mcp`), OAuth (`/oauth/*`, `/api/oauth/token`), upload links and signed file links each keep their own bucket, so MCP retries before a client holds a token never use up the OAuth exchange that issues it. Behind a proxy, set `FLOW_TRUST_PROXY_HEADERS` and `FLOW_TRUSTED_PROXIES` so each client gets its own address. |
@@ -1891,7 +2030,7 @@ Flow implements SCIM 2.0 (RFC 7643/7644) for user and group provisioning.
   scan at most 100,000 users (`tooMany` beyond that). Invalid filters return
   400 `invalidFilter`.
 - **Paging and projection:** `startIndex` (1-based) and `count` (default 100,
-  maximum 1000, `0` returns only `totalResults`) apply to Users and Groups.
+  maximum 100, `0` returns only `totalResults`) apply to Users and Groups.
   `attributes` and `excludedAttributes` (for example
   `excludedAttributes=members`) are honoured on reads and writes.
 - **PATCH:** `op` is case-insensitive (`Add`, `Replace`, `Remove`); `replace`

@@ -11,7 +11,7 @@ import (
 // One caller's draft list is bounded by both its row count and the encoded
 // bytes of the records it returns.
 const (
-	userDraftsMaxRows  = 1000
+	userDraftsMaxRows  = domain.MaxListPageSize
 	userDraftsMaxBytes = 4 << 20
 )
 

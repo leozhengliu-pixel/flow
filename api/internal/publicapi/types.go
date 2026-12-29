@@ -45,7 +45,7 @@ type Connection[T any] struct {
 }
 
 // MaxIssuePageSize is the largest page of an issue connection.
-const MaxIssuePageSize = 100
+const MaxIssuePageSize = domain.MaxListPageSize
 
 // Error is the REST error envelope. Protocol endpoints such as /api/oauth/token use their own error format.
 type Error struct {

@@ -107,6 +107,15 @@ describe('rate limits', () => {
     'Retry-After': '12',
   }
 
+  it('exposes the list window on a 429', async () => {
+    const { flow } = flowFor(() => envelope('RATELIMITED', 'List read limit exceeded', 429, {}, {
+      'Retry-After': '590', 'X-RateLimit-List-Limit': '4200000',
+      'X-RateLimit-List-Remaining': '0', 'X-RateLimit-List-Reset': '1791822700000',
+    }))
+    const error = (await failure(flow.teams())) as RatelimitedFlowError
+    expect(error.rateLimit).toMatchObject({ listLimit: 4200000, listRemaining: 0, listResetAt: new Date(1791822700000), retryAfter: 590 })
+  })
+
   it('parses every header', () => {
     const info = parseRateLimit(new Headers(headers))!
     expect(info).toMatchObject({

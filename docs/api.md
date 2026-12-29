@@ -89,16 +89,36 @@ Lists are Relay-style connections:
 
 | Parameter | Meaning |
 | --- | --- |
-| `first` (alias `limit`) | Page size forward, 1-250, default 50 |
+| `first` (alias `limit`) | Requested rows forward, 1-250, default 50 |
 | `after` (alias `cursor`) | Continue after `pageInfo.endCursor` |
 | `last` / `before` | Page backward from `pageInfo.startCursor` |
 | `orderBy` | `createdAt` (default) or `updatedAt`; newest first |
 | `includeArchived` | Include archived resources (default `false`) |
 | `filter` | Filter object, see below |
 
+Connection pages return at most 100 nodes. The server accepts `first` and
+`last` up to 250 for compatibility, except issue connections which accept
+up to 100. Larger inputs return 400. Use `hasNextPage` or `hasPreviousPage`
+even when the response contains fewer rows than requested. To read backward,
+start with `last` and pass each `startCursor` as `before` while `hasPreviousPage`
+is true. The [SDK example](sdk.md#pagination) uses `fetchPrevious()`.
+
 Treat cursors as opaque. Keep the same filters and ordering between pages.
 New records can appear as you page. If a record’s sort key or membership in
-the result changes, it can move across the cursor.
+the result changes, it can move across the cursor. When rows share a
+timestamp and ID, new cursors distinguish their positions in source order.
+Older cursors without a position still exclude the whole tie.
+
+The [list inventory](list-pages.md) also covers routes outside the public
+connection contract. Browser sessions can read 200 rows of project, initiative
+or document history and 500 notifications per request. API keys and OAuth
+tokens receive up to 100 on these routes. Pass `nextCursor` as `cursor`.
+
+For all authorized callers, related issues use the first 500 related IDs.
+Loop event arrays contain up to 1,000 rows with no continuation flag. To
+continue, pass the last `seq` as `after`. Issue ID search accepts `limit` from
+1 to 20,000 and otherwise uses 5,000. It reports `truncated` without a cursor.
+Domain events retain their 500-row maximum and `X-Next-Cursor` header.
 
 | Endpoint | Nodes | Extra parameters |
 | --- | --- | --- |
@@ -152,7 +172,9 @@ does not select a connection. Use `last` without `before` for the final page.
 Add `includeTotal=true` for `totalCount`.
 
 Otherwise the response is `{items, hasMore, nextCursor, total}`. Page forward
-with `limit` (default 100, capped at 500) and `cursor`. The default order is
+with `limit` (default 100) and `cursor`. Browser sessions can receive up to
+500 issues per page. API keys and OAuth tokens receive at most 100.
+The default order is
 `sort=sortOrder&direction=asc`. Without `includeTotal=true`, `total` is -1.
 With `nested=true`, the page size applies to top-level items. Up to 1,000 matching
 sub-issues appear separately in `descendants`. Check `descendantsTruncated` for
@@ -182,8 +204,8 @@ are returned.
 uses project visibility and the credential's team grant. For a project spanning
 teams outside a selected-team API key's grant, all five series are empty.
 The optional `from` and `to` parameters are inclusive UTC dates (`YYYY-MM-DD`).
-Each response contains up to `limit` samples per series (default and maximum
-256), newest page first with samples in ascending date order. When `before`
+The server accepts `limit` from 1 to 256 and returns at most 100 samples
+per series (default 100), newest page first with samples in ascending date order. When `before`
 is returned, pass it back with the same date range to fetch the preceding page.
 
 Workspace bootstrap responses omit `issueCountHistory`, `scopeHistory`,
@@ -257,6 +279,19 @@ Each endpoint's filterable fields are listed in the OpenAPI `filter`
 parameter; an unknown field or comparator is an `INVALID_INPUT` error.
 
 ## Errors
+
+Before routing, Flow returns HTTP 400 with `type` set to `INVALID_INPUT` and
+`code` set to `invalid_path` for a rejected [request path](configuration.md#request-paths).
+This JSON response also applies to OAuth, SCIM and MCP paths. The path check
+ignores query parameters.
+
+Encode each path parameter once, or pass the original value to the SDK.
+For example, send the directory ID `staff%de` as `staff%25de`. Routing and
+authorization use `staff%de`. Flow checks up to five decoding passes and
+requires no remaining `%HH` escapes after the fifth, where `HH` is two hex
+digits. Each pass checks for dot segments, backslashes, controls, quotes and
+semicolons. Only the first pass allows the documented punctuation exceptions
+or an escaped slash.
 
 REST errors under `/api/` and `/uploads/` share these string fields.
 Some responses include additional data, such as the current record.
@@ -559,7 +594,7 @@ arrays of selected strings. When saving the same issue template, omitting
 them. The existing 2 MiB request limit includes metadata.
 `GET /api/drafts` returns a page of the owner's drafts. Pass the
 `X-Next-Cursor` response header as `cursor` until the header is absent.
-A page holds up to 1,000 drafts and 4 MiB. A single draft above 4 MiB
+A page holds up to 100 drafts and 4 MiB. A single draft above 4 MiB
 stops the list with HTTP 400.
 The owner's personal export includes saved form answers. Reload older browser
 tabs before editing or submitting a draft. Older editors cannot show saved
@@ -568,7 +603,7 @@ answers or include them in a new issue.
 ### Agent chat history
 
 The web app starts with `GET /api/agent/sessions?cursor=` and follows
-`nextCursor` until it is empty. Each page contains up to 200 active chats
+`nextCursor` until it is empty. Each page contains up to 100 active chats
 for the viewer, most recently updated first. If an item has
 `messagesOmitted: true`, fetch `GET /api/agent/sessions/{id}` to read it.
 Omitting the `cursor` parameter returns an array of all active chats in
@@ -576,8 +611,24 @@ stored order. See the [history response](verification/loops-api-contract.md#agen
 
 ## Rate limits
 
-Flow uses a leaky-bucket model: each budget refills continuously at
-limit ÷ hour.
+List GETs have a separate [fixed window](configuration.md#list-read-limits).
+Each page costs one point plus its effective requested size. By default
+Flow signals at 1,700,000 points per ten minutes and keeps serving lists.
+Administrators can enable list 429 responses above 4,200,000 points per
+session or credential, or per address for anonymous reads.
+
+On a list 429, keep loaded rows and retry the same cursor after at least
+`Retry-After` seconds. The browser adds a random delay of up to five seconds
+when retrying a limited read. The TypeScript SDK exposes these fields on
+the rate limit information. SDK retries are off by default.
+
+| Header on a list 429 | SDK field | Meaning |
+| --- | --- | --- |
+| `X-RateLimit-List-Limit` | `listLimit` | Points per window |
+| `X-RateLimit-List-Remaining` | `listRemaining` | Zero |
+| `X-RateLimit-List-Reset` | `listResetAt` | Window end in UTC epoch milliseconds, converted to a Date by the SDK |
+
+Hourly budgets refill continuously at the hourly limit divided by one hour.
 
 | Credential | Requests / hour | Complexity points / hour | Bucket |
 | --- | --- | --- | --- |
@@ -849,8 +900,9 @@ configuration guide).
 (RFC 3339, `YYYY-MM-DD` or durations such as `-P7D`), plus a `filter` object
 over `id`, `type`, `action`, `resourceType`, `resourceId`, `actor`,
 `actorType`, `ip`, `result` and `createdAt`. Without pagination arguments it
-returns the newest 1,000 matching entries; with `first`/`after` it returns a
-connection, and `format=csv` downloads the matching entries as CSV. Paging,
+returns up to 1,000 of the newest matching entries as an array without a
+cursor. Start with `first` for a connection of up to 100 entries per page.
+Use `format=csv` without pagination to download matching entries. Paging,
 CSV and the `type`/`actorEmail`/`filter` parameters read at most the newest
 50,000 entries that match the other parameters; use `since`/`until` to reach
 older ones. `GET /api/workspace/audit-log/types` lists the entry types present

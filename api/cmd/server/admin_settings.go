@@ -601,6 +601,7 @@ func (s *server) listWebhookDeliveries(w http.ResponseWriter, r *http.Request) {
 	defer read.Close()
 	webhook := read.Data.Webhooks[0]
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit = listPageSize(r, limit, 50)
 	status := r.URL.Query().Get("status")
 	if status != "" && !slices.Contains([]string{"pending", "delivering", "retrying", "succeeded", "failed", "canceled"}, status) {
 		writeError(w, http.StatusBadRequest, "invalid status filter")

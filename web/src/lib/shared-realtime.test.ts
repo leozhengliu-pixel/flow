@@ -1916,6 +1916,8 @@ describe('shared realtime stream', () => {
   })
 
   it('a leader reconnects itself with the latest cursor and backs off', async () => {
+    // The shortest possible second wait ends exactly at the one-second check.
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.5)
     const tab = openTab()
     await settle()
     const stream = FakeStream.live()[0]
@@ -1934,6 +1936,7 @@ describe('shared realtime stream', () => {
     await settle(1_000)
     expect(FakeStream.live()).toHaveLength(1)
     tab.dispose()
+    random.mockRestore()
   })
 
   it.each([true, false])('separates tabs by workspace ID at the same address (locks %s)', async useLocks => {
