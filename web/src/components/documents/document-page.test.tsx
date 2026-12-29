@@ -752,6 +752,30 @@ describe('DocumentPage header', () => {
     expect(await screen.findByRole('dialog', { name: 'History dialog' })).toBeVisible()
   })
 
+  it('opens Move to with ordinary phone Enter in the document filter', async () => {
+    layout.phone = true
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    const input = screen.getByRole('textbox', { name: 'Command menu' })
+    await user.type(input, 'Mov')
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(await screen.findByPlaceholderText('Move to…')).toBeVisible()
+  })
+
+  it('moves focus with ordinary phone ArrowDown in the Move to filter', async () => {
+    layout.phone = true
+    const user = userEvent.setup()
+    renderPage({ dataOverrides: { teamMembers: [{ teamId: 'team-1', userId: viewer.id, role: 'member', joinedAt: flowDocument.createdAt }] } })
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    const input = await screen.findByPlaceholderText('Move to…')
+    await user.type(input, 'Test team')
+    const team = screen.getByRole('menuitem', { name: 'Test team' })
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+    expect(team).toHaveFocus()
+  })
+
   it('focuses the phone document command filter on keyboard open', async () => {
     layout.phone = true
     const user = userEvent.setup()
