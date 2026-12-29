@@ -40,15 +40,28 @@ func customerOrderReference(t *testing.T, f scaleFixture, q IssueRecordQuery) []
 	return keys
 }
 
-func TestCustomerOrderPages(t *testing.T) {
+func customerOrderPageFixture(t *testing.T) (scaleFixture, IssueRecordQuery) {
+	t.Helper()
 	f, base := projectCustomerScopeFixture(t)
 	now := time.Now()
 	err := f.MutateWorkspace(WithColdWork(t.Context(), "workspace fixture"), base.Workspace, "test.customer_order", "", nil, func(d *domain.Bootstrap) error {
 		// Customers have status, requests have an archive timestamp.
 		d.Customers = append(d.Customers, domain.Customer{ID: "a", Status: "archived", AnnualRevenue: 5.25}, domain.Customer{ID: "b", AnnualRevenue: 5.25})
+		label := domain.IssueLabel{ID: "order-label", Name: "Order", Scope: "Workspace", ResourceType: "issue", Color: "#4EA7FC", CreatedAt: now}
+		d.Labels = append(d.Labels, label)
+		for i, issue := range d.Issues {
+			if issue.ID == "child" || issue.ID == "hidden" {
+				d.Issues[i].Labels = []domain.IssueLabel{label}
+			}
+		}
+		parent := "burst-issue-0014"
 		for n := range 5 {
 			issue := labelBurstIssue(f, 10+n)
 			issue.State = d.States[0]
+			issue.Labels = []domain.IssueLabel{label}
+			if n < 3 {
+				issue.ParentID = &parent
+			}
 			d.Issues = append(d.Issues, issue)
 		}
 		d.CustomerRequests = append(d.CustomerRequests,
@@ -66,6 +79,13 @@ func TestCustomerOrderPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	base.Limit, base.Cursors, base.Summary = 1, true, true
+	return f, base
+}
+
+func TestCustomerOrderPages(t *testing.T) {
+	f, base := customerOrderPageFixture(t)
+	browser := base
+	browser.Filter = IssueFilter{And: []IssueFilter{{And: []IssueFilter{}}}}
 	board, filtered, nested, all := base, base, base, base
 	board.GroupBy, board.GroupValue = "status", &f.data.States[0].ID
 	board.CountCustomerRequests = true
@@ -75,7 +95,7 @@ func TestCustomerOrderPages(t *testing.T) {
 	all.Archived, all.Access = "all", nil
 	for _, order := range []string{"customerCount", "customerImportantCount", "customerRevenue"} {
 		for _, direction := range []string{"asc", "desc"} {
-			for name, q := range map[string]IssueRecordQuery{"member": base, "board": board, "filtered": filtered, "nested": nested, "all": all} {
+			for name, q := range map[string]IssueRecordQuery{"member": base, "browser-empty": browser, "board": board, "filtered": filtered, "nested": nested, "all": all} {
 				t.Run(order+"/"+direction+"/"+name, func(t *testing.T) {
 					q.Sort, q.Direction = order, direction
 					checkCustomerOrderPages(t, f, q)
@@ -147,6 +167,60 @@ func checkCustomerOrderPages(t *testing.T, f scaleFixture, q IssueRecordQuery) {
 			if reverse {
 				q.Cursor = page.StartCursor
 			}
+		}
+	}
+}
+
+// Six matching issues span two pages. The shared child is visible, its
+// unlabelled parent is filtered out and the labelled private issue stays hidden.
+func TestCustomerOrderLabelPages(t *testing.T) {
+	f, base := customerOrderPageFixture(t)
+	base.Filter = IssueFilter{Field: "labels", Values: []string{"order-label"}}
+	base.Limit, base.Reverse = 3, true
+	for _, order := range []string{"customerCount", "customerImportantCount", "customerRevenue"} {
+		for _, direction := range []string{"asc", "desc"} {
+			t.Run(order+"/"+direction, func(t *testing.T) {
+				q := base
+				q.Sort, q.Direction = order, direction
+				var ids, siblings []string
+				for _, key := range customerOrderReference(t, f, q) {
+					ids = append(ids, key.ID)
+					switch key.ID {
+					case "burst-issue-0010", "burst-issue-0011", "burst-issue-0012":
+						siblings = append(siblings, key.ID)
+					}
+				}
+				if len(ids) != 6 || len(siblings) != 3 || !slices.Contains(ids, "child") || slices.Contains(ids, "hidden") || slices.Contains(ids, "shared-parent") {
+					t.Fatalf("unexpected labelled issues: %v", ids)
+				}
+				for _, start := range []int{3, 0} {
+					var statements []string
+					ctx := WithSQLStatementObserver(t.Context(), func(query string) { statements = append(statements, query) })
+					page, err := f.queryIssueRecordsSQL(ctx, q)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(statements) != 2 || !strings.Contains(statements[1], "shared_issues") || !strings.Contains(statements[1], "labels.issue_id") {
+						t.Fatal("expected a label count and an access-scoped label page")
+					}
+					if got := issueIDs(page.Items); !slices.Equal(got, ids[start:start+q.Limit]) {
+						t.Fatalf("reverse page at %d: got %v, reference %v", start, got, ids)
+					}
+					if page.HasPrevious != (start > 0) || page.HasMore != (start == 0) || page.StartCursor == "" || page.EndCursor == "" || page.EndCursor == page.StartCursor {
+						t.Fatalf("reverse page boundaries at %d", start)
+					}
+					q.Cursor = page.StartCursor
+				}
+				// Reverse changes the root scan only. Siblings retain display order.
+				q.Cursor, q.Nested = "", true
+				page, err := f.queryIssueRecordsSQL(t.Context(), q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := issueIDs(page.Descendants); !slices.Equal(got, siblings) || page.DescendantsTruncated {
+					t.Fatalf("siblings: got %v want %v", got, siblings)
+				}
+			})
 		}
 	}
 }
