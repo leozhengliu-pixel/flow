@@ -3,7 +3,7 @@ import { SettingsTeamScope, useSettingsText } from "./use-settings-text";
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
-import { abortableDelay, currentWriteSession } from '@/lib/api-client'
+import { abortableDelay, captureWriteScope, currentWriteSession } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -1186,8 +1186,10 @@ function EmailIntakeSettings({
   };
   const toggle = (value: boolean) =>
     void run(async () => {
+      const isCurrent = captureWriteScope();
       if (address && (address.system || !value)) await updateEmailIntakeAddress(team.id, address.id, { enabled: value });
       else if (value) await createEmailIntakeAddress(team.id, { type: "team" });
+      if (!isCurrent()) return;
       if (settings.issueEmailEnabled !== value) await save({ issueEmailEnabled: value });
     });
   const reset = async () => {
