@@ -273,6 +273,27 @@ it.each(['revision', 'reply'])('keeps a newer %s when a canceled edit finishes u
   expect(button('Send message')).toBeEnabled()
 })
 
+it.each(['Stop', '503'])('sends the visible edit after interrupting a follow-up with %s', async outcome => {
+  show('page', true)
+  const request = vi.fn(fetch)
+  vi.stubGlobal('fetch', request)
+  let fail!: (response: Response) => void
+  if (outcome === '503') request.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
+  const stream = await send('Follow-up')
+  await userEvent.click(button('Edit message'))
+  if (outcome === 'Stop') {
+    await userEvent.click(button('Stop responding'))
+    await stream.start()
+  } else await act(async () => fail(new Response(null, { status: 503 })))
+  await frame()
+  expect(screen.getByText('Editing message')).toBeVisible()
+  const visible = text()
+  await userEvent.click(button('Send message'))
+  expect(request).toHaveBeenCalledWith('/api/agent/sessions/q/messages/q-question/stream',
+    expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ message: visible }) }))
+  expect(visible).toBe('Original question')
+})
+
 it('ends the detached reader on sign-out', async () => {
   show('panel')
   const stream = await send('Alpha')
