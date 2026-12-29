@@ -62,7 +62,10 @@ func TestPathGuardRejectsBeforeDispatch(t *testing.T) {
 	} {
 		for _, value := range []string{
 			".", "../x", "x/..", "%2E", ".%2e", "%2e%2E/x", "a%2f..%2Fb", "a%2F.%2fb",
-			"%252e%252E", "%25252e%25252E", "%25252525252e", "x%252fy", "%2541", "%25%2541",
+			"%252e%252E", "%25252e%25252E", "%25252525252e", "%252525252541",
+			"%252e/x", "%25252e/x", "x%252fy", "x%25252Fy", "x%255cy", "x%25255Cy",
+			"%2527", "%252527", "%2522", "%252522", "a%25253Bb", "%2500", "%252500",
+			"%25%252F", "%25zz%25255c", "%25C2%2585", "%25ab%2500",
 			"a;b=1", "a%3Bb", "a%253bb", `a\b`, "a%5cb", "a'b", `a"b`, "%27", "%22",
 			"a%00b", "%09", "%0A", "%0d", "%1F", "%7f", "%C2%85",
 		} {
@@ -76,6 +79,11 @@ func TestPathGuardRejectsBeforeDispatch(t *testing.T) {
 		"/api/application-policies/a%27b/connect%3B", "/internal/coding-runtime/mcp/a%252Fb",
 		"/api/issue-label/a'b", "/space/issue-label/abc%2F.%2Fdef", "/space/team/key/overview%27",
 		"/space/settings/teams/x%00", "/space/issue/A-2/a%27b", "/space/profiles/a'b",
+		"/space/initiative-label/R%26D%5CQA", "/space/issue-label/Design%09Review", "/space/issue-label/O'Brien%3B%20UX/",
+		"/scim/v2/a/Users/HQ%5Cstaff", "/scim/v2/a/Groups/staff%2F.%2Fwest", "/api/teams/IT%5CQA",
+		"/space/project/O'Brien-123456789abc/overview", "/api/projects/O'Brien-123456789abc",
+		"/space/issue-label/a%2527b", "/uploads/attachment_1_a%252522b", "/api/teams/a%253Bb",
+		"/api/teams/O'Brien%2541", "/scim/v2/a/Users/a%3Bb%2520",
 	} {
 		checkInvalidPath(t, handler, "GET", target)
 	}
@@ -86,6 +94,11 @@ func TestPathGuardRouting(t *testing.T) {
 		{"GET /api/live", "/api/live"},
 		{"GET /api/live", "/api//live?x=1"},
 		{"GET /api/documents/{id}", "/%61pi/documents/a%2Fb"},
+		{"GET /api/documents/{id}", "/api/documents/%2541"},
+		{"GET /api/documents/{id}", "/api/documents/%25%2541"},
+		{"GET /api/documents/{id}", "/api/documents/%2525252541"},
+		{"GET /api/documents/{id}", "/api/documents/a%2Fb%252Ec%25zz%2525"},
+		{"GET /api/documents/{id}", "/api/documents/%2525zz%252541"},
 		{"POST /api/documents/{id}/attachments", "/api/documents/%2F/attachments"},
 		{"GET /api/issue-records/{id}/similar", "/api/issue-records/a%2fb/similar"},
 		{"POST /api/issue-records/{id}/comments", "/api/issue-records/x%2Fy/comments"},

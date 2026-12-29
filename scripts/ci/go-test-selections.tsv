@@ -2238,6 +2238,12 @@ dialect	./cmd/server	TestStandaloneSessionPolicyStatements
 dialect	./cmd/server	TestStartupRepairsCatalogBeforeServingLateWrites
 dialect	./cmd/server	TestStartupRepairsDuringIssueEdits
 dialect	./cmd/server	TestStoreWrapperHotBoundaries
+dialect	./cmd/server	TestStoredLinkAttachment
+dialect	./cmd/server	TestStoredLinkConnector
+dialect	./cmd/server	TestStoredLinkDirectory
+dialect	./cmd/server	TestStoredLinkLabel
+dialect	./cmd/server	TestStoredLinkSavedSlug
+dialect	./cmd/server	TestStoredLinkTeam
 dialect	./cmd/server	TestStoredViewerAcrossSummarySwitch
 dialect	./cmd/server	TestStoredViewerAfterPolicyChange
 dialect	./cmd/server	TestStoredViewerEditStatements
