@@ -1,5 +1,6 @@
+import { toast } from '@/lib/toast'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -183,7 +184,7 @@ it.each(['one', 'all'])('discards only captured loops still in draft (%s)', asyn
   else await user.click(screen.getByRole('button', { name: 'Discard all' }))
   page.rerender(draftsView([], viewer, undefined, [loop, { ...other, status: 'published' }, { ...loop, id: 'new' }]))
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: mode === 'one' ? 'Discard' : 'Discard all' }))
-  expect(api.deleteLoop.mock.calls).toEqual([[loop.id, undefined, 'draft']])
+  expect(api.deleteLoop.mock.calls).toEqual([[loop.id, mode === 'all' ? 'workspace' : undefined, 'draft']])
 })
 
 it('omits the sent draft by ID after reload but still lists the next comment', async () => {
@@ -797,4 +798,69 @@ it('leaves originals unassigned when storage cannot record the uncopied drafts',
     renderDrafts([])
     expect(screen.queryByText('Unassigned')).toBeNull()
   } finally { storage.mockRestore(); announceSessionChange(); localStorage.clear() }
+})
+
+it('keeps loop discard in the original workspace when the page changes', async () => {
+  const user = userEvent.setup()
+  const { viewer } = makeBootstrap()
+  const loop = { id: 'still-draft', name: 'Weekly wrap', status: 'draft', creator: viewer, updatedAt: '2026-09-01T00:00:00Z' } as Loop
+  const real = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
+  api.deleteAllDrafts.mockImplementationOnce(real.deleteAllDrafts)
+  api.deleteLoop.mockImplementationOnce(real.deleteLoop)
+  const original = location.href
+  const keys: (string | null)[] = []
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    if (init?.method !== 'DELETE') return Response.json([])
+    keys.push(new Headers(init.headers).get('X-Workspace-Key'))
+    history.replaceState(null, '', '/other/drafts')
+    clearSessionCaches(viewer.id, 'workspace')
+    return new Response(null, { status: 204 })
+  })
+  try {
+    history.replaceState(null, '', '/workspace/drafts')
+    render(draftsView([], viewer, undefined, [loop]))
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+    expect(keys).toEqual(['workspace', 'workspace'])
+  } finally { fetch.mockRestore(); history.replaceState(null, '', original) }
+})
+
+it('retires an unchanged discarded copy when the session ends before the receipt', async () => {
+  const user = userEvent.setup()
+  const { viewer, workspace, issues } = makeBootstrap()
+  const draft = { id: 'batch-comment', type: 'comment', userId: viewer.id, resourceId: issues[0].id,
+    title: '', body: 'Mirrored comment', createdAt: '', updatedAt: '2026-09-01T00:00:00Z' } as const
+  const key = composerDraftKey('comment', draft.resourceId, viewer.id, workspace.id)
+  writeComposerDraft(draft, workspace.id)
+  let finish!: () => void
+  api.deleteAllDrafts.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve }))
+  try {
+    const page = renderDrafts([draft])
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+    expect(api.deleteAllDrafts).toHaveBeenLastCalledWith({ [draft.id]: draft.updatedAt })
+    page.unmount()
+    clearSessionCaches(viewer.id)
+    await act(async () => finish())
+    renderDrafts([])
+    expect(screen.queryByText(draft.body)).toBeNull()
+  } finally { localStorage.removeItem(key) }
+})
+
+it('keeps a late loop discard error off the next page', async () => {
+  const user = userEvent.setup()
+  const { viewer } = makeBootstrap()
+  const loop = { id: 'loop', name: 'Weekly wrap', status: 'draft', creator: viewer, updatedAt: '2026-09-01T00:00:00Z' } as Loop
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  try {
+    api.deleteLoop.mockClear().mockImplementationOnce(async () => {
+      clearSessionCaches(viewer.id)
+      throw new Error('Discard refused')
+    })
+    render(draftsView([], viewer, undefined, [loop]))
+    await user.click(screen.getByRole('button', { name: 'Discard all' }))
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+    expect(api.deleteLoop).toHaveBeenCalledOnce()
+    expect(error).not.toHaveBeenCalled()
+  } finally { error.mockRestore() }
 })

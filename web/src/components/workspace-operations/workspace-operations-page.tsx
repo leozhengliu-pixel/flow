@@ -86,7 +86,8 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
       clear = prepareClear(key, copies || undefined)
     }
     if (draft.id.startsWith('local:') && (draft.type === 'comment' || draft.type === 'project_update' || draft.type === 'initiative_update') && draft.resourceId) clear = prepareClear(composerDraftKey(draft.type, draft.resourceId, draft.userId, workspace.workspace.id))
-    return () => { clear?.(); forgetDraft(serverDraftId(draft)) }
+    const session = currentWriteSession()
+    return () => { clear?.(); if (!session.aborted) forgetDraft(serverDraftId(draft)) }
   }
   const user = workspace.viewer.id
   const { targets, sources, prepareClear } = useMemo(() => {
@@ -133,15 +134,15 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
   const [deleting, setDeleting] = useState(false)
   const discard = async () => {
     if (!confirm) return
+    const session = currentWriteSession()
     setDeleting(true)
     try {
       if (confirm.kind === 'all') {
-        const session = currentWriteSession()
         await deleteAllDrafts(confirm.revisions)
-        if (session.aborted) return
         confirm.cleanup.forEach(clear => clear())
+        if (session.aborted) return
         const current = new Set(loopDrafts.map(loop => loop.id))
-        await Promise.all(confirm.loops.filter(loop => current.has(loop.id)).map(loop => deleteLoop(loop.id, undefined, 'draft')))
+        await Promise.all(confirm.loops.filter(loop => current.has(loop.id)).map(loop => deleteLoop(loop.id, workspace.workspace.urlKey, 'draft')))
       } else {
         const remoteId = serverDraftId(confirm.draft)
         // Loop drafts are draft loops, not rows in the drafts table.
@@ -150,9 +151,11 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
         confirm.cleanup.forEach(clear => clear())
       }
     } catch (error) {
+      if (session.aborted) return
       toast.error(error instanceof Error ? error.message : t('Could not discard draft'))
       if (!(error instanceof ApiError) || error.status !== 409) return
     } finally { setDeleting(false) }
+    if (session.aborted) return
     setConfirm(undefined)
     refreshAfterConfirmedWrite(onReload)
   }
