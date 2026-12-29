@@ -3223,6 +3223,7 @@ dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDocumentSearchBatchSnapshot
 dialect	./internal/store	TestDocumentSearchOrderedKeys
+dialect	./internal/store	TestDocumentSearchPageJoinOrder
 dialect	./internal/store	TestDraftDiscardRechecksRowsAtDelete
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestDuplicateTeamIDsBeforeLegacyMigration

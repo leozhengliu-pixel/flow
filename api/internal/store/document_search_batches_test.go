@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,15 +15,9 @@ import (
 	"flow/api/internal/domain"
 )
 
-func TestDocumentSearchBatchSnapshot(t *testing.T) {
-	f := journalScaleDatabase(t)
+func documentSearchBatchReader(t *testing.T, f scaleFixture, docs []domain.Document) (*SQLiteStore, domain.Bootstrap, IssueRecordAccess) {
+	t.Helper()
 	ctx, workspace := t.Context(), f.data.Workspace.URLKey
-	at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
-	docs := make([]domain.Document, 320)
-	for i := range docs {
-		id := fmt.Sprintf("garden-%03d", i)
-		docs[i] = domain.Document{ID: id, SlugID: id, Title: "Orchard harvest", Content: "original", Creator: f.data.Viewer, Version: 1, CreatedAt: at, UpdatedAt: at}
-	}
 	if err := f.MutateWorkspace(WithMetadataFields(WithColdWork(ctx, "workspace fixture"), "documents"), workspace, "test.seed", "", nil, func(data *domain.Bootstrap) error {
 		data.Documents = docs
 		return nil
@@ -45,6 +40,100 @@ func TestDocumentSearchBatchSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return view, policy, access
+}
+
+func TestDocumentSearchPageJoinOrder(t *testing.T) {
+	f := journalScaleDatabase(t)
+	at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	docs := make([]domain.Document, 240)
+	for i := range docs {
+		id := fmt.Sprintf("garden-%03d", i)
+		docs[i] = domain.Document{ID: id, SlugID: id, Title: "Orchard " + id, Content: "Harvest " + id,
+			Creator: f.data.Viewer, Version: 1, CreatedAt: at, UpdatedAt: at.Add(time.Duration(i%3) * time.Minute)}
+	}
+	view, policy, access := documentSearchBatchReader(t, f, docs)
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: f.data.Workspace.URLKey, Access: &access},
+		Types: map[string]bool{"document": true}, Terms: []string{"orchard", "harvest"}, Limit: 192, SkipSharedCache: true}
+	search := func(size int, join string) []domain.Document {
+		t.Helper()
+		if size == 64 {
+			release, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+		}
+		var first string
+		var args []any
+		pages := 0
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(statement string, values []any) {
+			if _, ok := searchCatalogPageSelection(statement); ok {
+				pages++
+				if pages == 1 {
+					first, args = statement, slices.Clone(values)
+				}
+			}
+		})
+		got, err := view.SearchMetadata(ctx, policy, q)
+		if err != nil || len(got.Documents) != q.Limit || pages != q.Limit/size {
+			t.Fatalf("size=%d documents=%d pages=%d err=%v", size, len(got.Documents), pages, err)
+		}
+		if f.dialect == "sqlite" {
+			checkSQLiteDocumentSearchPage(t, view, first, args, size, join)
+		}
+		return got.Documents
+	}
+	want := search(64, "JOIN")
+	got := search(192, "CROSS JOIN")
+	for i := range want {
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Fatalf("document %d differs from the 64-row walk: got %q want %q", i, got[i].ID, want[i].ID)
+		}
+	}
+}
+
+func checkSQLiteDocumentSearchPage(t *testing.T, view *SQLiteStore, statement string, args []any, size int, join string) {
+	t.Helper()
+	const term = "SELECT s.record_key FROM metadata_search_fts CROSS JOIN metadata_search_documents s ON metadata_search_fts.rowid=s.rowid WHERE s.workspace_key=? AND s.field=? AND metadata_search_fts MATCH ?"
+	columns := []string{"p.record_key", "p.sort_value"}
+	for _, field := range strings.Fields("id slugId createdAt updatedAt archivedAt title icon color creator teamIds projectIds permissions inheritedTeamIds restricted") {
+		columns = append(columns, "json_extract(r.summary, '$."+field+"')")
+	}
+	want := "SELECT " + strings.Join(columns, ",") + " FROM (SELECT record_key,updated_at AS sort_value FROM " +
+		"(SELECT record_key AS match_key FROM (" + term + " UNION " + term + ")) hits CROSS JOIN " +
+		"(SELECT workspace_key,field,record_key,summary AS data,created_at,updated_at,archived FROM metadata_catalog) matching_records ON record_key=hits.match_key " +
+		"WHERE workspace_key=? AND field=? AND archived=0 AND 1=1 ORDER BY updated_at DESC,record_key ASC LIMIT " + fmt.Sprint(size) +
+		") p " + join + " metadata_catalog r ON r.workspace_key=? AND r.field=? AND r.record_key=p.record_key ORDER BY p.sort_value DESC,p.record_key ASC"
+	if statement != want {
+		t.Errorf("size=%d SQL differs\n got %s\nwant %s", size, statement, want)
+	}
+	plan, err := sharedLookupRows(t.Context(), view, "EXPLAIN QUERY PLAN "+statement, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loops []string
+	for row := range slices.Chunk(plan, 4) {
+		if row[1] == "0" && (strings.HasPrefix(row[3], "SCAN ") || strings.HasPrefix(row[3], "SEARCH ")) {
+			loops = append(loops, row[3])
+		}
+	}
+	if len(loops) != 2 || loops[0] != "SCAN p" || !strings.HasPrefix(loops[1], "SEARCH r USING ") ||
+		!strings.Contains(loops[1], "(workspace_key=? AND field=? AND record_key=?)") {
+		t.Fatalf("size=%d expected page scan then record key lookup, got %v", size, plan)
+	}
+}
+
+func TestDocumentSearchBatchSnapshot(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, workspace := t.Context(), f.data.Workspace.URLKey
+	at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	docs := make([]domain.Document, 320)
+	for i := range docs {
+		id := fmt.Sprintf("garden-%03d", i)
+		docs[i] = domain.Document{ID: id, SlugID: id, Title: "Orchard harvest", Content: "original", Creator: f.data.Viewer, Version: 1, CreatedAt: at, UpdatedAt: at}
+	}
+	view, policy, access := documentSearchBatchReader(t, f, docs)
 	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: workspace, Access: &access}, Types: map[string]bool{"document": true}, Terms: []string{"orchard", "harvest"}, Limit: 160, SkipSharedCache: true}
 	t.Run("cancel between chunks", func(t *testing.T) {
 		run, cancel := context.WithCancel(t.Context())
