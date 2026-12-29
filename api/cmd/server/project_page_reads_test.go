@@ -256,6 +256,8 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 					t.Fatalf("status %d, want %d with private project=%t", w.Code, want, private)
 				}
 			}
+			var compared projectPageComparisons
+			defer compared.report(t, projectPageComparisons{viewer: 10, fallback: 1})
 			check(f.host.Config.Handler, http.StatusOK, true)
 			check(handler, http.StatusOK, true)
 			for _, stage := range []string{"after admission", "after rollback", "between loads", "generation", "empty", "overflow", "expired session", "changed key"} {
@@ -292,9 +294,19 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 						}
 						return r
 					}
+					// Compare on the same installed state before changing authority.
+					path := projectPageViewer
+					if stage == "changed key" {
+						path = projectPageGeneral
+					}
+					page := compared.compare(t, service, next, path)
+					if (len(page.Nodes) == 0) != (stage == "empty") {
+						t.Fatalf("before change: nodes=%d", len(page.Nodes))
+					}
 					var moved bool
 					var attempt error
-					var stamps, narrow, full int
+					var stamps int
+					var queries projectPageQueries
 					want := store.ErrResourceAccessChanged
 					change := func() {
 						moved = true
@@ -332,12 +344,7 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 							change()
 						}
 						ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
-							if projectViewerSize(q) {
-								narrow++
-							}
-							if strings.Contains(q, "ORDER BY lower(u.display_name),u.id") {
-								full++
-							}
+							queries.observe(q)
 							if projectPageStamp(q) {
 								stamps++
 								if !moved && (stage == "after rollback" && stamps == 2 || stage == "between loads" && stamps == 4 || stage == "changed key" && stamps == 3) {
@@ -352,9 +359,12 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 					}))
 					w := httptest.NewRecorder()
 					h.ServeHTTP(w, next())
-					general := stage == "after admission" || stage == "changed key"
-					if !moved || !errors.Is(attempt, want) || w.Body.Len() != 0 || service.store.MetadataWorkUsedForTesting() != 0 || general && (narrow != 0 || full != 1) || !general && (narrow != 1 || full != 0) {
-						t.Fatalf("moved=%t error=%v bytes=%d stamps=%d viewer=%d full=%d", moved, attempt, w.Body.Len(), stamps, narrow, full)
+					expected := projectPageQueries{viewer: 1, grants: 1}
+					if stage == "after admission" || stage == "changed key" {
+						expected = projectPageQueries{sized: 1, full: 1}
+					}
+					if !moved || !errors.Is(attempt, want) || w.Body.Len() != 0 || service.store.MetadataWorkUsedForTesting() != 0 || queries != expected {
+						t.Fatalf("moved=%t error=%v bytes=%d stamps=%d queries=%+v want=%+v", moved, attempt, w.Body.Len(), stamps, queries, expected)
 					}
 					if stage == "expired session" {
 						prepareProjectPageFixture(t, writer, ws.URLKey)
@@ -377,24 +387,26 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 				if err := service.store.RefreshInstalledMetadataSource(t.Context(), ws.URLKey); err != nil {
 					t.Fatal(err)
 				}
+				compared.compare(t, service, request, projectPageViewer)
 				duringCount := change == "during count"
 				wantStamps, wantCounts := 2, 0
 				if duringCount {
 					wantStamps, wantCounts = 3, 1
 				}
 				var moved bool
-				var stamps, principals, counts, viewer int
+				var stamps, principals, counts int
+				var queries projectPageQueries
 				var attempt error
 				// Observe one attempt before the HTTP retry loop can resolve a new policy.
 				h := service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+						queries.observe(q)
 						switch {
 						case projectPageStamp(q):
 							stamps++
 						case projectPageCount(q):
 							counts++
 						case projectViewerSize(q):
-							viewer++
 							if principals != 1 {
 								t.Fatalf("viewer projection after %d principals", principals)
 							}
@@ -422,8 +434,8 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, request())
 				if !moved || !errors.Is(attempt, store.ErrResourceAccessChanged) || w.Body.Len() != 0 ||
-					viewer != 1 || stamps != wantStamps || principals != 2 || counts != wantCounts {
-					t.Fatalf("%s moved=%t attempt=%v bytes=%d stamps=%d principals=%d counts=%d", change, moved, attempt, w.Body.Len(), stamps, principals, counts)
+					queries != (projectPageQueries{viewer: 1, grants: 1}) || stamps != wantStamps || principals != 2 || counts != wantCounts {
+					t.Fatalf("%s moved=%t attempt=%v bytes=%d stamps=%d principals=%d counts=%d queries=%+v", change, moved, attempt, w.Body.Len(), stamps, principals, counts, queries)
 				}
 				if change == "remove member" {
 					check(handler, http.StatusForbidden, false)
@@ -748,17 +760,8 @@ func TestProjectPagePeerInstallation(t *testing.T) {
 	}
 	read := func(current bool, id string) string {
 		t.Helper()
-		var viewer, full, grants int
-		observed := store.WithSQLStatementObserver(ctx, func(q string) {
-			switch {
-			case projectViewerSize(q):
-				viewer++
-			case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
-				full++
-			case strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "m.user_id=?"):
-				grants++
-			}
-		})
+		var queries projectPageQueries
+		observed := store.WithSQLStatementObserver(ctx, queries.observe)
 		source := f
 		source.admin = member
 		w := httptest.NewRecorder()
@@ -767,8 +770,12 @@ func TestProjectPagePeerInstallation(t *testing.T) {
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || !slices.ContainsFunc(page.Nodes, func(p domain.Project) bool { return p.ID == id }) {
 			t.Fatalf("status=%d, expected project %q", w.Code, id)
 		}
-		if current && (viewer != 1 || grants != 1 || full != 0) || !current && (viewer != 0 || grants != 0 || full != 1) || replica.store.MetadataWorkUsedForTesting() != 0 {
-			t.Fatalf("current=%t viewer=%d grants=%d full=%d", current, viewer, grants, full)
+		want := projectPageQueries{sized: 1, full: 1}
+		if current {
+			want = projectPageQueries{viewer: 1, grants: 1}
+		}
+		if queries != want || replica.store.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("current=%t queries=%+v want=%+v", current, queries, want)
 		}
 		return w.Body.String()
 	}

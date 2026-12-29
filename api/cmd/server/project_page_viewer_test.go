@@ -17,6 +17,98 @@ import (
 	"flow/api/internal/store"
 )
 
+type projectPagePath int
+
+const (
+	projectPageViewer projectPagePath = iota
+	projectPageGeneral
+	projectPageGuarded
+	projectPageInvalidMember
+	projectPageInvalidPosition
+	projectPageInvalidInstallation
+)
+
+type projectPageQueries struct{ viewer, grants, sized, full int }
+
+func (got *projectPageQueries) observe(q string) {
+	switch {
+	case projectViewerSize(q):
+		got.viewer++
+	case strings.Contains(q, "projection_work") && strings.Contains(q, "team_default_favorites"):
+		got.sized++
+	case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
+		got.full++
+	case strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "m.user_id=?"):
+		got.grants++
+	}
+}
+
+type projectPageComparisons struct {
+	viewer, fallback, refused int
+}
+
+func (c *projectPageComparisons) report(t *testing.T, want projectPageComparisons) {
+	t.Helper()
+	t.Logf("compared %d project pages: viewer=%d fallback=%d refused=%d", c.viewer+c.fallback+c.refused, c.viewer, c.fallback, c.refused)
+	if *c != want {
+		t.Errorf("project page comparisons: got %+v, want %+v", *c, want)
+	}
+}
+
+// Compare the encoded page, including signed fields, cursors and totals.
+// A viewer sizing query alone can still lead to the general projection.
+func (c *projectPageComparisons) compare(t *testing.T, s *server, request func() *http.Request, path projectPagePath) connection[domain.Project] {
+	t.Helper()
+	general := projectPageQueries{sized: 1, full: 1}
+	if path == projectPageInvalidPosition {
+		general.full = 0 // Default positions are scanned before member profiles.
+	}
+	want := general
+	switch path {
+	case projectPageViewer:
+		want = projectPageQueries{viewer: 1, grants: 1}
+	case projectPageInvalidInstallation:
+		want = projectPageQueries{viewer: 1} // Installation checks precede team loading.
+	case projectPageGuarded, projectPageInvalidMember, projectPageInvalidPosition:
+		want.viewer = 1
+	}
+	read := func(h http.Handler, expected projectPageQueries) *httptest.ResponseRecorder {
+		t.Helper()
+		r := request()
+		var got projectPageQueries
+		ctx := store.WithSQLStatementObserver(r.Context(), got.observe)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r.WithContext(ctx))
+		if used := s.store.MetadataWorkUsedForTesting(); used != 0 {
+			t.Fatalf("retained %d", used)
+		}
+		if got != expected {
+			t.Fatalf("%s status=%d queries=%+v want=%+v", r.URL.RawQuery, w.Code, got, expected)
+		}
+		return w
+	}
+	control := read(projectPageControl(s), general)
+	w := read(s.authenticate(http.HandlerFunc(s.listProjectsConnection)), want)
+	refused := path == projectPageInvalidMember || path == projectPageInvalidPosition || path == projectPageInvalidInstallation
+	if w.Code != control.Code || !bytes.Equal(w.Body.Bytes(), control.Body.Bytes()) || (w.Code == http.StatusOK) == refused {
+		t.Fatalf("comparison %d: status %d vs %d, lengths %d vs %d, refused=%t", c.viewer+c.fallback+c.refused+1, w.Code, control.Code, w.Body.Len(), control.Body.Len(), refused)
+	}
+	var page connection[domain.Project]
+	if refused {
+		c.refused++
+		return page
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if path == projectPageViewer {
+		c.viewer++
+	} else {
+		c.fallback++
+	}
+	return page
+}
+
 func TestProjectPageViewerParity(t *testing.T) {
 	scaleOptions(t)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
@@ -102,81 +194,33 @@ func TestProjectPageViewerParity(t *testing.T) {
 	}
 	prepare()
 	const all = "first=100&includeArchived=true"
-	// Compare the encoded page, including signed fields, cursors and totals.
-	invalidPosition := false
-	compare := func(who *http.Client, token, query string, narrow, refused bool) connection[domain.Project] {
+	var compared projectPageComparisons
+	want := projectPageComparisons{viewer: 27, fallback: 7, refused: 2}
+	if config.Driver == "sqlite" {
+		want.fallback += 2
+		want.refused += 2
+	}
+	defer compared.report(t, want)
+	compare := func(who *http.Client, token, query string, path projectPagePath) connection[domain.Project] {
 		t.Helper()
 		if err := repo.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
 			t.Fatal(err)
 		}
-		var control *httptest.ResponseRecorder
-		var page connection[domain.Project]
-		for i, h := range []http.Handler{projectPageControl(f.service), f.service.authenticate(http.HandlerFunc(f.service.listProjectsConnection))} {
-			viewer, full, grants, sized := 0, 0, 0, 0
-			observed := store.WithSQLStatementObserver(ctx, func(q string) {
-				switch {
-				case projectViewerSize(q):
-					viewer++
-				case strings.Contains(q, "projection_work") && strings.Contains(q, "team_default_favorites"):
-					sized++
-				case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
-					full++
-				case strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "m.user_id=?"):
-					grants++
-				}
-			})
-			observed = context.WithValue(observed, hydratedURLSigningKey{}, &hydratedURLSigning{key: []byte("fixture"), base: "https://example.test", expires: at, signer: fileSigner{Subject: user.ID, Workspace: ws.URLKey}})
-			source := f
-			if who != nil {
-				source.admin = who
-			}
-			r := scaleSmallReadRequest(source, "/api/projects?"+query).WithContext(observed)
+		source := f
+		if who != nil {
+			source.admin = who
+		}
+		return compared.compare(t, f.service, func() *http.Request {
+			signing := &hydratedURLSigning{key: []byte("fixture"), base: "https://example.test", expires: at, signer: fileSigner{Subject: user.ID, Workspace: ws.URLKey}}
+			r := scaleSmallReadRequest(source, "/api/projects?"+query).WithContext(context.WithValue(ctx, hydratedURLSigningKey{}, signing))
 			if token != "" {
 				r.Header.Del("Cookie")
 				r.Header.Set("Authorization", "Bearer "+token)
 			}
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, r)
-			if used := repo.MetadataWorkUsedForTesting(); used != 0 {
-				t.Fatalf("retained %d", used)
-			}
-			if i == 1 && narrow {
-				wantGrants := 1
-				if refused {
-					wantGrants = 0 // Installation validation precedes team loading.
-				}
-				if viewer != 1 || grants != wantGrants || full != 0 || sized != 0 {
-					t.Errorf("%s viewer=%d grants=%d full=%d", query, viewer, grants, full)
-				}
-			} else {
-				wantGuard := 0
-				if i == 1 && who == client {
-					wantGuard = 1
-				}
-				wantFull := 1
-				if invalidPosition {
-					wantFull = 0 // Default positions are scanned before member profiles.
-				}
-				if sized != 1 || full != wantFull || grants != 0 || viewer != wantGuard {
-					t.Errorf("%s control=%t viewer=%d want=%d grants=%d full=%d", query, i == 0, viewer, wantGuard, grants, full)
-				}
-			}
-			if i == 0 {
-				control = w
-				continue
-			}
-			if w.Code != control.Code || !bytes.Equal(w.Body.Bytes(), control.Body.Bytes()) || (w.Code == 200) == refused {
-				t.Fatalf("%s status %d vs %d, lengths %d vs %d", query, w.Code, control.Code, w.Body.Len(), control.Body.Len())
-			}
-			if !refused {
-				if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		return page
+			return r
+		}, path)
 	}
-	member := func(q string) connection[domain.Project] { return compare(client, "", q, true, false) }
+	member := func(q string) connection[domain.Project] { return compare(client, "", q, projectPageViewer) }
 	page := member(all)
 	raw, _ := json.Marshal(page.Nodes)
 	if !bytes.Contains(raw, []byte("/api/files/signed/read.png")) || bytes.Contains(raw, []byte("scope-hidden-project")) {
@@ -223,7 +267,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 	prepare()
 	member(all)
 	for _, who := range []*http.Client{guest, admin, f.admin} {
-		compare(who, "", all, false, false)
+		compare(who, "", all, projectPageGeneral)
 	}
 	for _, teams := range [][]string{nil, {}, {"scope-public"}} {
 		restriction := "selected"
@@ -231,7 +275,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 			restriction = "all"
 		}
 		token, _ := apiKeyScopeCredential(t, f, "user", restriction, teams, []string{"read"})
-		compare(nil, token, all, false, false)
+		compare(nil, token, all, projectPageGeneral)
 	}
 	// Keep the membership foreign key even for noncanonical storage and
 	// collations that distinguish differently cased values.
@@ -252,14 +296,12 @@ func TestProjectPageViewerParity(t *testing.T) {
 	if config.Driver == "sqlite" {
 		exec("UPDATE auth_users SET active='invalid' WHERE id=?", other.ID)
 		prepare()
-		compare(client, "", all, false, true)
+		compare(client, "", all, projectPageInvalidMember)
 		exec("UPDATE auth_users SET active=1 WHERE id=?", other.ID)
 		grant("scope-public", user.ID, "member")
 		exec("UPDATE team_default_favorites SET position='invalid' WHERE workspace_key=? AND team_id='scope-public'", ws.URLKey)
-		invalidPosition = true
 		prepare()
-		compare(client, "", all, false, true)
-		invalidPosition = false
+		compare(client, "", all, projectPageInvalidPosition)
 		exec("UPDATE team_default_favorites SET position=0 WHERE workspace_key=? AND team_id='scope-public'", ws.URLKey)
 		exec("DELETE FROM team_memberships WHERE workspace_id=? AND team_id='scope-public' AND user_id=?", ws.ID, user.ID)
 		prepare()
@@ -274,11 +316,11 @@ func TestProjectPageViewerParity(t *testing.T) {
 		}
 		exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,'members',?,'member','2026-01-01')", ws.ID, blob)
 		prepareBlob()
-		compare(client, "", all, false, false)
+		compare(client, "", all, projectPageGuarded)
 		exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, blob)
 		exec("INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at) VALUES(?,?,'member','active','2026-01-01')", ws.ID, blob)
 		prepareBlob()
-		compare(client, "", all, false, false)
+		compare(client, "", all, projectPageGuarded)
 		exec("DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, blob)
 		prepareBlob()
 	}
@@ -308,7 +350,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	token, app := apiKeyScopeCredential(t, f, "app", "selected", []string{"scope-public"}, []string{"read"})
-	compare(nil, token, all, false, false)
+	compare(nil, token, all, projectPageGeneral)
 	member(all)
 	exec("UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?", ws.ID, app.SubjectID())
 	prepare()
@@ -330,7 +372,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 	exec(move, temporary, app.SubjectID())
 	defer exec(move, app.SubjectID(), temporary)
 	prepare()
-	compare(client, "", all, true, true)
+	compare(client, "", all, projectPageInvalidInstallation)
 
 	// PostgreSQL checks both JSON bodies on update. Insert a separate
 	// malformed fixture so the directory reader sees the same bytes everywhere.
@@ -338,5 +380,5 @@ func TestProjectPageViewerParity(t *testing.T) {
 	exec("INSERT INTO application_installations(id,workspace_key,client_id,user_id,data,webhook_secret) VALUES(?,?,?,?,?,'')", id, ws.URLKey, idgen.New("client-"), app.SubjectID(), []byte("{"))
 	defer exec("DELETE FROM application_installations WHERE id=?", id)
 	prepare()
-	compare(client, "", all, true, true)
+	compare(client, "", all, projectPageInvalidInstallation)
 }
