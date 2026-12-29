@@ -1,3 +1,4 @@
+import { toast } from '@/lib/toast'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import { visibilitySelectors } from '@/test/visibility-selectors'
@@ -131,17 +132,30 @@ describe('label settings structure', () => {
 })
 
 describe('label row menus', () => {
-  it.each(['label', 'group'])('checks the session when converting a %s', async source => {
+  it.each([
+    ['label', 'sign-out'], ['group', 'sign-out'], ['label', 'workspace switch'], ['group', 'workspace switch'],
+  ])('checks conversion of a %s after a %s', async (source, change) => {
+    const original = location.href
     const item = { id: 'entry', name: 'Strategy', color: '#123456', resourceType: 'initiative', issueCount: 0 }
     const label = source === 'label'
     const create = label ? conversions.createLabelGroup : conversions.createWorkspaceLabel
-    create.mockImplementationOnce(async () => { clearSessionCaches(); return { ...item, id: 'new' } })
+    create.mockImplementationOnce(async () => {
+      if (change === 'sign-out') clearSessionCaches()
+      else history.replaceState(null, '', '/other/inbox')
+      return { ...item, id: 'new' }
+    })
     page('initiative', (label ? { labels: [item] } : { labelGroups: [item] }) as never)
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Open Strategy menu' }))
     await user.click(await screen.findByRole('menuitem', { name: label ? 'Convert to label group' : 'Convert to label' }))
+    history.replaceState(null, '', original)
     expect(create).toHaveBeenCalledOnce()
     expect(label ? conversions.deleteWorkspaceLabel : conversions.deleteLabelGroup).not.toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    if (change === 'sign-out') expect(toast.error).not.toHaveBeenCalled()
+    else expect(toast.error).toHaveBeenCalledWith(label
+      ? 'Group created. The original label was kept.'
+      : 'Label created. The original group was kept.')
   })
 
   it('offers Convert to label group for an unused label and hides View labeled', async () => {

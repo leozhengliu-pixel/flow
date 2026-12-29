@@ -1,4 +1,4 @@
-import { captureWriteScope } from '@/lib/api-client'
+import { captureWriteScope, currentWriteSession } from '@/lib/api-client'
 import { SettingsRows } from './settings-rows'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AppLink } from '@/components/ui/app-link'
@@ -204,9 +204,11 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     : createWorkspaceLabel({ ...input, resourceType, groupId })
   const convertLabelToGroup = async (label: IssueLabel) => {
     const done = await run(async () => {
+      const session = currentWriteSession()
       const isCurrent = captureWriteScope()
       await createLabelGroup({ name: label.name, color: label.color, description: label.description, resourceType, scope: isWorkspaceLabel(label) ? undefined : label.scope })
-      if (!isCurrent()) return false
+      if (session.aborted) return false
+      if (!isCurrent()) throw new Error(t('Group created. The original label was kept.'))
       await deleteLabel(label, false)
       return true
     })
@@ -215,9 +217,11 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const convertGroupToLabel = async (group: LabelGroup) => {
     const scope = group.scope && teamIds.has(group.scope) ? group.scope : undefined
     const done = await run(async () => {
+      const session = currentWriteSession()
       const isCurrent = captureWriteScope()
       await createLabel({ name: group.name, color: group.color, description: group.description ?? '' }, undefined, scope)
-      if (!isCurrent()) return false
+      if (session.aborted) return false
+      if (!isCurrent()) throw new Error(t('Label created. The original group was kept.'))
       await deleteGroup(group, false)
       return true
     })
