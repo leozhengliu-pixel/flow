@@ -219,6 +219,7 @@ func TestScaleIssueBatchDifferential(t *testing.T) {
 		{name: "mixed-team-label-rolls-back", user: owner, ids: mixed, update: map[string]any{"labelIds": []string{"tm-l-bug"}}, code: http.StatusBadRequest},
 		{name: "mixed-team-priority", user: owner, ids: mixed, update: map[string]any{"priority": 4}, code: http.StatusOK},
 		{name: "move-pair-parent", opts: scaleTeamMoveOptions{project: "triage-p-public"}, edit: subscribe, user: owner, ids: pair, update: map[string]any{"teamId": "tm-parent"}, code: http.StatusOK},
+		{name: "move-pair-labels", user: owner, ids: pair, update: map[string]any{"teamId": "tm-parent", "labelIds": []string{"tm-l-parent-bug", "tm-l-shared"}}, code: http.StatusOK},
 		{name: "move-mixed-sub-team", opts: scaleTeamMoveOptions{project: "tm-p-cross"}, edit: subscribe, user: admin, ids: mixed, update: map[string]any{"teamId": "tm-sub", "stateId": "tmp-started"}, code: http.StatusOK, check: history(true)},
 		{name: "move-mixed-sub-team-fresh", opts: scaleTeamMoveOptions{project: "tm-p-cross"}, edit: subscribe, user: admin, ids: mixed, update: map[string]any{"teamId": "tm-sub", "stateId": "tmp-started"}, fresh: true, code: http.StatusOK, check: history(false)},
 		{name: "move-triage-target", opts: scaleTeamMoveOptions{triageTarget: true}, edit: subscribe, user: owner, ids: pair, update: map[string]any{"teamId": "tm-triage"}, code: http.StatusOK},

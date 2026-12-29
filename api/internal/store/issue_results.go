@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 
@@ -13,9 +14,24 @@ func (s *SQLiteStore) KeepIssueResults(ctx context.Context, issues []domain.Issu
 	if !s.BoundedMetadataEnabled() || !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
 	}
-	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issues), 0)
+	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issues[:0]), 0)
 	if err != nil {
 		return err
+	}
+	seen := map[[3]any]bool{}
+	for _, issue := range issues {
+		if labels := issue.Labels; len(labels) > 0 {
+			view := [3]any{&labels[0], len(labels), cap(labels)}
+			if seen[view] {
+				issue.Labels = nil
+			}
+			seen[view] = true
+		}
+		part, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issue), 1)
+		cost += uint64(reflect.TypeFor[domain.Issue]().Size())*2 + 64 + part
+		if err != nil || cost > uint64(metadataWorkBytes()) {
+			return cmp.Or(err, ErrMetadataWorkBudget)
+		}
 	}
 	var extra uint64
 	if len(issues) > 0 {

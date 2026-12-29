@@ -16,6 +16,7 @@ import (
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
+	"flow/api/internal/jsonwire"
 )
 
 // ErrIssueBatchWriteRefused reports a batch update the bounded writer does
@@ -724,6 +725,21 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		callbackCost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(data), 0)
 		if err != nil {
 			return err
+		}
+		// History and label index rows need an ID list per target even for a shared replacement.
+		if update.LabelIDs != nil && len(*update.LabelIDs) > 0 && !editSet {
+			directory, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(data.Labels), 0)
+			if err != nil {
+				return err
+			}
+			list, growth := uint64(0), uint64(len(*update.LabelIDs))*512 // One shared array including spare slots.
+			for _, id := range *update.LabelIDs {
+				list += 320 + 2*uint64(len(id)) + uint64(jsonwire.StringBytes(id)) // Row overhead, joined IDs, index suffix and JSON additions.
+			}
+			for _, id := range removeID(distinctLabelRefs(ids), parentID) {
+				growth += list + uint64(len(*update.LabelIDs))*uint64(jsonwire.StringBytes(id))
+			}
+			callbackCost += growth - min(growth, directory) // The callback already reserves a copy of the directory.
 		}
 		if callbackCost > uint64(metadataWorkBytes()) {
 			return ErrMetadataWorkBudget

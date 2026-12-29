@@ -24,6 +24,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If Undo stops, reopen the chat. A warning marks any step that may already be undone and blocks a second attempt at that step.
 - Saving an SLA rule uses fewer database queries when a large project needs its first progress history.
 - Even in long coding sessions, retries keep a single copy of each approval notice, repository prompt and failed check notice.
+- Replacing labels on multiple issues uses less memory and checks the batch size before editing.
 - Flow sends comment events after confirming the saved event ID when the database reply is lost.
 - When you delete a status, Flow checks which teams inherit it, even during team moves. It stops if it can’t verify the settings. If an affected issue uses the status, choose a replacement. Flow reports how many issues moved.
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
