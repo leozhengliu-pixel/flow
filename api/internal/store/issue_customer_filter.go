@@ -297,6 +297,10 @@ func (s *SQLiteStore) customerOrderSource(q IssueRecordQuery, prefix, from, wher
 	}
 	requests := "customer_request_filter_records r FORCE INDEX (customer_request_issue_idx)"
 	condition := " WHERE r.workspace_key=?"
+	// Ignore the browser's empty AND only when choosing the request source.
+	if len(q.Filter.And) == 1 && issueFilterEmpty(q.Filter.And[0]) {
+		q.Filter.And = nil
+	}
 	if !issueFilterEmpty(q.Filter) || q.Nested || q.Text != "" || q.SearchText != "" || q.Archived == "true" ||
 		len(q.TeamIDs)+len(q.ProjectIDs)+len(q.StateIDs)+len(q.IssueIDs)+len(q.GroupValues) > 0 ||
 		q.RestrictToIssueIDs || q.AllowedTeamIDs != nil || q.GroupValue != nil && q.GroupBy != "none" {
