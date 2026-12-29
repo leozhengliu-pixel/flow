@@ -306,10 +306,9 @@ it.each([
     fireEvent.compositionEnd(editor(), { data: message })
     fireEvent.input(editor(), { data: message })
   } else await userEvent.type(editor(), message)
-  const request = vi.fn(fetch)
-  vi.stubGlobal('fetch', request)
-  if (outcome === 'rejected fetch') request.mockRejectedValueOnce(new TypeError('Offline'))
-  else request.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  const { streamRequest } = mockStreamRequest('/api/agent/sessions/stream')
+  if (outcome === 'rejected fetch') streamRequest.mockRejectedValueOnce(new TypeError('Offline'))
+  else streamRequest.mockResolvedValueOnce(new Response(null, { status: 503 }))
   // Keep the clear and the immediate failure in the same React batch.
   await act(async () => {
     button('Send message').click()
@@ -317,8 +316,8 @@ it.each([
   })
   const visible = text()
   await userEvent.click(button('Send message'))
-  expect(request).toHaveBeenCalledTimes(2)
-  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ message })
+  expect(streamRequest).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(String(streamRequest.mock.calls[1][1]?.body))).toMatchObject({ message })
   expect(visible).toBe(message)
 })
 
@@ -363,10 +362,9 @@ it.each(['Stop', '503'])('retries the revised message after picking a file and s
 
 it.each(['Stop', '503'])('shows the first message sent again after adding a skill and %s', async outcome => {
   show('page', false, [summarySkill])
-  const request = vi.fn(fetch)
-  vi.stubGlobal('fetch', request)
+  const { streamRequest } = mockStreamRequest('/api/agent/sessions/stream')
   let fail!: (response: Response) => void
-  if (outcome === '503') request.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
+  if (outcome === '503') streamRequest.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
   const stream = await send('Original question')
   await addSummarySkill()
   expect(editor().querySelector('[data-mention-id="summary"]')).toBeInTheDocument()
@@ -376,9 +374,8 @@ it.each(['Stop', '503'])('shows the first message sent again after adding a skil
   } else await act(async () => fail(new Response(null, { status: 503 })))
   const visible = text()
   await userEvent.click(button('Send message'))
-  const posts = request.mock.calls.filter(([url]) => url === '/api/agent/sessions/stream')
-  expect(posts).toHaveLength(2)
-  expect(JSON.parse(String(posts[1][1]?.body))).toMatchObject({ message: 'Original question', skillIds: ['summary'] })
+  expect(streamRequest).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(String(streamRequest.mock.calls[1][1]?.body))).toMatchObject({ message: 'Original question', skillIds: ['summary'] })
   expect(visible).toBe('Original question')
 })
 
