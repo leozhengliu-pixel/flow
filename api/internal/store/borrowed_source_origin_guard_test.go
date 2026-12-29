@@ -422,7 +422,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// A search with a pinned reader does not wait for another cache fill.
-		"search_metadata.go": "11d03ce84f21151be2b2febe1598c8fd096ec16a6a712246e00d627cf9e6aed7",
+		"search_metadata.go": "c2dc1ad3cec50b1bd8e22334c65f0de63700c48af29520d8e3ca07022ac7167f",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

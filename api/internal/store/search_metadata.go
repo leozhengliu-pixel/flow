@@ -460,7 +460,12 @@ func mysqlSearchProjectTeams(teamIDs string, allowed map[string]bool, allowTeaml
 }
 
 func (s *SQLiteStore) searchMetadataPageSQL(page, direction, table, column string, fields []string, pageSize int) string {
-	from := "(" + page + ") p JOIN " + table + " r ON r.workspace_key=? AND r.field=? AND " + s.metadataRecordKeyEquals("r.record_key", "p.record_key")
+	join := " JOIN "
+	if s.dialect == "sqlite" && pageSize > 64 {
+		// Keep the limited page first so each row drives one record key lookup.
+		join = " CROSS JOIN "
+	}
+	from := "(" + page + ") p" + join + table + " r ON r.workspace_key=? AND r.field=? AND " + s.metadataRecordKeyEquals("r.record_key", "p.record_key")
 	prefix := ""
 	if s.dialect == "postgres" {
 		// Select the page once. Under a low row estimate PostgreSQL ran the
