@@ -3338,8 +3338,9 @@ export function getLoop(id: string): Promise<Loop> {
 export function createLoop(
   input: LoopMutation & { level: Loop["level"]; templateId?: string; prompt?: string; attachmentIds?: string[] },
   workspace?: string,
+  creationKey?: string,
 ): Promise<Loop> {
-  return workspaceRequest(workspace)("/api/loops", jsonRequest("POST", input));
+  return workspaceRequest(workspace)("/api/loops", creationKey ? { ...jsonRequest("POST", input), headers: { "Content-Type": "application/json", "Idempotency-Key": creationKey } } : jsonRequest("POST", input));
 }
 export function updateLoop(id: string, input: LoopMutation, workspace?: string, signal?: AbortSignal): Promise<Loop> {
   return workspaceRequest(workspace)(
