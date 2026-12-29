@@ -108,7 +108,12 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 			}
 			check(f.host.Config.Handler, http.StatusOK, true)
 			check(handler, http.StatusOK, true)
-			for _, remove := range []bool{false, true} {
+			for _, change := range []string{"during count", "narrow grants", "remove member"} {
+				duringCount := change == "during count"
+				wantStamps, wantCounts := 2, 0
+				if duringCount {
+					wantStamps, wantCounts = 3, 1
+				}
 				var moved bool
 				var stamps, principals, counts int
 				var attempt error
@@ -122,9 +127,13 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 							counts++
 						case projectPagePrincipal(q):
 							principals++
-						case strings.Contains(q, "projection_work") && !moved:
+						}
+						if !moved && (duringCount && projectPageCount(q) || !duringCount && strings.Contains(q, "projection_work")) {
+							if stamps != wantStamps-1 {
+								t.Fatalf("%s at stamp %d", change, stamps)
+							}
 							var err error
-							if remove {
+							if change == "remove member" {
 								err = writer.RemoveMember(t.Context(), ws.ID, user.ID)
 							} else {
 								err = writer.SetTeamMembership(t.Context(), ws.ID, "scope-private", user.ID, "member", false)
@@ -140,13 +149,19 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, request())
 				if !moved || !errors.Is(attempt, store.ErrResourceAccessChanged) || w.Body.Len() != 0 ||
-					stamps != 2 || principals != 2 || counts != 0 {
-					t.Fatalf("remove=%t moved=%t attempt=%v bytes=%d stamps=%d principals=%d counts=%d", remove, moved, attempt, w.Body.Len(), stamps, principals, counts)
+					stamps != wantStamps || principals != 2 || counts != wantCounts {
+					t.Fatalf("%s moved=%t attempt=%v bytes=%d stamps=%d principals=%d counts=%d", change, moved, attempt, w.Body.Len(), stamps, principals, counts)
 				}
-				if remove {
+				if change == "remove member" {
 					check(handler, http.StatusForbidden, false)
 				} else {
 					check(handler, http.StatusOK, false)
+				}
+				if duringCount {
+					if err := writer.SetTeamMembership(t.Context(), ws.ID, "scope-private", user.ID, "member", true); err != nil {
+						t.Fatal(err)
+					}
+					check(handler, http.StatusOK, true)
 				}
 			}
 		})
