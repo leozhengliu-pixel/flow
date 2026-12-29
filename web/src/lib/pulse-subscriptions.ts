@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState } from "react";
 
-import { useResetOnChange } from "@/hooks/use-reset-on-change";
 import { fetchInitiativeProjectUpdatesSubscription, setInitiativeProjectUpdatesSubscription, setPulseSubscription } from "@/lib/api";
 import { request } from "@/lib/api-client";
 import { endsSession, registerSessionCacheClearer } from "@/lib/session-cache-registry";
@@ -89,30 +88,20 @@ export function fetchPulseSubscriptionState(type: PulseSubscriptionType, id: str
 }
 
 /* Choices made in this session win over the (possibly stale) bootstrap data until it reloads. */
-// Object identity orders confirmations and read starts, even for repeated values.
-const sessionChoices = new Map<string, { value: boolean }>();
-const projectReads = new Map<string, { value?: boolean }>();
-const readListeners = new Set<() => void>();
-function subscribeReads(listener: () => void) {
-  readListeners.add(listener);
-  return () => { readListeners.delete(listener); };
-}
+const sessionChoices = new Map<string, boolean>();
 const choiceKey = (type: PulseSubscriptionType, id: string) => `${type}:${id}`;
 export function sessionPulseChoice(type: PulseSubscriptionType, id: string) {
-  return sessionChoices.get(choiceKey(type, id))?.value;
+  return sessionChoices.get(choiceKey(type, id));
 }
 export function resetPulseSessionChoices() {
   sessionChoices.clear();
-  projectReads.clear();
-  readListeners.forEach(notify => notify());
 }
 
 /** Subscribes or unsubscribes explicitly, then tells the Pulse feed and other menus. */
 export async function changePulseSubscription(type: PulseSubscriptionType, id: string, subscribed: boolean): Promise<boolean> {
   const result = await setPulseSubscription(type, id, subscribed);
   const value = typeof result?.subscribed === "boolean" ? result.subscribed : subscribed;
-  sessionChoices.set(choiceKey(type, id), { value });
-  if (projectReads.delete(choiceKey(type, id))) readListeners.forEach(notify => notify());
+  sessionChoices.set(choiceKey(type, id), value);
   window.dispatchEvent(new CustomEvent<PulseSubscriptionChange>(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, { detail: { type, id, subscribed: value } }));
   return value;
 }
@@ -128,52 +117,27 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
   const key = choiceKey(type, id);
   const [choice, setChoice] = useState<{ key: string; value: boolean | undefined }>(() => ({ key, value: sessionPulseChoice(type, id) }));
   const [server, setServer] = useState<{ key: string; value: boolean }>();
-  const read = useSyncExternalStore(subscribeReads, () => projectReads.get(key)?.value);
-  const loaded = useRef({ key, fallback });
   const [saving, setSaving] = useState(false);
-  useResetOnChange([key, fallback], () => {
-    setServer(undefined);
-    if (!saving && choice.key === key) setChoice({ key, value: undefined });
-  });
   const current = choice.key === key ? choice.value : sessionPulseChoice(type, id);
   useEffect(() => {
     const sync = (event: Event) => {
       const detail = (event as CustomEvent<PulseSubscriptionChange>).detail;
-      if (!saving && detail && choiceKey(detail.type, detail.id) === key) {
-        setChoice({ key, value: sessionPulseChoice(detail.type, detail.id) });
-        setServer({ key, value: detail.subscribed });
-      }
+      if (detail && choiceKey(detail.type, detail.id) === key) setChoice({ key, value: detail.subscribed });
     };
     window.addEventListener(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, sync);
     return () => window.removeEventListener(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, sync);
-  }, [key, saving]);
+  }, [key]);
   useEffect(() => {
-    const previous = projectReads.get(key);
-    if (loaded.current.key === key && loaded.current.fallback && !fallback && previous?.value) {
-      previous.value = undefined;
-      readListeners.forEach(notify => notify());
-    }
-    loaded.current = { key, fallback };
     if (!refresh || !id) return;
     const controller = new AbortController();
-    const request = { ...previous };
-    if (type === "project") projectReads.set(key, request);
     fetchPulseSubscriptionState(type, id, controller.signal)
-      .then(state => {
-        if (controller.signal.aborted || typeof state?.subscribed !== "boolean") return;
-        if (type === "project" && projectReads.get(key) !== request) return;
-        if (type !== "project" || !state.explicit) return setServer({ key, value: state.subscribed });
-        request.value = state.subscribed;
-        if (sessionChoices.get(key)?.value !== state.subscribed) sessionChoices.delete(key);
-        readListeners.forEach(notify => notify());
-      })
+      .then(state => { if (typeof state?.subscribed === "boolean") setServer({ key, value: state.subscribed }); })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [fallback, id, key, refresh, type]);
-  const subscribed = (saving ? current : read ?? current) ?? (server?.key === key ? server.value : fallback);
+  }, [id, key, refresh, type]);
+  const subscribed = current ?? (server?.key === key ? server.value : fallback);
   const toggle = useCallback(async (next: boolean) => {
     const previous = current;
-    const before = sessionChoices.get(key);
     setChoice({ key, value: next });
     setSaving(true);
     try {
@@ -181,14 +145,13 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
       setChoice({ key, value });
       return value;
     } catch (error) {
-      const latest = sessionChoices.get(key);
-      setChoice({ key, value: latest === before ? previous : latest?.value });
+      setChoice({ key, value: previous });
       throw error;
     } finally {
       setSaving(false);
     }
   }, [current, id, key, type]);
-  return { subscribed, saving, toggle, explicitChoice: () => sessionChoices.get(key)?.value ?? projectReads.get(key)?.value };
+  return { subscribed, saving, toggle };
 }
 
 /* "Subscribe to initiative's project updates" (the reference app's isSubscribedToSubProjects; off unless chosen). */
@@ -251,6 +214,6 @@ export function resetInitiativeProjectUpdatesChoices() {
 // Choices are the viewer's own; the next viewer in this tab must start from their own bootstrap data.
 registerSessionCacheClearer((_viewerId, workspaceKey) => {
   if (!endsSession(workspaceKey)) return;
-  resetPulseSessionChoices();
+  sessionChoices.clear();
   projectUpdatesChoices.clear();
 });

@@ -1,7 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Initiative, Project, Subscription, User } from '@/types/flow'
-import { clearSessionCaches } from './session-cache-registry'
 
 const mocks = vi.hoisted(() => ({ setPulseSubscription: vi.fn(), request: vi.fn() }))
 vi.mock('@/lib/api', () => ({ setPulseSubscription: mocks.setPulseSubscription }))
@@ -9,7 +8,6 @@ vi.mock('@/lib/api-client', () => ({ request: mocks.request }))
 
 import {
   PULSE_SUBSCRIPTIONS_CHANGED_EVENT,
-  changePulseSubscription,
   explicitPulseChoice,
   initiativePulseSubscribed,
   projectPulseSubscribed,
@@ -82,24 +80,6 @@ describe('default subscription rules', () => {
 })
 
 describe('usePulseSubscription', () => {
-  it('shares the later project read across menus even when the earlier read finishes last', async () => {
-    let reply!: (state: { subscribed: boolean; explicit: boolean }) => void
-    mocks.request.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
-      .mockResolvedValueOnce({ subscribed: false, explicit: true })
-    const useOpenMenu = () => usePulseSubscription('project', 'project-1', true, true)
-    const first = renderHook(useOpenMenu)
-    const second = renderHook(useOpenMenu)
-    await waitFor(() => expect(second.result.current.subscribed).toBe(false))
-    await act(async () => reply({ subscribed: true, explicit: true }))
-    expect.soft(first.result.current.subscribed).toBe(false)
-    expect(second.result.current.subscribed).toBe(false)
-    const useClosedMenu = () => usePulseSubscription('project', 'project-1', true)
-    expect.soft(renderHook(useClosedMenu).result.current.subscribed).toBe(false)
-    expect(renderHook(() => usePulseSubscription('project', 'project-2', true)).result.current.subscribed).toBe(true)
-    act(() => clearSessionCaches())
-    expect(renderHook(useClosedMenu).result.current.subscribed).toBe(true)
-  })
-
   it('toggles optimistically, records the session choice and notifies the Pulse feed', async () => {
     mocks.setPulseSubscription.mockResolvedValue({ subscribed: false })
     const events: unknown[] = []
@@ -122,29 +102,6 @@ describe('usePulseSubscription', () => {
     await act(async () => { await expect(result.current.toggle(true)).rejects.toThrow('Offline') })
     expect(result.current.subscribed).toBe(false)
     expect(result.current.saving).toBe(false)
-  })
-
-  it.each([false, true])('holds a pending Pulse choice until failure then uses the intervening confirmation (prior subscription %s)', async prior => {
-    if (prior) {
-      mocks.setPulseSubscription.mockResolvedValueOnce({ subscribed: true })
-      await changePulseSubscription('project', 'project-1', true)
-    }
-    let fail!: (error: Error) => void
-    mocks.setPulseSubscription.mockReturnValueOnce(new Promise((_, reject) => { fail = reject })).mockResolvedValueOnce({ subscribed: true })
-    const { result, rerender } = renderHook((fallback: boolean) => usePulseSubscription('project', 'project-1', fallback), { initialProps: false })
-    rerender(true)
-    let pending!: Promise<boolean>
-    act(() => { pending = result.current.toggle(false) })
-    rerender(false)
-    await act(async () => { await changePulseSubscription('project', 'project-1', true) })
-    expect(result.current.saving).toBe(true)
-    expect(result.current.subscribed).toBe(false)
-    await act(async () => {
-      fail(new Error('Offline'))
-      await expect(pending).rejects.toThrow('Offline')
-    })
-    expect(result.current.saving).toBe(false)
-    expect(result.current.subscribed).toBe(true)
   })
 
   it('uses the server state while refreshing', async () => {

@@ -8,11 +8,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Coding sessions remember your 512 most recent expand and collapse choices until you sign out or switch accounts.
-- On the Agent page, switching chats keeps a message edit in its original chat. If sending fails or you press Stop before the reply starts, you can return to that chat to finish the edit.
+- On the Agent page, switching chats keeps a message edit in its original chat. If sending fails or you press Stop before the reply starts, you can retry the revision even if you picked a file or skill while sending.
 - While composing Chinese, Japanese or Korean text, you can navigate and confirm suggestions or press Escape without selecting a menu item, closing a dialog or submitting a draft.
 - When an agent reply finishes, focus returns to the composer if it’s still on Send or nowhere, even with a tooltip visible. Open menus, dialogs and other focused controls keep focus.
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers. Confirming Chinese text in dropdown filters or phone Document options leaves the selection unchanged.
-- An open project notification menu follows changes to your Pulse preference and shows your selection while saving. If the bell fails to save, it respects newer confirmations. Changing Inbox notifications in either project header menu preserves your saved Pulse choice.
 - If a refresh and its first retry both fail, the loop list and loop details now offer Retry while keeping the last known data visible.
 - Opening a review loads saved tables and callouts without the editing controls.
 - Wide tables in saved comments fit the printed page.
