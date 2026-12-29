@@ -973,6 +973,20 @@ func syncContentRecordsFrom[T any](ctx context.Context, tx *sqlTx, workspace, ki
 				clear(tx.rolloverActivities)
 			}
 		}
+		if rollover && batch.limit > 1 && len(tx.rolloverActivities) > 0 {
+			// Write edits first so they cannot split a page of new activities.
+			keys := make([]string, 0, len(items))
+			for _, appendOnly := range []bool{false, true} {
+				start := len(keys)
+				for id := range items {
+					if _, ok := tx.rolloverActivities[id]; ok == appendOnly {
+						keys = append(keys, id)
+					}
+				}
+				slices.Sort(keys[start:])
+			}
+			resources = slices.Values(keys)
+		}
 		ctx = context.WithValue(ctx, issueContentPageKey{}, batch)
 	}
 	var imports *issueContentBatch
