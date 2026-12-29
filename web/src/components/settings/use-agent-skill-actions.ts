@@ -1,4 +1,5 @@
 /** Edit, Use in chat and Delete for a personal agent skill, shared by the skills list rows and the skill page. */
+import { captureWriteScope } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useNavigate } from "react-router-dom";
 import { agentPageDraftKey, writeAgentDraft } from "@/components/agent/agent-drafts";
@@ -26,10 +27,12 @@ export function useAgentSkillActions(data: BootstrapData, onReload: () => Promis
     /** Shares the skill with a team (an enabled team skill with the same instructions) and removes the personal copy. */
     moveToTeam: async (skill: PersonalAgentSkill, team: Team, afterMove?: () => void) => {
       try {
+        const isCurrent = captureWriteScope();
         const existing = data.teamSettings?.[team.id]?.agentSkills ?? [];
         await updateStructuredTeamSettings(team.id, {
           agentSkills: [...existing, { id: `skill_${Date.now()}`, name: skill.name, instructions: skill.instructions, enabled: true }],
         });
+        if (!isCurrent()) return;
         await deleteAgentSkill(skill.id);
         toast.success(t("Moved to {name}").replace("{name}", () => team.name));
         afterMove?.();

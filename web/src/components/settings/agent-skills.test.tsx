@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
@@ -93,6 +94,16 @@ describe('skills list', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(api.deleteAgentSkill).toHaveBeenCalledWith('skill-1'))
     expect(onReload).toHaveBeenCalled()
+  })
+
+  it('checks the session before removing a skill moved to a team', async () => {
+    api.updateStructuredTeamSettings.mockImplementationOnce(async () => { clearSessionCaches(); return {} })
+    renderList(skills.slice(0, 1))
+    await userEvent.click(screen.getByRole('button', { name: 'Open menu' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Move to team' }))
+    await userEvent.click(await screen.findByRole('menuitem', { name: new RegExp(data([]).teams[0].name) }))
+    expect(api.updateStructuredTeamSettings).toHaveBeenCalledOnce()
+    expect(api.deleteAgentSkill).not.toHaveBeenCalled()
   })
 
   it('moves a skill to a team from the row menu: a team skill with the same text, then the personal copy goes', async () => {
