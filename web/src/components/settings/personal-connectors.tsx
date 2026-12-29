@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FlowGlyph } from "@/components/ui/menu-glyphs";
 import { FlowDropdownMenuContent, FlowMenuItem, FlowMenuRowContent, FlowMenuSeparator } from "@/components/ui/row-context-menu";
 import { useOptionalTranslate } from "@/i18n/i18n";
-import { request } from "@/lib/api-client";
+import { captureWriteScope, request } from "@/lib/api-client";
 import { toast } from "@/lib/toast";
 
 import {
@@ -90,7 +90,9 @@ export function PersonalConnectorSettings({ viewerId, requireApproval = false }:
   const reconnect = async (item: ConnectorPolicy) => {
     const pending = toast.loading(t("Connecting to MCP server…"));
     try {
+      const isCurrent = captureWriteScope();
       const result = await connectConnector(item.id);
+      if (!isCurrent()) return toast.dismiss(pending);
       if (result.authorizationRequired) {
         toast.dismiss(pending);
         await authorizeConnector(item.id);

@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { clearSessionCaches } from '@/lib/session-cache-registry';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n/i18n';
 import { PersonalConnectorSettings } from './personal-connectors';
@@ -7,7 +8,7 @@ const { request, toast } = vi.hoisted(() => ({
   request: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn(), loading: vi.fn(() => 'pending'), dismiss: vi.fn() }),
 }));
-vi.mock('@/lib/api-client', () => ({ request, jsonRequest: (method: string, body: unknown) => ({ method, body: JSON.stringify(body) }) }));
+vi.mock('@/lib/api-client', async original => ({ ...await original<typeof import('@/lib/api-client')>(), request, jsonRequest: (method: string, body: unknown) => ({ method, body: JSON.stringify(body) }) }));
 vi.mock('@/lib/toast', () => ({ toast }));
 
 const own = { id: 'wiki', name: 'DeepWiki', kind: 'mcp', status: 'pending', shared: false, ownerId: 'me', url: 'https://mcp.deepwiki.com/mcp', tools: ['ask_question', 'read_contents', 'read_structure'], connectedAt: '2026-10-20T00:00:00Z' };
@@ -83,6 +84,19 @@ describe('personal MCP connectors', () => {
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith('MCP connector reconnected', expect.objectContaining({ id: 'pending' })));
     expect(toast.loading).toHaveBeenCalledWith('Connecting to MCP server…');
     expect(request).toHaveBeenCalledWith('/api/application-policies/wiki/connect', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('checks the session before authorizing a reconnected connector', async () => {
+    respond([own]);
+    render(<I18nProvider><PersonalConnectorSettings viewerId="me" /></I18nProvider>);
+    const menu = await openMenu();
+    request.mockImplementationOnce(async () => {
+      clearSessionCaches();
+      return { authorizationRequired: true };
+    });
+    await act(async () => { fireEvent.click(within(menu).getByText('Reconnect')); });
+    expect(request).toHaveBeenCalledWith(expect.stringMatching(/\/connect$/), expect.anything());
+    expect(request).not.toHaveBeenCalledWith(expect.stringMatching(/\/oauth\/start$/), expect.anything());
   });
 
   it('starts authorization when the server asks for it on reconnect', async () => {
