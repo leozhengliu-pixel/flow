@@ -61,8 +61,8 @@ func statusInboxPeer(t *testing.T, f issueRowsFixture) func(string, string, stri
 	}
 }
 
-// Capture probes a page, locks its existing keys, then reads back and
-// journals the written rows. New keys in these fixtures are scalar inserts.
+// Capture probes upserts and locks existing keys. Plain inserts need only
+// the readback and journal writes.
 func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, observe func(string, []any), newIDs ...string) (context.Context, func()) {
 	t.Helper()
 	if repo.RecordJournalCapture() != RecordJournalCaptureApplication {
@@ -109,6 +109,9 @@ func observeStatusInbox(t *testing.T, ctx context.Context, repo *SQLiteStore, ob
 		want := []string{read, locked}
 		if slices.Contains(newIDs, args[3].(string)) {
 			want = want[:1]
+			if q == contentRecordUpsertPrefix+contentRecordTuple {
+				want = nil
+			}
 		}
 		if !slices.Equal(before, want) {
 			t.Errorf("inbox page %d (%d rows) capture pre-reads=%d want %d with matching keys", pages, rows, len(before), len(want))
@@ -332,9 +335,6 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 		writeCtx, checkCapture := observeStatusInbox(t, ctx, f.edit, func(q string, args []any) {
 			if strings.HasPrefix(q, contentRecordUpsertPrefix) && (args[1] == "notification" || args[1] == "delivery") {
 				writes++
-				if !strings.HasSuffix(q, contentRecordUpsertSuffix) {
-					t.Error("expected upsert")
-				}
 				for i := 0; i < len(args); i += 10 {
 					kind, id := "notification", ""
 					if tuples < len(ns) {
@@ -344,6 +344,13 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 					}
 					if args[i+1] != kind || args[i+3] != id || args[i+1] != args[1] {
 						t.Fatalf("unexpected tuple %d: %v %v", tuples, args[i+1], args[i+3])
+					}
+					if !scalar && slices.Contains(newIDs, id) {
+						if q != contentRecordUpsertPrefix+contentRecordTuple {
+							t.Errorf("expected single insert for new %s %s", kind, id)
+						}
+					} else if !strings.HasSuffix(q, contentRecordUpsertSuffix) {
+						t.Errorf("expected upsert for %s %s", kind, id)
 					}
 					tuples++
 				}
@@ -361,7 +368,7 @@ func checkIssueStatusInbox(t *testing.T, count int, pressure bool) {
 			}
 		}, newIDs...)
 		defer checkCapture()
-		// Match the exact single-row allowance through the last upsert.
+		// Match the exact single-row allowance through the last write.
 		// Restore the fixture budget before SQLite selects its journal path.
 		originalLimit := tx.maxTransactionBytes
 		if bill > 0 {

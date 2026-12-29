@@ -1069,8 +1069,11 @@ type issueInbox struct {
 	notices, channels map[contentRecordKey]lockedContentRow
 }
 
+type issueInboxWriteKey struct{}
+
 func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
 	defer b.owner.Close()
+	ctx = context.WithValue(ctx, issueInboxWriteKey{}, true)
 	var page *issueContentBatch
 	release := func() {}
 	defer func() { release() }()

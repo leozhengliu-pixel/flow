@@ -353,7 +353,19 @@ func writeEncodedContentRecord(ctx context.Context, tx *sqlTx, workspace, kind, 
 		}
 		return locked[0].batch.add(ctx, tx, row)
 	}
-	_, err = tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, row.args()...)
+	if !existed && ctx.Value(issueInboxWriteKey{}) == true {
+		// Individual Inbox inserts keep the same byte charge and conflict checks as a page.
+		if row.id != id {
+			return ErrConcurrentWrite
+		}
+		if err := tx.admitStatementWriteBytes(len(contentRecordUpsertSuffix)); err != nil {
+			return err
+		}
+		row.insertOnly = true
+		err = writeContentRecordRows(ctx, tx, []contentRecordRow{row})
+	} else {
+		_, err = tx.ExecContext(ctx, contentRecordUpsertPrefix+contentRecordTuple+contentRecordUpsertSuffix, row.args()...)
+	}
 	if err == nil {
 		tx.noteNotificationRow(row, previous, existed)
 	}
