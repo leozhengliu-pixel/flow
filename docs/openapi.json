@@ -54734,7 +54734,7 @@
           "rowsTotal": {
             "type": "integer",
             "minimum": 0,
-            "description": "Input row count, including skipped rows. Available even when the response omits the rows."
+            "description": "Input row count, including skipped rows. Can be present without `rows`. Omitted when zero."
           },
           "suggestedRows": {
             "type": "integer",

@@ -113,7 +113,7 @@ const objectBody = properties => ({ content: jsonBody({ type: 'object', properti
 }
 contract.schemas.ImportJobStatus = { type: 'object', required: ['id', 'status'], properties: {
   id: { type: 'string' }, status: { type: 'string' }, error: { type: 'string' },
-  rowsTotal: { type: 'integer', minimum: 0, description: 'Input row count, including skipped rows. Available even when the response omits the rows.' },
+  rowsTotal: { type: 'integer', minimum: 0, description: 'Input row count, including skipped rows. Can be present without `rows`. Omitted when zero.' },
   suggestedRows: { type: 'integer', minimum: 1, description: 'Older jobs may include an unverified estimate. Do not use it to choose a file size.' },
 } }
 const importJob = { $ref: '#/components/schemas/ImportJobStatus' }

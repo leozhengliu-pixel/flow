@@ -5,7 +5,7 @@ import (
 	"flow/api/internal/store"
 )
 
-// InboxContinuation is the internal notifications page with skipUnreadCount=true.
+// InboxContinuation is the internal notifications response for a nonempty cursor with skipUnreadCount=true.
 type InboxContinuation struct {
 	Notifications []domain.Notification `json:"notifications"`
 	NextCursor    string                `json:"nextCursor,omitempty"`
