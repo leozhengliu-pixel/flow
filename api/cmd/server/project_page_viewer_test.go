@@ -72,9 +72,15 @@ func TestProjectPageViewerParity(t *testing.T) {
 		}
 		for i := range d.Issues {
 			if issue := &d.Issues[i]; issue.ID == "scope-hidden-issue" {
+				// The issue on this page inherits its grants from an issue
+				// whose project is private and absent from the selected page.
+				parent := domain.Issue{ID: "off-page-parent", Number: 91, Identifier: "SCH-91", Title: "Parent", Team: issue.Team, State: issue.State,
+					Project: &domain.ProjectSummary{ID: "scope-hidden-project"}, Creator: d.Viewer, CreatedAt: at, UpdatedAt: at}
+				issue.ParentID = ptr(parent.ID)
 				for subject, id := range map[string]string{"user": user.ID, "team": "scope-public", "workspace": ws.ID} {
-					issue.Permissions = append(issue.Permissions, domain.IssuePermission{ID: "share-" + subject, IssueID: issue.ID, SubjectType: subject, SubjectID: id, Role: "viewer", CreatedAt: at, UpdatedAt: at})
+					parent.Permissions = append(parent.Permissions, domain.IssuePermission{ID: "share-" + subject, IssueID: parent.ID, SubjectType: subject, SubjectID: id, Role: "viewer", CreatedAt: at, UpdatedAt: at})
 				}
+				d.Issues = append(d.Issues, parent)
 			}
 		}
 		return nil
@@ -127,8 +133,14 @@ func TestProjectPageViewerParity(t *testing.T) {
 				if viewer != 1 || grants != 1 || full != 0 {
 					t.Errorf("%s viewer=%d grants=%d full=%d", query, viewer, grants, full)
 				}
-			} else if full != 1 || grants != 0 || (i == 0 || token != "" || who != client) && viewer != 0 {
-				t.Errorf("%s control=%t viewer=%d grants=%d full=%d", query, i == 0, viewer, grants, full)
+			} else {
+				wantGuard := 0
+				if i == 1 && who == client {
+					wantGuard = 1
+				}
+				if full != 1 || grants != 0 || viewer != wantGuard {
+					t.Errorf("%s control=%t viewer=%d want=%d grants=%d full=%d", query, i == 0, viewer, wantGuard, grants, full)
+				}
 			}
 			if i == 0 {
 				control = w
@@ -150,6 +162,10 @@ func TestProjectPageViewerParity(t *testing.T) {
 	raw, _ := json.Marshal(page.Nodes)
 	if !bytes.Contains(raw, []byte("/api/files/signed/read.png")) || bytes.Contains(raw, []byte("scope-hidden-project")) {
 		t.Fatal("expected signed public project and hidden private project")
+	}
+	mixed := member("first=1&filter=" + url.QueryEscape(`{"id":{"eq":"scope-project"}}`))
+	if len(mixed.Nodes) != 1 || mixed.Nodes[0].IssueCount != 2 || !bytes.Contains(raw, []byte("link-user")) || bytes.Contains(raw, []byte("link-hidden")) {
+		t.Fatal("expected inherited issue access and filtered document links")
 	}
 	for _, q := range []string{"first=2", "last=2"} {
 		p := member(q)
@@ -181,6 +197,9 @@ func TestProjectPageViewerParity(t *testing.T) {
 	}
 	grant("boundary", user.ID, "")
 	grant("scope-private", user.ID, "owner")
+	group := idgen.New("group-")
+	exec("INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) VALUES(?,'scope-private',?,?,1,'2026-01-01')", ws.ID, group, user.ID)
+	defer exec("DELETE FROM scim_team_memberships WHERE workspace_id=? AND group_id=?", ws.ID, group)
 	member(all)
 	for _, who := range []*http.Client{guest, admin, f.admin} {
 		compare(who, "", all, false, false)
