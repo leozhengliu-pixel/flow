@@ -72,3 +72,21 @@ describe('open inbox recipient refresh', () => {
     expect(result.current.notifications[580].readAt).toBeTruthy()
   })
 })
+
+it('refreshes all loaded inbox pages without recipient state', async () => {
+  inboxUnread.configure()
+  const all = notifications(250)
+  vi.mocked(fetchInboxNotifications).mockImplementation(async query => {
+    const params = new URLSearchParams(query)
+    const start = Number(params.get('cursor'))
+    const end = Math.min(all.length, start + Math.min(100, Number(params.get('limit'))))
+    return { notifications: all.slice(start, end), unreadCount: 250, nextCursor: end < all.length ? String(end) : undefined, hasMore: end < all.length }
+  })
+  const { result } = renderHook(() => usePagedInbox({ enabled: true, workspaceKey: 'acme', live, loadedIssues }))
+  await waitFor(() => expect(result.current.notifications).toHaveLength(50))
+  for (let page = 1; page < 5; page++) await act(async () => { await result.current.loadMore() })
+  expect(result.current.notifications).toHaveLength(250)
+  all[249] = { ...all[249], readAt: '2026-11-01T00:00:00Z' }
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(result.current.notifications).toEqual(all)
+})
