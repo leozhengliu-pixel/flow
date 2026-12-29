@@ -730,7 +730,7 @@ func TestProjectPageViewerBoundaries(t *testing.T) {
 		t.Helper()
 		var guarded, full int
 		ctx = WithSQLStatementObserver(ctx, func(q string) {
-			if strings.Contains(q, "projection_work") && !strings.Contains(q, "team_default_favorites") {
+			if strings.Contains(q, "projection_work") && strings.Contains(q, "LEFT JOIN application_installations") {
 				guarded++
 			}
 			if strings.Contains(q, "ORDER BY lower(u.display_name),u.id") {

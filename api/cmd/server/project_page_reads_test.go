@@ -32,7 +32,7 @@ func projectPageCount(q string) bool {
 }
 
 type projectRosterRows struct {
-	members, teams atomic.Int64
+	members, teams, installations atomic.Int64
 }
 
 type projectCountingRows struct {
@@ -50,6 +50,8 @@ func (r projectCountingRows) Next(dest []driver.Value) error {
 
 func (r *projectRosterRows) observe(q string, rows driver.Rows) driver.Rows {
 	switch {
+	case projectViewerSize(q):
+		return projectCountingRows{rows, &r.installations}
 	case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
 		return projectCountingRows{rows, &r.members}
 	case strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "scim_team_memberships"):
@@ -59,7 +61,7 @@ func (r *projectRosterRows) observe(q string, rows driver.Rows) driver.Rows {
 }
 
 func projectViewerSize(q string) bool {
-	return strings.Contains(q, "projection_work") && strings.Contains(q, "CASE WHEN EXISTS") && !strings.Contains(q, "team_default_favorites")
+	return strings.Contains(q, "projection_work") && strings.Contains(q, "LEFT JOIN application_installations")
 }
 
 // Keep authentication, cached policy, final credential check and page encoder.
@@ -72,6 +74,27 @@ func projectPageControl(s *server) http.Handler {
 }
 
 func TestProjectPageSnapshotReads(t *testing.T) {
+	projectPageSnapshotReads(t, 0)
+}
+
+func TestProjectPageSnapshotApplications(t *testing.T) {
+	projectPageSnapshotReads(t, 3)
+}
+
+func projectPageSeedBuiltin(t *testing.T, f scalePlatformFixture) {
+	t.Helper()
+	key := f.data.Workspace.URLKey
+	if _, err := f.repository.EnsureBuiltinApplication(workspaceFixtureContext(t.Context()), key, true); err != nil {
+		t.Fatal(err)
+	}
+	id, err := f.repository.BuiltinAgentUserID(t.Context(), key)
+	if err != nil || id == "" {
+		t.Fatalf("built-in agent missing: %v", err)
+	}
+	f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{key, id})
+}
+
+func projectPageSnapshotReads(t *testing.T, apps int) {
 	useProductionAggregateLookups(t)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, config)
@@ -80,6 +103,19 @@ func TestProjectPageSnapshotReads(t *testing.T) {
 	client, user := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", f.data.Teams[0].ID)
 	f.admin = client
 	ws := f.data.Workspace
+	if apps > 0 {
+		projectPageSeedBuiltin(t, f)
+		for _, active := range []bool{true, false} {
+			app, err := repo.InstallApplication(workspaceFixtureContext(t.Context()), ws.URLKey, domain.ApplicationInstallation{
+				ClientID: idgen.New("project-app-"), Name: "Project reader", Active: active, InstalledBy: f.data.Viewer.ID,
+				TeamIDs: []string{f.data.Teams[0].ID}, Scopes: []string{"read"},
+			}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.resources.appUsers = append(f.resources.appUsers, struct{ workspace, id string }{ws.URLKey, app.UserID})
+		}
+	}
 	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, 798)
 	var teamRows int64
 	if err := db.QueryRow("SELECT COUNT(*) FROM team_memberships WHERE workspace_id=?", ws.ID).Scan(&teamRows); err != nil {
@@ -101,9 +137,9 @@ func TestProjectPageSnapshotReads(t *testing.T) {
 					switch {
 					case projectViewerSize(q):
 						sizes++
-						want := []any{ws.ID, ws.ID, user.ID}
+						want := []any{16 << 10, ws.ID, user.ID, ws.ID}
 						if config.Driver == "sqlite" {
-							want = append([]any{ws.ID, ws.ID}, want...)
+							want = append([]any{ws.ID, ws.ID, ws.URLKey}, want...)
 						}
 						if !strings.Contains(q, "m.user_id=?") || !slices.Equal(args, want) {
 							t.Error("viewer preflight bindings")
@@ -146,12 +182,18 @@ func TestProjectPageSnapshotReads(t *testing.T) {
 			}
 			want, wantTx := 22, int64(2)
 			if control {
-				want = 28
-				if sizes != 0 || roster.members.Load() != 800 || roster.teams.Load() != teamRows {
+				want = 28 + apps
+				if sizes != 0 || roster.members.Load() != int64(800+apps) || roster.teams.Load() != teamRows {
 					t.Errorf("general sizes=%d members=%d teams=%d want %d", sizes, roster.members.Load(), roster.teams.Load(), teamRows)
 				}
 			} else if sizes != 1 || full != 0 || roster.members.Load() != 0 || roster.teams.Load() != 1 {
 				t.Errorf("viewer sizes=%d general queries=%d members=%d teams=%d", sizes, full, roster.members.Load(), roster.teams.Load())
+			}
+			if !control && roster.installations.Load() != int64(max(1, apps)) {
+				t.Errorf("viewer sizing rows=%d with %d applications", roster.installations.Load(), apps)
+			}
+			if used := repo.MetadataWorkUsedForTesting(); used != 0 {
+				t.Errorf("retained %d bytes", used)
 			}
 			if preflight != 1 || grants != 1 {
 				t.Errorf("principal sizes=%d grant queries=%d", preflight, grants)
@@ -654,6 +696,12 @@ func TestProjectPageViewerWork(t *testing.T) {
 	}
 	if more := measure(13, false); more-base < 12*(2*4096+32*(len(user.ID)+len(user.Email))) {
 		t.Errorf("principal and team work grew by only %d", more-base)
+	}
+	measure(13, true)
+	beforeApps := measure(13, false)
+	projectPageSeedBuiltin(t, f)
+	if held := measure(13, false); held-beforeApps < 256<<10 {
+		t.Fatalf("installation work not held through rollback: before=%d after=%d", beforeApps, held)
 	}
 	measure(13, true)
 }

@@ -1522,6 +1522,7 @@ dialect	./cmd/server	TestProjectPageCountReadContract
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
+dialect	./cmd/server	TestProjectPageSnapshotApplications
 dialect	./cmd/server	TestProjectPageSnapshotAuthority
 dialect	./cmd/server	TestProjectPageSnapshotReads
 dialect	./cmd/server	TestProjectPageViewerParity

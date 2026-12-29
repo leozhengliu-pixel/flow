@@ -95,6 +95,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 	}
 	const all = "first=100&includeArchived=true"
 	// Compare the encoded page, including signed fields, cursors and totals.
+	invalidPosition := false
 	compare := func(who *http.Client, token, query string, narrow, refused bool) connection[domain.Project] {
 		t.Helper()
 		if err := repo.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
@@ -103,11 +104,13 @@ func TestProjectPageViewerParity(t *testing.T) {
 		var control *httptest.ResponseRecorder
 		var page connection[domain.Project]
 		for i, h := range []http.Handler{projectPageControl(f.service), f.service.authenticate(http.HandlerFunc(f.service.listProjectsConnection))} {
-			viewer, full, grants := 0, 0, 0
+			viewer, full, grants, sized := 0, 0, 0, 0
 			observed := store.WithSQLStatementObserver(ctx, func(q string) {
 				switch {
 				case projectViewerSize(q):
 					viewer++
+				case strings.Contains(q, "projection_work") && strings.Contains(q, "team_default_favorites"):
+					sized++
 				case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
 					full++
 				case strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "m.user_id=?"):
@@ -130,7 +133,11 @@ func TestProjectPageViewerParity(t *testing.T) {
 				t.Fatalf("retained %d", used)
 			}
 			if i == 1 && narrow {
-				if viewer != 1 || grants != 1 || full != 0 {
+				wantGrants := 1
+				if refused {
+					wantGrants = 0 // Installation validation precedes team loading.
+				}
+				if viewer != 1 || grants != wantGrants || full != 0 || sized != 0 {
 					t.Errorf("%s viewer=%d grants=%d full=%d", query, viewer, grants, full)
 				}
 			} else {
@@ -138,7 +145,11 @@ func TestProjectPageViewerParity(t *testing.T) {
 				if i == 1 && who == client {
 					wantGuard = 1
 				}
-				if full != 1 || grants != 0 || viewer != wantGuard {
+				wantFull := 1
+				if invalidPosition {
+					wantFull = 0 // Default positions are scanned before member profiles.
+				}
+				if sized != 1 || full != wantFull || grants != 0 || viewer != wantGuard {
 					t.Errorf("%s control=%t viewer=%d want=%d grants=%d full=%d", query, i == 0, viewer, wantGuard, grants, full)
 				}
 			}
@@ -229,6 +240,16 @@ func TestProjectPageViewerParity(t *testing.T) {
 		}
 	}
 	if config.Driver == "sqlite" {
+		exec("UPDATE auth_users SET active='invalid' WHERE id=?", other.ID)
+		compare(client, "", all, false, true)
+		exec("UPDATE auth_users SET active=1 WHERE id=?", other.ID)
+		grant("scope-public", user.ID, "member")
+		exec("UPDATE team_default_favorites SET position='invalid' WHERE workspace_key=? AND team_id='scope-public'", ws.URLKey)
+		invalidPosition = true
+		compare(client, "", all, false, true)
+		invalidPosition = false
+		exec("UPDATE team_default_favorites SET position=0 WHERE workspace_key=? AND team_id='scope-public'", ws.URLKey)
+		exec("DELETE FROM team_memberships WHERE workspace_id=? AND team_id='scope-public' AND user_id=?", ws.ID, user.ID)
 		blob := []byte(user.ID)
 		alias(blob)
 		exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,'members',?,'member','2026-01-01')", ws.ID, blob)
@@ -263,8 +284,17 @@ func TestProjectPageViewerParity(t *testing.T) {
 	}
 	token, app := apiKeyScopeCredential(t, f, "app", "selected", []string{"scope-public"}, []string{"read"})
 	compare(nil, token, all, false, false)
-	compare(client, "", all, false, false)
+	member(all)
 	exec("UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?", ws.ID, app.SubjectID())
-	exec("UPDATE application_installations SET data=? WHERE user_id=?", []byte("{"), app.SubjectID())
-	compare(client, "", all, false, true)
+	member(all)
+	var original []byte
+	if err := db.QueryRow("SELECT data FROM application_installations WHERE user_id=?", app.SubjectID()).Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	const change = "UPDATE application_installations SET data=? WHERE user_id=?"
+	defer exec(change, original, app.SubjectID())
+	exec(change, append([]byte(strings.Repeat(" ", 17<<10)), original...), app.SubjectID())
+	member(all)
+	exec(change, []byte("{"), app.SubjectID())
+	compare(client, "", all, true, true)
 }
