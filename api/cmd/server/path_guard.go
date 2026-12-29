@@ -85,7 +85,8 @@ var pagePath = regexp.MustCompile(`^/` + pathSlug + `/((issue|project|initiative
 func storedPathValue(r *http.Request) bool {
 	p, read := r.URL.EscapedPath(), r.Method == http.MethodGet || r.Method == http.MethodHead
 	if serverRoute(r.URL.Path) {
-		return resourcePath.MatchString(p) || read && filePathName.MatchString(r.URL.Path) && filePathName.MatchString(p)
+		preflight := r.Method == http.MethodOptions && r.Header.Get("Origin") != "" && r.Header.Get("Access-Control-Request-Method") == http.MethodGet
+		return resourcePath.MatchString(p) || (read || preflight) && filePathName.MatchString(r.URL.Path) && filePathName.MatchString(p)
 	}
 	return read && pagePath.MatchString(p)
 }

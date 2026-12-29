@@ -1351,7 +1351,7 @@ listed below. Rejected requests receive HTTP 400 with JSON code `invalid_path`.
 
 | Stored value | Where it can appear |
 | --- | --- |
-| Attachment filename | Reads of `/uploads/{name}` and `/api/files/signed/{name}` with an attachment or MCP storage key |
+| Attachment filename | GET and HEAD on `/uploads/{name}` and `/api/files/signed/{name}` with an attachment or MCP storage key, plus OPTIONS with `Origin` and `Access-Control-Request-Method: GET` |
 | Directory ID | `/scim/v2/{workspace}/Users/{id}` and `/scim/v2/{workspace}/Groups/{id}` |
 | Team key | `/api/teams/{key}`, its settings and membership routes, and the workspace's `team/{key}` and `settings/teams/{key}` pages |
 | Issue identifier ending in a number | The workspace's `issue/{identifier}` page, `/api/issue-records/{identifier}` and its context, history, related, similar and suggestions reads, and `/api/issues/{identifier}/suggestions` |
