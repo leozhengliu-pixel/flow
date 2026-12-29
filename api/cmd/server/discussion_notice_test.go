@@ -51,7 +51,7 @@ func discussionFixture(t *testing.T, sizes []discussionSize, large bool) (scaleP
 		people = max(people, size.recipients)
 	}
 	if large {
-		people, projects, issues = 799, 2500, 20000
+		people, projects, issues = max(799, people), 2500, 20000
 	}
 	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, people)
 	members, err := repo.ListMembers(ctx, ws.ID)
@@ -179,10 +179,11 @@ type discussionSample struct {
 	history, references, comments, subscriptions  int
 	probes, points, ranges, tails                 int
 	inboxWrites, inboxRows, versionLocks          int
-	inboxCapture                                  int
+	inboxCapture, lengthPages                     int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
+	statements                                    map[string]int
 }
 
 // Only the capture statements immediately around an existing inbox page
@@ -237,6 +238,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 	result := discussionSample{times: map[string]time.Duration{}}
 	var stages reflect.Value
 	if rec != nil {
+		result.statements = map[string]int{}
 		ctx = rec.BeginRequest(ctx, path, method)
 		stages = reflect.ValueOf(telemetry.Begin(ctx, telemetry.SQL)).FieldByName("request").Elem().FieldByName("stages")
 	}
@@ -273,7 +275,7 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		defer restore()
 	}
 	var releasePressure func()
-	application := op == "status" && f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication
+	application := op == "status" && !size.fresh && f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication
 	var statements []string
 	type inboxPage struct{ index, rows int }
 	var pages []inboxPage
@@ -369,6 +371,9 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			default:
 				t.Errorf("unexpected lock %v", args[1])
 			}
+		case op == "status" && strings.HasPrefix(q, "SELECT MAX(") && strings.Contains(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id IN ("):
+			group = "inboxLength"
+			result.lengthPages++
 		case op == "status" && strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") && (args[len(args)-3] == "notification" || args[len(args)-3] == "delivery"):
 			group = "inboxLength"
 			if strings.Contains(q, "record_version") {
@@ -430,6 +435,11 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			group = "journal"
 		case strings.Contains(q, "workspace_metadata_records"):
 			group = "metadata"
+		case op == "status" && strings.HasPrefix(q, "SELECT 'member' AS kind,m.user_id AS a,"):
+			group = "subscriberMemberships"
+		}
+		if rec != nil {
+			result.statements[group]++
 		}
 	})
 	w, start := httptest.NewRecorder(), time.Now()
@@ -447,6 +457,9 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		wait := elapsed(telemetry.WriteLockWait) + elapsed(telemetry.WriteWorkWait) + elapsed(telemetry.ColdSlotWait)
 		begin, commit := elapsed(telemetry.SQLBegin), elapsed(telemetry.CommitSQL)
 		result.times["begin"], result.times["commit"], result.times["queue"], result.times["serverResidual"] = begin, commit, wait, wall-previous-begin-commit-wait
+		for name, stage := range map[string]telemetry.Stage{"begin": telemetry.SQLBegin, "commit": telemetry.CommitSQL} {
+			result.statements[name] = int(stages.Index(int(stage)).FieldByName("count").Int())
+		}
 	}
 	if w.Code != status || !writer || acquired.IsZero() || timeLock && !committed.After(acquired) || result.tx == 0 {
 		t.Fatalf("%s %s n=%v HTTP %d discussion writer=%t issue header=%t tx=%d held=%s: %.160s", driver, op, size, w.Code, writer, !acquired.IsZero(), result.tx, result.held, w.Body)
@@ -456,6 +469,12 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 		n := size.recipients
 		if json.Unmarshal(w.Body.Bytes(), &issue) != nil || issue.ID != id || issue.State.ID != target || issue.Version != int64(sample+2) {
 			t.Fatalf("unexpected issue response for sample %d", sample)
+		}
+		if size.fresh {
+			if result.notices != 0 || result.deliveries != 0 || result.inboxRows != 3*n {
+				t.Fatalf("fresh status n=%d lock pages=%d/%d rows=%d", n, result.notices, result.deliveries, result.inboxRows)
+			}
+			return result
 		}
 		limit := 200
 		if driver == "sqlite" {

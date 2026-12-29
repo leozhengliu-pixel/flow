@@ -11,6 +11,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -1068,8 +1069,11 @@ type issueInbox struct {
 	notices, channels map[contentRecordKey]lockedContentRow
 }
 
+type issueInboxWriteKey struct{}
+
 func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace string, notifications []domain.Notification, deliveries []domain.NotificationDelivery) error {
 	defer b.owner.Close()
+	ctx = context.WithValue(ctx, issueInboxWriteKey{}, true)
 	var page *issueContentBatch
 	release := func() {}
 	defer func() { release() }()
@@ -1125,23 +1129,94 @@ func (b *issueInbox) writeChanged(ctx context.Context, tx *sqlTx, workspace stri
 		b.owner.Close()
 		return writeContentRecord(ctx, tx, workspace, kind, resource, item)
 	}
-	start(len(notifications), len(b.notices))
-	for _, item := range notifications {
-		resource := cmp.Or(item.IssueID, item.SourceID)
-		if err := write(b.notices, "notification", resource, item.ID, item); err != nil {
-			return err
+	writeKind := func(kind string, rows *map[contentRecordKey]lockedContentRow, count int, at func(int) (string, string, any)) error {
+		start(count, len(*rows))
+		probe := page == nil
+		for i := 0; i < count; {
+			resource, id, item := at(i)
+			if probe && len(*rows) == 0 && count-i > 1 {
+				n, err := insertIssueInboxPage(ctx, tx, workspace, kind, resource, i, count, at)
+				if err != nil {
+					return err
+				}
+				if n > 0 {
+					i += n
+					continue
+				}
+				probe = false // Avoid overlapping probes on a run of stored rows.
+			}
+			if err := write(*rows, kind, resource, id, item); err != nil {
+				return err
+			}
+			i++
 		}
+		return finish()
 	}
-	if err := finish(); err != nil {
+	if err := writeKind("notification", &b.notices, len(notifications), func(i int) (string, string, any) {
+		n := notifications[i]
+		return cmp.Or(n.IssueID, n.SourceID), n.ID, n
+	}); err != nil {
 		return err
 	}
-	start(len(deliveries), len(b.channels))
-	for _, d := range deliveries {
-		if err := write(b.channels, "delivery", "", d.ID, d); err != nil {
-			return err
+	return writeKind("delivery", &b.channels, len(deliveries), func(i int) (string, string, any) {
+		return "", deliveries[i].ID, deliveries[i]
+	})
+}
+
+// The loaded window cannot prove absence. Check one resource at a time and
+// retain the point comparison for stored keys and ambiguous spellings.
+func insertIssueInboxPage(ctx context.Context, tx *sqlTx, workspace, kind, resource string, start, count int, at func(int) (string, string, any)) (int, error) {
+	store := issueRecordWriteAdmission(ctx)
+	if store == nil || !store.BoundedMetadataEnabled() || store.db != tx.database || resource != "" && !plainContentKey.MatchString(resource) {
+		return 0, nil
+	}
+	ctx = context.WithValue(ctx, legacyContentWriteBudgetKey{}, store)
+	page, release := issueContentPage(ctx, true)
+	defer release()
+	if page.limit == 1 {
+		return 0, nil
+	}
+	page.commentInbox = true
+	ctx = context.WithValue(ctx, issueContentPageKey{}, page)
+	limit := min(count-start, page.limit)
+	if tx.dialect == "sqlite" {
+		limit = min(limit, 90)
+	}
+	ids, seen := make([]string, 0, limit), map[string]bool{}
+	size := 1024 + 2*(len(workspace)+len(resource))
+	for i := range limit {
+		r, id, _ := at(start + i)
+		if r != resource || !plainContentKey.MatchString(id) || seen[strings.ToLower(id)] {
+			break
+		}
+		size += 64 + 2*len(id)
+		if tx.dialect == "mysql" && (tx.readImportPacket(ctx) != nil || size > tx.importPacket) {
+			break
+		}
+		seen[strings.ToLower(id)] = true
+		ids = append(ids, id)
+	}
+	if len(ids) < 2 {
+		return 0, nil
+	}
+	where, args := bindList("id", ids)
+	length := (&ResourceRead{store: store}).byteLength("data")
+	var largest sql.NullInt64
+	query := "SELECT MAX(" + length + ") FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND " + where
+	if err := tx.QueryRowContext(ctx, query, append([]any{workspace, kind, resource}, args...)...).Scan(&largest); err != nil || largest.Valid {
+		return 0, err
+	}
+	for i, id := range ids {
+		_, _, item := at(start + i)
+		if err := tx.admitStatementWriteBytes(len(contentRecordUpsertSuffix)); err != nil {
+			return 0, err
+		}
+		write := func() error { return insertInboxRow(ctx, tx, workspace, kind, resource, id, item, store, page) }
+		if err := page.writeRow(ctx, tx, release, write); err != nil {
+			return 0, err
 		}
 	}
-	return finish()
+	return len(ids), page.flush(ctx, tx)
 }
 
 func loadIssueInbox(ctx context.Context, tx *sqlTx, workspace, id string) (issueInbox, error) {

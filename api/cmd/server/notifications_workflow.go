@@ -2567,8 +2567,10 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 		*data.HasAudience = true
 		return false
 	}
-	readers := issueReaders(data, issue, slices.Sorted(maps.Keys(recipients)))
-	for recipientID, category := range recipients {
+	ordered := slices.Sorted(maps.Keys(recipients))
+	readers := issueReaders(data, issue, ordered)
+	for _, recipientID := range ordered {
+		category := recipients[recipientID]
 		if !readers[recipientID] {
 			continue
 		}
