@@ -1402,6 +1402,7 @@ dialect	./cmd/server	TestParentRelationKeepsRoles
 dialect	./cmd/server	TestParentRelationNeedsEditorOfSubIssue
 dialect	./cmd/server	TestPasskeyScanReleasesEmptyWorkspaces
 dialect	./cmd/server	TestPasswordChangeEndsOtherSessions
+dialect	./cmd/server	TestPathGuardListeners
 dialect	./cmd/server	TestPeerFollowsTheReplacedStoredViewer
 dialect	./cmd/server	TestPeerInitialHintBoundary
 dialect	./cmd/server	TestPeerJournalRepairsCoverageAndReplaysTombstone

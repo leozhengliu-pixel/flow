@@ -50,6 +50,7 @@ func TestStartupHTTPRespondsWhileApplicationIsUnpublished(t *testing.T) {
 		}
 	}
 	check(http.MethodGet, "/api/live", http.StatusOK, "")
+	check(http.MethodGet, "/api/live%3bextra", http.StatusBadRequest, "")
 	check(http.MethodGet, "/api/health", http.StatusServiceUnavailable, "3")
 	check(http.MethodGet, "/api/account/bootstrap", http.StatusServiceUnavailable, "3")
 	check(http.MethodPost, "/api/issues", http.StatusServiceUnavailable, "3")
