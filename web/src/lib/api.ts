@@ -583,9 +583,9 @@ export function listIssueRecords(filters: IssueQueryInput = {}, signal?: AbortSi
   const workspace = workspaceKey || currentWorkspaceKey()
   const read = () => request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspace ? { headers: { 'X-Workspace-Key': workspace } } : {}) })
   const page = read()
-  // Pickers and ID refreshes consume one window. Detailed queries manage their own cursors.
+  // Pickers and ID refreshes consume one window. Pagers pass cursor even on their first read and cache each page separately.
   const target = Math.min(filters.limit ?? 0, 500)
-  if (target > 100 && !filters.cursor && !filters.includeStatusHistory && !filters.includeViewerActivity && !filters.nested) {
+  if (target > 100 && !('cursor' in filters) && !filters.includeStatusHistory && !filters.includeViewerActivity && !filters.nested) {
     return page.then(async result => {
       const seen = new Set<string>()
       while (result.hasMore && result.items.length < target) {

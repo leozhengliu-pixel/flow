@@ -503,6 +503,19 @@ it('keeps successful groups within one read', async () => {
   expect(result.current?.[0][0].value).toBe('a')
 })
 
+it('resumes the limited page with the loaded rows after the list window', async () => {
+  read.mockImplementationOnce(async () => Response.json({ items: [makeIssue({ id: 'first' })], hasMore: true, nextCursor: 'next' }))
+    .mockImplementationOnce(async () => Response.json({}, { status: 429, headers: { 'Retry-After': '590', 'X-RateLimit-List-Remaining': '0' } }))
+  const { result } = renderHook(() => useScopedIssueRecords(data, {}))
+  await advance(589999)
+  expect(read).toHaveBeenCalledTimes(2)
+  await advance(1)
+  expect(read.mock.calls[2][0]).toBe(read.mock.calls[1][0])
+  expect(read.mock.calls[2][0]).toContain('cursor=next')
+  expect(result.current.issues).toHaveLength(2)
+  expect(result.current.issues[0].id).toBe('first')
+})
+
 it('resumes a scoped read on the unfinished page', async () => {
   read.mockImplementationOnce(async () => Response.json({ items: [makeIssue({ id: 'a' })], hasMore: true, nextCursor: 'next' }))
   status = 503
