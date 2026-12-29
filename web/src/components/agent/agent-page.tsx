@@ -411,7 +411,8 @@ export function AgentPage({
       // A stopped reply leaves the message in the chat and the composer empty; only a send that never
       // reached the server (nothing to show yet) puts the text back.
       const stopped = reason instanceof DOMException && reason.name === "AbortError";
-      if (!editingId && !retrying && !answer && !failedInChat && !started) writeInput(message);
+      // Restore the reply draft through value so an edit opened during the wait keeps its own text.
+      if (!editingId && !retrying && !answer && !failedInChat && !started) setInput(message);
       if (stopped) {
         // Keep the stopped chat (the server already saved the message) in the workspace data too.
         if (started && streamed) saveSession(markAgentSessionStopped(streamed));

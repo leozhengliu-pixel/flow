@@ -146,13 +146,17 @@ it.each([
     const selection = document.getSelection()!
     const paragraphs = view.container.querySelectorAll('p')
     for (const p of paragraphs) {
-      const range = document.createRange()
-      range.selectNodeContents(paragraphs[0])
-      range.setEndAfter(paragraphs[1])
-      selection.removeAllRanges()
-      selection.addRange(range)
-      fireEvent.mouseDown(p, { button: 0, detail: 3 })
+      const click = { button: 0, detail: 3 }
+      expect(fireEvent.mouseDown(p, click)).toBe(true)
+      // Simulate the browser selecting through the following paragraph boundary.
+      const start = p.textContent ? p.firstChild! : p
+      const next = p.nextElementSibling
+      selection.setBaseAndExtent(start, 0, next ?? start, next ? 0 : p.textContent.length)
+      fireEvent.mouseUp(p, click)
+      fireEvent.click(p, click)
       expect(selection.toString()).toBe(p.textContent)
+      expect(selection.focusNode).toBe(start)
+      expect(selection.focusOffset).toBe(p.textContent.length)
       const board = new Map<string, string>()
       const taken = !fireEvent.copy(p, { clipboardData: { setData: board.set.bind(board) } })
       expect(taken).toBe(Boolean(p.textContent))
@@ -164,6 +168,41 @@ it.each([
     selection.removeAllRanges()
     view.unmount()
   }
+})
+
+it.each([false, true])('keeps the browser selection through a triple-click drag (backwards %s)', backwards => {
+  const { container } = render(<ActivityComment body={'First.\n\nMiddle.\n\nLast.'}/>)
+  const [first, , last] = container.querySelectorAll('p')
+  const [start, end] = backwards ? [last, first] : [first, last]
+  const selection = document.getSelection()!
+  const click = { button: 0, detail: 3 }
+  expect(fireEvent.mouseDown(start, click)).toBe(true)
+  fireEvent.mouseMove(end, { buttons: 1 })
+  selection.setBaseAndExtent(start.firstChild!, backwards ? start.textContent.length : 0,
+    end.firstChild!, backwards ? 0 : end.textContent.length)
+  fireEvent.mouseUp(end, click)
+  fireEvent.click(start.parentElement!, click)
+  expect(selection.anchorNode).toBe(start.firstChild)
+  expect(selection.focusNode).toBe(end.firstChild)
+  const board = new Map<string, string>()
+  fireEvent.copy(start, { clipboardData: { setData: board.set.bind(board) } })
+  expect(board.get('text/plain')).toBe('First.\n\nMiddle.\n\nLast.')
+  selection.removeAllRanges()
+})
+
+it.each(['drag', 'partial', 'right click'])('leaves the native paragraph endpoint alone after a %s', action => {
+  const { container } = render(<ActivityComment body={'First.\n\nLast.'}/>)
+  const [first, last] = container.querySelectorAll('p')
+  const selection = document.getSelection()!
+  const click = { button: action === 'right click' ? 2 : 0, detail: 3 }
+  expect(fireEvent.mouseDown(first, click)).toBe(true)
+  if (action === 'drag') fireEvent.mouseMove(first, { buttons: 1, clientX: 20 })
+  const offset = action === 'partial' ? 2 : 0
+  selection.setBaseAndExtent(first.firstChild!, 0, last.firstChild!, offset)
+  fireEvent.mouseUp(first, click)
+  expect(selection.focusNode).toBe(last.firstChild)
+  expect(selection.focusOffset).toBe(offset)
+  selection.removeAllRanges()
 })
 
 it('leaves word-only body selection and copying to the browser', () => {
