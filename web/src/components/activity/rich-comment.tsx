@@ -79,6 +79,7 @@ function trimParagraphOnRelease(event: MouseEvent<HTMLDivElement>) {
   const doc = paragraph.ownerDocument
   const press = new AbortController()
   const options = { signal: press.signal, capture: true }
+  doc.defaultView?.addEventListener('blur', () => press.abort(), { signal: press.signal })
   doc.addEventListener('mousemove', () => press.abort(), options)
   doc.addEventListener('mouseup', () => {
     press.abort()

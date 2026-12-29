@@ -205,6 +205,23 @@ it.each(['drag', 'partial', 'right click'])('leaves the native paragraph endpoin
   selection.removeAllRanges()
 })
 
+it('releases both triple-click listeners on window blur before unmount', () => {
+  const { container, unmount } = render(<ActivityComment body={'First.\n\nLast.'}/>)
+  const listen = vi.spyOn(document, 'addEventListener')
+  try {
+    fireEvent.mouseDown(container.querySelector('p')!, { button: 0, detail: 3 })
+    const signals = listen.mock.calls.flatMap(([type, , options]) =>
+      (type === 'mouseup' || type === 'mousemove') && typeof options === 'object' && options.capture ? [options.signal] : [])
+    expect(signals.map(signal => signal?.aborted)).toEqual([false, false])
+    fireEvent.blur(window)
+    expect(signals.map(signal => signal?.aborted)).toEqual([true, true])
+    unmount()
+  } finally {
+    listen.mockRestore()
+    fireEvent.mouseUp(document)
+  }
+})
+
 it('leaves word-only body selection and copying to the browser', () => {
   const { container } = render(<ActivityComment body="Simple words"/>)
   const p = container.querySelector('p')!

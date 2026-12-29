@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Initiative, Project, Subscription, User } from '@/types/flow'
+import { clearSessionCaches } from './session-cache-registry'
 
 const mocks = vi.hoisted(() => ({ setPulseSubscription: vi.fn(), request: vi.fn() }))
 vi.mock('@/lib/api', () => ({ setPulseSubscription: mocks.setPulseSubscription }))
@@ -81,6 +82,24 @@ describe('default subscription rules', () => {
 })
 
 describe('usePulseSubscription', () => {
+  it('shares the later project read across menus even when the earlier read finishes last', async () => {
+    let reply!: (state: { subscribed: boolean; explicit: boolean }) => void
+    mocks.request.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+      .mockResolvedValueOnce({ subscribed: false, explicit: true })
+    const useOpenMenu = () => usePulseSubscription('project', 'project-1', true, true)
+    const first = renderHook(useOpenMenu)
+    const second = renderHook(useOpenMenu)
+    await waitFor(() => expect(second.result.current.subscribed).toBe(false))
+    await act(async () => reply({ subscribed: true, explicit: true }))
+    expect.soft(first.result.current.subscribed).toBe(false)
+    expect(second.result.current.subscribed).toBe(false)
+    const useClosedMenu = () => usePulseSubscription('project', 'project-1', true)
+    expect.soft(renderHook(useClosedMenu).result.current.subscribed).toBe(false)
+    expect(renderHook(() => usePulseSubscription('project', 'project-2', true)).result.current.subscribed).toBe(true)
+    act(() => clearSessionCaches())
+    expect(renderHook(useClosedMenu).result.current.subscribed).toBe(true)
+  })
+
   it('toggles optimistically, records the session choice and notifies the Pulse feed', async () => {
     mocks.setPulseSubscription.mockResolvedValue({ subscribed: false })
     const events: unknown[] = []
