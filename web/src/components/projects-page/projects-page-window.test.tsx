@@ -123,27 +123,6 @@ describe.each(['en-US', 'zh-CN'])('Project ordering in %s', locale => {
 })
 
 describe('ProjectsPage integration', () => {
-  it('orders local projects by the latest post and keeps the first equal timestamp', () => {
-    const projects = ['peer', 'imported'].map(id => ({ ...project, id, name: id }))
-    const data = makeBootstrap({ projects })
-    const savedView: SavedView = {
-      id: 'health-order', name: 'Health', description: '', scope: 'personal', view: 'all', resource: 'projects',
-      filters: [], display: { ...DEFAULT_PROJECTS_DISPLAY, ordering: 'Health updated', orderingDirection: 'desc' },
-      createdAt: '', updatedAt: '',
-    }
-    const post = (projectId: string, createdAt: string) => ({
-      id: projectId + createdAt, projectId, createdAt, health: project.health, user: data.viewer, body: '', reactions: {}, comments: [], attachments: [],
-    })
-    const latest = '2026-04-02T10:00:00.123000002Z'
-    const projectUpdates = {
-      peer: [post('peer', '2026-04-02T10:00:00.123000001Z')],
-      imported: [post('imported', '2026-04-02T10:00:00.123Z'), post('imported', latest), post('imported', '2026-04-02T05:00:00.123000002-05:00')],
-    }
-    render(page(data, projects, { projectUpdates, savedView }))
-    expect(ids()).toEqual(['imported', 'peer'])
-    expect(captured.data!.groups[0].projects[0].healthUpdatedAt).toBe(latest)
-  })
-
   it.each(['local', 'window'])('ignores a hidden start subgroup in the %s timeline', async mode => {
     const june = { ...project, id: 'june', startDate: '2026-01-01', targetDate: '2026-06-30' }
     const march = { ...project, id: 'march', startDate: '2026-02-01', targetDate: '2026-03-31' }

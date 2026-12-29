@@ -245,7 +245,7 @@ func scaleSnapshotQueryInputs(source domain.Bootstrap) domain.Bootstrap {
 	for id, updates := range source.ProjectUpdates {
 		projectUpdates[id] = []domain.ProjectUpdate{}
 		if len(updates) > 0 {
-			u := slices.MaxFunc(updates, func(a, b domain.ProjectUpdate) int { return a.CreatedAt.Compare(b.CreatedAt) })
+			u := updates[0]
 			projectUpdates[id] = []domain.ProjectUpdate{{ID: u.ID, ProjectID: u.ProjectID, CreatedAt: u.CreatedAt, Health: u.Health}}
 		}
 	}

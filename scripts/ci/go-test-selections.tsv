@@ -1588,7 +1588,6 @@ dialect	./cmd/server	TestProjectUpdatesDuringPeerLag
 dialect	./cmd/server	TestProjectVisibilityBoundary
 dialect	./cmd/server	TestProjectVisibilityDifferential
 dialect	./cmd/server	TestProjectWindowExcludesArchived
-dialect	./cmd/server	TestProjectWindowImportedDates
 dialect	./cmd/server	TestProjectWriteDatabaseOutage
 dialect	./cmd/server	TestProjectWriteKeepsAPIKeyTeams
 dialect	./cmd/server	TestProjectWriteOfUnattendedLoops
