@@ -1031,7 +1031,9 @@ dialect	./cmd/server	TestIssueAttachmentRoutesDifferential
 dialect	./cmd/server	TestIssueBatchAccessChange
 dialect	./cmd/server	TestIssueBatchAssignmentStatements
 dialect	./cmd/server	TestIssueBatchCancelledSQL
+dialect	./cmd/server	TestIssueBatchFamilyPreferences
 dialect	./cmd/server	TestIssueBatchMergedDelivery
+dialect	./cmd/server	TestIssueBatchPeopleWork
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapDuringPeerLag
 dialect	./cmd/server	TestIssueBootstrapFirstByteBound
@@ -3420,6 +3422,7 @@ dialect	./internal/store	TestIssueAttachmentWriterOutcomes
 dialect	./internal/store	TestIssueAuthorizationCommentPolicy
 dialect	./internal/store	TestIssueAuthorizationParentReadFailure
 dialect	./internal/store	TestIssueAutomationNumbering
+dialect	./internal/store	TestIssueBatchConflictReferenceWork
 dialect	./internal/store	TestIssueBatchContentDifferential
 dialect	./internal/store	TestIssueBatchEncodingFlush
 dialect	./internal/store	TestIssueBatchEncodingOwnership
@@ -3430,6 +3433,7 @@ dialect	./internal/store	TestIssueBatchInboxLockBudget
 dialect	./internal/store	TestIssueBatchInboxPages
 dialect	./internal/store	TestIssueBatchInboxPartialPage
 dialect	./internal/store	TestIssueBatchNotificationRetry
+dialect	./internal/store	TestIssueBatchRecipientCoverage
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete
 dialect	./internal/store	TestIssueBatchTargetReadOnlyBoundary

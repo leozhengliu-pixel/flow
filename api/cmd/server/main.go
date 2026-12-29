@@ -5622,6 +5622,14 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	var err error
 	defer func() { releaseResults() }()
 	if bounded {
+		// The record alias has finished authorization. The batch reads
+		// its own locked rows and keeps the installed generation pinned.
+		if cached, _ := ctx.Value(issueRecordAuthorizationKey{}).(*issueRecordAuthorization); cached != nil {
+			cached.data = domain.Bootstrap{}
+			cached.taken.Store(true)
+		}
+		read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+		read.ReleaseHeaders()
 		// The callback's result owner admits work under the same lock as the batch.
 		var report func(string, string, error)
 		ctx, report = store.StartMutationTrace(ctx, requestArrival(r))
