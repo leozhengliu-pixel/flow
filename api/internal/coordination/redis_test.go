@@ -242,6 +242,9 @@ func TestRedisWorkspaceLockBusyIsTypedError(t *testing.T) {
 }
 
 func TestListReadRedisClient(t *testing.T) {
+	if _, err := new(Redis).CountList(t.Context(), []string{"a"}, 1, time.Now(), time.Minute); err == nil {
+		t.Fatal("expected unavailable list counter")
+	}
 	host := miniredis.RunT(t)
 	cfg := Config{Mode: "standalone", Addrs: []string{host.Addr()}}
 	cfg.Cache.Disabled, cfg.Cache.OpTimeout = true, time.Second

@@ -53,6 +53,9 @@ func (r *Redis) TakeTokens(ctx context.Context, key string, capacity float64, pe
 // CountList returns cumulative (pages, rows) pairs in key order. Both
 // counters and subjects share one cluster slot and one atomic command.
 func (r *Redis) CountList(ctx context.Context, keys []string, rows int64, _ time.Time, window time.Duration) ([]int64, error) {
+	if r == nil || r.listClient == nil {
+		return nil, redis.Nil
+	}
 	for i, key := range keys {
 		keys[i] = r.key("bucket", "{list}:"+hash(key))
 	}

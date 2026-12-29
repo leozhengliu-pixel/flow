@@ -192,7 +192,7 @@ func TestListReadReviewServiceAttempt(t *testing.T) {
 		r := listReadRequest(path, "")
 		r = r.WithContext(context.WithValue(r.Context(), readRateRetryKey{r.URL}, &issueReadRetry{}))
 		s.apiRateLimiter.lists.Refuse = true
-		s.apiRateLimiter.lists.Refusal = 20
+		s.apiRateLimiter.lists.Signal, s.apiRateLimiter.lists.Refusal = 10, 20
 		for range 2 {
 			w := httptest.NewRecorder()
 			if s.allowList(w, r, "test-workspace", s.countList(r, kind, "test", 20)) || w.Code != 429 {
@@ -217,7 +217,7 @@ func TestListReadReviewAuditCapacity(t *testing.T) {
 	logs := captureServerLogs(t)
 	defer func() {
 		reviewListDrain(t, s)
-		if !strings.Contains(logs.String(), "list audit entries dropped count=9") {
+		if !strings.Contains(logs.String(), `msg="list audit entries dropped" count=9`) {
 			t.Error("missing dropped entry count")
 		}
 	}()
@@ -232,9 +232,17 @@ func TestListReadReviewAuditCapacity(t *testing.T) {
 		defer hold.Close()
 	}
 	// Hold the worker even on stores with a separate snapshot pool.
-	release := make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
 	defer close(release)
-	s.queueListAudit(1, func(context.Context) { <-release })
+	s.queueListAudit(1, func(context.Context) {
+		close(started)
+		<-release
+	})
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("list audit worker did not start")
+	}
 	const sessions = 40
 	for i := range sessions {
 		r := listReadRequest("/api/projects", strconv.Itoa(i))
