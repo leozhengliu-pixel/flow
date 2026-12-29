@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,8 @@ func TestProjectPageViewerParity(t *testing.T) {
 		for _, id := range []string{"members", "owners"} {
 			d.TeamSettings[id] = domain.TeamSettings{TeamID: id, MembershipRestriction: id}
 		}
+		// Joining can already have added this account to the directory.
+		d.Users = slices.DeleteFunc(d.Users, func(u domain.User) bool { return u.ID == other.ID })
 		d.Users = append(d.Users, domain.User{ID: other.ID, Name: "Catalog", AvatarURL: "/uploads/catalog.png"})
 		lead := domain.User{ID: other.ID, Name: "Embedded", DisplayName: "Saved", Email: "saved@example.test", AvatarURL: "/uploads/stored.png"}
 		d.Projects = append(d.Projects,
@@ -93,6 +96,11 @@ func TestProjectPageViewerParity(t *testing.T) {
 	if err := repo.SetTeamDefaultFavoriteOverride(ctx, ws.URLKey, user.ID, "project", "scope-project", true); err != nil {
 		t.Fatal(err)
 	}
+	prepare := func() {
+		t.Helper()
+		prepareProjectPageFixture(t, repo, ws.URLKey)
+	}
+	prepare()
 	const all = "first=100&includeArchived=true"
 	// Compare the encoded page, including signed fields, cursors and totals.
 	invalidPosition := false
@@ -199,6 +207,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 		}
 	}
 	exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, user.ID)
+	prepare()
 	member(all)
 	grant := func(team, id, role string) {
 		exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,'2026-01-01','scim')", ws.ID, team, id, role)
@@ -211,6 +220,7 @@ func TestProjectPageViewerParity(t *testing.T) {
 	group := idgen.New("group-")
 	exec("INSERT INTO scim_team_memberships(workspace_id,team_id,group_id,user_id,managed,updated_at) VALUES(?,'scope-private',?,?,1,'2026-01-01')", ws.ID, group, user.ID)
 	defer exec("DELETE FROM scim_team_memberships WHERE workspace_id=? AND group_id=?", ws.ID, group)
+	prepare()
 	member(all)
 	for _, who := range []*http.Client{guest, admin, f.admin} {
 		compare(who, "", all, false, false)
@@ -241,29 +251,44 @@ func TestProjectPageViewerParity(t *testing.T) {
 	}
 	if config.Driver == "sqlite" {
 		exec("UPDATE auth_users SET active='invalid' WHERE id=?", other.ID)
+		prepare()
 		compare(client, "", all, false, true)
 		exec("UPDATE auth_users SET active=1 WHERE id=?", other.ID)
 		grant("scope-public", user.ID, "member")
 		exec("UPDATE team_default_favorites SET position='invalid' WHERE workspace_key=? AND team_id='scope-public'", ws.URLKey)
 		invalidPosition = true
+		prepare()
 		compare(client, "", all, false, true)
 		invalidPosition = false
 		exec("UPDATE team_default_favorites SET position=0 WHERE workspace_key=? AND team_id='scope-public'", ws.URLKey)
 		exec("DELETE FROM team_memberships WHERE workspace_id=? AND team_id='scope-public' AND user_id=?", ws.ID, user.ID)
+		prepare()
 		blob := []byte(user.ID)
 		alias(blob)
+		// SQLite copies the BLOB into the marker. Repair binds text keys.
+		// Keep the membership itself in its original storage class.
+		prepareBlob := func() {
+			t.Helper()
+			exec("UPDATE record_journal_dirty SET record_key=CAST(record_key AS TEXT) WHERE workspace_key=? AND field='@authz' AND record_key=?", ws.URLKey, blob)
+			prepare()
+		}
 		exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,'members',?,'member','2026-01-01')", ws.ID, blob)
+		prepareBlob()
 		compare(client, "", all, false, false)
 		exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, blob)
 		exec("INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at) VALUES(?,?,'member','active','2026-01-01')", ws.ID, blob)
+		prepareBlob()
 		compare(client, "", all, false, false)
 		exec("DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, blob)
+		prepareBlob()
 	}
 	upper := strings.ToUpper(user.ID)
 	alias(upper)
 	grant("members", upper, "member")
+	prepare()
 	member(all)
 	exec("DELETE FROM team_memberships WHERE workspace_id=? AND team_id='members' AND user_id=?", ws.ID, upper)
+	prepare()
 	if err := repo.EditInstalledMetadataFixtureForTesting(ctx, ws.URLKey, []string{"projects"}, func(d *domain.Bootstrap) {
 		for i := range d.Projects {
 			if d.Projects[i].ID == "teamless" {
@@ -286,23 +311,32 @@ func TestProjectPageViewerParity(t *testing.T) {
 	compare(nil, token, all, false, false)
 	member(all)
 	exec("UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?", ws.ID, app.SubjectID())
+	prepare()
 	member(all)
-	// A joined account still needs an installation even when it is suspended.
-	func() {
-		const move = "UPDATE application_installations SET user_id=? WHERE user_id=?"
-		temporary := idgen.New("app_other_")
-		exec(move, temporary, app.SubjectID())
-		defer exec(move, app.SubjectID(), temporary)
-		compare(client, "", all, true, true)
-	}()
 	var original []byte
 	if err := db.QueryRow("SELECT data FROM application_installations WHERE user_id=?", app.SubjectID()).Scan(&original); err != nil {
 		t.Fatal(err)
 	}
 	const change = "UPDATE application_installations SET data=? WHERE user_id=?"
+	defer prepare()
 	defer exec(change, original, app.SubjectID())
 	exec(change, append([]byte(strings.Repeat(" ", 17<<10)), original...), app.SubjectID())
+	prepare()
 	member(all)
-	exec(change, []byte("{"), app.SubjectID())
+
+	// A joined account still needs an installation even when it is suspended.
+	const move = "UPDATE application_installations SET user_id=? WHERE user_id=?"
+	temporary := idgen.New("app_other_")
+	exec(move, temporary, app.SubjectID())
+	defer exec(move, app.SubjectID(), temporary)
+	prepare()
+	compare(client, "", all, true, true)
+
+	// PostgreSQL checks both JSON bodies on update. Insert a separate
+	// malformed fixture so the directory reader sees the same bytes everywhere.
+	id := idgen.New("installation-")
+	exec("INSERT INTO application_installations(id,workspace_key,client_id,user_id,data,webhook_secret) VALUES(?,?,?,?,?,'')", id, ws.URLKey, idgen.New("client-"), app.SubjectID(), []byte("{"))
+	defer exec("DELETE FROM application_installations WHERE id=?", id)
+	prepare()
 	compare(client, "", all, true, true)
 }

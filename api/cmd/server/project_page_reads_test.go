@@ -73,6 +73,17 @@ func projectPageControl(s *server) http.Handler {
 	}))
 }
 
+func prepareProjectPageFixture(t *testing.T, repo *store.SQLiteStore, workspace string) {
+	t.Helper()
+	repairFixtureJournal(t, repo)
+	if report, err := repo.PrepareBoundedMetadata(t.Context()); err != nil || !report.Ready {
+		t.Fatalf("project fixture ready=%t uncovered=%d incomplete=%d error=%v", report.Ready, report.UncoveredWorkspaces, report.IncompleteCollections, err)
+	}
+	if err := repo.RefreshInstalledMetadataSource(t.Context(), workspace); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProjectPageSnapshotReads(t *testing.T) {
 	projectPageSnapshotReads(t, 0)
 }
@@ -121,9 +132,7 @@ func projectPageSnapshotReads(t *testing.T, apps int) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM team_memberships WHERE workspace_id=?", ws.ID).Scan(&teamRows); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.RefreshInstalledMetadataSource(t.Context(), f.data.Workspace.URLKey); err != nil {
-		t.Fatal(err)
-	}
+	prepareProjectPageFixture(t, repo, ws.URLKey)
 	for _, control := range []bool{true, false} {
 		t.Run(fmt.Sprintf("general=%t", control), func(t *testing.T) {
 			var tx, stamps, principals, counts atomic.Int64
@@ -346,6 +355,9 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 					general := stage == "after admission" || stage == "changed key"
 					if !moved || !errors.Is(attempt, want) || w.Body.Len() != 0 || service.store.MetadataWorkUsedForTesting() != 0 || general && (narrow != 0 || full != 1) || !general && (narrow != 1 || full != 0) {
 						t.Fatalf("moved=%t error=%v bytes=%d stamps=%d viewer=%d full=%d", moved, attempt, w.Body.Len(), stamps, narrow, full)
+					}
+					if stage == "expired session" {
+						prepareProjectPageFixture(t, writer, ws.URLKey)
 					}
 					w = httptest.NewRecorder()
 					handler.ServeHTTP(w, next())
@@ -689,6 +701,7 @@ func TestProjectPageViewerWork(t *testing.T) {
 	}
 	base := measure(1, false)
 	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, 256)
+	prepareProjectPageFixture(t, repo, ws.URLKey)
 	if more := measure(1, false); more != base {
 		t.Errorf("unrelated members changed retained work from %d to %d", base, more)
 	}
@@ -697,6 +710,7 @@ func TestProjectPageViewerWork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	prepareProjectPageFixture(t, repo, ws.URLKey)
 	if more := measure(13, false); more-base < 12*(2*4096+32*(len(user.ID)+len(user.Email))) {
 		t.Errorf("principal and team work grew by only %d", more-base)
 	}
@@ -717,6 +731,7 @@ func TestProjectPagePeerInstallation(t *testing.T) {
 	ctx, ws, team := t.Context(), f.data.Workspace.URLKey, f.data.Teams[0].ID
 	member, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", team)
 	projectPageSeedBuiltin(t, f)
+	prepareProjectPageFixture(t, writer, ws)
 	// The two servers share SQL but have no invalidation channel.
 	replica := &server{store: openScaleServerTestStore(t, config), uploadPath: t.TempDir()}
 	handler := newTestHandler(t, replica)
