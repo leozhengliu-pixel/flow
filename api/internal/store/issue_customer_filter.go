@@ -287,8 +287,44 @@ func compileCustomerNumberCondition(value, comparison, base string, exists func(
 	return "", 0, false, nil
 }
 
-// customerSortExpression orders issues by the reference app's customer orderings with one
-// indexed probe of customer_request_issue_idx per row.
+// customerOrderSource shares one score between projection, cursor and order.
+// GROUP BY materializes the MySQL aggregate once. For filtered lists, materialize
+// the matching keys first and drive both lookups from those keys. The original
+// FROM and WHERE bindings stay in order, ahead of any cursor arguments.
+func (s *SQLiteStore) customerOrderSource(q IssueRecordQuery, prefix, from, where string, bindings []any) (string, string, string, []any, string) {
+	if scalar := customerSortExpression(q.Sort); s.dialect != "mysql" || scalar == "" {
+		return prefix, from, where, bindings, scalar
+	}
+	requests := "customer_request_filter_records r FORCE INDEX (customer_request_issue_idx)"
+	condition := " WHERE r.workspace_key=?"
+	if !issueFilterEmpty(q.Filter) || q.Nested || q.Text != "" || q.SearchText != "" || q.Archived == "true" ||
+		len(q.TeamIDs)+len(q.ProjectIDs)+len(q.StateIDs)+len(q.IssueIDs)+len(q.GroupValues) > 0 ||
+		q.RestrictToIssueIDs || q.AllowedTeamIDs != nil || q.GroupValue != nil && q.GroupBy != "none" {
+		prefix = withIssueCTE(prefix, "order_issues AS (SELECT DISTINCT i.workspace_key,i.id FROM "+from+" WHERE "+where+")")
+		from = "order_issues k STRAIGHT_JOIN issue_records i FORCE INDEX (PRIMARY) ON i.workspace_key=k.workspace_key AND i.id=k.id"
+		where = "1=1"
+		requests = "order_issues k STRAIGHT_JOIN " + requests + " ON r.workspace_key=k.workspace_key AND r.issue_id=k.id"
+		condition = " WHERE 1=1"
+	} else {
+		bindings = append(bindings, q.Workspace)
+	}
+	metric := "COUNT(DISTINCT COALESCE(c.customer_id,''))"
+	switch q.Sort {
+	case "customerImportantCount":
+		metric = "COUNT(DISTINCT c.customer_id)"
+		condition += " AND r.important<>0"
+	case "customerRevenue":
+		// Sum once per customer ID. Equal revenues still add separately.
+		requests = "(SELECT DISTINCT r.workspace_key,r.issue_id,r.customer_id FROM " + requests + condition + ") r"
+		condition, metric = "", "SUM(c.revenue)"
+	}
+	from += " LEFT JOIN (SELECT r.workspace_key,r.issue_id," + metric + " AS score FROM " + requests +
+		" LEFT JOIN customer_filter_records c ON c.workspace_key=r.workspace_key AND c.customer_id=r.customer_id" +
+		condition + " GROUP BY r.workspace_key,r.issue_id) scores ON scores.workspace_key=i.workspace_key AND scores.issue_id=i.id"
+	return prefix, from, where, bindings, "COALESCE(scores.score,0)"
+}
+
+// customerSortExpression is the scalar ordering for a single issue.
 func customerSortExpression(sort string) string {
 	from := " FROM customer_request_filter_records r LEFT JOIN customer_filter_records c ON c.workspace_key=r.workspace_key AND c.customer_id=r.customer_id WHERE r.workspace_key=i.workspace_key AND r.issue_id=i.id"
 	switch sort {

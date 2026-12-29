@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- On MySQL, issue lists and boards group customer requests once per page when sorting by customer count, important customer count or customer revenue.
 - Issue status changes save existing Inbox notifications and their deliveries in batches.
 - Project and initiative updates import newest first. Deleting the latest update restores health from the most recent remaining update, and deleting an older one keeps the current health.
 - On MySQL, generating heuristic triage suggestions searches for matching issues once per candidate page.
