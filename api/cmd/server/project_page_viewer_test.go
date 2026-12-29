@@ -287,6 +287,14 @@ func TestProjectPageViewerParity(t *testing.T) {
 	member(all)
 	exec("UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?", ws.ID, app.SubjectID())
 	member(all)
+	// A joined account still needs an installation even when it is suspended.
+	func() {
+		const move = "UPDATE application_installations SET user_id=? WHERE user_id=?"
+		temporary := idgen.New("app_other_")
+		exec(move, temporary, app.SubjectID())
+		defer exec(move, app.SubjectID(), temporary)
+		compare(client, "", all, true, true)
+	}()
 	var original []byte
 	if err := db.QueryRow("SELECT data FROM application_installations WHERE user_id=?", app.SubjectID()).Scan(&original); err != nil {
 		t.Fatal(err)
