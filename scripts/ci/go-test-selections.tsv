@@ -3461,6 +3461,7 @@ dialect	./internal/store	TestIssueBatchInboxLockBudget
 dialect	./internal/store	TestIssueBatchInboxPages
 dialect	./internal/store	TestIssueBatchInboxPartialPage
 dialect	./internal/store	TestIssueBatchNotificationRetry
+dialect	./internal/store	TestIssueBatchReceiptAfterDeletion
 dialect	./internal/store	TestIssueBatchRecipientCoverage
 dialect	./internal/store	TestIssueBatchTargetNewParent
 dialect	./internal/store	TestIssueBatchTargetPeerDelete

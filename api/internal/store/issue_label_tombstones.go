@@ -246,11 +246,21 @@ func projectLiveIssueLabels(ctx context.Context, reader metadataReader, workspac
 		}
 	}
 	deleted, err := readIssueLabelTombstones(ctx, reader, workspace, ids, owner, "")
-	if err != nil {
+	if err != nil || len(deleted) == 0 {
 		return err
 	}
+	// Batch replacements share one label slice, but suggestions belong to each issue.
+	var previous, live []domain.IssueLabel
 	for i, issue := range issues {
+		labels := issue.Labels
+		if len(labels) > 0 && len(labels) == len(previous) && cap(labels) == cap(previous) && &labels[0] == &previous[0] {
+			issue.Labels = nil
+			issues[i] = hideDeletedIssueLabels(issue, deleted)
+			issues[i].Labels = live
+			continue
+		}
 		issues[i] = hideDeletedIssueLabels(issue, deleted)
+		previous, live = labels, issues[i].Labels
 	}
 	return nil
 }

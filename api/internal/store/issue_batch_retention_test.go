@@ -107,3 +107,44 @@ func TestIssueBatchLabelResultOwnership(t *testing.T) {
 		})
 	}
 }
+
+func TestIssueBatchReceiptAfterDeletion(t *testing.T) {
+	f, view := groupActivityFixture(t)
+	ws := f.data.Workspace.URLKey
+	labels := make([]domain.IssueLabel, 640)
+	for i := range labels {
+		labels[i].ID = fmt.Sprintf("area-%04d", i)
+	}
+	rows := make([]domain.Issue, 128)
+	for i := range rows {
+		rows[i] = domain.Issue{ID: fmt.Sprintf("issue-%d", i), Labels: labels}
+	}
+	ctx := scaleResourceOutputContext(t)
+	base := view.MetadataWorkUsedForTesting()
+	if err := view.KeepIssueResults(ctx, rows, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A deletion commits between the batch result reservation and receipt projection.
+	id := labels[0].ID
+	if _, err := f.db.ExecContext(t.Context(), "INSERT INTO issue_label_tombstones(workspace_key,label_id,first_label_value,suggested_field) VALUES(?,?,?,?)", ws, id, indexKey(id), indexKey("suggestedLabel:"+id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.HideDeletedIssueLabels(ctx, ws, rows); err != nil {
+		t.Fatal(err)
+	}
+	arrays := map[*domain.IssueLabel]bool{}
+	one, err := metadataAggregateNativeCost(t.Context(), reflect.ValueOf(labels[1:]), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if !slices.Equal(row.Labels, labels[1:]) || labels[0].ID != id {
+			t.Fatal("incorrect live labels")
+		}
+		arrays[&row.Labels[0]] = true
+	}
+	cost := one * uint64(len(arrays))
+	if held := view.MetadataWorkUsedForTesting() - base; cost > uint64(held) {
+		t.Fatalf("%d projected arrays cost %d work bytes, result owner holds %d", len(arrays), cost, held)
+	}
+}
