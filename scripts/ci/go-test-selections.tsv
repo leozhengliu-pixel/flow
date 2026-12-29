@@ -1517,9 +1517,12 @@ dialect	./cmd/server	TestProjectListDifferential
 dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
+dialect	./cmd/server	TestProjectPageCountBatches
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
+dialect	./cmd/server	TestProjectPageSnapshotAuthority
+dialect	./cmd/server	TestProjectPageSnapshotReads
 dialect	./cmd/server	TestProjectPeopleAuthorizationAttempts
 dialect	./cmd/server	TestProjectPeopleFormerDirectoryPerAttempt
 dialect	./cmd/server	TestProjectPeopleWriteDifferential
