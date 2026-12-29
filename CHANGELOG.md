@@ -8,29 +8,29 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Changing an issue’s status can reuse unread Inbox notifications and save them with their deliveries in batches. When memory is tight, Flow can release copies of related issues and read notifications individually.
-- Imported project and initiative updates appear newest first. If you delete the post that set the current health, Flow restores health from the newest remaining post or clears it if none remain. Deleting other posts leaves health alone.
-- On MySQL, Flow searches once per page for rule-based triage suggestions and reuses the matches to load issue details.
+- Local migrations sort project and initiative posts newest first. Flow identifies the post that set health by its timestamp, falling back to the newest post. If you delete that post and its health matches the current value, Flow restores health from the newest remaining post or clears it. Other deletions leave health alone.
+- On MySQL, rule-based triage can search once per issue and reuse the matching IDs to load candidate summaries.
 - Document and project searches can reuse ordered catalog matches across batches of visibility checks.
-- On MySQL, issue lists and boards group customer requests once per page when sorting by customer count, important customer count or customer revenue.
+- On MySQL, issue lists and boards calculate the sort value once per query when sorting by customer count, important customer count or customer revenue. Nested pages run separate queries for top-level issues and their descendants.
 - Loading more Inbox notifications skips the unread count. Refreshing still updates the badge.
 - MySQL can use the label index for the first page of an ungrouped workspace list filtered by one label.
-- Flow explains when an import or migration exceeds the upload limit or is too large to save in one transaction. On retry, Settings shows the saved input count, including skipped rows.
-- Replies respect thread mutes saved before Flow locks the issue for the reply.
-- When you post an issue comment, Flow updates unread notifications in batches. It can retry if someone marks a notification as read or unread during the save.
+- Settings explains size limits for issue imports and local migrations. Retry and Resume show the input count, including skipped rows, when the rows or a saved count are available.
+- Issue replies respect thread mutes saved before Flow locks the issue. Direct mentions can still send a notification.
+- When you post an issue comment, Flow can update unread notifications in batches if it verifies the saved rows and has enough memory. It can retry if someone marks a notification read or unread during the save.
 - Posting an issue or document comment can create new notifications for several subscribers at once.
 - If you edit only the text of an issue comment and nobody needs a notification, Flow can skip loading replies and notification history.
-- When you delete a label or label group, Flow updates the project index in batches.
+- Deleting a label or label group can batch project index updates when more than ten eligible projects appear together and the write fits the limits.
 - Chat history finds each page once and loads only the selected chats.
-- Project start and target dates sort in calendar order. **Health updated** sorts by the latest project update. Missing values come last in either direction.
+- Project start and target dates sort in calendar order. **Health updated** uses the creation time of the first listed update. Missing values come last in either direction. Older imports can still list posts out of chronological order.
 - Archived projects stay out of active pages and totals. Choosing **No grouping** turns off hidden subgroups.
 - If Undo stops, reopen the chat. A warning marks any step that may already be undone and blocks a second attempt at that step.
-- Saving an SLA rule uses fewer database queries when a large project needs its first progress history.
+- Saving an SLA rule can fetch activity in one query when building a project’s first progress history for more than 500 issues.
 - Even in long coding sessions, retries keep a single copy of each approval notice, repository prompt and failed check notice.
-- Flow sends comment events after confirming the saved event ID when the database reply is lost.
-- When you delete a status, Flow checks which teams inherit it, even during team moves. It stops if it can’t verify the settings. If an affected issue uses the status, choose a replacement. Flow reports how many issues moved.
+- If the database reply is lost, Flow can publish an issue comment event after verifying its exact saved ID. The request can still return an error.
+- When you delete a status, Flow checks which teams inherit it, even during team moves. It stops if it can’t verify the settings. If an affected issue uses the status, choose a replacement. The `workflow_state.deleted` event reports the number of issues moved in `affectedIssueCount`. A successful delete returns an empty `204` response.
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
-- Bulk status changes check sub-issues in groups. Checklist creation from templates and automatic sub-issue closure can save issues and activity in batches. Flow checks the MySQL packet limit before grouping these writes.
+- Bulk status changes can check sub-issues together after locking their parents. Template checklists and automatic sub-issue closures can save issues and activity in batches. On MySQL, issue batches estimated at 128 KiB or less can proceed without reading the session packet limit. Larger batches check that limit.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
 - Opening several documents together takes fewer database reads.
 - Live updates for multiple issues fetch issue details and shared references together.
@@ -56,7 +56,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
   If the database reply is lost, Flow checks the saved receipt for that run.
 - Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
-- Similar issues, semantic search, and triage suggestions share visibility checks across full-text phrases on MySQL and longer search terms on PostgreSQL.
+- On MySQL, similar issues, semantic search and triage can share visibility checks across full-text phrases that fit in one piece. Phrases split into required parts get separate checks. On PostgreSQL, Flow groups terms of at least three characters for pattern matching.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
 - Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
@@ -2495,7 +2495,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
-- The document list and picker use less memory when the shared index is full.
+- When the shared index is full, document lists and pickers can reserve less of the memory budget for access checks. Fields that require decoding from stored data keep the full estimate.
 - Restoring an issue from trash refreshes the open issue list.
 - Reopening a removed issue checks the current record and history, including after an edit finishes.
 - Switching issue previews keeps the most recently typed title when earlier saves finish.
