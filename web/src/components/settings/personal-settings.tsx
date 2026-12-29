@@ -1,7 +1,7 @@
 import { SettingsRows } from "./settings-rows";
 import { ClientStorage } from '@/lib/client-storage'
 import { clearTitleRecoveries } from '@/lib/issue-title-recovery'
-import { currentWorkspaceKey } from '@/lib/api-client'
+import { captureWriteScope, currentWorkspaceKey } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { useLatestRef } from '@/hooks/use-latest-ref'
 import { useResetOnChange } from "@/hooks/use-reset-on-change";
@@ -2102,11 +2102,14 @@ function SecurityOverview({
     if (!canUsePasskeys || passkeyBusy) return;
     setPasskeyBusy(true);
     try {
+      const isCurrent = captureWriteScope();
       const started = await beginPasskeyRegistration();
+      if (!isCurrent()) return;
       const creationOptions = toCredentialCreationOptions(started.options);
       const credential = await navigator.credentials.create({
         publicKey: creationOptions,
       });
+      if (!isCurrent()) return;
       if (!(credential instanceof PublicKeyCredential)) {
         throw new Error(p("Passkey registration was canceled"));
       }
