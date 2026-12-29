@@ -368,7 +368,7 @@ func main() {
 	// A workspace rename moves the coding harness state saved under its key.
 	repository.SetWorkspaceKeyObjects(codingHarnessKeyObjects{objects: objects})
 
-	var handler http.Handler
+	var handler pathGuard
 	_ = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupServerSetup, func() error {
 		handler = newHandler(s)
 		return nil
@@ -379,7 +379,7 @@ func main() {
 	observeLoadRigGates(s)
 	s.initCoding(applicationConfig.Coding)
 	// coding sessions (track B): optional dedicated runtime listener (FLOW_CODING_RUNTIME_ADDR).
-	runtimeServer, _, err := s.serveCodingRuntime(earlyHTTP.runtimeHandler(handler))
+	runtimeServer, _, err := s.serveCodingRuntime(earlyHTTP.runtimeHandler(handler.next))
 	if err != nil {
 		log.Fatalf("coding runtime listener: %v", err)
 	}
@@ -445,8 +445,8 @@ func main() {
 		log.Printf("FLOW_AGENT_RUNTIME=worker: the internal runtime API is on; chat replies, comment threads, delegated issues and loop runs execute on the agent worker")
 	}
 	if shutdownSignal.Err() == nil {
-		handler = s.codingMainHandler(handler)
-		earlyHTTP.serving.Store(&handler)
+		var public http.Handler = pathGuard{next: s.codingMainHandler(handler.next), policy: handler.policy}
+		earlyHTTP.serving.Store(&public)
 		startup.Ready()
 	}
 	if err := <-earlyHTTP.done; err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -473,7 +473,7 @@ func runHealthcheck() int {
 	return 0
 }
 
-func newHandler(s *server) http.Handler {
+func newHandler(s *server) pathGuard {
 	if s.metadataGate == nil {
 		s.metadataGate = metadataReadGateFromEnv(s.store != nil && s.store.BoundedMetadataEnabled())
 	}
@@ -1268,7 +1268,7 @@ func newHandler(s *server) http.Handler {
 	handler = compressAPIResponses(s.signedFileURLs(apiErrorEnvelope(boundIssueBootstrapFirstByte(requestBodyBudget(s.documentRequestBodies(stripQueryNUL(handler)))))))
 	handler = s.cors(admitLegacyDownloads(mux, handler, compatibilityBootstrapBudget))
 	handler = withForwardingPolicy(forwarding, withSecurityHeaders(security, recoverPanics(requestLog(mux, s.routeBrowserTelemetry(mux, handler)))))
-	return telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil)
+	return pathGuard{next: telemetryHandler(s.telemetry, mux, handler, s.browserTelemetry != nil), policy: security}
 }
 
 // serverRoute reports whether path is answered by the API rather than the
