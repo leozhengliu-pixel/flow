@@ -258,6 +258,12 @@ parameter; an unknown field or comparator is an `INVALID_INPUT` error.
 
 ## Errors
 
+Before routing, Flow returns HTTP 400 with `type` set to `INVALID_INPUT` and
+`code` set to `invalid_path` for a rejected [request path](configuration.md#request-paths).
+This JSON response also applies to OAuth, SCIM and MCP paths. Encode each
+path parameter once. Pass the original value to the SDK, which encodes it
+for you. The path check ignores query parameters.
+
 REST errors under `/api/` and `/uploads/` share these string fields.
 Some responses include additional data, such as the current record.
 

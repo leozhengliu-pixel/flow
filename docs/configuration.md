@@ -1324,6 +1324,39 @@ assets:
 With more than one replica, the chart requires the shared claim to be
 ReadWriteMany (or an `existingClaim`).
 
+## Request paths
+
+The public and coding runtime listeners check the escaped URL path before
+routing, authentication, rate limits and static file handling. This check is
+always on, including during startup. Configure proxies to forward the original
+escaped path. Flow can only check what reaches its listener.
+
+Flow inspects up to five decoding passes. The path must be stable after the
+first pass. A literal percent sign is fine unless it starts another two-digit
+hex escape. Flow rejects whole `.` and `..` segments, backslashes, control
+characters (including NUL), semicolons and single or double quotes. Rejected
+requests receive HTTP 400 with the JSON code `invalid_path`. The check leaves
+the query string alone, including callback state, file signatures and SCIM
+filters. It preserves the original path and the router's doubled-slash redirect.
+An escaped slash inside an identifier stays in that identifier for routing.
+
+The following routes allow quotes and semicolons in the indicated value only.
+All other checks still apply, including the segment checks on both sides of
+an escaped slash.
+
+| Stored value | Where it can appear |
+| --- | --- |
+| Attachment filename | Reads of `/uploads/{name}` and `/api/files/signed/{name}` with an attachment or MCP storage key |
+| Directory ID | `/scim/v2/{workspace}/Users/{id}` and `/scim/v2/{workspace}/Groups/{id}` |
+| Team key | `/api/teams/{key}`, its settings and membership routes, and the workspace's `team/{key}` and `settings/teams/{key}` pages |
+| Issue identifier ending in a number | The workspace's `issue/{identifier}` page, `/api/issue-records/{identifier}` and its context, history, related, similar and suggestions reads, and `/api/issues/{identifier}/suggestions` |
+| Label name | Workspace pages under `issue-label`, `project-label` and `initiative-label` |
+| Connector ID | `/api/application-policies/{id}` and its authorization, OAuth start, headers and connect routes, and `/internal/coding-runtime/mcp/{id}` |
+
+Export downloads and coding environments use record IDs. Upload tokens,
+workspace URL keys, environment variable names and Git relay repository
+segments have restricted formats. They need no exception.
+
 ## Security response headers
 
 Flow adds security headers to every response it sends: pages, static files,

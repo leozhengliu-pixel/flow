@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Flow checks request paths before routing and returns HTTP 400 with `invalid_path` for invalid or repeatedly encoded paths.
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
