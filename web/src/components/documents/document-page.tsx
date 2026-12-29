@@ -417,7 +417,7 @@ export function DocumentPage({ data, document: loadedDocument, onReload, onBack,
             <FlowDropdownMenuContent label={t('Document actions')} className={`${phone && !deleted ? 'document-page-options' : ''} document-actions-menu`}>
               {phone && !deleted && <div className="document-page-options-search" data-menu-search>
                 <input aria-label={t('Command menu')} placeholder={t('Filter...')} value={menuQuery} onChange={event => setMenuQuery(event.target.value)} onKeyDown={event => {
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return event.stopPropagation()
+                  if (event.nativeEvent.isComposing) return event.stopPropagation()
                   if (event.key === 'Escape') return
                   event.stopPropagation()
                   if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return
