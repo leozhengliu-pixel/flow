@@ -269,7 +269,11 @@ func (s *server) serveCodingRuntime(handler http.Handler) (*http.Server, string,
 	if err != nil {
 		return nil, "", err
 	}
-	httpServer := &http.Server{Handler: pathGuard{next: codingRuntimeOnly(handler)}, ReadHeaderTimeout: 5 * time.Second}
+	guard := pathGuard{next: codingRuntimeOnly(handler)}
+	if s.securityHeaders != nil {
+		guard.policy = newSecurityHeaderPolicy(*s.securityHeaders, s.allowedOrigin, "")
+	}
+	httpServer := &http.Server{Handler: guard, ReadHeaderTimeout: 5 * time.Second}
 	if !s.goBackground(func(ctx context.Context) {
 		done := make(chan struct{})
 		stopShutdown := context.AfterFunc(ctx, func() {

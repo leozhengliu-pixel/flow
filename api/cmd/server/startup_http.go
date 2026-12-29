@@ -29,8 +29,8 @@ func listenForStartup(ctx context.Context, cfg appconfig.Config, cancel context.
 	mux.HandleFunc("GET /api/live", live)
 	mux.HandleFunc("/", startupUnavailable)
 	policy := newSecurityHeaderPolicy(cfg.SecurityHeaders, cfg.AppURL, "")
-	h.fallback = pathGuard{next: withSecurityHeaders(policy, apiErrorEnvelope(mux)), policy: policy}
-	h.server = &http.Server{Addr: cfg.HTTPAddr, Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	h.fallback = withSecurityHeaders(policy, apiErrorEnvelope(mux))
+	h.server = &http.Server{Addr: cfg.HTTPAddr, Handler: pathGuard{next: h, policy: policy}, ReadHeaderTimeout: 5 * time.Second}
 	err := telemetry.RunStartupPhase(ctx, telemetry.StartupListener, func() error {
 		listener, err := net.Listen("tcp", cfg.HTTPAddr)
 		if err != nil {

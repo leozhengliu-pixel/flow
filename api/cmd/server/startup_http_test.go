@@ -81,6 +81,7 @@ func TestStartupHTTPRespondsWhileApplicationIsUnpublished(t *testing.T) {
 	mux.HandleFunc("GET /api/account/bootstrap", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
 	var handler http.Handler = mux
 	startup.serving.Store(&handler)
+	check(http.MethodGet, "/api/health%3bextra", http.StatusBadRequest, "")
 	check(http.MethodGet, "/api/health", http.StatusOK, "")
 	check(http.MethodGet, "/api/account/bootstrap", http.StatusAccepted, "")
 }

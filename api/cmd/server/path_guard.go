@@ -72,8 +72,7 @@ var pagePath = regexp.MustCompile(`^/` + pathSlug + `/((issue|project|initiative
 	`(team|settings/teams)/[^/]+(/[a-zA-Z0-9_-]+)*|issue/[^/]+-[0-9]+(/` + pathSlug + `)?)$`)
 
 func storedPathValue(r *http.Request) bool {
-	p := r.URL.EscapedPath()
-	read := r.Method == http.MethodGet || r.Method == http.MethodHead
+	p, read := r.URL.EscapedPath(), r.Method == http.MethodGet || r.Method == http.MethodHead
 	if serverRoute(r.URL.Path) {
 		return resourcePath.MatchString(p) || read && filePathName.MatchString(r.URL.Path) && filePathName.MatchString(p)
 	}

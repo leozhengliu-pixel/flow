@@ -24,7 +24,8 @@ func checkInvalidPath(t *testing.T, handler http.Handler, method, target string)
 }
 
 func TestPathGuardListeners(t *testing.T) {
-	s := &server{store: scaleTestStore(t), staticPath: webBuild(t, "app.js"), uploadPath: t.TempDir()}
+	policy := appconfig.DefaultSecurityHeaders()
+	s := &server{store: scaleTestStore(t), securityHeaders: &policy, staticPath: webBuild(t, "app.js"), uploadPath: t.TempDir()}
 	handler := newTestHandler(t, s)
 	for _, target := range []string{"/api/./live", "/api/projects/a%252Fb", "/uploads/..%2Fname", "/assets/app.js;v", "/space/a'b"} {
 		checkInvalidPath(t, handler, "GET", target)
@@ -37,6 +38,13 @@ func TestPathGuardListeners(t *testing.T) {
 		t.Fatalf("runtime listener: %v", err)
 	}
 	defer s.drainHTTP(runtime)
+	for _, h := range []http.Handler{handler, runtime.Handler} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "/internal/coding-runtime/./bootstrap", nil))
+		if w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Error("missing security headers on invalid path")
+		}
+	}
 	for _, target := range []string{"/internal/coding-runtime/./bootstrap", "/internal/llm-proxy/%5c", "/api/health;v"} {
 		checkInvalidPath(t, runtime.Handler, "GET", target)
 	}
@@ -85,7 +93,19 @@ func TestPathGuardRouting(t *testing.T) {
 		{"GET /api/issue-labels/{id}", "/api/issue-labels/%2F"},
 		{"PATCH /api/projects/{id}", "/api/projects/a%2F%2Fb"},
 		{"POST /api/agent/sessions/{id}/messages/stream", "/api/agent/sessions/a%2Fb/messages/stream"},
-		{"GET /api/workspaces/{workspaceKey}/teams", "/api/workspaces/a%2Fb/teams"},
+		{"POST /api/workflow-runs/{runId}/retry", "/api/workflow-runs/run%2F1/retry"},
+		{"POST /api/trash/{id}/restore", "/api/trash/item%2F1/restore"},
+		{"PATCH /api/documents/{id}/checkpoint", "/api/documents/doc%2F1/checkpoint"},
+		{"GET /api/teams/{id}/resources", "/api/teams/team%2F1/resources"},
+		{"GET /api/teams/{id}/members", "/api/teams/team%2F1/members"},
+		{"GET /api/teams/{id}/settings", "/api/teams/team%2F1/settings"},
+		{"GET /api/initiatives/{id}/updates/diff-preview", "/api/initiatives/a%2Frelations%2Fx/updates/diff-preview"},
+		{"GET /api/projects/{id}/updates", "/%61pi/%70rojects/a%2Fb/%75pdates"},
+		{"GET /api/projects/{id}/history", "/api/projects/a%2Fb/history"},
+		{"GET /api/initiatives/{id}/history", "/api/initiatives/a%2Fb/history"},
+		{"GET /api/issues/{id}/permissions", "/api/issues/a%2Fb/permissions"},
+		{"GET /uploads/{name}", "/uploads/a%2Fb"},
+		{"POST /api/workspaces/{workspaceKey}/teams", "/api/workspaces/a%2Fb/teams"},
 		{"GET /api/exports/{id}/download", "/api/exports/export_1/download"},
 		{"GET /api/coding/environments/{id}", "/api/coding/environments/env_1"},
 		{"GET /internal/coding-runtime/git/{path...}", "/internal/coding-runtime/git/host/org/repo.git/info/refs?service=git-upload-pack"},

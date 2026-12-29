@@ -368,9 +368,9 @@ func main() {
 	// A workspace rename moves the coding harness state saved under its key.
 	repository.SetWorkspaceKeyObjects(codingHarnessKeyObjects{objects: objects})
 
-	var handler pathGuard
+	var handler http.Handler
 	_ = telemetry.RunStartupPhase(shutdownSignal, telemetry.StartupServerSetup, func() error {
-		handler = newHandler(s)
+		handler = newHandler(s).next // Each listener guards its entire dispatch, including startup.
 		return nil
 	})
 	if recorder != nil {
@@ -379,7 +379,7 @@ func main() {
 	observeLoadRigGates(s)
 	s.initCoding(applicationConfig.Coding)
 	// coding sessions (track B): optional dedicated runtime listener (FLOW_CODING_RUNTIME_ADDR).
-	runtimeServer, _, err := s.serveCodingRuntime(earlyHTTP.runtimeHandler(handler.next))
+	runtimeServer, _, err := s.serveCodingRuntime(earlyHTTP.runtimeHandler(handler))
 	if err != nil {
 		log.Fatalf("coding runtime listener: %v", err)
 	}
@@ -445,8 +445,8 @@ func main() {
 		log.Printf("FLOW_AGENT_RUNTIME=worker: the internal runtime API is on; chat replies, comment threads, delegated issues and loop runs execute on the agent worker")
 	}
 	if shutdownSignal.Err() == nil {
-		var public http.Handler = pathGuard{next: s.codingMainHandler(handler.next), policy: handler.policy}
-		earlyHTTP.serving.Store(&public)
+		handler = s.codingMainHandler(handler)
+		earlyHTTP.serving.Store(&handler)
 		startup.Ready()
 	}
 	if err := <-earlyHTTP.done; err != nil && !errors.Is(err, http.ErrServerClosed) {
