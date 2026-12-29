@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Signing out cancels queued diary edits.
 - If Flow refuses a new message before the reply starts, its text reappears unless you’re editing another message.
 - Before the reply starts, a failed send or a click on Stop leaves your edit in place. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
 - Press Stop during startup to type again immediately. Flow cancels an unsent message. If the message has gone out, Flow waits up to 30 seconds for the reply ID. If it arrives, Flow asks to stop that reply in the original workspace, even if you’ve switched chats.
