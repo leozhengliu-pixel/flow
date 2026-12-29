@@ -66,6 +66,40 @@ func TestIssueBatchLabelHistoryWork(t *testing.T) {
 	}
 }
 
+func TestIssueBatchLabelIndexPairs(t *testing.T) {
+	useProductionAggregateLookups(t)
+	ids := []string{"area", "area&"}
+	labels := []string{"&east", "east"}
+	f := seedReferenceRows(t, len(ids), 1, 3, referenceSeedOptions{
+		issueID: func(i int) string { return ids[i] },
+		seedWorkspace: func(d *domain.Bootstrap, _ domain.User, _ []string) {
+			for _, id := range labels {
+				d.Labels = append(d.Labels, domain.IssueLabel{ID: id, Name: id, Scope: "workspace", ResourceType: "issue"})
+			}
+		},
+	})
+	for i := range labels {
+		selection := labels[i:]
+		w := httptest.NewRecorder()
+		input := domain.BatchIssueUpdateInput{IssueIDs: ids, Update: domain.IssueUpdateInput{LabelIDs: &selection}}
+		f.host.Config.Handler.ServeHTTP(w, f.request(t, http.MethodPost, rowAuthorizationPath, input))
+		checkBatchLabels(t, w, map[string][]string{ids[0]: selection, ids[1]: selection}, int64(i+2))
+		for _, issue := range ids {
+			for j, label := range labels {
+				want := 0
+				if j >= i {
+					want = 1
+				}
+				var rows int
+				err := f.db.QueryRow("SELECT COUNT(*) FROM issue_label_records WHERE workspace_key=? AND issue_id=? AND label_id=?", f.data.Workspace.URLKey, issue, label).Scan(&rows)
+				if err != nil || rows != want {
+					t.Fatalf("issue %q label %q after edit %d: rows %d, err %v", issue, label, i, rows, err)
+				}
+			}
+		}
+	}
+}
+
 func TestIssueBatchLabelIndexWork(t *testing.T) {
 	useProductionAggregateLookups(t)
 	const count, size = 320, 800
@@ -86,7 +120,7 @@ func TestIssueBatchLabelIndexWork(t *testing.T) {
 	})
 	// Every row has a distinct key of the same encoded size. Check admission
 	// without materializing the full index or writing any issue.
-	keyBytes := len(mustJSON(t, []string{ids[0], labels[0]})) * count * size
+	keyBytes := (len(mustJSON(t, ids[0])) + len(labels[0])) * count * size
 	if keyBytes <= f.repository.MetadataWorkLimitForTesting() {
 		t.Fatalf("fixture needs keys above the work limit, got %d", keyBytes)
 	}

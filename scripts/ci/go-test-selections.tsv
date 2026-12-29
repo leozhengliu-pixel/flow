@@ -1016,6 +1016,7 @@ dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBatchFamilyPreferences
 dialect	./cmd/server	TestIssueBatchLabelGrowth
 dialect	./cmd/server	TestIssueBatchLabelHistoryWork
+dialect	./cmd/server	TestIssueBatchLabelIndexPairs
 dialect	./cmd/server	TestIssueBatchLabelIndexWork
 dialect	./cmd/server	TestIssueBatchLabelLimit
 dialect	./cmd/server	TestIssueBatchLabelRepeatedTargets
