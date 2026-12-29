@@ -1216,6 +1216,10 @@ dialect	./cmd/server	TestListPageConnectionContinuation
 dialect	./cmd/server	TestListPageIssueCredentials
 dialect	./cmd/server	TestListPageLoopEvents
 dialect	./cmd/server	TestListPageMCPArchive
+dialect	./cmd/server	TestListReadReviewAdmission
+dialect	./cmd/server	TestListReadReviewAuditCapacity
+dialect	./cmd/server	TestListReadReviewDirectory
+dialect	./cmd/server	TestListReadReviewReplicaAudit
 dialect	./cmd/server	TestListReadServiceCredentials
 dialect	./cmd/server	TestListReadWorkspaceAudit
 dialect	./cmd/server	TestListReferenceReads

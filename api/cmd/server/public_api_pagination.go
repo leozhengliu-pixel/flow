@@ -381,6 +381,9 @@ func isNoRows(err error) bool { return errors.Is(err, sql.ErrNoRows) }
 
 // Match registered routes before parsing the size. Fixed lists ignore size hints.
 func listReadRows(r *http.Request) int {
+	if r.Method != http.MethodGet || r.URL.Path == "/api/notifications" && r.URL.RawQuery == "limit=1" {
+		return 0
+	}
 	path := r.URL.Path
 	if mux, ok := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux); ok {
 		_, pattern := mux.Handler(r)
@@ -422,24 +425,23 @@ func listReadRows(r *http.Request) int {
 		if !connectionRequested(r) {
 			return listPageSize(r, cmp.Or(max(0, intFromAny(r.URL.Query().Get("limit"))), maxPageSize))
 		}
-	case "notifications", "issue-records/search-ids", "events", "projects/{id}/progress-history", "resource-windows/members", "resource-windows/trash", "sync/records", "projects/{id}/updates", "initiatives/{id}/updates", "pulse/feed":
+	case "projects/{id}/updates", "initiatives/{id}/updates":
+		q := r.URL.Query()
+		if q.Get("window") != "1" {
+			return maxPageSize
+		}
+		if q.Get("update") != "" {
+			return 0
+		}
+		return listPageSize(r, cmp.Or(max(0, intFromAny(q.Get("limit"))), updatePageSize))
+	case "notifications", "issue-records/search-ids", "events", "projects/{id}/progress-history", "resource-windows/members", "resource-windows/trash", "sync/records", "pulse/feed":
 		q := r.URL.Query()
 		fallback := maxPageSize
-		switch route {
-		case "projects/{id}/updates", "initiatives/{id}/updates":
-			if q.Get("window") != "1" {
-				return maxPageSize
-			}
-			if q.Get("update") != "" {
-				return 0
-			}
-			fallback = updatePageSize
-		case "sync/records":
-			if q.Get("surface") == "local-store" {
-				fallback = defaultPageSize
-			}
-		case "pulse/feed":
-			fallback = 30
+		if route == "pulse/feed" {
+			fallback = pulseFeedDefaultLimit
+		}
+		if route == "sync/records" && q.Get("surface") == "local-store" {
+			fallback = defaultPageSize
 		}
 		return listPageSize(r, cmp.Or(max(0, intFromAny(q.Get("limit"))), fallback))
 	default:

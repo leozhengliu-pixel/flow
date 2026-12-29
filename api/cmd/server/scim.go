@@ -102,6 +102,8 @@ func (s *server) requireWorkspaceAdmin(w http.ResponseWriter, r *http.Request) b
 	return true
 }
 
+type scimIdentityKey struct{}
+
 func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 	header := strings.Fields(r.Header.Get("Authorization"))
 	if len(header) != 2 || !strings.EqualFold(header[0], "Bearer") {
@@ -111,7 +113,7 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 	}
 	secret := strings.TrimSpace(header[1])
 	workspaceKey := strings.TrimSpace(r.PathValue("workspace"))
-	workspaceID, err := s.store.AuthenticateSCIMToken(r.Context(), secret)
+	token, err := s.store.AuthenticateSCIMToken(r.Context(), secret)
 	if err != nil {
 		if errors.Is(err, store.ErrAuthInvalid) {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="Flow SCIM", error="invalid_token"`)
@@ -120,6 +122,15 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 			writeSCIMRequestError(w, err)
 		}
 		return "", "", false
+	}
+	*r = *r.WithContext(context.WithValue(r.Context(), scimIdentityKey{}, token))
+	workspaceID := token.WorkspaceID
+	var list *listDecision
+	switch r.Pattern {
+	case "GET /scim/v2/{workspace}/Users", "GET /scim/v2/{workspace}/Groups":
+		list = s.countList(r, "scim", token.ID, readSCIMListParams(r).count)
+	case "GET /scim/v2/{workspace}/Schemas", "GET /scim/v2/{workspace}/ResourceTypes":
+		list = s.countList(r, "scim", token.ID, maxPageSize)
 	}
 	data, ok, err := s.store.WorkspaceMetadataScoped(r.Context(), workspaceKey, store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "workspaceSettings", ID: "scimEnabled"}}})
 	if err != nil {
@@ -134,8 +145,7 @@ func (s *server) authenticateSCIMRequest(w http.ResponseWriter, r *http.Request)
 		writeSCIMError(w, http.StatusForbidden, "", "SCIM provisioning is disabled")
 		return "", "", false
 	}
-	list := r.Pattern == "GET /scim/v2/{workspace}/Users" || r.Pattern == "GET /scim/v2/{workspace}/Groups"
-	return workspaceKey, workspaceID, !list || s.countList(w, r, workspaceKey, "scim", secret, readSCIMListParams(r).count)
+	return workspaceKey, workspaceID, s.allowList(w, r, workspaceKey, list)
 }
 
 // writeSCIMStoreError maps store errors to SCIM status codes and types.

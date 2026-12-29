@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	appconfig "flow/api/internal/config"
@@ -63,10 +64,11 @@ type tokenBucketBackend interface {
 }
 
 type apiRateLimiter struct {
-	lists   appconfig.ListReadLimits
-	config  apiRateLimitConfig
-	backend tokenBucketBackend
-	now     func() time.Time
+	listWarning atomic.Int64
+	lists       appconfig.ListReadLimits
+	config      apiRateLimitConfig
+	backend     tokenBucketBackend
+	now         func() time.Time
 }
 
 func defaultAPIRateLimitConfig() apiRateLimitConfig {
@@ -147,10 +149,12 @@ type memoryTokenBuckets struct {
 	mu        sync.Mutex
 	buckets   map[string]memoryTokenBucket
 	lastSweep time.Time
+	listMu    sync.Mutex
+	listStart time.Time
+	lists     map[string][2]int64
 }
 
 type memoryTokenBucket struct {
-	pages   int64
 	tokens  float64
 	updated time.Time
 	period  time.Duration
@@ -160,8 +164,36 @@ func newMemoryTokenBuckets() *memoryTokenBuckets {
 	return &memoryTokenBuckets{buckets: map[string]memoryTokenBucket{}}
 }
 
-func (m *memoryTokenBuckets) lockBuckets(now time.Time) {
+func (m *memoryTokenBuckets) CountList(_ context.Context, keys []string, rows int64, now time.Time, window time.Duration) ([]int64, error) {
+	m.listMu.Lock()
+	defer m.listMu.Unlock()
+	if start := now.Truncate(window); start.After(m.listStart) {
+		m.listStart, m.lists = start, make(map[string][2]int64)
+	} else if start.Before(m.listStart) {
+		return nil, nil
+	}
+	size := len(m.lists)
+	for _, key := range keys {
+		if _, ok := m.lists[key]; !ok {
+			size++
+		}
+	}
+	if size > 200_000 {
+		return nil, nil
+	}
+	counts := make([]int64, 0, 2*len(keys))
+	for _, key := range keys {
+		b := m.lists[key]
+		b[0], b[1] = b[0]+1, b[1]+rows
+		m.lists[key] = b
+		counts = append(counts, b[:]...)
+	}
+	return counts, nil
+}
+
+func (m *memoryTokenBuckets) TakeTokens(_ context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error) {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if now.Sub(m.lastSweep) > time.Minute || len(m.buckets) > 200_000 {
 		for name, bucket := range m.buckets {
 			if now.Sub(bucket.updated) >= bucket.period {
@@ -170,24 +202,6 @@ func (m *memoryTokenBuckets) lockBuckets(now time.Time) {
 		}
 		m.lastSweep = now
 	}
-}
-
-func (m *memoryTokenBuckets) CountList(_ context.Context, keys []string, rows int64, now time.Time, window time.Duration) ([]int64, error) {
-	m.lockBuckets(now)
-	defer m.mu.Unlock()
-	counts := make([]int64, 0, 2*len(keys))
-	for _, key := range keys {
-		b := m.buckets[key]
-		b.updated, b.period, b.pages, b.tokens = now, window, b.pages+1, b.tokens+float64(rows)
-		m.buckets[key] = b
-		counts = append(counts, b.pages, int64(b.tokens))
-	}
-	return counts, nil
-}
-
-func (m *memoryTokenBuckets) TakeTokens(_ context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error) {
-	m.lockBuckets(now)
-	defer m.mu.Unlock()
 	bucket, ok := m.buckets[key]
 	if !ok {
 		bucket = memoryTokenBucket{tokens: capacity, updated: now}
@@ -492,11 +506,37 @@ func (retry *issueReadRetry) charge(w http.ResponseWriter, r *http.Request, limi
 	return retry.rate.write(w)
 }
 
-func (s *server) countList(w http.ResponseWriter, r *http.Request, workspace, kind, id string, rows int) bool {
+type listDecision struct {
+	entries      []domain.AuditLogEntry
+	reset, delay int64
+	scim         bool
+}
+
+func (s *server) countAPIList(r *http.Request) *listDecision {
+	rows := listReadRows(r)
+	if rows == 0 {
+		return nil
+	}
+	subject, _ := subjectForAuthenticatedRequest(r)
+	credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+	key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+	return s.countList(r, string(subject.Category), cmp.Or(key.ID, credential.sessionToken), rows)
+}
+
+// Count after identity resolution. Apply the decision only after workspace authorization.
+func (s *server) countList(r *http.Request, kind, id string, rows int) *listDecision {
 	l := s.apiRateLimits()
 	if l.config.Disabled || r.Method != http.MethodGet {
-		return true
+		return nil
 	}
+	outer, _ := r.Context().Value(readRateRetryKey{r.URL}).(*issueReadRetry)
+	installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry)
+	retry := cmp.Or(outer, installed, new(issueReadRetry))
+	if retry.list != nil {
+		return retry.list
+	}
+	result := &listDecision{scim: kind == "scim"}
+	retry.list = result
 	now, limits, window := l.now(), l.lists, time.Duration(l.lists.WindowSeconds)*time.Second
 	reset := now.Truncate(window).Add(window)
 	stamp := "list:" + strconv.FormatInt(reset.UnixMilli(), 10)
@@ -504,37 +544,59 @@ func (s *server) countList(w http.ResponseWriter, r *http.Request, workspace, ki
 	if id != "" {
 		subjects, keys = append(subjects, kind), append(keys, stamp+":"+kind+":"+secretHash(id))
 	}
-	counts, err := l.backend.CountList(r.Context(), keys, int64(rows), now, window)
+	ctx, cancel := context.WithTimeout(r.Context(), 100*time.Millisecond)
+	counts, err := l.backend.CountList(ctx, keys, int64(rows), now, window)
+	cancel()
 	if err != nil || len(counts) != 2*len(keys) {
-		slog.Warn("list read backend unavailable")
-		return true
+		if minute := now.Unix() / 60; l.listWarning.Swap(minute+1) != minute+1 {
+			slog.Warn("list read count unavailable or at capacity")
+		}
+		return result
 	}
 	for i, subject := range subjects {
 		pages, total := counts[i*2], counts[i*2+1]
 		if used := pages + total; used >= limits.Signal && used-int64(rows)-1 < limits.Signal {
 			slog.Warn("list read signal", "subject", subject, "pages", pages, "rows", total)
 			s.telemetry.RecordListReadSignal()
-			if path, ok := strings.CutPrefix(r.URL.Path, "/api/workspaces/"); ok {
-				workspace, _, _ = strings.Cut(path, "/")
-			}
-			if id != "" && workspace != "" && s.store != nil && (!accountScopedPath(r) || accountWorkspacePath(r)) {
-				details, _ := store.AuditRequestFrom(r.Context())
+			if id != "" {
 				entry := newAuditEntry(authUser(r), "signal", "list_read", subject, map[string]any{"subject": subject, "pages": pages, "rows": total})
-				s.goBackground(func(ctx context.Context) { s.recordAudit(store.WithAuditRequest(ctx, details), workspace, entry) })
+				if result.scim {
+					entry.ActorType, entry.ActorID = store.AuditActorSCIM, id
+				}
+				result.entries = append(result.entries, entry)
 			}
 		}
 	}
 	// The last pair belongs to the credential, or to the address for anonymous reads.
-	if !limits.Refuse || counts[len(counts)-2]+counts[len(counts)-1] <= limits.Refusal {
+	if limits.Refuse && counts[len(counts)-2]+counts[len(counts)-1] > limits.Refusal {
+		result.reset, result.delay = reset.UnixMilli(), reset.Unix()-now.Unix()
+	}
+	return result
+}
+
+func (s *server) allowList(w http.ResponseWriter, r *http.Request, workspace string, result *listDecision) bool {
+	if result == nil {
 		return true
 	}
-	w.Header().Set("X-RateLimit-List-Limit", strconv.FormatInt(limits.Refusal, 10))
+	if len(result.entries) > 0 && s.store != nil && (!accountScopedPath(r) || accountWorkspacePath(r)) {
+		if path, ok := strings.CutPrefix(r.URL.Path, "/api/workspaces/"); ok {
+			workspace, _, _ = strings.Cut(path, "/")
+		}
+		details, _ := store.AuditRequestFrom(r.Context())
+		entries := result.entries
+		result.entries = nil
+		s.queueListAudit(len(entries), func(ctx context.Context) { s.recordAudit(store.WithAuditRequest(ctx, details), workspace, entries...) })
+	}
+	if result.reset == 0 {
+		return true
+	}
+	w.Header().Set("X-RateLimit-List-Limit", strconv.FormatInt(s.apiRateLimits().lists.Refusal, 10))
 	w.Header().Set("X-RateLimit-List-Remaining", "0")
-	w.Header().Set("X-RateLimit-List-Reset", strconv.FormatInt(reset.UnixMilli(), 10))
+	w.Header().Set("X-RateLimit-List-Reset", strconv.FormatInt(result.reset, 10))
 	w.Header().Add("Access-Control-Expose-Headers", "X-RateLimit-List-Limit, X-RateLimit-List-Remaining, X-RateLimit-List-Reset, Retry-After")
-	w.Header().Set("Retry-After", strconv.FormatInt(reset.Unix()-now.Unix(), 10))
+	w.Header().Set("Retry-After", strconv.FormatInt(result.delay, 10))
 	write, code := writeAPIError, apiErrorRateLimited
-	if kind == "scim" {
+	if result.scim {
 		write, code = writeSCIMError, ""
 	}
 	write(w, http.StatusTooManyRequests, code, "List read limit exceeded")
@@ -547,17 +609,6 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		subject, ok := subjectForAuthenticatedRequest(r)
 		installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry)
-		if r.Method == http.MethodGet && !(r.URL.Path == "/api/notifications" && r.URL.RawQuery == "limit=1") {
-			outer, _ := r.Context().Value(readRateRetryKey{r.URL}).(*issueReadRetry)
-			if retry, rows := cmp.Or(outer, installed, new(issueReadRetry)), listReadRows(r); rows > 0 && !retry.listCharged {
-				retry.listCharged = true
-				credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-				key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
-				if !s.countList(w, r, workspaceKey(r), string(subject.Category), cmp.Or(key.ID, credential.sessionToken), rows) {
-					return
-				}
-			}
-		}
 		if s.authDisabled || r.Context().Value(readRateChargedKey{}) != nil || r.Method == http.MethodOptions || r.URL.Path == "/api/health" || !apiRateLimitedRoute(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return

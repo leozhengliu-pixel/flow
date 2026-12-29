@@ -409,7 +409,7 @@ func (s *server) releaseCIRecentReleases(w http.ResponseWriter, r *http.Request)
 		}
 		limit = parsed
 	}
-	if !s.countList(w, r, workspace, "release", releaseAccessKeySecret(r), limit) {
+	if !s.allowList(w, r, workspace, s.countList(r, "release", releaseAccessKeySecret(r), limit)) {
 		return
 	}
 	data, found := s.store.WorkspaceMetadata(workspace)

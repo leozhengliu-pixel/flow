@@ -395,11 +395,11 @@ func (s *server) codingSnapshotHash(ctx context.Context, environment domain.Codi
 func repositoryPage(r *http.Request) (string, int) {
 	query := r.URL.Query()
 	kind := cmp.Or(strings.ToLower(strings.TrimSpace(query.Get("codeHost"))), domain.CodeHostGitHub)
-	_, limit := pageRequest(r)
-	if kind == domain.CodeHostGitHub && intFromAny(query.Get("limit")) <= 0 {
-		limit = maxPageSize
+	fallback := defaultPageSize
+	if kind == domain.CodeHostGitHub {
+		fallback = maxPageSize
 	}
-	return kind, limit
+	return kind, listPageSize(r, cmp.Or(max(0, intFromAny(query.Get("limit"))), fallback))
 }
 
 // listCodingRepositories serves the environment editor's repository picker.

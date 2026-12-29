@@ -28,11 +28,14 @@ func listReadRequest(path, session string) *http.Request {
 
 func listReadResponse(s *server, r *http.Request) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
+	if !s.allowList(w, r, workspaceKey(r), s.countAPIList(r)) {
+		return w
+	}
 	s.limitAuthenticatedAPI(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })).ServeHTTP(w, r)
 	return w
 }
 
-// This test uses only the original middleware and the default session budget.
+// The default session signals at the same thresholds used for opt-in refusal.
 func TestListReadDefaultSessionWindow(t *testing.T) {
 	l := newAPIRateLimiter(defaultAPIRateLimitConfig(), nil)
 	now := time.Unix(6000, 0)
@@ -293,6 +296,8 @@ func TestListReadReviewShapes(t *testing.T) {
 		rows         int
 	}{
 		{"coding/repositories", "coding/repositories", 100},
+		{"coding/repositories", "coding/repositories?codeHost=" + domain.CodeHostGitLab, 50},
+		{"coding/repositories", "coding/repositories?limit=11", 11},
 		{"oauth/installation-teams", "oauth/installation-teams?workspace=test", 100},
 		{"sync/records", "sync/records?surface=local-store&kind=issues&authzEpoch=1", 50},
 		{"projects/{id}/updates", "projects/p/updates?window=1&update=u", 0},

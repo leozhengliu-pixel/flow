@@ -591,18 +591,3 @@ type InvitationAcceptance struct {
 	InviterID    string
 	Changes      []domain.TeamMemberChange
 }
-
-// SCIMTokenIdentity names the active SCIM token a secret belongs to (id and
-// name only), so SCIM changes can be attributed to their connection.
-func (s *SQLiteStore) SCIMTokenIdentity(ctx context.Context, secret string) (SCIMToken, error) {
-	secret = strings.TrimSpace(secret)
-	if secret == "" {
-		return SCIMToken{}, ErrAuthInvalid
-	}
-	var item SCIMToken
-	err := s.db.QueryRowContext(ctx, `SELECT id,workspace_id,name FROM scim_tokens WHERE token_hash=? AND revoked_at IS NULL`, tokenHash(secret)).Scan(&item.ID, &item.WorkspaceID, &item.Name)
-	if err != nil {
-		return SCIMToken{}, ErrAuthInvalid
-	}
-	return item, nil
-}

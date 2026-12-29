@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -22,10 +23,12 @@ type serverBackground struct {
 	cancelServing context.CancelFunc
 	done          chan struct{}
 
-	mu        sync.Mutex
-	running   int
-	stoppedAt time.Time
-	timers    map[*time.Timer]struct{}
+	mu         sync.Mutex
+	running    int
+	listAudits []func(context.Context)
+	dropped    int
+	stoppedAt  time.Time
+	timers     map[*time.Timer]struct{}
 }
 
 // startBackgroundWorkers is called by main after installing the handler's
@@ -116,6 +119,37 @@ func (b *serverBackground) finish() {
 	b.running--
 	if !b.stoppedAt.IsZero() && b.running == 0 {
 		close(b.done)
+	}
+}
+
+// The first batch owns the drain until the queue is empty.
+func (s *server) queueListAudit(count int, job func(context.Context)) {
+	b := s.backgroundWork()
+	b.mu.Lock()
+	if len(b.listAudits) >= 32 {
+		b.dropped += count
+		b.mu.Unlock()
+		return
+	}
+	b.listAudits = append(b.listAudits, job)
+	start := len(b.listAudits) == 1
+	b.mu.Unlock()
+	if start {
+		s.goBackground(func(ctx context.Context) {
+			b.mu.Lock()
+			for len(b.listAudits) > 0 {
+				run, dropped := b.listAudits[0], b.dropped
+				b.dropped = 0
+				b.mu.Unlock()
+				if dropped > 0 {
+					slog.Warn("list audit entries dropped", "count", dropped)
+				}
+				run(ctx)
+				b.mu.Lock()
+				b.listAudits[0], b.listAudits = nil, b.listAudits[1:]
+			}
+			b.mu.Unlock()
+		})
 	}
 }
 
