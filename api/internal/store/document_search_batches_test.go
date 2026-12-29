@@ -250,6 +250,7 @@ func TestDocumentSearchOrderedKeys(t *testing.T) {
 		{"all", "updatedAt", "asc", nil, 1, 0, 0},
 		{"every tenth", "updatedAt", "desc", []string{"tenth"}, 2, 1, 22},
 		{"none", "createdAt", "asc", []string{}, 3, 2, 66},
+		{"peer edit", "updatedAt", "desc", []string{"tenth"}, 1, 1, 22},
 		{"only last", "updatedAt", "desc", []string{"last"}, 1, 2, 66},
 		{"titles", "title", "asc", []string{"last"}, 3, 2, 66},
 		{"dates", "createdAt", "desc", []string{"tenth"}, 2, 1, -1},
@@ -304,15 +305,21 @@ func TestDocumentSearchOrderedKeys(t *testing.T) {
 					texts++
 				}
 			})
-			// Change a later shell after the first batch of ordered keys.
-			edited := docs[len(docs)-1]
-			edited.Title, edited.Content = "Apricot revised", "Harvest revised"
+			var edited domain.Document
 			batches := 0
-			if tc.name == "only last" {
+			if tc.name == "peer edit" {
+				// Edit a key already selected, since a later InnoDB MATCH can omit the old version.
+				original := want[len(want)-1]
+				defer putSearchFixture(t, f, "documents", original.ID, original)
+				edited = original
+				edited.Title, edited.Content = "Apricot revised", "Harvest revised"
 				run = WithSearchMetadataTiming(run, func(phase string, _ time.Duration) {
 					if phase == "visibility" {
 						batches++
 						if batches == 4 {
+							if lists != 1 || shells != 1 {
+								t.Fatalf("before edit lists=%d shells=%d", lists, shells)
+							}
 							putSearchFixture(t, f, "documents", edited.ID, edited)
 						}
 					}
@@ -328,12 +335,14 @@ func TestDocumentSearchOrderedKeys(t *testing.T) {
 					t.Fatalf("document %d got %q want %q", i, d.ID, want[i].ID)
 				}
 			}
-			if tc.name == "only last" {
+			if tc.name == "peer edit" {
 				fresh, err := view.SearchMetadata(t.Context(), policy, q)
-				if err != nil || batches < 4 || len(fresh.Documents) != 1 || fresh.Documents[0].Title != edited.Title || fresh.Documents[0].Content != edited.Content {
+				if err != nil || batches != chunks || len(fresh.Documents) != limit {
 					t.Fatalf("fresh search batches=%d documents=%d err=%v", batches, len(fresh.Documents), err)
 				}
-				putSearchFixture(t, f, "documents", edited.ID, docs[len(docs)-1])
+				if d := fresh.Documents[limit-1]; d.ID != edited.ID || d.Title != edited.Title || d.Content != edited.Content {
+					t.Fatalf("expected updated document %s at the end of the fresh search, got %s", edited.ID, d.ID)
+				}
 			}
 			if lists != tc.lists || shells != chunks-3 || tc.shells >= 0 && shells != tc.shells || branches != tc.terms*(1+lists) || texts != min(1, len(want)) {
 				t.Fatalf("%s lists=%d shells=%d chunks=%d term branches=%d texts=%d", f.dialect, lists, shells, chunks, branches, texts)
