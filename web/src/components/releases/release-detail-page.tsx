@@ -306,13 +306,14 @@ function ReleaseDetailsPanel({ data, pipeline, release, favorite, actions, issue
   const stage = release.stage || pipeline.stages[0] || ''
   const status = releaseStatusForStage(pipeline, stage, release.status)
   const createDocumentResource = async () => {
+    const session = currentWriteSession()
     try {
-      const session = currentWriteSession()
       const document = await createDocument({ title: release.name })
       if (session.aborted) return
       await onSaveResources([...resources, { id: `release_resource_${Date.now()}`, type: 'document', title: document.title, documentId: document.id, createdAt: new Date().toISOString() }])
+      if (session.aborted) return
       onNavigate(documentPath(data.workspace.urlKey, document))
-    } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not create document')) }
+    } catch (error) { if (!session.aborted) toast.error(error instanceof Error ? error.message : t('Could not create document')) }
   }
   const breakdown = useMemo(() => {
     const list = issues ?? []

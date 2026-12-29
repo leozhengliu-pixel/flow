@@ -1,3 +1,4 @@
+import { toast } from '@/lib/toast'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { makeBootstrap } from '@/test/fixtures'
@@ -76,4 +77,77 @@ it.each([
   const result = await (action === 'move' ? moveDocument(ctx, doc, target) : createDocumentIn(ctx, target))
   expect(fetch).toHaveBeenCalledTimes(count)
   expect(result).toBeFalsy()
+})
+
+it.each(['refresh', 'workspace', 'reconnect', 'logout canceled', 'expired then renewed', 'end and sign in'] as const)(
+  'keeps document linking tied to its starting session across %s', async change => {
+    const { announceSessionChange, onLocalStoreSessionEnd } = await import('@/lib/local-store-db')
+    const { beginSessionFlush } = await import('@/lib/session-cache-registry')
+    const { request } = await import('@/lib/api-client')
+    const id = data.viewer.id
+    announceSessionChange(id)
+    const stop = onLocalStoreSessionEnd(() => clearSessionCaches(id), () => id)
+    try {
+      let release!: () => void
+      vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>(resolve => { release = () => resolve(Response.json(doc)) }))
+      const pending = createDocumentIn(ctx, target)
+      if (change === 'workspace') {
+        clearSessionCaches(id, 'workspace')
+        history.replaceState(null, '', '/renamed/docs')
+      } else if (change === 'reconnect') {
+        for (const event of ['offline', 'pagehide', 'pageshow', 'online']) window.dispatchEvent(new Event(event))
+      } else if (change === 'logout canceled') {
+        const flush = beginSessionFlush()
+        await flush.saved
+        flush.release()
+      } else if (change === 'expired then renewed') {
+        vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 401 }))
+        const stale = request('/api/auth/session')
+        announceSessionChange(id)
+        await expect(stale).rejects.toMatchObject({ status: 401 })
+      } else {
+        if (change === 'end and sign in') window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:session-ended', newValue: 'end' }))
+        window.dispatchEvent(new StorageEvent('storage', { key: 'flow:local-store:viewer', newValue: id }))
+      }
+      release()
+      await pending
+      const writes = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')
+      expect(writes.map(([, init]) => new Headers(init?.headers).get('X-Workspace-Key')))
+        .toEqual(change === 'end and sign in' ? ['workspace'] : ['workspace', 'workspace'])
+    } finally { stop(); announceSessionChange() }
+  },
+)
+
+it('keeps an interrupted document move off the next page', async () => {
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  const pending = moveDocument(ctx, doc, target)
+  clearSessionCaches(data.viewer.id)
+  expect(await pending).toBe(false)
+  expect(fetch).toHaveBeenCalledOnce()
+  expect(error).not.toHaveBeenCalled()
+})
+
+it.each(['move', 'create'])('ends document %s while the last link is pending', async action => {
+  const success = vi.spyOn(toast, 'success').mockReturnValue(0)
+  ctx.reload.mockClear()
+  vi.mocked(fetch).mockImplementation(async url => {
+    if (String(url).includes('/initiatives/next/')) clearSessionCaches(data.viewer.id)
+    return Response.json(doc)
+  })
+  const result = await (action === 'move' ? moveDocument(ctx, doc, target) : createDocumentIn(ctx, target))
+  expect(fetch).toHaveBeenCalledTimes(action === 'move' ? 4 : 2)
+  expect.soft(ctx.reload).not.toHaveBeenCalled()
+  expect.soft(success).not.toHaveBeenCalled()
+  expect(result).toBeFalsy()
+})
+
+it('keeps a late document link error off the next page', async () => {
+  const error = vi.spyOn(toast, 'error').mockReturnValue(0)
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(doc)).mockImplementationOnce(async () => {
+    clearSessionCaches(data.viewer.id)
+    return Response.json({ error: 'Link refused' }, { status: 403 })
+  })
+  expect(await createDocumentIn(ctx, target)).toBeUndefined()
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(error).not.toHaveBeenCalled()
 })
