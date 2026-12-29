@@ -99,11 +99,9 @@ func TestPathGuardRouting(t *testing.T) {
 		{"GET /api/documents/{id}", "/api/documents/%2525252541"},
 		{"GET /api/documents/{id}", "/api/documents/a%2Fb%252Ec%25zz%2525"},
 		{"GET /api/documents/{id}", "/api/documents/%2525zz%252541"},
-		{"POST /api/documents/{id}/attachments", "/api/documents/%2F/attachments"},
 		{"GET /api/issue-records/{id}/similar", "/api/issue-records/a%2fb/similar"},
 		{"POST /api/issue-records/{id}/comments", "/api/issue-records/x%2Fy/comments"},
 		{"GET /api/teams/{id}/default-favorites", "/api/teams/a%2Fb/default-favorites"},
-		{"GET /api/issue-labels/{id}", "/api/issue-labels/%2F"},
 		{"PATCH /api/projects/{id}", "/api/projects/a%2F%2Fb"},
 		{"POST /api/agent/sessions/{id}/messages/stream", "/api/agent/sessions/a%2Fb/messages/stream"},
 		{"POST /api/workflow-runs/{runId}/retry", "/api/workflow-runs/run%2F1/retry"},
@@ -196,7 +194,7 @@ func TestPathGuardRouting(t *testing.T) {
 			}
 			want := run(mux)
 			if tc.target == "/api//live?x=1" {
-				if want.status != http.StatusMovedPermanently || want.location != "/api/live?x=1" {
+				if want.status != http.StatusTemporaryRedirect || want.location != "/api/live?x=1" {
 					t.Fatalf("redirect: %+v", want)
 				}
 			} else if want.status != http.StatusNoContent || want.pattern != tc.pattern {

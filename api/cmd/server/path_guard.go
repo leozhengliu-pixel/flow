@@ -72,7 +72,7 @@ func validRequestPath(r *http.Request) bool {
 }
 
 // Match quotes and semicolons only within one escaped segment holding a stored value.
-const pathSlug = `(?:[a-zA-Z0-9-]|%[89A-Fa-f][0-9A-Fa-f])+`
+const pathSlug = `(?:[a-zA-Z0-9_-]|%[89A-Fa-f][0-9A-Fa-f])+`
 
 var filePathName = regexp.MustCompile(`^/(uploads|api/files/signed)/(((agent|customer_request|document|initiative_comment|loop|project_comment|update)_)?attachment|mcp)_[^/]+$`)
 var resourcePath = regexp.MustCompile(`^/(scim/v2/` + pathSlug + `/(Users|Groups)/[^/]+|` +
