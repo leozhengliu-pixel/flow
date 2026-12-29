@@ -1518,6 +1518,7 @@ dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
 dialect	./cmd/server	TestProjectPageCountBatches
+dialect	./cmd/server	TestProjectPageCountReadContract
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/idgen"
@@ -64,14 +65,17 @@ func TestProjectPageSnapshotReads(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Nodes) != 5 {
 		t.Fatalf("status %d, projects %d", w.Code, len(page.Nodes))
 	}
-	want := 28
-	if config.Driver == "sqlite" {
+	want, wantTx := 28, int64(2)
+	switch config.Driver {
+	case "mysql":
+		wantTx++ // The issue count owns a read transaction.
+	case "sqlite":
 		want++ // The session profile uses a separate statement.
 	}
 	trace.mu.Lock()
 	defer trace.mu.Unlock()
-	if trace.statements != want || tx.Load() != 2 || stamps.Load() != 9 || principals.Load() != 3 || counts.Load() != 1 {
-		t.Fatalf("SELECTs=%d want=%d transactions=%d stamps=%d principals=%d counts=%d", trace.statements, want, tx.Load(), stamps.Load(), principals.Load(), counts.Load())
+	if trace.statements != want || tx.Load() != wantTx || stamps.Load() != 9 || principals.Load() != 3 || counts.Load() != 1 {
+		t.Fatalf("SELECTs=%d want=%d transactions=%d want=%d stamps=%d principals=%d counts=%d", trace.statements, want, tx.Load(), wantTx, stamps.Load(), principals.Load(), counts.Load())
 	}
 }
 
@@ -168,7 +172,7 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 	}
 }
 
-type projectCountFailureKey struct{}
+type projectCountCheckKey struct{}
 
 func TestProjectPageCountBatches(t *testing.T) {
 	scaleOptions(t)
@@ -181,19 +185,23 @@ func TestProjectPageCountBatches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var singleBatchTx int64
+	if config.Driver == "mysql" {
+		singleBatchTx = 1
+	}
 	for _, tc := range []struct {
 		distinct                  int
 		duplicate, borrowed, fail bool
 		queries, transactions     int64
 	}{
 		{0, false, false, false, 0, 0},
-		{1, false, false, false, 1, 0},
-		{500, false, false, false, 1, 0},
-		{500, true, false, false, 1, 0},
+		{1, false, false, false, 1, singleBatchTx},
+		{500, false, false, false, 1, singleBatchTx},
+		{500, true, false, false, 1, singleBatchTx},
 		{501, false, false, false, 2, 1},
 		{1, false, true, false, 1, 0},
 		{501, false, true, false, 2, 0},
-		{1, false, false, true, 1, 0},
+		{1, false, false, true, 1, singleBatchTx},
 	} {
 		t.Run(fmt.Sprintf("%d/duplicate=%t/borrowed=%t/error=%t", tc.distinct, tc.duplicate, tc.borrowed, tc.fail), func(t *testing.T) {
 			var projects []domain.Project
@@ -226,7 +234,7 @@ func TestProjectPageCountBatches(t *testing.T) {
 			var wantErr error
 			if tc.fail {
 				wantErr = errors.New("project count failed")
-				ctx = context.WithValue(ctx, projectCountFailureKey{}, wantErr)
+				ctx = context.WithValue(ctx, projectCountCheckKey{}, func(string) error { return wantErr })
 			}
 			err := repo.CountProjectPage(ctx, access, projects)
 			if !errors.Is(err, wantErr) || queries.Load() != tc.queries || tx.Load() != tc.transactions {
@@ -263,9 +271,105 @@ func TestProjectPageCountBatches(t *testing.T) {
 			})
 			projects := []domain.Project{{ID: "scope-project"}}
 			err := repo.CountProjectPage(ctx, access, projects)
-			if err != nil || projects[0].IssueCount != 2 || tx.Load() != 1 || queries.Load() != 2 {
+			if err != nil || projects[0].IssueCount != 2 || tx.Load() != 1 || queries.Load() != 1 {
 				t.Fatalf("error=%v count=%d starts=%d queries=%d", err, projects[0].IssueCount, tx.Load(), queries.Load())
 			}
 		})
 	}
+}
+
+func TestProjectPageCountReadContract(t *testing.T) {
+	scaleOptions(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	other, _, _ := candidatePools(writer, config.Driver)
+	f := apiKeyScopeFixture(t, writer)
+	query := store.IssueRecordQuery{Workspace: f.data.Workspace.URLKey}
+
+	t.Run("cancelled empty IDs", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		page := []domain.Project{{IssueCount: 17}}
+		err := writer.RefreshProjectPageIssueCounts(ctx, query, page)
+		if !errors.Is(err, context.Canceled) || page[0].IssueCount != 17 {
+			t.Fatalf("error=%v count=%d", err, page[0].IssueCount)
+		}
+	})
+	if config.Driver != "mysql" {
+		return
+	}
+
+	// Keep the count session independent of the fixture server and its writes.
+	reader := openScaleServerTestStore(t, config)
+	db, _, _ := candidatePools(reader, config.Driver)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	count := func(t *testing.T, ctx context.Context) {
+		t.Helper()
+		page := []domain.Project{{ID: "scope-project"}}
+		err := reader.RefreshProjectPageIssueCounts(ctx, query, page)
+		if err != nil || page[0].IssueCount != 2 {
+			t.Fatalf("error=%v count=%d, want two committed issues", err, page[0].IssueCount)
+		}
+	}
+	t.Run("statement deadline and interruption tag", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		var q string
+		check := func(sql string) error {
+			q = sql
+			return nil
+		}
+		count(t, context.WithValue(ctx, projectCountCheckKey{}, check))
+		if !strings.HasPrefix(q, "SELECT /*+ MAX_EXECUTION_TIME(") || !strings.Contains(q, "/* flow-read ") {
+			t.Fatal("expected a bounded, tagged count at the driver")
+		}
+		if !strings.HasSuffix(q, " GROUP BY CAST(i.project_id AS BINARY)") {
+			t.Fatal("expected a single count grouped by exact project ID")
+		}
+	})
+	t.Run("proxy without session variables", func(t *testing.T) {
+		check := func(sql string) error {
+			if strings.Contains(strings.ToLower(sql), "@@session.") {
+				return errors.New("session variables unavailable in projected results")
+			}
+			return nil
+		}
+		count(t, context.WithValue(t.Context(), projectCountCheckKey{}, check))
+	})
+	t.Run("next transaction isolation", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		tx, err := other.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		res, err := tx.ExecContext(ctx, "UPDATE issue_records SET archived=1 WHERE workspace_key=? AND id='scope-child' AND archived=0", query.Workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("fixture rows=%d error=%v", n, err)
+		}
+		if _, err := db.ExecContext(ctx, "SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"); err != nil {
+			t.Fatal(err)
+		}
+		count(t, ctx)
+	})
+	t.Run("autocommit off", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if _, err := db.ExecContext(ctx, "SET autocommit=0"); err != nil {
+			t.Fatal(err)
+		}
+		defer db.SetMaxIdleConns(0)
+		count(t, ctx)
+		if _, err := db.ExecContext(ctx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ"); err != nil {
+			t.Fatalf("count did not release the transaction: %v", err)
+		}
+	})
 }

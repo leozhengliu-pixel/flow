@@ -128,8 +128,10 @@ func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver
 }
 
 func (c *candidateConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
-	if err, _ := ctx.Value(projectCountFailureKey{}).(error); err != nil && projectPageCount(q) {
-		return nil, err
+	if check, ok := ctx.Value(projectCountCheckKey{}).(func(string) error); ok && projectPageCount(q) {
+		if err := check(q); err != nil {
+			return nil, err
+		}
 	}
 	query, ok := c.Conn.(driver.QueryerContext)
 	if !ok {
