@@ -170,6 +170,22 @@ it.each([
   }
 })
 
+it.each([{ body: 'Last.' }, { body: '', data: doc('First.', 'Last.') }])('copies only the final paragraph before a reply for %j', props => {
+  const { container } = render(<><ActivityComment {...props}/><article><span>TE</span></article></>)
+  const last = container.querySelector('p:last-child')!
+  const selection = document.getSelection()!
+  const click = { button: 0, detail: 3 }
+  fireEvent.mouseDown(last, click)
+  // The browser can end the paragraph selection at the start of the next avatar.
+  selection.setBaseAndExtent(last.firstChild!, 0, container.querySelector('article span')!, 0)
+  fireEvent.mouseUp(last, click)
+  const board = new Map<string, string>()
+  fireEvent.copy(last, { clipboardData: { setData: board.set.bind(board) } })
+  expect(board.get('text/plain')).toBe('Last.')
+  expect(board.get('text/html')).toBe('<span data-flow-doc=""></span><p data-pm-slice="1 1 []">Last.</p>')
+  selection.removeAllRanges()
+})
+
 it.each([false, true])('keeps the browser selection through a triple-click drag (backwards %s)', backwards => {
   const { container } = render(<ActivityComment body={'First.\n\nMiddle.\n\nLast.'}/>)
   const [first, , last] = container.querySelectorAll('p')
