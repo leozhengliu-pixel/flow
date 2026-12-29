@@ -107,7 +107,7 @@ func TestListReadRouteCharges(t *testing.T) {
 	cases := map[string]int64{
 		"issue-records?limit=500": 500, "issue-records?first=90": 90, "events?limit=501": 500, "notifications?limit=1&cursor=more": 1,
 		"users?last=250": 100, "teams": 50, "projects?connection=1": 50, "workspace/audit-log?limit=1": 100, "documents?limit=1": 100, "search?limit=4&first=1": 4, "reviews?limit=45": 45,
-		"sync/records?limit=99": 99, "issue-records/groups": 100, "drafts": 100, "issue-records/search-ids?limit=20000": 100, "projects/{id}/history?limit=200": 200,
+		"sync/records?limit=99": 99, "issue-records/groups": 100, "drafts": 100, "issue-records/search-ids?limit=20000": 20000, "projects/{id}/history?limit=200": 200,
 		"issue-records/{id}/related?limit=2": 100, "issue-records/{id}/similar?limit=5": 5, "loops/{id}/runs/{runId}/events": 100,
 	}
 	for _, group := range []struct {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"flow/api/internal/publicapi"
+	"flow/api/internal/store"
 )
 
 // Relay-style cursor pagination shared by the public REST list endpoints:
@@ -434,8 +435,13 @@ func listReadRows(r *http.Request) int {
 			return 0
 		}
 		return listPageSize(r, cmp.Or(max(0, intFromAny(q.Get("limit"))), updatePageSize))
-	case "notifications", "issue-records/search-ids", "events", "projects/{id}/progress-history", "resource-windows/members", "resource-windows/trash", "sync/records", "pulse/feed":
+	case "issue-records/search-ids":
+		return store.IssueIDSearchLimit(intFromAny(r.URL.Query().Get("limit")))
+	case "notifications", "events", "projects/{id}/progress-history", "resource-windows/members", "resource-windows/trash", "sync/records", "pulse/feed":
 		q := r.URL.Query()
+		if route == "resource-windows/trash" && q.Get("resourceId") != "" {
+			return 0
+		}
 		fallback := maxPageSize
 		if route == "pulse/feed" {
 			fallback = pulseFeedDefaultLimit

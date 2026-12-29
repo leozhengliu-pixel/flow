@@ -76,6 +76,8 @@ shape, including documents, releases, webhooks, updates without window mode
 and agent sessions without a cursor.
 
 ID search uses 5,000 for missing limits and values outside 1–20,000.
+The list counter uses this same size rule. A trash request with a nonempty
+`resourceId` reads a single entry and costs no list points.
 A truncated response has no second page. Related issues are selected from
 the first 500 IDs before visibility checks. For audit paging, start with the
 connection. It scans up to 50,000 entries and orders timestamp ties by

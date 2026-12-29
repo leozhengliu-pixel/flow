@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Flow checks up to five decoding passes before routing. Stored links can contain literal percent signs if every pass meets the [path rules](docs/configuration.md#request-paths). Invalid paths return HTTP 400 with `invalid_path`.
 - Browser preflights for attachment downloads accept the same stored filenames as GET requests.
 - High list volume signals by default in logs, metrics and best-effort workspace audits. Directory sync entries identify the connection.
+- List counts use the effective ID search limit and exclude single trash entries.
 - Administrators can enable list 429 responses with `server.listReads.refuse: true` in YAML or `config.file.server.listReads.refuse: true` in Helm. Hourly budgets are unchanged.
 - Browser retries after a list 429 wait the full server delay plus up to five seconds of random spread.
 - The TypeScript SDK exposes the list budget, remaining points and reset time on a 429.
