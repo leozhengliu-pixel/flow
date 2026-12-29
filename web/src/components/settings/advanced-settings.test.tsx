@@ -188,6 +188,14 @@ function chooseColumn(field: string, column: string) {
 const [defaultTeam] = makeBootstrap().teams;
 const secondTeam = { ...defaultTeam, id: "team-2", name: "Second team" };
 
+it("lets a waiting CSV filename wrap beside Edit mapping", () => {
+  const filename = "customer_requests_2026.csv";
+  openImports([{ ...saved, filename }]);
+  loadStyleRules("components/settings/advanced-settings", ".advanced-job");
+  expect(screen.getByText("Edit mapping")).toBeVisible();
+  expect(getComputedStyle(screen.getByText(filename)).overflowWrap).toBe("anywhere");
+});
+
 it("shows and queues the saved CSV team even when another team comes first", async () => {
   openImports([{ ...saved, teamId: secondTeam.id }], [defaultTeam, secondTeam]);
   fireEvent.click(screen.getByText("Edit mapping"));
