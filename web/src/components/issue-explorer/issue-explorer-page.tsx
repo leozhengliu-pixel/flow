@@ -1,6 +1,6 @@
 import { useBulkChoices } from '@/lib/issue-label-choices'
 import { isIssueChoice } from '@/lib/labels'
-import { withReadCancellation } from '@/lib/api-client'
+import { sessionWrite, withReadCancellation } from '@/lib/api-client'
 import { ClientStorage } from '@/lib/client-storage'
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { onlyRemoteIssues } from '@/store/apply-realtime-patch'
@@ -556,7 +556,7 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
     setRowOverrides(current => new Map(current).set(row.id, optimisticExplorerRow(row, input, data)))
     setMutationErrors(current => withoutMapKey(current, row.id))
     const prior = mutationQueues.current.get(row.id)
-    const request = (prior ? prior.catch(() => undefined) : Promise.resolve()).then(() => onUpdateIssue(row.id, input))
+    const request = (prior ? prior.catch(() => undefined) : Promise.resolve()).then(sessionWrite(() => onUpdateIssue(row.id, input)))
     mutationQueues.current.set(row.id, request)
     try {
       const updated = await request

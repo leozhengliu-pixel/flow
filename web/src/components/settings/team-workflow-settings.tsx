@@ -3,7 +3,7 @@ import { SettingsTeamScope, useSettingsText } from "./use-settings-text";
 import { accessReadWindow } from '@/lib/inbox-unread'
 import { useBlurDraft, useBlurText } from "@/hooks/use-blur-text";
 import { firstById } from '@/lib/first-by-id';
-import { abortableDelay } from '@/lib/api-client'
+import { abortableDelay, currentWriteSession } from '@/lib/api-client'
 import { useIssueReadGeneration } from '@/hooks/use-issue-read-generation'
 import { readRefused, retryRead } from "@/lib/read-retry";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -2838,8 +2838,10 @@ function StatusesSettings({
   const reorder = async (next: WorkflowState[]) => {
     setStates(next);
     if (pending.current.push(next) > 1) return;
+    const session = currentWriteSession();
     let confirmed = states;
     for (const move of pending.current) {
+      if (session.aborted) break;
       try {
         const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
         confirmed = await reorderWorkflowStates(team.id, ids, data.workspace.urlKey);

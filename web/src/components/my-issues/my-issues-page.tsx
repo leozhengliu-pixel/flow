@@ -1,3 +1,4 @@
+import { sessionWrite } from '@/lib/api-client'
 import { useBulkChoices } from '@/lib/issue-label-choices'
 import { isIssueChoice } from '@/lib/labels'
 import { useRowPickerOptions } from '@/components/issue-explorer/use-row-picker-options'
@@ -179,7 +180,7 @@ export function MyIssuesPage({ data, windowedList, initialView = 'assigned', loa
     controller.replaceGroups(current => replaceRow(current, optimisticRow(row, input, data)))
     setMutationErrors(current => withoutKey(current, row.id))
     const prior = mutationQueues.current.get(row.id)
-    const request = (prior ? prior.catch(() => undefined) : Promise.resolve()).then(() => onUpdateIssue(row.id, input))
+    const request = (prior ? prior.catch(() => undefined) : Promise.resolve()).then(sessionWrite(() => onUpdateIssue(row.id, input)))
     mutationQueues.current.set(row.id, request)
     try {
       const updated = await request
