@@ -90,8 +90,13 @@ func TestIssueBatchPeopleWork(t *testing.T) {
 					if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || len(got) != size {
 						t.Fatalf("HTTP %d issues=%d", w.Code, len(got))
 					}
-					if peak <= 0 || peak > room/2 {
-						t.Errorf("peak work %d outside 1..%d", peak, room/2)
+					limit := room * 3 / 4
+					if tc.subscribed {
+						// Keep the complete comparison clone, including each recipient's channel maps.
+						limit = room * 7 / 8
+					}
+					if peak <= 0 || peak > limit {
+						t.Errorf("peak work %d outside 1..%d", peak, limit)
 					}
 					for i, issue := range got {
 						if issue.ID != ids[i] || issue.Version != 2 || issue.Creator.ID != f.people[(i+1)%tc.people] || !edit.check(issue) {

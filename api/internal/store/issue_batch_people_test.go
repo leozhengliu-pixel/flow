@@ -24,21 +24,26 @@ func TestIssueBatchPeopleInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer source.Release()
-	priority, description := 2, "@creator@example.test"
+	priority, description, state := 2, "@creator@example.test", "done"
 	for _, tc := range []struct {
 		name   string
 		update domain.IssueUpdateInput
 		both   bool
 	}{
 		{"display", domain.IssueUpdateInput{Priority: &priority}, false},
+		{"family", domain.IssueUpdateInput{StateID: &state}, false},
 		{"assigned", domain.IssueUpdateInput{AssigneeID: &creator.ID}, true},
 		{"mentioned", domain.IssueUpdateInput{Description: &description}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := domain.Bootstrap{Viewer: domain.User{ID: "actor"}, Issues: []domain.Issue{{ID: "issue", Creator: creator, SubscriberIDs: []string{subscriber.ID}}}}
+			if tc.update.StateID != nil {
+				data.Issues[0].SubscriberIDs = nil
+				data.Issues = append(data.Issues, domain.Issue{ID: "child", ParentID: &data.Issues[0].ID, Creator: creator, SubscriberIDs: []string{subscriber.ID}})
+			}
 			base := view.MetadataWorkUsedForTesting()
 			ctx := ContextWithIssueBatchUpdate(t.Context(), tc.update)
-			read, err := view.loadIssueBatchInputs(ctx, source, &data, data.Issues, tc.update)
+			read, err := view.loadIssueBatchInputs(ctx, source, &data, data.Issues[:1], tc.update)
 			if err != nil {
 				t.Fatal(err)
 			}
