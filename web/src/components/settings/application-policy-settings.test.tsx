@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { clearSessionCaches } from '@/lib/session-cache-registry';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '@/lib/api-client';
 import { ConnectorDialog } from './connector-dialog';
@@ -137,6 +138,38 @@ describe('application settings behavior', () => {
     expect(ids[2]).not.toBe(ids[0]);
     expect(clear).toHaveBeenCalledExactlyOnceWith(`/api/application-policies/${ids[0]}/headers`, { headers: {} });
   });
+  it.each(['registration', 'headers', 'connection'])('checks the connector session after %s', async step => {
+    const paths: string[] = [];
+    const stages = ['registration', 'headers', 'connection'];
+    request.mockImplementation(async (path: string) => {
+      if (stages[paths.length] === step) clearSessionCaches();
+      paths.push(path);
+      return { id: 'connector', saved: true, connected: false };
+    });
+    render(<ConnectorDialog initial={{ name: '', url: 'https://example.test/mcp' }} admin={false} connect onSaved={async () => {}} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced…' }));
+    fireEvent.change(screen.getByLabelText('Header name'), { target: { value: 'X-Example' } });
+    fireEvent.change(screen.getByLabelText('Header value'), { target: { value: 'sample' } });
+    await act(async () => { fireEvent.submit(screen.getByLabelText('Connector URL').closest('form')!); });
+    expect(paths).toEqual(['/api/application-policies', '/api/application-policies/connector/headers', '/api/application-policies/connector/connect'].slice(0, stages.indexOf(step) + 1));
+  });
+
+  it('checks the session after clearing headers on a registration retry', async () => {
+    const writes: string[] = [];
+    request.mockImplementation(async (path: string, init?: RequestInit) => {
+      if (init?.method !== 'PUT') return [];
+      writes.push(path);
+      if (writes.length === 1) throw new Error('Save interrupted');
+      clearSessionCaches();
+      return { saved: true };
+    });
+    const url = await submitConnectorWithHeaders();
+    await screen.findByText('Save interrupted');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove header' }));
+    await act(async () => { fireEvent.submit(url.closest('form')!); });
+    expect(writes).toEqual(['/api/application-policies', expect.stringMatching(/\/headers$/)]);
+  });
+
   it('clears the last header before retrying a connector check', async () => {
     const checks: unknown[] = [];
     let stored: unknown;
