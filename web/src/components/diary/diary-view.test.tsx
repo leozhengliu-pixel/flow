@@ -221,6 +221,7 @@ describe('DiaryView', () => {
     await user.tab()
     expect(deleteDocument).not.toHaveBeenCalled()
     unmount()
+    clearSessionCaches('u1', 'alpha')
     await act(async () => { confirm({ ...entry('First'), version: 2 }) })
     expect(deleteDocument).toHaveBeenCalledWith('diary-1', 'alpha')
   })

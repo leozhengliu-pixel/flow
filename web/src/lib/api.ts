@@ -1466,7 +1466,8 @@ export function startIntegrationOAuth(provider: string, workspace?: string): Pro
   );
 }
 export async function authorizeIntegration(provider: string, input: { name?: string; config?: Record<string,string> }, configured = false): Promise<void> {
-  const workspace = currentWorkspaceKey(), session = currentWriteSession();
+  const workspace = currentWorkspaceKey();
+  const session = currentWriteSession();
   if (!configured) await connectIntegration(provider, input);
   session.throwIfAborted();
   const authorization = await startIntegrationOAuth(provider, workspace);

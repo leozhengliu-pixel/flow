@@ -94,7 +94,8 @@ export function DiaryView({
     }
   }
 
-  const persistEntry = async ({ id, document }: DiaryEntry, session = currentWriteSession()) => {
+  const persistEntry = async ({ id, document }: DiaryEntry) => {
+    const session = currentWriteSession()
     const draft = latest.current[id]
     if (!draft || draft.state === 'conflict') return
     if (draft.state) return setDraft(id, { ...draft, state: 'queued' })
@@ -108,7 +109,7 @@ export function DiaryView({
         if (session.aborted) return
         if (!isEmptyDiaryContent(latest.current[id].content)) {
           setDraft(id, { base: entry, content: latest.current[id].content, replacing: { key: crypto.randomUUID(), content: latest.current[id].content } })
-          return void persistEntry(entry, session)
+          return void persistEntry(entry)
         }
         setEntries(current => current.filter(item => item.id !== entry.id))
         setDraft(id)
@@ -132,7 +133,7 @@ export function DiaryView({
       if (updated.id !== id) setDraft(id)
       if (updated.id === id || !latest.current[updated.id]) {
         setDraft(updated.id, next.content === content ? undefined : { base: toDiaryEntry(updated), content: next.content })
-        if (next.state === 'queued' || draft.replacing) void persistEntry(toDiaryEntry(updated), session)
+        if (next.state === 'queued' || draft.replacing) void persistEntry(toDiaryEntry(updated))
       }
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
