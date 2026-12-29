@@ -1,3 +1,4 @@
+import { captureWriteScope } from "@/lib/api-client";
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import * as RadixMenu from "@radix-ui/react-dropdown-menu";
 import { Command } from "cmdk";
@@ -79,10 +80,12 @@ export function ReviewOverview({
     } finally { setReacting(false); }
   };
   const attach = async (files: File[]) => {
+    const isCurrent = captureWriteScope();
     setUploading(true);
     try {
       for (const file of files) {
         const attachment = await uploadReviewCommentAttachment(review.id, file);
+        if (!isCurrent()) return;
         const name = file.name.replace(/[[\]\\]/g, "_");
         const url = new URL(attachment.url, window.location.origin).href;
         const markdown = `${file.type.startsWith("image/") ? "!" : ""}[${name}](${url})`;
