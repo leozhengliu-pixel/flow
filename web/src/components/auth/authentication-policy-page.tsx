@@ -3,7 +3,7 @@ import {ShieldCheck} from 'lucide-react'
 import {useI18n} from '@/i18n/i18n'
 import {beginPasskeyRegistration,finishPasskeyRegistration,logoutAccount,verifyMfaWithPasskey} from '@/lib/api'
 import {toast} from '@/lib/toast'
-import {ApiError} from '@/lib/api-client'
+import {ApiError,captureWriteScope} from '@/lib/api-client'
 import {toCredentialCreationOptions,serializeCreationCredential} from '@/lib/webauthn'
 
 export function AuthenticationPolicyPage({code}:{code:string}) {
@@ -15,10 +15,14 @@ export function AuthenticationPolicyPage({code}:{code:string}) {
     setBusy(true);setError('')
     try {
       if(enroll) {
+        const isCurrent=captureWriteScope()
         const start=await beginPasskeyRegistration()
+        if(!isCurrent())return
         const credential=await navigator.credentials.create({publicKey:toCredentialCreationOptions(start.options)}) as PublicKeyCredential|null
+        if(!isCurrent())return
         if(!credential)throw new Error(t('Passkey registration was canceled'))
         await finishPasskeyRegistration({registrationId:start.registrationId,name:'Two-factor passkey',credential:serializeCreationCredential(credential,credential.response as AuthenticatorAttestationResponse)})
+        if(!isCurrent())return
         setEnroll(false)
       }
       await verifyMfaWithPasskey(t('Verification was canceled'))
