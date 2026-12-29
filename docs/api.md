@@ -612,12 +612,15 @@ stored order. See the [history response](verification/loops-api-contract.md#agen
 ## Rate limits
 
 List GETs have a separate [fixed window](configuration.md#list-read-limits).
-The default budget is 4,200,000 points per ten minutes per session or
-credential, or per address for anonymous reads. Each page costs one point
-plus its effective requested size. On a list 429, keep the rows already
-received, wait `Retry-After` seconds and retry the same cursor. The browser
-does this automatically. The TypeScript SDK exposes the following fields
-on the rate limit information.
+Each page costs one point plus its effective requested size. By default
+Flow signals at 1,700,000 points per ten minutes and keeps serving lists.
+Administrators can enable list 429 responses above 4,200,000 points per
+session or credential, or per address for anonymous reads.
+
+On a list 429, keep loaded rows and retry the same cursor after at least
+`Retry-After` seconds. The browser adds a random delay of up to five seconds
+when retrying a limited read. The TypeScript SDK exposes these fields on
+the rate limit information. SDK retries are off by default.
 
 | Header on a list 429 | SDK field | Meaning |
 | --- | --- | --- |

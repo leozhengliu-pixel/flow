@@ -313,7 +313,7 @@ const scopes = contract.scopes
 const listDefinitions = {}
 const listHeaders = { ...retryHeaders }
 for (const [field, meaning] of Object.entries({
-  Limit: 'List budget in pages plus requested rows per session, credential or anonymous address.',
+  Limit: 'Fixed window limit in pages plus effective requested rows per session, credential or anonymous address.',
   Remaining: 'List points remaining on refusal (zero).',
   Reset: 'End of the fixed list window in UTC epoch milliseconds.',
 })) {
@@ -321,10 +321,10 @@ for (const [field, meaning] of Object.entries({
   listDefinitions[name] = rateLimitHeader(meaning, field === 'Reset' ? 'int64' : undefined)
   listHeaders[name] = { $ref: '#/components/headers/' + name }
 }
-for (const resource of ['Users', 'Groups']) {
-  paths['/scim/v2/{workspace}/' + resource].get.responses[429] = { description: 'List read limit exceeded.', headers: listHeaders, content: scimErrorContent }
+for (const resource of ['Users', 'Groups', 'Schemas', 'ResourceTypes']) {
+  paths['/scim/v2/{workspace}/' + resource].get.responses[429] = { description: 'List read limit exceeded with refusal enabled. The default is to signal only.', headers: listHeaders, content: scimErrorContent }
 }
-for (const path of ['issue-records/groups', 'notifications', 'release-ci/releases', 'auth/providers', 'sync/records']) {
+for (const path of ['issue-records/groups', 'notifications', 'release-ci/releases', 'auth/providers', 'sync/records', 'oauth/installation-teams', 'coding/repositories']) {
   paths['/api/' + path].get.responses[429] = { $ref: '#/components/responses/RateLimited' }
 }
 
@@ -395,7 +395,7 @@ const document = {
       Forbidden: errorResponseFor('FORBIDDEN or FEATURE_NOT_ACCESSIBLE: the caller may not access this resource.'),
       NotFound: errorResponseFor('NOT_FOUND: the resource does not exist or is not visible to the caller.'),
       Unavailable: errorResponseFor('UNAVAILABLE. Retry-After gives the delay for a temporary refusal. With code write_unconfirmed the header is absent and the write may have committed. Check the resource before retrying.', retryHeaders),
-      RateLimited: errorResponseFor('RATELIMITED. A list, request, complexity or endpoint budget is exhausted. Retry the same cursor after Retry-After seconds. List headers apply only to a list refusal.', listHeaders),
+      RateLimited: errorResponseFor('RATELIMITED. Hourly budgets apply independently. The list guard signals only by default. With refusal enabled, exceeding the list budget returns list headers. Retry the same cursor after at least Retry-After seconds.', listHeaders),
     },
     securitySchemes: {
       sessionCookie: { type: 'apiKey', in: 'cookie', name: 'flow_clone_session', description: 'First-party browser session (send X-Workspace-Key).' },

@@ -1736,35 +1736,55 @@ Page sizes are fixed in code. Changing an hourly budget leaves them unchanged.
 
 ## List read limits
 
-Each list GET costs one point per page plus one per requested row after
-the endpoint applies its page size rules. A fixed list uses its fixed
-size, normally 100. A short or empty result costs the same as a full page.
-Writes, bootstrap, live updates and the notification badge are excluded.
+By default Flow **signals high volume and keeps serving lists**. The hourly
+API budgets apply independently. Use list refusal to cap sustained bulk reads
+on deployments where you have checked that normal use stays below the cap.
 
-The server counts each session or credential and its client address in
-fixed ten-minute windows. At the signal threshold each subject emits once
-per window. A shared address can signal even when each person is below
-the threshold. Only the individual session or credential can receive a
-429 after exceeding the refusal threshold. Anonymous reads have a separate
-address budget that can also return 429. Redis coordination shares counts
-across servers. If Redis is unavailable, the server logs a warning and
-allows the list read. Without coordination each process counts locally.
+Each counted GET costs one point for the page plus one per requested row
+after page defaults and caps apply. A short or empty page costs the same
+as a full one. Fixed lists usually count as 100 rows, including directory
+schemas, resource types and project or initiative update arrays. Update
+windows count their page size, and a fragment of one update costs nothing.
+Directory user and group lists with `count=0` cost one point.
 
-**Investigating a signal.** Alert on increases in
-`flow.api.list_read.signals` in the metrics export. Check the
-`list read signal` log for the subject type, pages and requested rows.
-For a workspace request, look for action `signal` on `list_read` in
-that workspace's audit log. This best-effort background entry uses the
-usual actor and IP settings. No query text or extra address is recorded.
-Check whether a scheduled sync or several users behind a proxy explain
-the volume. A signal alone does not imply that any request was refused.
+Flow counts each HTTP request once, including internal retries. Startup
+record and draft pages and list refreshes triggered by live events count.
+Writes, HEAD requests, bootstrap endpoints, change feeds, manifests,
+streams, presence, notification state and the exact badge request
+`GET /api/notifications?limit=1` are excluded.
 
-**Tuning.** Set these defaults in the YAML file, or use
+Counts span workspaces and start over every ten minutes by default.
+A session or credential and its client address each signal on reaching
+1,700,000 points. A shared address can signal for many signed-in users.
+With `refuse: true`, only a session or credential **above** 4,200,000
+points receives a list 429. Anonymous reads use a separate address
+counter for both thresholds.
+
+A screen with many Insights views open all day can approach these thresholds
+during frequent refreshes within a single window. With refusal enabled,
+repeated Insights refreshes can reach 429, showing a hidden tab can restart
+a paused read early, and draft recovery can repeat the first page.
+
+**Investigating a signal.** Alert on increases in `flow.api.list_read.signals`
+and check the `list read signal` warning for the subject type, pages and
+requested rows. Each counter signals once per window while retained.
+An authorized workspace request that crosses the signal threshold can record a
+`signal` action on `list_read` in that workspace. The audit uses the usual
+actor and IP settings and identifies directory sync by connection ID.
+One worker writes up to 32 pending batches, including the current one.
+It logs a count of dropped entries when the queue fills.
+
+Redis coordination shares counters across servers. The list counter has a
+100 ms deadline and no retries. If counting fails, the list guard lets the
+request through. Without coordination each server tracks up to 200,000
+subjects per window. Requests needing more space pass uncounted. A warning
+about unavailable counting or capacity appears at most once per minute.
+
+**Tuning.** The YAML defaults below correspond to
 `config.file.server.listReads` in Helm. Apply the same values on all
-replicas and restart them. Use `refuse: false` to observe signals alone.
-Choose a window of 1–86,400 seconds and positive integer thresholds up
-to 2,147,483,647 with `signal` below `refusal`. Review the observed
-volume over the new window before enabling refusal.
+replicas and restart them. Choose a window of 1–86,400 seconds and
+positive integer thresholds up to 2,147,483,647 with `signal` below
+`refusal`. Omitted or null settings keep their defaults.
 
 ```yaml
 server:
@@ -1772,7 +1792,7 @@ server:
     windowSeconds: 600
     signal: 1700000
     refusal: 4200000
-    refuse: true
+    refuse: false
 ```
 
 The browser test replays 20,000 issues with simulated responses. Insights

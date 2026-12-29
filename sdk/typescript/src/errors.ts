@@ -87,7 +87,7 @@ export class ConflictFlowError extends FlowError {
   }
 }
 
-/** HTTP 429: a request, complexity or endpoint budget is exhausted. */
+/** HTTP 429 for an hourly budget or an administrator-enabled list limit. */
 export class RatelimitedFlowError extends FlowError {
   /** Seconds to wait before retrying, from `Retry-After`. */
   get retryAfter(): number | undefined {

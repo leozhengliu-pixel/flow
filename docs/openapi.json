@@ -5004,6 +5004,9 @@
         "summary": "GET /api/coding/repositories",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -24235,6 +24238,9 @@
         "summary": "GET /api/oauth/installation-teams",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -38476,7 +38482,7 @@
         ],
         "responses": {
           "429": {
-            "description": "List read limit exceeded.",
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
             "headers": {
               "Retry-After": {
                 "$ref": "#/components/headers/Retry-After"
@@ -38811,6 +38817,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -38895,6 +38947,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -39018,7 +39116,7 @@
         ],
         "responses": {
           "429": {
-            "description": "List read limit exceeded.",
+            "description": "List read limit exceeded with refusal enabled. The default is to signal only.",
             "headers": {
               "Retry-After": {
                 "$ref": "#/components/headers/Retry-After"
@@ -54915,7 +55013,7 @@
         }
       },
       "X-RateLimit-List-Limit": {
-        "description": "List budget in pages plus requested rows per session, credential or anonymous address.",
+        "description": "Fixed window limit in pages plus effective requested rows per session, credential or anonymous address.",
         "schema": {
           "type": "integer"
         }
@@ -55110,7 +55208,7 @@
         }
       },
       "RateLimited": {
-        "description": "RATELIMITED. A list, request, complexity or endpoint budget is exhausted. Retry the same cursor after Retry-After seconds. List headers apply only to a list refusal.",
+        "description": "RATELIMITED. Hourly budgets apply independently. The list guard signals only by default. With refusal enabled, exceeding the list budget returns list headers. Retry the same cursor after at least Retry-After seconds.",
         "headers": {
           "Retry-After": {
             "$ref": "#/components/headers/Retry-After"

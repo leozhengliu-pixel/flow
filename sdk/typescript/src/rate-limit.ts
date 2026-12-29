@@ -9,8 +9,11 @@ export interface RateLimitInfo {
   requestsRemaining?: number
   /** When the request bucket is full again. */
   requestsResetAt?: Date
+  /** Page and row points per window. Sent only on an opt-in list 429. */
   listLimit?: number
+  /** Zero on a list refusal. */
   listRemaining?: number
+  /** End of the fixed list window, converted from UTC epoch milliseconds. */
   listResetAt?: Date
   /** Complexity points this request cost (`X-Complexity`). */
   complexity?: number

@@ -8,9 +8,9 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Flow checks up to five decoding passes before routing and preserves literal percent signs in stored links. Invalid paths return HTTP 400 with `invalid_path`.
-- List reads now signal high volume in logs, metrics and workspace audits. Administrators can tune the window and thresholds in YAML or Helm.
-- List requests above the session, credential or anonymous address budget return 429 with a retry delay. Shared addresses only signal for signed-in users.
-- The browser keeps loaded rows and retries the same page after the server delay.
+- High list volume signals by default in logs, metrics and best-effort workspace audits. Directory sync entries identify the connection.
+- Administrators can enable list 429 responses with `server.listReads.refuse: true` in YAML or `config.file.server.listReads.refuse: true` in Helm. Hourly budgets are unchanged.
+- Browser retries after a list 429 wait the full server delay plus up to five seconds of random spread.
 - The TypeScript SDK exposes the list budget, remaining points and reset time on a 429.
 - REST connections return at most 100 rows and keep accepting their previous input ranges.
 - Browser sessions can still load 500 issue records per page. API keys and OAuth tokens receive up to 100.
