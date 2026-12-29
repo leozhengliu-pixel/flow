@@ -488,7 +488,7 @@ export function setTeamMembership(
 ): Promise<void> {
   return request(
     `/api/workspaces/${encodeURIComponent(workspaceKey)}/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`,
-    jsonRequest("PUT", { member, role }),
+    withWorkspace(workspaceKey, jsonRequest("PUT", { member, role })),
   );
 }
 export type BootstrapProjection = 'project-list' | 'issue-detail'

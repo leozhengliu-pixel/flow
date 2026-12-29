@@ -2,7 +2,7 @@ import { clearSessionCaches } from './session-cache-registry'
 import apiSource from './api.ts?raw'
 import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { authorizeIntegration, batchUpdateIssues, createReleaseNote, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
+import { authorizeIntegration, batchUpdateIssues, createReleaseNote, setTeamMembership, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
 import { resetFavoriteIntents, toggleFavorite } from './favorites'
 import { resetIssueMutationQueue } from './issue-mutation-queue'
 import { onTeamResourcesChange, pinResource, unpinResource, updateResource } from './team-resource-sync'
@@ -26,6 +26,13 @@ afterEach(() => {
 
 it('shares one workspace header helper across draft and other writes', () => {
   expect(apiSource.match(/['"]X-Workspace-Key['"]:\s*workspace\b/g)).toHaveLength(1)
+})
+
+it('matches the membership header to the addressed team after a workspace switch', async () => {
+  visit('other')
+  await setTeamMembership('first', 'team', 'six', true)
+  expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/workspaces/first/teams/team/members/six')
+  expect(workspaces()).toEqual(['first'])
 })
 
 it.each(['add', 'remove'])('keeps a queued favorite %s in its workspace', async operation => {

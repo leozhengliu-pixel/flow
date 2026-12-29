@@ -1,4 +1,4 @@
-import { captureWriteScope } from '@/lib/api-client';
+import { captureWriteScope, currentWriteSession } from '@/lib/api-client';
 import { firstById } from '@/lib/first-by-id';
 import * as Dialog from "@radix-ui/react-dialog";
 import * as Popover from "@radix-ui/react-popover";
@@ -1456,14 +1456,14 @@ function AddMembersDialog({
   const save = async () => {
     if (!selected.length || saving) return;
     setSaving(true);
-    const isCurrent = captureWriteScope();
+    const session = currentWriteSession();
     const saved: string[] = [];
     const failed: string[] = [];
     let firstError: unknown;
     for (let offset = 0; offset < selected.length; offset += 5) {
       const batch = selected.slice(offset, offset + 5);
       const results = await Promise.allSettled(batch.map(userId => setTeamMembership(data.workspace.urlKey, team.id, userId, true, role)));
-      if (!isCurrent()) { setSaving(false); return; }
+      if (session.aborted) { setSaving(false); return; }
       results.forEach((result, index) => {
         if (result.status === 'fulfilled') saved.push(batch[index]);
         else { failed.push(batch[index]); firstError ??= result.reason; }
