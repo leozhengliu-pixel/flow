@@ -154,7 +154,7 @@ func (s *SQLiteStore) loadIssueBatchInputs(ctx context.Context, source *metadata
 	if err := source.Retain(); err != nil {
 		return nil, err
 	}
-	read := &issueBatchInputs{issueHotInputs: &issueHotInputs{store: s, source: source, batch: true}}
+	read := &issueBatchInputs{issueHotInputs: &issueHotInputs{store: s, source: source, batchRecipients: map[string]bool{}}}
 	defer func() {
 		if err != nil {
 			read.close()
@@ -316,16 +316,6 @@ func (r *boundedIssueBatchAttempt) Close() {
 	})
 }
 
-// Count the nested allocations and inline storage twice for batches:
-// a locked child can also be decoded in stored form for the family.
-func issueBatchRetainedCost(ctx context.Context, value reflect.Value) (uint64, error) {
-	if _, batch := issueBatchUpdateFromContext(ctx); !batch {
-		return metadataAggregateNativeCost(ctx, value, 0)
-	}
-	heap, err := bootstrapNativeBytes(ctx, value, 0)
-	return (heap + uint64(value.Type().Size())) * 2, err
-}
-
 // collectionValue decodes a slice or map collection one entry at a time:
 // each entry's decoding work is admitted while it runs and released after,
 // and the decoded entry is admitted by its measured size for as long as the
@@ -352,7 +342,7 @@ func (r *boundedDiscussionAttempt) collectionValue(ctx context.Context, node met
 		if err != nil {
 			return reflect.Value{}, err
 		}
-		retained, err := issueBatchRetainedCost(ctx, value)
+		retained, err := metadataAggregateNativeCost(ctx, value, 0)
 		if err != nil {
 			return reflect.Value{}, err
 		}
@@ -731,11 +721,7 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		}
 		defer releaseCallbackEncoding()
 		traceMark(ctx, "batch-encoding")
-		// The directory and notification settings are read-only. Their
-		// owners and the comparison clone cover them without growth room.
-		growth := data
-		growth.Users, growth.Members, growth.NotificationPreferences, growth.PushSubscriptions = nil, nil, nil, nil
-		callbackCost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(growth), 0)
+		callbackCost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(data), 0)
 		if err != nil {
 			return err
 		}
@@ -775,6 +761,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			beforeCallback.Viewer.Via = cloneSnapshotValue(reflect.ValueOf(data.Viewer.Via)).Interface().(*domain.ActorBot)
 		}
 		attempt.lookups.install(&data)
+		lookups, recipients := attempt.lookups, attempt.inputs.batchRecipients
+		data.IssueReaders = func(issue domain.Issue, people []domain.User) map[string]bool {
+			if slices.ContainsFunc(people, func(u domain.User) bool { return !recipients[u.ID] }) {
+				lookups.failure(ErrBoundedMetadataCoverage)
+				return nil
+			}
+			return lookups.issueReaders(issue, people)
+		}
 		if !registerMetadataOutputClose(ctx, attempt.Close) {
 			return ErrBoundedMetadataCoverage
 		}
