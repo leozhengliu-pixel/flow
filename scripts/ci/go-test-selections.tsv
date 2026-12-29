@@ -1040,6 +1040,7 @@ dialect	./cmd/server	TestIssueBatchLabelLimit
 dialect	./cmd/server	TestIssueBatchLabelRepeatedTargets
 dialect	./cmd/server	TestIssueBatchLabelReplacement
 dialect	./cmd/server	TestIssueBatchMergedDelivery
+dialect	./cmd/server	TestIssueBatchMixedReplacementWork
 dialect	./cmd/server	TestIssueBatchPeopleWork
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals
 dialect	./cmd/server	TestIssueBootstrapDuringPeerLag

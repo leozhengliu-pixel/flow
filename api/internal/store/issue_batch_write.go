@@ -744,6 +744,15 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if callbackCost > uint64(metadataWorkBytes()) {
 			return ErrMetadataWorkBudget
 		}
+		// Each edit clones every subscriber slot, including repeated IDs.
+		if !editSet && update.SubscriberIDs != nil && len(*update.SubscriberIDs) > 0 {
+			count := uint64(len(removeID(distinctLabelRefs(ids), parentID)))
+			slots, size := uint64(len(*update.SubscriberIDs)), uint64(reflect.TypeFor[string]().Size())
+			if count > (uint64(metadataWorkBytes())-callbackCost)/size/slots {
+				return ErrMetadataWorkBudget
+			}
+			callbackCost += count * slots * size
+		}
 		// Collection/input owners already retain data and its growth-copy
 		// capacity. Keep one additional native envelope for callback growth;
 		// the independent comparison clone below owns only copied containers.

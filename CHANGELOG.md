@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- In background agent chats, Undo stays with the reply that made the change, including when it resumes after approval. If a resumed reply can’t decode a saved change, it keeps the tool result and finishes without that Undo card.
+- In new background agent replies, Undo stays with the reply that made the change, even after approval. When replaying saved tool results, Flow keeps the result and omits the Undo card if it can’t decode the saved change. Replies already saved by an older server during an upgrade keep their existing cards.
 - Changing an issue’s status can reuse unread Inbox notifications and save them with their deliveries in batches. When memory is tight, Flow can release copies of related issues and read notifications individually.
 - Imported project and initiative updates appear newest first. If you delete the post that set the current health, Flow restores health from the newest remaining post or clears it if none remain. Deleting other posts leaves health alone.
 - On MySQL, Flow searches once per page for rule-based triage suggestions and reuses the matches to load issue details.
@@ -18,17 +18,17 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you post an issue comment, Flow updates unread notifications in batches. It can retry if someone marks a notification as read or unread during the save.
 - Posting an issue or document comment can create new notifications for several subscribers at once.
 - If you edit only the text of an issue comment and nobody needs a notification, Flow can skip loading replies and notification history.
-- When you delete a label or label group, Flow updates the project index in batches.
+- When you delete a label or label group, Flow reads references, updates affected projects and refreshes the project index in batches.
 - Chat history finds each page once and loads only the selected chats.
 - Project start and target dates sort in calendar order. **Health updated** sorts by the latest project update. Missing values come last in either direction.
 - Archived projects stay out of active pages and totals. Choosing **No grouping** turns off hidden subgroups.
-- If Undo stops, reopen the chat. A warning marks any step that may already be undone and blocks a second attempt at that step.
+- If Undo stops, reopen the chat. On the original reply, Flow marks steps that may already be undone and blocks a second attempt. Cards saved on other replies by an older server during an upgrade may lack this warning.
 - Saving an SLA rule uses fewer database queries when a large project needs its first progress history.
 - Even in long coding sessions, retries keep a single copy of each approval notice, repository prompt and failed check notice.
-- Replacing labels on multiple issues uses less memory and checks the batch size before editing.
+- Replacing labels on multiple issues uses less memory. Before editing, Flow checks the memory needed for replacement labels and subscriber lists across all selected issues.
 - Flow sends comment events after confirming the saved event ID when the database reply is lost.
 - When you delete a status, Flow checks which teams inherit it, even during team moves. It stops if it can’t verify the settings. If an affected issue uses the status, choose a replacement. Flow reports how many issues moved.
-- Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
+- Batch edits can save 1,000 issues that already have hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Bulk status changes check sub-issues in groups. Checklist creation from templates and automatic sub-issue closure can save issues and activity in batches. Flow checks the MySQL packet limit before grouping these writes.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
@@ -70,8 +70,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Triage keeps suggestions for issues and active projects restored before cleanup.
 - Moving an issue from triage to another team takes less time in workspaces with many documents.
 - Issue history fills in missing status types from the team or shared workflow when available.
-- Comment edits and deletions load replies in groups. Posting or editing a comment checks unread notifications in batches.
-- Deleting a label or label group reads references in batches and can update many projects together.
+- Comment edits and deletions load replies in groups. When needed, Flow checks unread notifications in batches while posting or editing a comment.
 - Flow clears temporary sync records in batches after large updates.
 - Deleting a project archives and unlinks its issues in batches. Flow saves their milestone links so it can restore them with the project.
 - Deleting a workflow status moves issues to its replacement in batches, including on teams that inherit the workflow.

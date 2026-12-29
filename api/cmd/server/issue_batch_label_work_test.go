@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -131,5 +132,68 @@ func TestIssueBatchLabelIndexWork(t *testing.T) {
 	})
 	if reached || !errors.Is(err, store.ErrMetadataWorkBudget) {
 		t.Fatalf("expected index admission before the callback, got %v", err)
+	}
+}
+
+func TestIssueBatchMixedReplacementWork(t *testing.T) {
+	useProductionAggregateLookups(t)
+	const count = 800
+	team := domain.Team{ID: "move-destination", Key: "DST", Name: "Destination"}
+	labels := []string{"shared-area"}
+	f := seedReferenceRows(t, count, 1, 3, referenceSeedOptions{
+		seedWorkspace: func(d *domain.Bootstrap, _ domain.User, _ []string) {
+			d.Teams = append(d.Teams, team)
+			d.Labels = append(d.Labels, domain.IssueLabel{ID: labels[0], Name: "Area", Scope: "workspace", ResourceType: "issue"})
+		},
+	})
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = referenceIssue(i)
+	}
+	// The replacement keeps every position even when only one member needs lookup.
+	limit := f.repository.MetadataWorkLimitForTesting()
+	slot := int(reflect.TypeFor[string]().Size())
+	subscribers := make([]string, limit/(slot*count)+1)
+	for i := range subscribers {
+		subscribers[i] = f.viewer.ID
+	}
+	run := func(targets []string, people []string, edit func(*domain.Bootstrap) error) error {
+		update := domain.IssueUpdateInput{TeamID: &team.ID, LabelIDs: &labels, SubscriberIDs: &people}
+		payload := &issueBatchPayload{BatchIssueUpdateInput: domain.BatchIssueUpdateInput{IssueIDs: targets, Update: update}}
+		ctx, closeReads := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), f.viewer))
+		defer closeReads()
+		ctx = store.ContextWithIssueBatchUpdate(store.WithIssueRecordMutations(store.WithIssueRenumbering(ctx), targets...), update)
+		return f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "issue.batch_updated", "issue_batch_mixed", payload, edit)
+	}
+	base := f.repository.MetadataWorkUsedForTesting()
+	var perIssue int
+	if err := run(ids[:1], subscribers, func(d *domain.Bootstrap) error {
+		issue := &d.Issues[0]
+		input := domain.IssueUpdateInput{TeamID: &team.ID, LabelIDs: &labels, SubscriberIDs: &subscribers}
+		if _, err := applyUpdateWithLabels(d, issue, input, labelsByID(d, labels)); err != nil {
+			return err
+		}
+		if issue.Team.ID != team.ID || len(issue.Labels) != 1 || len(issue.SubscriberIDs) != len(subscribers) {
+			return errors.New("incomplete mixed edit")
+		}
+		perIssue = len(issue.SubscriberIDs) * slot
+		return store.ErrNoMutation
+	}); err != nil || perIssue*count <= limit {
+		t.Fatalf("one edit %d bytes, limit %d, err %v", perIssue, limit, err)
+	}
+	small := false
+	if err := run(ids, subscribers[:1], func(*domain.Bootstrap) error { small = true; return store.ErrNoMutation }); err != nil || !small {
+		t.Fatalf("small list reached=%t err=%v", small, err)
+	}
+	reached := false
+	err := run(ids, subscribers, func(*domain.Bootstrap) error {
+		reached = true
+		return fmt.Errorf("subscriber slots need %d bytes, work limit %d", perIssue*count, limit)
+	})
+	if reached || !errors.Is(err, store.ErrMetadataWorkBudget) {
+		t.Fatalf("expected refusal before the first edit, got %v", err)
+	}
+	if held := f.repository.MetadataWorkUsedForTesting() - base; held != 0 {
+		t.Fatalf("retained %d bytes", held)
 	}
 }
