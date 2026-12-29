@@ -255,7 +255,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
-		"../../cmd/server/advanced_features.go": "a547df91eba7c42069cb8f4733a351c7e9644466770f93783f587670a085f514",
+		"../../cmd/server/advanced_features.go": "c2e004fb62d1298bb4dbfe257dfee8537c6f5cd8d0cf95cc39c18abcb8a57eb3",
 		"../../cmd/server/loop_settings.go":     "361b730dfef0e64732600c547696de5d3ac84be49b6c9465cad13101f02d2a1f",
 		// Dashboard counts keep the same metadata and SQL reader through the final widget.
 		"../../cmd/server/dashboards_content_search.go": "b6ef8fafb8934f546d64d86a33140ab3d7adc9d2516937afbe357672a83aac50",
