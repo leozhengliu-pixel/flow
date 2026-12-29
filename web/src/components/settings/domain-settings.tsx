@@ -215,7 +215,9 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
   const convertGroupToLabel = async (group: LabelGroup) => {
     const scope = group.scope && teamIds.has(group.scope) ? group.scope : undefined
     const done = await run(async () => {
+      const isCurrent = captureWriteScope()
       await createLabel({ name: group.name, color: group.color, description: group.description ?? '' }, undefined, scope)
+      if (!isCurrent()) return false
       await deleteGroup(group, false)
       return true
     })

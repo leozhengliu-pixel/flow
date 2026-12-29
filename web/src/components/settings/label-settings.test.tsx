@@ -131,7 +131,7 @@ describe('label settings structure', () => {
 })
 
 describe('label row menus', () => {
-  it.each(['label'])('checks the session when converting a %s', async source => {
+  it.each(['label', 'group'])('checks the session when converting a %s', async source => {
     const item = { id: 'entry', name: 'Strategy', color: '#123456', resourceType: 'initiative', issueCount: 0 }
     const label = source === 'label'
     const create = label ? conversions.createLabelGroup : conversions.createWorkspaceLabel
