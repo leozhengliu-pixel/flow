@@ -74,8 +74,7 @@ function paragraphs({ body, data }: CommentProps) {
 function trimParagraphOnRelease(event: MouseEvent<HTMLDivElement>) {
   if (event.button !== 0 || event.detail !== 3 || !(event.target instanceof Element)) return
   const paragraph = event.target.closest('p')
-  const next = paragraph?.nextElementSibling
-  if (!paragraph || !next || !event.currentTarget.contains(paragraph)) return
+  if (!paragraph || !event.currentTarget.contains(paragraph)) return
   const doc = paragraph.ownerDocument
   const press = new AbortController()
   const options = { signal: press.signal, capture: true }
@@ -86,7 +85,9 @@ function trimParagraphOnRelease(event: MouseEvent<HTMLDivElement>) {
     const selection = doc.getSelection()
     if (selection?.rangeCount !== 1) return
     const range = selection.getRangeAt(0)
-    if (!paragraph.contains(range.startContainer) || range.endOffset !== 0 || !next.contains(range.endContainer)) return
+    if (!paragraph.contains(range.startContainer) || range.endOffset !== 0 || paragraph.contains(range.endContainer)) return
+    // The next boundary can be outside the comment, at the start of a reply.
+    if (range.toString() !== paragraph.textContent) return
     const text = paragraph.firstChild
     if (text instanceof Text) range.setEnd(text, text.length)
     else range.setEnd(paragraph, 0)
