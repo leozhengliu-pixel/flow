@@ -2400,7 +2400,7 @@ export class FlowApi {
   /**
    * `GET /api/workspace/audit-log`
    * List audit log entries
-   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 100 matching entries.
+   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Pagination arguments select a connection of up to 100 entries. Otherwise format=csv downloads matching entries as CSV. The plain array returns up to 1,000 of the newest matching entries without a cursor.
    * Returns the connection form; `getWorkspaceAuditLogLegacy` returns the original response.
    */
   getWorkspaceAuditLog(request?: GetWorkspaceAuditLogRequest, options?: RequestOptions): Promise<AuditLogEntryConnection> {
@@ -2410,7 +2410,7 @@ export class FlowApi {
   /**
    * `GET /api/workspace/audit-log`
    * List audit log entries
-   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 100 matching entries.
+   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Pagination arguments select a connection of up to 100 entries. Otherwise format=csv downloads matching entries as CSV. The plain array returns up to 1,000 of the newest matching entries without a cursor.
    * Returns the original response (no pagination arguments); `getWorkspaceAuditLog` returns the connection form.
    */
   getWorkspaceAuditLogLegacy(request?: GetWorkspaceAuditLogLegacyRequest, options?: RequestOptions): Promise<AuditLogEntry[]> {

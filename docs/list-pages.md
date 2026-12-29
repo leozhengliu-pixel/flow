@@ -6,7 +6,7 @@ no explicit size, including routes it does not call. The SDK, MCP and worker
 sections below give their sizes separately. No HTTP route uses `pageSize`.
 Keep filters and ordering fixed and use the returned continuation even on
 short pages. See [configuration](configuration.md#list-page-sizes) for the
-two larger pages.
+exceptions and their reasons.
 
 ## Public connections
 
@@ -23,7 +23,7 @@ connection with just those aliases. Requests above the input maximum return 400.
 | `comments`, `attachments`, `customers`, `customer-requests` | 1–250 | 250 → 100 | — |
 | `projects`, `releases`, `webhooks` | 1–250 | 250 → 100 | Legacy lists below |
 | `documents` | 1–250 | 250 → 100 | Picker 20 |
-| `workspace/audit-log` | 1–250 | 250 → 100 | Settings now follows 100 at a time through the newest 1,000 |
+| `workspace/audit-log` | 1–250 | 250 → 100 | Settings uses the array below |
 | `issue-records` | 1–100 | 100 → 100 | Uses the legacy form below |
 
 ## Other page contracts
@@ -36,17 +36,17 @@ sizes still apply.
 | --- | --- | --- | --- |
 | `issue-records` | `limit`, `cursor` | 500 → 500 for browser sessions, 100 otherwise | List 100, scoped reads and Insights fallback 500, ID batches up to 500, pickers 50 or 250, mentions 8 or 50, search 50, customer details 5 or 10, settings 30, releases 100 |
 | `issues` | `limit`, `cursor` | 100 → 100 | Client uses issue records |
-| `issue-records/search-ids` | `limit`, `truncated` flag only | 20,000 → 100, default 5,000 → 100 | — |
-| `issue-records/{id}/related` | Fixed, `cursor` from header | 500 → 100 | Follows header within existing set of up to 500 IDs |
+| `issue-records/search-ids` | `limit`, `truncated` flag only | 20,000 → 20,000 for everyone, default 5,000 | — |
+| `issue-records/{id}/related` | Array without a cursor | 500 → 500 related IDs for everyone | One request |
 | `issue-records/{id}/history`, `issue-records/{id}/context` | Fixed per stream, `commentsCursor`, `activitiesCursor` | 100 → 100 each | Follows history cursors |
 | `issue-records/{id}/similar` | `limit`, ranked results | 20 → 20 | 5 |
 | `release-ci/releases` | `limit`, recent results | 50 → 50 | — |
 | `projects` | `limit`, `cursor` | 100 → 100 | 1, 50, 100 |
 | `projects/{id}/progress-history` | `limit` 1–256, `before` | 256 → 100 per series | Follows dates until complete |
-| `projects/{id}/history`, `initiatives/{id}/history`, `documents/{id}/history` including summary | `limit`, `cursor` | 200 → 100 | Asks for 200 and follows through 200 |
+| `projects/{id}/history`, `initiatives/{id}/history`, `documents/{id}/history` including summary | `limit`, `cursor` | 200 → 200 for browser sessions, 100 otherwise | One request for 200 |
 | `projects/{id}/relations`, `initiatives/{id}/relations`, `documents/{id}/drafts` | `limit`, `cursor` | 200 → 100 | Default 50 |
 | `releases/{id}/notes`, `releases/{id}/history`, `agent/activities`, `ai/conversations` | `limit`, `cursor` | 200 → 100 | — |
-| `notifications` | `limit`, `cursor` | 500 → 100 | Badge or linked item 1, inbox and pending 50, refresh up to 500 per request, full read up to 10,000 rows |
+| `notifications` | `limit`, `cursor` | 500 → 500 for browser sessions, 100 otherwise | Badge or linked item 1, Inbox and pending 50, refresh up to 500 per request, cached workspace refresh up to 20 requests |
 | `events` | `limit`, `cursor` from header | 500 → 500 | — |
 | `realtime/changes`, `sync/changes` | `limit`, `since` or `after` respectively | 500 → 100, default 200 → 100 | Sync 100 |
 | `sync/changes?surface=local-store`, `sync/records` including local store and window modes | `limit`, change or record cursor | 100 → 100 | Up to 100 |
@@ -54,8 +54,8 @@ sizes still apply.
 | `projects/{id}/updates?window=1`, `initiatives/{id}/updates?window=1` | `limit`, `cursor` | 100 → 100 | 20 |
 | `drafts` | Fixed, `cursor` from header | 1,000 → 100, also 4 MiB | Follows header |
 | `agent/sessions?cursor=` | Fixed, `cursor` | 200 → 100 | Follows to end |
-| `workspace/audit-log` array | Fixed, use connection to continue | 1,000 → 100 | Switched to connection |
-| `loops/{id}/runs/{runId}/events` | Fixed, `after` last sequence | 1,000 → 100 | — |
+| `workspace/audit-log` array | Fixed, no cursor | 1,000 → 1,000 for everyone | One Settings request, newest first |
+| `loops/{id}/runs/{runId}/events` | Fixed, `after` last sequence, no continuation flag | 1,000 → 1,000 for everyone | — |
 | `webhooks/{id}/deliveries` | `limit`, `cursor` | 100 → 100 | — |
 | `reviews` | `limit`, `cursor` from header | 100 → 100 | Follows header |
 | `coding/repositories`, `coding/environments/{id}/snapshots` | `limit`, repositories also take `cursor` | 100 → 100 | — |
@@ -73,26 +73,51 @@ The size applies to top-level rows. Nested descendants, inline detail fields,
 aggregate counts, file exports, bootstrap and live streams have separate
 contracts. Existing arrays with no paging parameters keep their response
 shape, including documents, releases, webhooks, updates without window mode
-and agent sessions without a cursor. The ID search has no cursor. The
-repository's performance script asks for 50 IDs.
+and agent sessions without a cursor.
+
+ID search uses 5,000 for missing limits and values outside 1–20,000.
+A truncated response has no second page. Related issues are selected from
+the first 500 IDs before visibility checks. For audit paging, start with the
+connection. It scans up to 50,000 entries and orders timestamp ties by
+descending ID. The Settings array uses descending insertion sequence.
+For loop events, continue with `after` set to the last `seq` until the array is empty.
+
+An Inbox refresh without recipient state reloads at most 500 rows. With
+recipient state it follows cursors to refill the loaded window in requests
+of up to 500 rows.
 
 ## SDK, tools and worker
 
 The TypeScript SDK connection helper defaults to 50. Callers can supply a
-size up to 250, or 100 for issue connections. Forward and backward helpers
-use page information, including iteration through all pages. The webhook
-delivery helper defaults to 50. Raw operations pass caller parameters through.
+size up to 250, or 100 for issue connections. Iteration, `pages()` and `all()`
+follow only later pages. Starting at the last page, fetch earlier pages explicitly.
+
+```ts
+const teams = await client.teams({ last: 250 })
+while (teams.pageInfo.hasPreviousPage) await teams.fetchPrevious()
+// teams.nodes now contains the accumulated pages in server order.
+```
+
+The webhook delivery helper defaults to 50. Raw operations pass caller
+parameters through.
 The worker uses tools for list reads. It supplies no further HTTP page sizes.
 
 At `/mcp` and `/mcp/readonly`, paged tools use `limit`, `cursor` and
 `nextCursor` unless noted. These tools read in process. The last column
-records explicit worker requests.
+records explicit worker requests. The 20 tools marked 250 → 100 still
+accept `limit` from 1 to 250. They return up to 100 results and supply
+`nextCursor` for continuation. `list_projects` accepts only 1–50.
+
+Label lists resume from the last returned label's position and ID, counting
+archived labels when locating the position. If the anchor no longer matches,
+start again without a cursor. Older numeric cursors count active labels.
 
 | Tools | Default | Old → new page | Worker |
 | --- | ---: | --- | --- |
 | `list_teams`, `list_users`, `list_issue_labels`, `list_project_labels`, `list_initiative_labels` | 50 | 250 → 100 | — |
-| `list_issues`, `list_projects`, `list_initiatives`, `list_documents`, `list_views`, `list_customers` | 50 | 250 → 100 | Cleanup 50, issue checks 50, long task instructions now request 100 and follow the cursor in place of 250 |
-| `list_comments` | 50 | 250 → 100, issue and document comments already 100 | — |
+| `list_projects` | 50 | 50 → 50 | — |
+| `list_issues`, `list_initiatives`, `list_documents`, `list_views`, `list_customers` | 50 | 250 → 100 | Cleanup 50, issue checks 50, long task instructions now request 100 and follow the cursor in place of 250 |
+| `list_comments` | 50 | 250 → 100 for other parents, issue and document comments already 100 | — |
 | `list_release_pipelines`, `list_releases`, `list_release_notes`, `list_diffs`, `list_agent_skills`, `list_project_activity`, `list_templates`, `get_status_updates` | 50 | 250 → 100 | — |
 | `get_agent_session` messages | 100 | 250 → 100 | — |
 | `list_issue_history`, `list_notifications` | 50 | 100 → 100 | — |

@@ -180,8 +180,15 @@ paths['/api/workflow-runs/{runId}/retry'].post.responses = {
   409: restError('This run or a retry for the same occurrence already succeeded.'),
   503: unavailable, default: errorResponse,
 }
+for (const resource of ['projects', 'initiatives', 'documents']) {
+  paths[`/api/${resource}/{id}/history`].get.responses['2XX'].description = 'Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.'
+}
+paths['/api/issue-records/{id}/related'].get.responses['2XX'].description = 'Array of visible issues from the first 500 related IDs. No continuation.'
+paths['/api/issue-records/search-ids'].get.responses['2XX'].description = 'Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.'
+paths['/api/loops/{id}/runs/{runId}/events'].get.responses['2XX'].description = 'Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.'
+paths['/api/events'].get.responses['2XX'].description = 'Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.'
 paths['/api/notifications'].get.responses = {
-  200: { description: 'Up to 100 notifications. Continue with nextCursor as cursor.', ...objectBody({
+  200: { description: 'Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.', ...objectBody({
     notifications: { type: 'array', items: { type: 'object', properties: {
       scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
     } } },

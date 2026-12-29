@@ -99,11 +99,26 @@ Lists are Relay-style connections:
 Connection pages return at most 100 nodes. The server accepts `first` and
 `last` up to 250 for compatibility, except issue connections which accept
 up to 100. Larger inputs return 400. Use `hasNextPage` or `hasPreviousPage`
-even when the response contains fewer rows than requested.
+even when the response contains fewer rows than requested. To read backward,
+start with `last` and pass each `startCursor` as `before` while `hasPreviousPage`
+is true. The [SDK example](sdk.md#pagination) uses `fetchPrevious()`.
 
 Treat cursors as opaque. Keep the same filters and ordering between pages.
 New records can appear as you page. If a record’s sort key or membership in
-the result changes, it can move across the cursor.
+the result changes, it can move across the cursor. When rows share a
+timestamp and ID, new cursors distinguish their positions in source order.
+Older cursors without a position still exclude the whole tie.
+
+The [list inventory](list-pages.md) also covers routes outside the public
+connection contract. Browser sessions can read 200 rows of project, initiative
+or document history and 500 notifications per request. API keys and OAuth
+tokens receive up to 100 on these routes. Pass `nextCursor` as `cursor`.
+
+For all authorized callers, related issues use the first 500 related IDs.
+Loop event arrays contain up to 1,000 rows with no continuation flag. To
+continue, pass the last `seq` as `after`. Issue ID search accepts `limit` from
+1 to 20,000 and otherwise uses 5,000. It reports `truncated` without a cursor.
+Domain events retain their 500-row maximum and `X-Next-Cursor` header.
 
 | Endpoint | Nodes | Extra parameters |
 | --- | --- | --- |
@@ -856,8 +871,9 @@ configuration guide).
 (RFC 3339, `YYYY-MM-DD` or durations such as `-P7D`), plus a `filter` object
 over `id`, `type`, `action`, `resourceType`, `resourceId`, `actor`,
 `actorType`, `ip`, `result` and `createdAt`. Without pagination arguments it
-returns the newest 100 matching entries. With `first`/`after` it returns a
-connection, and `format=csv` downloads the matching entries as CSV. Paging,
+returns up to 1,000 of the newest matching entries as an array without a
+cursor. Start with `first` for a connection of up to 100 entries per page.
+Use `format=csv` without pagination to download matching entries. Paging,
 CSV and the `type`/`actorEmail`/`filter` parameters read at most the newest
 50,000 entries that match the other parameters; use `since`/`until` to reach
 older ones. `GET /api/workspace/audit-log/types` lists the entry types present

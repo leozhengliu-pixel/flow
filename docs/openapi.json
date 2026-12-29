@@ -9853,7 +9853,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -10530,7 +10530,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Up to 500 domain events per aggregate, oldest first (default 100). Pass X-Next-Cursor as cursor to continue.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -12646,7 +12646,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -17186,7 +17186,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Array of visible issues from the first 500 related IDs. No continuation.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -17882,7 +17882,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Up to 20,000 matching IDs. The default limit is 5,000 and applies also to limits outside 1-20,000. Check truncated for more matches. There is no cursor.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -21194,7 +21194,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Array of up to 1,000 events in sequence order. Pass the last seq as after for later events. There is no continuation flag.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -22048,7 +22048,7 @@
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
           "200": {
-            "description": "Up to 100 notifications. Continue with nextCursor as cursor.",
+            "description": "Use limit (default 100) and pass nextCursor as cursor. Browser sessions receive up to 500 notifications per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25963,7 +25963,7 @@
         ],
         "responses": {
           "2XX": {
-            "description": "Success. The response is not described by this document.",
+            "description": "Use limit (default 50) and pass nextCursor as cursor. Browser sessions receive up to 200 rows per page. Other callers receive up to 100.",
             "content": {
               "application/json": {
                 "schema": {}
@@ -35014,7 +35014,7 @@
     },
     "/api/workspace/audit-log": {
       "get": {
-        "description": "Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 100 matching entries.",
+        "description": "Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Pagination arguments select a connection of up to 100 entries. Otherwise format=csv downloads matching entries as CSV. The plain array returns up to 1,000 of the newest matching entries without a cursor.",
         "operationId": "get_workspace_audit_log",
         "parameters": [
           {
