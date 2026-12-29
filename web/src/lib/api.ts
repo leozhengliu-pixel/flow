@@ -2450,18 +2450,21 @@ export function deleteDraft(id: string, workspace?: string, updatedAt?: string, 
 export function deleteAllDrafts(revisions: Record<string, string>): Promise<void> {
   return request("/api/drafts", jsonRequest("DELETE", { revisions }));
 }
-export async function listDrafts(workspaceKey?: string, signal?: AbortSignal, onPartial: (error: unknown) => void = error => { throw error }): Promise<Draft[]> {
+export async function listDrafts(workspaceKey?: string, signal?: AbortSignal, onPartial?: (error: unknown) => void): Promise<Draft[]> {
   const drafts: Draft[] = [];
   const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
   const seen = new Set<string>();
   let cursor: string | null = null;
   do {
     const path: string = cursor ? `/api/drafts?cursor=${encodeURIComponent(cursor)}` : "/api/drafts";
-    const page = await request<Draft[]>(path, {
+    const init = {
       headers, signal,
-      onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
-    }).catch(error => {
-      if (!drafts.length || signal?.aborted) throw error;
+      onResponse: (response: Response) => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
+    };
+    // Startup publishes completed pages and schedules its own retry.
+    const pending = onPartial ? requestRetryingBusy<Draft[]>(path, init, 1) : request<Draft[]>(path, init);
+    const page = await pending.catch(error => {
+      if (!onPartial || !drafts.length || signal?.aborted) throw error;
       onPartial(error);
       return null;
     });
