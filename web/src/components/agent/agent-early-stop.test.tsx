@@ -224,34 +224,6 @@ it('ends an accepted edit even when stopped from another chat', async () => {
   expect((await send('New question')).url).toBe('/api/agent/sessions/q/messages/stream')
 })
 
-it.each(['Stop', 'failure'])('restores an unaccepted edit only in its chat after %s', async outcome => {
-  const { rerender, view } = show('page', true)
-  await userEvent.click(button('Edit message'))
-  await userEvent.clear(editor())
-  const edit = await send('Revised question')
-  await userEvent.click(button('Switch agent chat'))
-  await userEvent.click(screen.getByRole('option', { name: /Other/ }))
-  rerender(view(true, 'other'))
-  if (outcome === 'Stop') {
-    await userEvent.click(button('Stop responding'))
-    await edit.start()
-    expect(stops).toEqual([{ url: target, workspace: 'alpha' }])
-  } else await edit.end()
-  await frame()
-  expect.soft(text()).toBe('')
-  expect(screen.queryByText('Editing message')).toBeNull()
-  await userEvent.type(editor(), 'Beta')
-  rerender(view(true, 'q'))
-  expect(screen.getByText('Editing message')).toBeVisible()
-  expect.soft(text()).toBe('Revised question')
-  rerender(view(true, 'other'))
-  expect.soft(text()).toBe('Beta')
-  rerender(view(true, 'q'))
-  await userEvent.click(button('Send message'))
-  expect(streams).toHaveLength(2)
-  expect(streams[1].url).toBe('/api/agent/sessions/q/messages/q-question/stream')
-})
-
 it.each(['revision', 'reply'])('keeps a newer %s when a canceled edit finishes uploading', async next => {
   const { container } = show('page', true)
   await userEvent.click(button('Edit message'))
@@ -334,6 +306,32 @@ async function addSummarySkill() {
   await userEvent.click(screen.getByRole('menuitem', { name: /^Skill/ }))
   await userEvent.click(screen.getByRole('menuitem', { name: 'Summarize' }))
 }
+
+it.each(['during upload', 'after upload'])('sends the file and a single skill after switching chats %s', async timing => {
+  const { container, rerender, view } = show('page', true, [summarySkill])
+  await userEvent.click(button('Edit message'))
+  await userEvent.clear(editor())
+  await userEvent.type(editor(), 'First ')
+  await addSummarySkill()
+  const { streamRequest, otherRequests } = mockStreamRequest('/api/agent/sessions/q/messages/q-question/stream')
+  let finish!: (response: Response) => void
+  otherRequests.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const file = new File(['pdf'], 'notes.pdf', { type: 'application/pdf' })
+  await userEvent.upload(container.querySelector<HTMLInputElement>('input[type=file]')!, file)
+  expect(otherRequests).toHaveBeenCalledWith('/api/agent/uploads', expect.anything())
+  expect(button('Send message')).toBeDisabled()
+  if (timing === 'during upload') rerender(view(true, 'other'))
+  await act(async () => finish(Response.json({ name: file.name, contentType: file.type, size: file.size, url: '/uploads/notes.pdf' })))
+  if (timing === 'after upload') rerender(view(true, 'other'))
+  rerender(view(true, 'q'))
+  expect.soft(editor().querySelector('[data-mention-id="summary"]')).toBeInTheDocument()
+  await addSummarySkill()
+  await userEvent.click(button('Send message'))
+  expect(streamRequest).toHaveBeenCalledOnce()
+  const message = JSON.parse(String(streamRequest.mock.calls[0][1]?.body)).message
+  expect.soft(message).toContain('::file[notes.pdf](/uploads/notes.pdf){size="3" type="application/pdf"}')
+  expect(message.match(/\/Summarize/g)).toHaveLength(1)
+})
 
 it.each(['Stop', '503'])('retries the revised message after picking a file and skill during an edit interrupted by %s', async outcome => {
   const { container } = show('page', true, [summarySkill])

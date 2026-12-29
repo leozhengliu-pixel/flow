@@ -7,9 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- On the Agent page, an unsent message edit stays in its original chat while the page is open. You can write a new message in another chat.
 - If Flow refuses a new message before the reply starts, its text reappears unless you’re editing another message.
-- Before the reply starts, a failed send or a click on Stop leaves your edit in place. You can retry in the original chat. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
+- Before the reply starts, a failed send or a click on Stop leaves your edit in place. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
 - Press Stop during startup to type again immediately. Flow cancels an unsent message. If the message has gone out, Flow waits up to 30 seconds for the reply ID. If it arrives, Flow asks to stop that reply in the original workspace, even if you’ve switched chats.
 - When an agent reply ends, focus returns to the message field if it’s still on Send or no control has focus. A tooltip won’t block this. Open menus, dialogs and other focused controls keep focus.
 - Coding sessions remember your 512 most recent expand and collapse choices. Reloading the page, signing out or switching accounts clears these choices.
@@ -27,7 +26,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Escape returns focus to View actions or, in the phone Inbox, to Add filter. On phones, closing the notification or chat menu with Escape returns focus to the button you used.
 - If you opened New issue from the header, Escape returns focus to the visible New issue button in that header, even after a layout change. If you used the shortcut, focus returns to the previous control if it’s still visible and focusable.
 - Switching loops updates the title, details, Run now and Retry together. If a temporary error prevents both a refresh and its first retry, the loop list and details keep the last known data and offer Retry.
-- Switching a loop from weeks to days, hours or months clears the weekday choices. You can still edit the interval. English and Chinese summaries show the saved weekdays.
+- Switching a loop from weeks to days, hours or months clears the weekday choices. You can still edit the interval. English and Chinese summaries show the saved weekdays, and Chinese loop and coding session menus adjust their width to fit the translated labels.
 - In Settings → Import & export, use Edit mapping to reopen a waiting CSV import. The last mapping you open stays selected even if an earlier request finishes later. Check the saved team and row count. Replace an unavailable team and fix or clear missing columns before importing. Each import keeps its own unsaved choices until you reload the page.
 - Workspace migration keeps your chosen bundle and team when older previews arrive late, even if server clocks differ. Flow shows an error if it can’t send the invitations.
 - Saving an issue or project view shares only the settings you changed. Undoing a change before saving leaves the shared setting alone. Renaming a view keeps the saved columns even if you hide and restore a personal column in a different order. A teammate’s filter change leaves an empty description alone.
