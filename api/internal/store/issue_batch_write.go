@@ -725,6 +725,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 		if err != nil {
 			return err
 		}
+		// History and label index rows need an ID list per target even for a shared replacement.
+		if update.LabelIDs != nil && len(*update.LabelIDs) > 0 && !editSet {
+			list, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(*update.LabelIDs), 0)
+			if err != nil {
+				return err
+			}
+			callbackCost += list * uint64(len(ids))
+		}
 		if callbackCost > uint64(metadataWorkBytes()) {
 			return ErrMetadataWorkBudget
 		}

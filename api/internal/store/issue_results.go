@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 
@@ -13,9 +14,21 @@ func (s *SQLiteStore) KeepIssueResults(ctx context.Context, issues []domain.Issu
 	if !s.BoundedMetadataEnabled() || !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
 	}
-	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issues), 0)
+	// Mirror the native slice charge, counting identical views of the first label array once.
+	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issues[:0]), 0)
 	if err != nil {
 		return err
+	}
+	for i, issue := range issues {
+		first, labels := issues[0].Labels, issue.Labels
+		if i > 0 && len(labels) > 0 && len(labels) == len(first) && cap(labels) == cap(first) && &labels[0] == &first[0] {
+			issue.Labels = nil
+		}
+		part, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issue), 1)
+		cost += uint64(reflect.TypeFor[domain.Issue]().Size())*2 + 64 + part
+		if err != nil || cost > uint64(metadataWorkBytes()) {
+			return cmp.Or(err, ErrMetadataWorkBudget)
+		}
 	}
 	var extra uint64
 	if len(issues) > 0 {

@@ -5659,6 +5659,11 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 		for _, issue := range data.Issues {
 			versionsBefore[issue.ID] = issue.Version
 		}
+		var replacement []domain.IssueLabel
+		// Only moves can change the directory. Each issue still checks its team.
+		if bounded && input.Update.LabelIDs != nil && input.Update.TeamID == nil && !editSet {
+			replacement = labelsByID(data, *input.Update.LabelIDs)
+		}
 		for _, id := range input.IssueIDs {
 			issue, err := issueByID(data, id)
 			if err != nil {
@@ -5673,7 +5678,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			if err := refuseNewFormerMemberDescriptionMentions(data, issue, input.Update); err != nil {
 				return err
 			}
-			changes, err := applyUpdate(data, issue, input.Update, &editQuery)
+			changes, err := applyUpdateWithLabels(data, issue, input.Update, replacement, &editQuery)
 			if err != nil {
 				return err
 			}
@@ -6692,6 +6697,10 @@ func applyNotificationUpdate(notification *domain.Notification, input domain.Not
 }
 
 func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput, views ...*store.IssueRecordQuery) (map[string]string, error) {
+	return applyUpdateWithLabels(data, issue, input, nil, views...)
+}
+
+func applyUpdateWithLabels(data *domain.Bootstrap, issue *domain.Issue, input domain.IssueUpdateInput, replacement []domain.IssueLabel, views ...*store.IssueRecordQuery) (map[string]string, error) {
 	if input.Estimate != nil && *input.Estimate < 0 && *input.Estimate != -1 {
 		return nil, fmt.Errorf("%w: invalid estimate", errInvalid)
 	}
@@ -7077,7 +7086,11 @@ func applyUpdate(data *domain.Bootstrap, issue *domain.Issue, input domain.Issue
 			changes["labels"] = strings.Join(issueLabelIDs(next), ",")
 		}
 	} else if input.LabelIDs != nil {
-		issue.Labels = labelsByIDForResource(data, *input.LabelIDs, "issue")
+		if replacement == nil {
+			issue.Labels = labelsByIDForResource(data, *input.LabelIDs, "issue")
+		} else {
+			issue.Labels = replacement
+		}
 		if len(issue.Labels) != len(*input.LabelIDs) {
 			return nil, fmt.Errorf("%w: unknown label", errInvalid)
 		}
