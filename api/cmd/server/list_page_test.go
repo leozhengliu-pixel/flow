@@ -17,16 +17,21 @@ import (
 
 func TestListPageBoundaries(t *testing.T) {
 	// Verify each remaining limit family for a browser, both kinds of key,
-	// and a request with no credential. Only two routes have larger pages.
-	for _, path := range strings.Fields("events issue-records issue-records/search-ids issue-records/i/related issues notifications projects projects/p/progress-history reviews webhooks/h/deliveries pulse/feed realtime/changes sync/changes loops/l/runs/r/events coding/repositories coding/environments/e/snapshots search") {
+	// and a request with no credential.
+	for _, path := range strings.Fields("events issue-records projects/p/history initiatives/i/history documents/d/history releases/r/history issues notifications projects projects/p/progress-history reviews webhooks/h/deliveries pulse/feed realtime/changes sync/changes coding/repositories coding/environments/e/snapshots search") {
 		t.Run(path, func(t *testing.T) {
 			for _, subject := range []string{"session", "apiKey", "oauth", "anonymous"} {
 				cap := 100
-				if path == "events" || path == "issue-records" && subject == "session" {
+				if path == "events" || (path == "issue-records" || path == "notifications") && subject == "session" {
 					cap = 500
+				} else if strings.HasSuffix(path, "/history") && path != "releases/r/history" && subject == "session" {
+					cap = 200
 				}
 				for _, n := range []int{1, 99, 100, 101, 250, 256, 500, 501, 20000} {
 					r := httptest.NewRequest("GET", fmt.Sprintf("/api/%s?limit=%d", path, n), nil)
+					if strings.HasSuffix(path, "/history") {
+						r.Pattern = "GET /api/" + strings.Split(path, "/")[0] + "/{id}/history"
+					}
 					switch subject {
 					case "session":
 						r = r.WithContext(context.WithValue(r.Context(), authenticatedCredentialKey{}, authenticatedCredential{sessionToken: "test"}))
@@ -51,7 +56,11 @@ func TestListPageBoundaries(t *testing.T) {
 						}
 						continue
 					}
-					if got := listPageSize(r, n); got != min(n, cap) {
+					got := listPageSize(r, n)
+					if strings.HasSuffix(path, "/history") {
+						_, got = pageRequest(r)
+					}
+					if got != min(n, cap) {
 						t.Errorf("%s limit=%d got %d", subject, n, got)
 					}
 				}
@@ -192,40 +201,37 @@ func TestListPageIssueCredentials(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	related := f.host.URL + "/api/issue-records/" + issues[0].ID + "/related"
-	next := ""
-	for range 2 {
-		r := httptest.NewRequest(http.MethodGet, related+"?cursor="+url.QueryEscape(next), nil)
-		r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
-		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
-			r.AddCookie(cookie)
-		}
-		w := httptest.NewRecorder()
-		f.host.Config.Handler.ServeHTTP(w, r)
-		rows := decodeRecorder[[]domain.Issue](t, w, http.StatusOK)
-		if len(rows) != 100 {
-			t.Fatalf("related rows=%d", len(rows))
-		}
-		for _, row := range rows {
-			seen[row.ID] = true
-		}
-		next = w.Header().Get("X-Next-Cursor")
+	rows := authRequest[[]domain.Issue](t, f.admin, http.MethodGet, related, nil, f.data.Workspace.URLKey, http.StatusOK)
+	for _, row := range rows {
+		seen[row.ID] = true
 	}
-	if next != "" || len(seen) != 200 || seen[issues[0].ID] {
-		t.Fatalf("related rows=%d more=%t", len(seen), next != "")
+	if len(rows) != 200 || len(seen) != 200 || seen[issues[0].ID] {
+		t.Fatalf("related rows=%d distinct=%d", len(rows), len(seen))
 	}
 	for _, tc := range []struct {
 		limit string
 		want  int
-	}{{"", 100}, {"99", 99}, {"100", 100}, {"101", 100}, {"20000", 100}} {
+	}{{"", 201}, {"99", 99}, {"100", 100}, {"101", 101}, {"20000", 201}, {"20001", 201}} {
 		ids := authRequest[struct {
 			IDs       []string
 			Truncated bool
 		}](t, f.admin, http.MethodGet, f.host.URL+"/api/issue-records/search-ids?q=Pagination%20sample&limit="+tc.limit, nil, f.data.Workspace.URLKey, http.StatusOK)
-		if len(ids.IDs) != tc.want || !ids.Truncated {
+		if len(ids.IDs) != tc.want || ids.Truncated != (tc.want < len(issues)) {
 			t.Fatalf("search limit=%s: got %d ids truncated=%t", tc.limit, len(ids.IDs), ids.Truncated)
 		}
 	}
 	token := f.apiKey(t, []string{"read"}, nil)
+	_, raw := bearer(t, http.MethodGet, related, token, nil, http.StatusOK)
+	if got := decodeInto[[]domain.Issue](t, raw); len(got) != len(rows) {
+		t.Fatalf("credential related rows=%d", len(got))
+	}
+	_, raw = bearer(t, http.MethodGet, f.host.URL+"/api/issue-records/search-ids?q=Pagination%20sample&limit=5000", token, nil, http.StatusOK)
+	if got := decodeInto[struct {
+		IDs       []string
+		Truncated bool
+	}](t, raw); len(got.IDs) != len(issues) || got.Truncated {
+		t.Fatalf("credential search rows=%d truncated=%t", len(got.IDs), got.Truncated)
+	}
 	cursor := ""
 	for _, want := range []int{100, 100, 1} {
 		_, raw := bearer(t, http.MethodGet, path+"&cursor="+url.QueryEscape(cursor), token, nil, http.StatusOK)
