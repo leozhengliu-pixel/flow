@@ -20,24 +20,25 @@ export function readRefused(error: unknown) {
   return error instanceof ApiError && [401, 403, 404].includes(error.status)
 }
 
-export function retryAfter(error: unknown) {
+export function retryAfter(error: unknown, minimum = 0) {
   if (!(error instanceof ApiError)) return 0
   const delay = error.retryAfterMs ?? 0
-  return error.listLimited ? delay : Math.min(300_000, delay)
+  if (error.listSpreadMs === undefined) return Math.min(300_000, delay)
+  return Math.max(minimum, Math.min(delay, 86_400_000)) + error.listSpreadMs
 }
 
 export async function pausePaging(signal = currentReadSession(), scroller?: string, error?: unknown) {
   const scroll = new AbortController()
   const wake = (event: Event) => { if (event.target instanceof Element && scroller && event.target.matches(scroller)) scroll.abort() }
   if (scroller && !retryAfter(error)) window.addEventListener('scroll', wake, true)
-  try { await abortableDelay(Math.max(5000, retryAfter(error)), AbortSignal.any([signal, scroll.signal])) }
+  try { await abortableDelay(Math.max(5000, retryAfter(error, 5000)), AbortSignal.any([signal, scroll.signal])) }
   catch { signal.throwIfAborted() }
   finally { if (scroller) window.removeEventListener('scroll', wake, true) }
 }
 
 export function waitToRetry(signal: AbortSignal, attempt: number, error: unknown, quick?: number) {
   const delay = attempt < 2 ? quick ?? 1000 * 2 ** attempt * (1 + Math.random()) / 2 : attempt === 2 ? 30_000 : 60_000
-  return waitForRead(signal, delay, retryAfter(error))
+  return waitForRead(signal, delay, retryAfter(error, delay))
 }
 
 const reconnectWaits = new WeakMap<AbortSignal, number>()

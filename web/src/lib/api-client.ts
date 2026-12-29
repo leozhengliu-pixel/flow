@@ -14,7 +14,7 @@ export class ApiError<T = unknown> extends Error {
   staleIds?: string[]
   missingErrorBody?: boolean
   retryAfterMs?: number
-  listLimited?: boolean
+  listSpreadMs?: number
   code?: string
   current?: T
   /** Values for the message of the error code (a provider name, a limit). */
@@ -212,9 +212,9 @@ export function abortableDelay(ms: number, signal?: AbortSignal | null) {
   })
 }
 
-function readDelay(response: Response, ms: number) {
+function listSpread(response: Response) {
   return response.status === 429 && response.headers?.get('X-RateLimit-List-Remaining') === '0'
-    ? Math.min(ms, 86_400_000) + Math.floor(Math.random() * 5000) : ms
+    ? Math.floor(Math.random() * 5000) : undefined
 }
 
 /**
@@ -235,7 +235,8 @@ export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit =
     const retryAfter = Number(response.headers?.get('Retry-After'))
     if (!Number.isFinite(retryAfter) || retryAfter <= 0 || retryAfter > 2_147_483) return parseResponse<T>(response)
     await response.body?.cancel().catch(() => undefined)
-    await abortableDelay(limited ? readDelay(response, retryAfter * 1000) : Math.min(retryAfter, 30) * 1000 * (0.75 + Math.random() * 0.5), signal)
+    const delay = limited ? retryAfter * 1000 + (listSpread(response) ?? 0) : Math.min(retryAfter, 30) * 1000 * (0.75 + Math.random() * 0.5)
+    await abortableDelay(Math.min(2_147_483_647, delay), signal)
     if (limited && currentWorkspaceKey() !== workspace) throw new DOMException('Workspace changed', 'AbortError')
   }
 }
@@ -246,10 +247,10 @@ async function parseResponse<T>(response: Response): Promise<T> {
 		const error = new ApiError(payload?.error_description || payload?.error || `Request failed: ${response.status}`, response.status, payload?.code ?? payload?.error, payload?.current, payload?.params && typeof payload.params === 'object' ? payload.params : undefined)
 		if (payload === null) error.missingErrorBody = true
 		if (Array.isArray(payload?.staleIds)) error.staleIds = payload.staleIds
-		if (response.status === 429 && response.headers?.get('X-RateLimit-List-Remaining') === '0') error.listLimited = true
+		error.listSpreadMs = listSpread(response)
 		const header = response.headers?.get('Retry-After')
 		const delay = header && !Number.isFinite(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
-		if (Number.isFinite(delay) && delay > 0) error.retryAfterMs = readDelay(response, delay)
+		if (Number.isFinite(delay) && delay > 0) error.retryAfterMs = delay
 		throw error
 	}
 	if (response.status === 204) return undefined as T
