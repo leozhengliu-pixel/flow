@@ -21,7 +21,7 @@ import { projectScheduleLabel } from './project-schedule'
 import { SubscriptionIcon } from '@/components/ui/view-action-icons'
 import { FlowBellCheckIcon } from '@/components/issue/flow-header-icons'
 import { FlowTooltip } from '@/components/ui/tooltip'
-import { PULSE_EVENT, sessionPulseChoice, usePulseSubscription } from '@/lib/pulse-subscriptions'
+import { PULSE_EVENT, usePulseSubscription } from '@/lib/pulse-subscriptions'
 import { MentionBody } from '@/components/editor/mentions/mention-body'
 import { ChatPlatformIcon } from '@/components/settings/integration-brand-icon'
 import { chatTeamNotificationsCopy, useChatPlatform } from '@/lib/chat-platform'
@@ -48,7 +48,7 @@ function useProjectPulse(project: Project, events: string[], pulseSubscribed: bo
     try { const subscribed = await pulse.toggle(checked); setEvents(current => withPulseEvent(current, subscribed)) }
     catch (error) { toast.error(t('Could not update Pulse subscription'), { description: error instanceof Error ? error.message : undefined }) }
   }
-  const inboxEvents = (next: string[]) => withPulseEvent(next, sessionPulseChoice('project', project.id) ?? pulse.explicit ?? next.includes(PULSE_EVENT))
+  const inboxEvents = (next: string[]) => withPulseEvent(next, pulse.explicitChoice() ?? next.includes(PULSE_EVENT))
   return { ...pulse, change, inboxEvents }
 }
 

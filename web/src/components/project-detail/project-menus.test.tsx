@@ -245,6 +245,22 @@ describe('project header menu', () => {
     return { onSetEvents, pulse: screen.getByRole('checkbox', { name: 'Subscribe to project updates' }), preference: (next: boolean) => rerender(menu(next)) }
   }
 
+  it('uses the newer Project actions opt-out when the bell reopens before its next read', async () => {
+    const { open, user, onSetEvents } = headerMenus(['projectUpdate'])
+    pulseMocks.request.mockResolvedValueOnce({ subscribed: true, explicit: true })
+      .mockResolvedValueOnce({ subscribed: false, explicit: true })
+    expect((await open('bell')).pulse).toBeChecked()
+    await user.keyboard('{Escape}')
+    expect((await open('actions')).pulse).not.toBeChecked()
+    await user.keyboard('{Escape}')
+    const { pulse, inbox } = await open('bell')
+    expect(pulseMocks.request).toHaveBeenCalledTimes(3)
+    expect(sessionPulseChoice('project', project.id)).toBeUndefined()
+    expect.soft(pulse).not.toBeChecked()
+    await user.click(inbox)
+    expect(onSetEvents).toHaveBeenCalledExactlyOnceWith(['projectUpdate', 'issueAdded'])
+  })
+
   it('keeps a refreshed Pulse opt-out after a read-only visit to the bell', async () => {
     const onSetEvents = vi.fn().mockResolvedValue(undefined)
     const menu = (open: boolean, subscribed: boolean) => {
