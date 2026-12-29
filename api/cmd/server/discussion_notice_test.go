@@ -179,7 +179,7 @@ type discussionSample struct {
 	history, references, comments, subscriptions  int
 	probes, points, ranges, tails                 int
 	inboxWrites, inboxRows, versionLocks          int
-	inboxCapture                                  int
+	inboxCapture, lengthPages                     int
 	response                                      json.RawMessage
 	keys                                          []string
 	times                                         map[string]time.Duration
@@ -371,6 +371,9 @@ func discussionRequest(t *testing.T, f scalePlatformFixture, rec *telemetry.Reco
 			default:
 				t.Errorf("unexpected lock %v", args[1])
 			}
+		case op == "status" && strings.HasPrefix(q, "SELECT MAX(") && strings.Contains(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id IN ("):
+			group = "inboxLength"
+			result.lengthPages++
 		case op == "status" && strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") && (args[len(args)-3] == "notification" || args[len(args)-3] == "delivery"):
 			group = "inboxLength"
 			if strings.Contains(q, "record_version") {

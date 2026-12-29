@@ -1109,6 +1109,8 @@ dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild
 dialect	./cmd/server	TestIssueFrameCacheSharesActualVersion
 dialect	./cmd/server	TestIssueFrameSharesActualRevision
+dialect	./cmd/server	TestIssueFreshInboxConcurrentEdits
+dialect	./cmd/server	TestIssueFreshInboxStatements
 dialect	./cmd/server	TestIssueGroupSecondPartRollback
 dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
@@ -3585,6 +3587,7 @@ dialect	./internal/store	TestIssueFrameValuesFailureRelease
 dialect	./internal/store	TestIssueFrameValuesFinalCancellationDropsColumns
 dialect	./internal/store	TestIssueFrameValuesLargeEditorNoNativeBody
 dialect	./internal/store	TestIssueFrameValuesUnauditedNativeTimeRefuses
+dialect	./internal/store	TestIssueFreshInboxDifferential
 dialect	./internal/store	TestIssueGroupCountPublication
 dialect	./internal/store	TestIssueGroupCountSharedPublication
 dialect	./internal/store	TestIssueImageUsesStreamedRawReceipts
@@ -5536,10 +5539,13 @@ dialect	./internal/store	TestWriterRefreshProbePanic
 dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
+mysql-capture	./cmd/server	TestIssueFreshInboxConcurrentEdits
+mysql-capture	./cmd/server	TestIssueFreshInboxStatements
 mysql-capture	./cmd/server	TestIssueStatusInboxBudget
 mysql-capture	./cmd/server	TestIssueStatusInboxStatements
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
 mysql-capture	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
+mysql-capture	./internal/store	TestIssueFreshInboxDifferential
 mysql-capture	./internal/store	TestIssueStatusInboxBudget
 mysql-capture	./internal/store	TestIssueStatusInboxCommit
 mysql-capture	./internal/store	TestIssueStatusInboxDifferential
