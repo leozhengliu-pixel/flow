@@ -89,14 +89,9 @@ type ListReadLimits struct {
 	SignalOnly                     bool
 }
 
-func ListReads() ListReadLimits { return fileSettings().listReads.defaults() }
+var defaultListReads = ListReadLimits{Signal: 1_700_000, Refusal: 4_200_000, WindowSeconds: 600}
 
-func (l ListReadLimits) defaults() ListReadLimits {
-	l.Signal = cmp.Or(l.Signal, 1_700_000)
-	l.Refusal = cmp.Or(l.Refusal, 4_200_000)
-	l.WindowSeconds = cmp.Or(l.WindowSeconds, 600)
-	return l
-}
+func ListReads() ListReadLimits { return cmp.Or(fileSettings().listReads, defaultListReads) }
 
 // loadedFileSettings are the file-only settings of the file LoadFileFromArgs
 // read last; Load takes them from here, as it takes the other file settings
@@ -196,7 +191,7 @@ func ReadFile(path string) (*File, error) {
 // the wrong type, values outside their allowed set and secrets are errors
 // naming the file, the line and the key.
 func ParseFile(path string, content []byte) (*File, error) {
-	file := &File{Path: path, Env: map[string]string{}}
+	file := &File{Path: path, Env: map[string]string{}, Settings: FileSettings{listReads: defaultListReads}}
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	var document yaml.Node
 	if err := decoder.Decode(&document); err != nil {
@@ -220,7 +215,7 @@ func ParseFile(path string, content []byte) (*File, error) {
 	if err := parser.section(root, "", fileSchema); err != nil {
 		return nil, err
 	}
-	if l := file.Settings.listReads.defaults(); l.Signal >= l.Refusal {
+	if l := file.Settings.listReads; l.Signal >= l.Refusal {
 		return nil, parser.errorf(root, "server.listReads", "signal must be below refusal")
 	}
 	if telemetry := file.Settings.telemetry; telemetry.enabled != nil && *telemetry.enabled {
