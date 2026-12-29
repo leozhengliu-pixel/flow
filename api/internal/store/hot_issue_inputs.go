@@ -18,6 +18,7 @@ type issueHotInputs struct {
 	store   *SQLiteStore
 	source  *metadataLogicalSource
 	release []func()
+	batch   bool
 
 	// move is the label closure of an update that moves the target into
 	// moveTeam (issueTeamMove: labels named like the target's), selected
@@ -191,6 +192,27 @@ func (r *issueHotInputs) appendSelected(ctx context.Context, index int, selected
 	return ctx.Err()
 }
 
+// Keep the original allowance if a smaller one cannot fit beside it.
+// A batch owns one copy of the nested allocations plus growing entry slots.
+func (r *issueHotInputs) selectedValue(ctx context.Context, record metadataLogicalNode, names []string, cost uint64) (reflect.Value, error) {
+	_, release, err := r.store.tryAdmitAdditionalMetadataWork(ctx, int(cost))
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	value, err := issueHotProjection(ctx, record, names, cost)
+	if r.batch && err == nil {
+		heap, measureErr := bootstrapNativeBytes(ctx, value, 0)
+		if kept := heap + 4*uint64(record.typ.Size()) + 512; measureErr == nil && kept < cost {
+			if _, compact, err := r.store.tryMetadataWork(ctx, int(kept), true); err == nil {
+				release()
+				release = compact
+			}
+		}
+	}
+	r.release = append(r.release, release)
+	return value, err
+}
+
 func (r *issueHotInputs) selectSlice(ctx context.Context, field string, match func(metadataLogicalNode) (bool, error), names ...string) error {
 	index, _, _ := metadataLogicalField(field)
 	target := reflect.ValueOf(&r.data).Elem().Field(index)
@@ -203,10 +225,7 @@ func (r *issueHotInputs) selectSlice(ctx context.Context, field string, match fu
 		if err != nil {
 			return err
 		}
-		if err := r.reserve(ctx, cost); err != nil {
-			return err
-		}
-		value, err := issueHotProjection(ctx, record, names, cost)
+		value, err := r.selectedValue(ctx, record, names, cost)
 		if err == nil {
 			target.Set(reflect.Append(target, value))
 		}
@@ -230,10 +249,7 @@ func (r *issueHotInputs) selectMap(ctx context.Context, field string, keys map[s
 			if err != nil {
 				return err
 			}
-			if err := r.reserve(ctx, cost); err != nil {
-				return err
-			}
-			value, err := issueHotProjection(ctx, record, names, cost)
+			value, err := r.selectedValue(ctx, record, names, cost)
 			if err != nil {
 				return err
 			}
@@ -449,6 +465,20 @@ func (read *issueHotInputs) selectIssueInputs(ctx context.Context, data *domain.
 	for _, user := range read.data.Users {
 		if err := read.addKey(ctx, users, user.ID); err != nil {
 			return err
+		}
+	}
+	// The full identities stay in data.Users for display comparisons.
+	// Reuse the admitted keys for possible recipients. Mentions, moves and
+	// subscriber edits keep their complete reference sets.
+	if read.batch && !changedDescription && input.TeamID == nil && input.SubscriberIDs == nil && !input.EditsSubscribers() {
+		clear(users)
+		for _, target := range targets {
+			for _, id := range target.SubscriberIDs {
+				users[id] = true
+			}
+		}
+		if input.AssigneeID != nil {
+			users[*input.AssigneeID] = true
 		}
 	}
 	if err := read.selectMap(ctx, "notificationPreferences", users); err != nil {

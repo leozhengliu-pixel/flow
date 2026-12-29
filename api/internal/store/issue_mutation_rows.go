@@ -327,7 +327,7 @@ func (r *issueMutationRows) payloads(ctx context.Context, headers []issueMutatio
 				return err
 			}
 			normalizeIssueRecord(&record.issue)
-			native, nativeErr := metadataAggregateNativeCost(ctx, reflect.ValueOf(record.issue), 0)
+			native, nativeErr := issueBatchRetainedCost(ctx, reflect.ValueOf(record.issue))
 			if nativeErr == nil && native <= uint64(metadataWorkBytes())-fixed {
 				nativeErr = r.owner.reserve(ctx, native+fixed)
 			} else if nativeErr == nil {

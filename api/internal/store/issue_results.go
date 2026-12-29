@@ -13,7 +13,7 @@ func (s *SQLiteStore) KeepIssueResults(ctx context.Context, issues []domain.Issu
 	if !s.BoundedMetadataEnabled() || !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
 	}
-	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issues), 0)
+	cost, err := bootstrapNativeBytes(ctx, reflect.ValueOf(issues), 0)
 	if err != nil {
 		return err
 	}
