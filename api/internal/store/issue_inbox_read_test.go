@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -37,8 +38,13 @@ func TestIssueInboxPayloadChangedAfterHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = rows.discussionPayloads(ctx, "notification", headers, headers[0].size, func([]byte) error { t.Fatal("visited stale payload"); return nil })
-	if !errors.Is(err, ErrConcurrentWrite) {
-		t.Fatalf("expected a fresh attempt, got %v", err)
+	// SQLite keeps one snapshot for the whole transaction, so another commit cannot be the cause there.
+	want := ErrConcurrentWrite
+	if f.edit.dialect == "sqlite" {
+		want = io.ErrUnexpectedEOF
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("expected %v, got %v", want, err)
 	}
 }
 
