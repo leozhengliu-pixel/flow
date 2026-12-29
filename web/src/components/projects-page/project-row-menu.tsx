@@ -99,7 +99,7 @@ function ProjectRowMenuContent({ project, options, integration, manualOrdering, 
     const next = new Set([...events].filter(event => event !== PULSE_EVENT))
     if (next.has(id)) next.delete(id); else next.add(id)
     // Inbox events keep the record's explicit Pulse subscribe so writing them never undoes it.
-    const keepPulse = (sessionPulseChoice('project', project.id) ?? events.has(PULSE_EVENT)) === true
+    const keepPulse = sessionPulseChoice('project', project.id) ?? pulse.explicit ?? events.has(PULSE_EVENT)
     void integration?.onSubscriptionEventsChange(project.id, keepPulse ? [...next, PULSE_EVENT] : [...next])
   }
   const url = project.href ? new URL(project.href, window.location.origin).href : window.location.href

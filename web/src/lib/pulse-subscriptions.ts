@@ -107,8 +107,9 @@ export async function changePulseSubscription(type: PulseSubscriptionType, id: s
   return value;
 }
 
-function confirmPulseChoice(type: PulseSubscriptionType, id: string, value: boolean) {
-  sessionChoices.set(choiceKey(type, id), { value });
+function confirmPulseChoice(type: PulseSubscriptionType, id: string, value: boolean, remember = true) {
+  if (remember) sessionChoices.set(choiceKey(type, id), { value });
+  else sessionChoices.delete(choiceKey(type, id));
   window.dispatchEvent(new CustomEvent<PulseSubscriptionChange>(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, { detail: { type, id, subscribed: value } }));
 }
 
@@ -122,7 +123,7 @@ function confirmPulseChoice(type: PulseSubscriptionType, id: string, value: bool
 export function usePulseSubscription(type: PulseSubscriptionType, id: string, fallback: boolean, refresh = false) {
   const key = choiceKey(type, id);
   const [choice, setChoice] = useState<{ key: string; value: boolean | undefined }>(() => ({ key, value: sessionPulseChoice(type, id) }));
-  const [server, setServer] = useState<{ key: string; value: boolean }>();
+  const [server, setServer] = useState<{ key: string; value: boolean; explicit?: boolean }>();
   const [saving, setSaving] = useState(false);
   useResetOnChange([key, fallback], () => {
     setServer(undefined);
@@ -132,7 +133,10 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
   useEffect(() => {
     const sync = (event: Event) => {
       const detail = (event as CustomEvent<PulseSubscriptionChange>).detail;
-      if (!saving && detail && choiceKey(detail.type, detail.id) === key) setChoice({ key, value: detail.subscribed });
+      if (!saving && detail && choiceKey(detail.type, detail.id) === key) {
+        setChoice({ key, value: sessionPulseChoice(detail.type, detail.id) });
+        setServer({ key, value: detail.subscribed, explicit: true });
+      }
     };
     window.addEventListener(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, sync);
     return () => window.removeEventListener(PULSE_SUBSCRIPTIONS_CHANGED_EVENT, sync);
@@ -144,9 +148,9 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
     fetchPulseSubscriptionState(type, id, controller.signal)
       .then(state => {
         if (controller.signal.aborted || typeof state?.subscribed !== "boolean") return;
-        setServer({ key, value: state.subscribed });
-        if (type === "project" && state.explicit && before === sessionChoices.get(key) && before?.value !== state.subscribed)
-          confirmPulseChoice(type, id, state.subscribed);
+        setServer({ key, value: state.subscribed, explicit: state.explicit });
+        if (type === "project" && state.explicit && before && before === sessionChoices.get(key) && before.value !== state.subscribed)
+          confirmPulseChoice(type, id, state.subscribed, false);
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -169,7 +173,7 @@ export function usePulseSubscription(type: PulseSubscriptionType, id: string, fa
       setSaving(false);
     }
   }, [current, id, key, type]);
-  return { subscribed, saving, toggle };
+  return { subscribed, saving, toggle, explicit: server?.key === key && server.explicit ? server.value : undefined };
 }
 
 /* "Subscribe to initiative's project updates" (the reference app's isSubscribedToSubProjects; off unless chosen). */

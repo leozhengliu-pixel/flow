@@ -48,7 +48,7 @@ function useProjectPulse(project: Project, events: string[], pulseSubscribed: bo
     try { const subscribed = await pulse.toggle(checked); setEvents(current => withPulseEvent(current, subscribed)) }
     catch (error) { toast.error(t('Could not update Pulse subscription'), { description: error instanceof Error ? error.message : undefined }) }
   }
-  const inboxEvents = (next: string[]) => withPulseEvent(next, sessionPulseChoice('project', project.id) ?? next.includes(PULSE_EVENT))
+  const inboxEvents = (next: string[]) => withPulseEvent(next, sessionPulseChoice('project', project.id) ?? pulse.explicit ?? next.includes(PULSE_EVENT))
   return { ...pulse, change, inboxEvents }
 }
 
