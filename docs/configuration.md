@@ -1723,12 +1723,19 @@ even on a short page. The following GET requests keep larger ceilings.
 | --- | ---: | ---: | --- |
 | `issue-records` outside connection mode | 500 | 100 | Insights and scoped issue reads use batches of 500. |
 | `projects/{id}/history`, `initiatives/{id}/history`, `documents/{id}/history` including summary | 200 | 100 | Each panel reads one consistent history window. |
-| `notifications` | 500 | 100 | Inbox refreshes read up to 500 rows and the unread count together. |
-| `issue-records/{id}/related` | 500 | 500 | The array covers one set of related IDs and has no continuation. |
+| `notifications` | 500 | 100 | The Inbox reads up to 500 rows per request with the unread count. It can fetch one linked item separately. |
+| `issue-records/{id}/related` | 500 | 500 | The array covers the first 500 IDs and has no cursor. |
 | `workspace/audit-log` array | 1,000 | 1,000 | Settings reads the newest matching entries in sequence order within each timestamp. The array has no cursor. |
 | `loops/{id}/runs/{runId}/events` | 1,000 | 1,000 | The array has no continuation flag. Readers can supply the last sequence as `after`. |
 | `issue-records/search-ids` | 20,000 | 20,000 | One search returns IDs and `truncated` without a cursor. The default is 5,000. |
 | `events` | 500 | 500 | Domain event consumers use batches of 500 per aggregate. |
+
+Issue context can include 500 related issues from up to 1,000 IDs, plus
+100 comments and 100 activities per page.
+
+**Exception.** `webhooks/{id}/failures` can return more than 100 entries
+without a cursor. It lists failed attempts from up to 50 deliveries plus
+older failures. The counter charges 50 rows (51 points).
 
 These sizes apply only to authorized callers. See the
 [list inventory](list-pages.md) for input ranges and continuation fields.
@@ -1765,15 +1772,18 @@ during frequent refreshes within a single window. With refusal enabled,
 repeated Insights refreshes can reach 429, showing a hidden tab can restart
 a paused read early, and draft recovery can repeat the first page.
 
-**Investigating a signal.** Alert on increases in `flow.api.list_read.signals`
-and check the `list read signal` warning for the subject type, pages and
-requested rows. Each counter signals once per window while retained.
+**Investigating a signal.** Check the `list read signal` warning for the
+subject type, pages and requested rows. With telemetry enabled, alert on
+increases in `flow.api.list_read.signals`. Each counter signals once per
+window while retained.
 An authorized workspace request that crosses the signal threshold can record a
 `signal` action on `list_read` in that workspace. The audit uses the usual
 actor and IP settings and identifies directory sync by connection ID.
 One worker handles up to 32 pending batches, including the current one.
-Each batch has one second for workspace lookup, connection wait and writing.
-Flow logs the number of entries dropped when the queue fills or the worker stops.
+The worker sets a one-second deadline per batch. A database commit can
+run longer. The worker logs overflow counts between batches. Shutdown
+requests cancellation. When the active batch returns, the worker drops
+up to 31 waiting batches and logs the number of dropped entries.
 
 Redis coordination shares counters across servers. The list counter has a
 100 ms deadline and no retries. If counting fails, the list guard lets the

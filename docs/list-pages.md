@@ -38,7 +38,7 @@ sizes still apply.
 | `issues` | `limit`, `cursor` | 100 → 100 | Client uses issue records |
 | `issue-records/search-ids` | `limit`, `truncated` flag only | 20,000 → 20,000 for everyone, default 5,000 | — |
 | `issue-records/{id}/related` | Array without a cursor | 500 → 500 related IDs for everyone | One request |
-| `issue-records/{id}/history`, `issue-records/{id}/context` | Fixed per stream, `commentsCursor`, `activitiesCursor` | 100 → 100 each | Follows history cursors |
+| `issue-records/{id}/history`, `issue-records/{id}/context` | `commentsCursor`, `activitiesCursor` | 100 → 100 each for comments and activities | Follows history cursors |
 | `issue-records/{id}/similar` | `limit`, ranked results | 20 → 20 | 5 |
 | `release-ci/releases` | `limit`, recent results | 50 → 50 | — |
 | `projects` | `limit`, `cursor` | 100 → 100 | 1, 50, 100 |
@@ -59,12 +59,12 @@ sizes still apply.
 | `webhooks/{id}/deliveries` | `limit`, `cursor` | 100 → 100 | — |
 | `reviews` | `limit`, `cursor` from header | 100 → 100 | Follows header |
 | `coding/repositories`, `coding/environments/{id}/snapshots` | `limit`, repositories also take `cursor` | 100 → 100 | — |
-| `search`, `search/semantic` | `limit`, semantic search also takes `cursor` | 100 → 100 | Search 12 or 50, semantic 40 |
+| `search`, `search/semantic` | `limit`, semantic search also takes `cursor` | 100 → 100 | Search 12, 40 or 50, semantic 40 |
 | `dashboards`, `posts`, `feed`, `meetings` | `limit`, `cursor` | 100 → 100 | Default 30 |
 | `pulse/feed` | `limit`, `cursor` | 100 → 100 | 30 |
 | `workflows`, `workflow-runs`, `imports`, `exports`, `migrations` | `limit`, `cursor` from header | 100 → 100 | Default 50 |
 | `agent-tasks`, `agent-tasks/{id}` activities, `coding/sessions` | Fixed, activities use `after` | 100 → 100 | — |
-| `loops/{id}/runs`, `webhooks/{id}/failures`, `integrations/{provider}/chat/chats` | Fixed, chat uses `cursor` | 50 → 50 | — |
+| `loops/{id}/runs`, `integrations/{provider}/chat/chats` | Fixed, chat uses `cursor` | 50 → 50 | — |
 | `/internal/coding-runtime/inbox` | Fixed, `after` last sequence | 200 → 100 | Runner advances on each item |
 | `/internal/agent-runtime/runs/{id}/elicitations` | Fixed, `after` version | 20 → 20 | Agent worker watches by version |
 | `/scim/v2/{workspace}/Users`, `Groups` and POST searches at `Users/.search`, `Groups/.search`, `.search` | `count`, `startIndex` | 1,000 → 100, zero requests totals only | — |
@@ -75,18 +75,26 @@ contracts. Existing arrays with no paging parameters keep their response
 shape, including documents, releases, webhooks, updates without window mode
 and agent sessions without a cursor.
 
+**Exception.** `webhooks/{id}/failures` can return more than 100 entries
+without a cursor. It lists failed attempts from up to 50 deliveries plus
+older failures. The counter charges 50 rows (51 points).
+
 ID search uses 5,000 for missing limits and values outside 1–20,000.
-The list counter uses this same size rule. A trash request with a nonempty
-`resourceId` reads a single entry and costs no list points.
-A truncated response has no second page. Related issues are selected from
-the first 500 IDs before visibility checks. For audit paging, start with the
-connection. It scans up to 50,000 entries and orders timestamp ties by
-descending ID. The Settings array uses descending insertion sequence.
+The list counter uses this same size rule. A truncated response has no second
+page. A trash request with a nonempty `resourceId` reads a single entry and
+costs no list points.
+
+For each issue, `/related` takes the first 500 IDs before visibility checks.
+`/context` can also return up to 500 related issues from up to 1,000 IDs.
+
+For audit paging, start with the connection. It scans up to 50,000 entries
+and orders timestamp ties by descending ID. The Settings array uses descending insertion sequence.
 For loop events, continue with `after` set to the last `seq` until the array is empty.
 
-An Inbox refresh without recipient state reloads at most 500 rows. With
-recipient state it follows cursors to refill the loaded window in requests
-of up to 500 rows.
+Without recipient state, the Inbox refreshes up to 500 rows in the main
+list. With recipient state it follows cursors to refill the loaded window
+in requests of up to 500 rows. Either way, it can fetch and append one
+more linked notification by ID.
 
 ## SDK, tools and worker
 
@@ -110,7 +118,7 @@ records explicit worker requests. The 20 tools marked 250 → 100 still
 accept `limit` from 1 to 250. They return up to 100 results and supply
 `nextCursor` for continuation. `list_projects` accepts only 1–50.
 
-Label lists resume from the last returned label's position and ID, counting
+New label cursors resume from the last returned label's position and ID, counting
 archived labels when locating the position. If the anchor no longer matches,
 start again without a cursor. Older numeric cursors count active labels.
 
@@ -124,8 +132,11 @@ start again without a cursor. Older numeric cursors count active labels.
 | `get_agent_session` messages | 100 | 250 → 100 | — |
 | `list_issue_history`, `list_notifications` | 50 | 100 → 100 | — |
 | `list_agent_sessions` | Fixed task list | 100 → 100 | — |
-| `list_document_history`, `search_issues` | 20 | 50 → 50 | — |
-| `search_documents` | 10 | 25 → 25 | — |
+| `list_document_history` | 20 | 50 → 50 | — |
+
+`search_issues` (default 20, maximum 50) and `search_documents` (default 10,
+maximum 25) take `limit` and return ranked matches and a total. Neither
+accepts `cursor` or returns `nextCursor`.
 
 `list_cycles`, `list_issue_statuses` and `list_milestones` have no page-size
 parameter.
@@ -139,6 +150,10 @@ These additional list handlers have no caller-selected page size or page
 continuation. Old and new pagination limits are both inapplicable. Web,
 SDK, tool and worker callers pass no size for these forms. Provider-specific
 paths below use placeholders.
+
+GET requests to `auth/providers`, `oauth/installation-teams`,
+`issue-suggestions`, `search/filter-suggestions`, `/scim/v2/{workspace}/Schemas`
+and `/scim/v2/{workspace}/ResourceTypes` cost 101 points each.
 
 | Area | GET paths relative to `/api/` |
 | --- | --- |

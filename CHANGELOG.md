@@ -9,18 +9,20 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Flow checks up to five decoding passes before routing. Stored links can contain literal percent signs if every pass meets the [path rules](docs/configuration.md#request-paths). Invalid paths return HTTP 400 with `invalid_path`.
 - Browser preflights for attachment downloads accept the same stored filenames as GET requests.
-- High list volume signals by default in logs, metrics and best-effort workspace audits. Directory sync entries identify the connection.
+- By default, Flow logs a warning for high list volume and tries to record a workspace audit entry. Metrics require telemetry. Directory sync entries identify the connection.
 - List counts use the effective ID search limit and exclude single trash entries.
 - Administrators can enable list 429 responses with `server.listReads.refuse: true` in YAML or `config.file.server.listReads.refuse: true` in Helm. Hourly budgets are unchanged.
-- Browser retries after a list 429 wait the full server delay plus up to five seconds of random spread.
-- The TypeScript SDK exposes the list budget, remaining points and reset time on a 429.
+- After a list 429, an uninterrupted browser wait includes the full server delay plus up to five seconds of random delay. Hiding the Insights tab cancels the wait. Showing it can start a new read immediately.
+- The TypeScript SDK exposes the list budget, remaining points and reset time on a list 429.
 - REST connections return at most 100 rows and keep accepting their previous input ranges.
 - Browser sessions can still load 500 issue records per page. API keys and OAuth tokens receive up to 100.
 - Browser sessions keep 200-row project, initiative and document histories and 500-row notification pages. API keys and OAuth tokens receive up to 100 rows per page on these routes.
-- Related issues still cover up to 500 IDs. The plain audit list and loop run event list keep their 1,000-row ceilings. Issue ID search still defaults to 5,000 and returns up to 20,000 IDs with a truncation flag.
+- `/related` checks the first 500 IDs. `/context` can return 500 related issues from up to 1,000 IDs.
+- The plain audit list and loop run event list keep their 1,000-row ceilings. Issue ID search still defaults to 5,000 and returns up to 20,000 IDs with a truncation flag.
 - Drafts and change lists return up to 100 rows per page. Domain events keep their 500-entry pages.
-- REST cursors preserve repeated nodes in both directions. In the SDK, use `fetchPrevious()` to collect earlier pages.
-- Directory provisioning and paged MCP tools return at most 100 results per page. `list_projects` keeps its limit of 50. Label cursors keep their place when a label is archived.
+- One exception is the unpaged webhook failure list, which can exceed 100 entries.
+- New REST cursors preserve repeated nodes in both directions. In the SDK, use `fetchPrevious()` to collect earlier pages.
+- Directory provisioning and paged MCP tools return at most 100 results per page. `list_projects` keeps its limit of 50. New label cursors keep their place when a label is archived.
 - Coding runners receive up to 100 inbox items per poll.
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
