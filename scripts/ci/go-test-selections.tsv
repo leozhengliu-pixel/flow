@@ -1110,6 +1110,7 @@ dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild
 dialect	./cmd/server	TestIssueFrameCacheSharesActualVersion
 dialect	./cmd/server	TestIssueFrameSharesActualRevision
 dialect	./cmd/server	TestIssueFreshInboxConcurrentEdits
+dialect	./cmd/server	TestIssueFreshInboxPreferenceChange
 dialect	./cmd/server	TestIssueFreshInboxStatements
 dialect	./cmd/server	TestIssueGroupSecondPartRollback
 dialect	./cmd/server	TestIssueInboxGroupSelection
@@ -5540,6 +5541,7 @@ dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 mysql-capture	./cmd/server	TestIssueFreshInboxConcurrentEdits
+mysql-capture	./cmd/server	TestIssueFreshInboxPreferenceChange
 mysql-capture	./cmd/server	TestIssueFreshInboxStatements
 mysql-capture	./cmd/server	TestIssueStatusInboxBudget
 mysql-capture	./cmd/server	TestIssueStatusInboxStatements

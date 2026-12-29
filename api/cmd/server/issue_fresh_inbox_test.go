@@ -92,6 +92,7 @@ func TestIssueFreshInboxConcurrentEdits(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	checkStoredInboxChannels(t, p, subscribers, false)
 	want := slices.Clone(subscribers[1:])
 	slices.Sort(want)
 	p.statement = func(q string, args []any) {
@@ -133,18 +134,78 @@ func TestIssueFreshInboxConcurrentEdits(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	parents := map[string]string{}
+	checkDesktopInbox(t, p, ids, want)
+}
+
+func TestIssueFreshInboxPreferenceChange(t *testing.T) {
+	p := newIssueUpdatePeers(t)
+	client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, "Assignee", idgen.New("assignee-")+"@example.test", "member", "edit-private")
+	const id = "notice-preference"
+	p.seed(t, "edit-private", [2]string{id})
+
+	// Install the member and an explicit email preference before changing only email on the writer.
+	url := p.host.URL + "/api/notification-preferences"
+	prefs := authRequest[domain.NotificationPreferences](t, client, http.MethodGet, url, nil, p.workspace, http.StatusOK)
+	prefs.EmailFormat = "immediate"
+	prefs.Inbox.Enabled, prefs.Desktop.Enabled, prefs.Email.Enabled = true, true, true
+	authRequest[domain.NotificationPreferences](t, client, http.MethodPatch, url, prefs, p.workspace, http.StatusOK)
+	want := []string{user.ID}
+	checkStoredInboxChannels(t, p, want, true)
+	if err := p.installed.ReloadWorkspace(t.Context(), p.workspace); err != nil {
+		t.Fatal(err)
+	}
+	prefs.Email.Enabled = false
+	authRequest[domain.NotificationPreferences](t, client, http.MethodPatch, url, prefs, p.workspace, http.StatusOK)
+	checkStoredInboxChannels(t, p, want, false)
+	scope := store.MetadataRecordScope{Read: []store.RecordKey{{Kind: "notificationPreferences", ID: user.ID}}}
+	peer, ok, err := p.installed.WorkspaceMetadataScoped(t.Context(), p.workspace, scope)
+	installed := peer.NotificationPreferences[user.ID]
+	if err != nil || !ok || !installed.Email.Enabled || installed.EmailFormat != "immediate" {
+		t.Fatalf("expected peer to still have immediate email enabled, workspace=%t email=%t format=%q err=%v", ok, installed.Email.Enabled, installed.EmailFormat, err)
+	}
+	if w := p.patch(t, p.peer, p.admin, id, fmt.Sprintf(`{"assigneeId":%q}`, user.ID), nil); w.Code != http.StatusOK {
+		t.Fatalf("assignment status=%d", w.Code)
+	}
+	checkDesktopInbox(t, p, []string{id}, want)
+}
+
+func checkStoredInboxChannels(t *testing.T, p *issueUpdatePeers, users []string, email bool) {
+	t.Helper()
+	db := scaleDB{openOutageVerificationDB(t, p.config), p.config.Driver}
+	for _, user := range users {
+		var raw []byte
+		if err := db.QueryRow(`SELECT data FROM workspace_metadata_records WHERE workspace_key=? AND field='notificationPreferences' AND record_key=?`, p.workspace, user).Scan(&raw); err != nil {
+			t.Fatalf("stored preferences for %s: %v", user, err)
+		}
+		var prefs domain.NotificationPreferences
+		if err := json.Unmarshal(raw, &prefs); err != nil {
+			t.Fatal(err)
+		}
+		if prefs.UserID != user || !prefs.Inbox.Enabled || !prefs.Desktop.Enabled || prefs.Email.Enabled != email {
+			t.Fatalf("stored preferences for %s: user=%s inbox=%t desktop=%t email=%t, want email=%t", user, prefs.UserID, prefs.Inbox.Enabled, prefs.Desktop.Enabled, prefs.Email.Enabled, email)
+		}
+	}
+}
+
+func checkDesktopInbox(t *testing.T, p *issueUpdatePeers, ids, want []string) {
+	t.Helper()
+	type notice struct{ issue, recipient string }
+	parents := map[string]notice{}
 	for _, kind := range []string{"notification", "delivery"} {
 		got := map[string][]string{}
 		err := p.writer.WalkContentRecords(t.Context(), p.workspace, kind, func(resource string, raw json.RawMessage) error {
-			var row struct{ ID, NotificationID, RecipientID string }
+			var row struct{ ID, NotificationID, RecipientID, Channel string }
 			if err := json.Unmarshal(raw, &row); err != nil {
 				return err
 			}
 			if kind == "delivery" {
-				resource = parents[row.NotificationID]
+				parent, ok := parents[row.NotificationID]
+				if !ok || parent.recipient != row.RecipientID || row.Channel != "desktop" {
+					t.Errorf("delivery %s recipient=%s channel=%s, want notice %s recipient=%s channel=desktop", row.ID, row.RecipientID, row.Channel, row.NotificationID, parent.recipient)
+				}
+				resource = parent.issue
 			} else {
-				parents[row.ID] = resource
+				parents[row.ID] = notice{resource, row.RecipientID}
 			}
 			got[resource] = append(got[resource], row.RecipientID)
 			return nil
