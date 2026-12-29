@@ -75,6 +75,12 @@ func newReadCostFixture(t *testing.T, sparse bool) readCostFixture {
 			t.Fatalf("%s rows=%d want=%d", source, n, want)
 		}
 	}
+	if f.db.driver == "postgres" {
+		// Autovacuum may or may not have seen the seed rows. Compare plans
+		// with fresh statistics on every run.
+		_, err := f.db.ExecContext(ctx, "ANALYZE")
+		personalCheck(t, err)
+	}
 	rec, err := telemetry.New(telemetry.Options{Enabled: true, Interval: time.Hour})
 	personalCheck(t, err)
 	rec.Start()
