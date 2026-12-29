@@ -60,10 +60,15 @@ type candidateStatement struct {
 
 type candidateTraceKey struct{}
 type candidateTrace struct {
+	orderedKeys          func(driver.Rows) driver.Rows
+	omitSearchCatalog    bool
+	nullDocumentKeyAt    int
 	mu                   sync.Mutex
 	candidate, other     time.Duration
 	statements, captures int
 	statement            candidateStatement
+	// Optional request breakdown. Keep bound values out of the observer.
+	observe func(query string, elapsed time.Duration, statements, rows int)
 }
 
 type candidateConnector struct{ driver.Connector }
@@ -77,6 +82,8 @@ type candidateRows struct {
 	trace   *candidateTrace
 	elapsed time.Duration
 	match   bool
+	query   string
+	count   int
 }
 
 func (c candidateConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -116,7 +123,33 @@ func (c *candidateConn) Ping(ctx context.Context) error {
 }
 
 func (c *candidateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	start := time.Now()
+	tx, err := c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+	if err != nil || trace == nil || trace.observe == nil {
+		return tx, err
+	}
+	trace.observe("BEGIN", time.Since(start), 0, 0)
+	return &candidateTx{tx, trace}, nil
+}
+
+type candidateTx struct {
+	driver.Tx
+	trace *candidateTrace
+}
+
+func (tx *candidateTx) Rollback() error {
+	start := time.Now()
+	err := tx.Tx.Rollback()
+	tx.trace.observe("ROLLBACK", time.Since(start), 0, 0)
+	return err
+}
+
+func (tx *candidateTx) Commit() error {
+	start := time.Now()
+	err := tx.Tx.Commit()
+	tx.trace.observe("COMMIT", time.Since(start), 0, 0)
+	return err
 }
 
 func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
@@ -124,7 +157,16 @@ func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	return exec.ExecContext(ctx, q, args)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if trace == nil || trace.observe == nil {
+		return exec.ExecContext(ctx, q, args)
+	}
+	start := time.Now()
+	result, err := exec.ExecContext(ctx, q, args)
+	if err == nil {
+		trace.observe(q, time.Since(start), 1, 0)
+	}
+	return result, err
 }
 
 func (c *candidateConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -161,8 +203,22 @@ func (c *candidateConn) PrepareContext(ctx context.Context, q string) (driver.St
 	if err != nil || trace == nil {
 		return stmt, err
 	}
-	trace.add(candidateProjection(q), time.Since(start))
+	if trace.observe != nil {
+		trace.observe(q, time.Since(start), 0, 0)
+	} else {
+		trace.add(candidateProjection(q), time.Since(start))
+	}
 	return &candidateStmt{stmt, q}, nil
+}
+
+func (s *candidateStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	start := time.Now()
+	result, err := s.Stmt.(driver.StmtExecContext).ExecContext(ctx, args)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if err == nil && trace != nil && trace.observe != nil {
+		trace.observe(s.query, time.Since(start), 1, 0)
+	}
+	return result, err
 }
 
 func (s *candidateStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -181,6 +237,12 @@ func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Tim
 	if err != nil || m == nil {
 		return rows, err
 	}
+	if m.orderedKeys != nil && strings.Contains(q, "metadata_catalog) matching_records") && strings.HasSuffix(q, " LIMIT 4096") {
+		return m.orderedKeys(rows), nil
+	}
+	if m.observe != nil || m.nullDocumentKeyAt > 0 || m.omitSearchCatalog {
+		return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, query: q}, nil
+	}
 	match := candidateProjection(q)
 	m.mu.Lock()
 	m.statements++
@@ -192,7 +254,7 @@ func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Tim
 		}
 	}
 	m.mu.Unlock()
-	return &candidateRows{rows, m, elapsed, match}, nil
+	return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, match: match}, nil
 }
 
 func (m *candidateTrace) add(match bool, elapsed time.Duration) {
@@ -209,12 +271,29 @@ func (r *candidateRows) Next(dest []driver.Value) error {
 	start := time.Now()
 	err := r.Rows.Next(dest)
 	r.elapsed += time.Since(start)
+	if err == nil {
+		r.count++
+		if r.trace.omitSearchCatalog && strings.Contains(r.query, "field FROM metadata_catalog_collections WHERE workspace_key=") {
+			dest[0] = "incomplete"
+		}
+		if r.trace.nullDocumentKeyAt > 0 && strings.Contains(r.query, "metadata_catalog) matching_records") && strings.Contains(r.query, " AS sort_value") {
+			r.trace.nullDocumentKeyAt--
+			if r.trace.nullDocumentKeyAt == 0 {
+				dest[0] = nil
+			}
+		}
+	}
 	return err
 }
 
 func (r *candidateRows) Close() error {
 	start := time.Now()
 	err := r.Rows.Close()
-	r.trace.add(r.match, r.elapsed+time.Since(start))
+	r.elapsed += time.Since(start)
+	if r.trace.observe != nil {
+		r.trace.observe(r.query, r.elapsed, 1, r.count)
+	} else {
+		r.trace.add(r.match, r.elapsed)
+	}
 	return err
 }

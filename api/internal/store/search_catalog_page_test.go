@@ -118,7 +118,7 @@ func searchCatalogPageSelection(statement string) (string, bool) {
 	}
 	start := strings.Index(statement, "SELECT record_key,")
 	end := len(statement)
-	for _, marker := range []string{") p JOIN", ") SELECT p.record_key"} {
+	for _, marker := range []string{") p JOIN", ") p CROSS JOIN", ") SELECT p.record_key"} {
 		if i := strings.Index(statement, marker); i > start && i < end {
 			end = i
 		}
