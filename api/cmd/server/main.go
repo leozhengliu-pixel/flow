@@ -4559,12 +4559,12 @@ func (s *server) deleteInitiativeUpdate(w http.ResponseWriter, r *http.Request) 
 		removed.Snapshot = nil
 		payload.Child.Entity = removed
 		updates = slices.Delete(updates, index, index+1)
-		sortInitiativeUpdates(updates)
 		data.InitiativeUpdates[id] = updates
 		if !suppliedHealth {
 			return nil
 		}
 		if len(updates) > 0 {
+			sortInitiativeUpdates(updates)
 			initiative.Health = updates[0].Health
 			initiative.UpdatedAt = updates[0].CreatedAt
 			return nil
@@ -5211,10 +5211,10 @@ func (s *server) deleteProjectUpdate(w http.ResponseWriter, r *http.Request) {
 		removed.Snapshot = nil // stored for diffs only
 		payload.Child.Entity = removed
 		remaining := slices.Delete(updates, index, index+1)
-		sortProjectUpdates(remaining)
 		data.ProjectUpdates[projectID] = remaining
 		if suppliedHealth {
 			if len(remaining) > 0 {
+				sortProjectUpdates(remaining)
 				project.Health = remaining[0].Health
 				project.UpdatedAt = remaining[0].CreatedAt
 			} else {

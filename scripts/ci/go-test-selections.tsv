@@ -919,6 +919,7 @@ dialect	./cmd/server	TestHTTPCreateRetryAfterPreflight
 dialect	./cmd/server	TestHTTPCreateRetryAfterTemplateLookup
 dialect	./cmd/server	TestHarnessWaitsForWebhookWrite
 dialect	./cmd/server	TestHealthAfterPostBehindImportedClock
+dialect	./cmd/server	TestHealthAfterReorderedEdit
 dialect	./cmd/server	TestHistoryAndPulseRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHistorySummaryBehindPeer

@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - In new background agent replies, Undo stays with the reply that made the change, even after approval. When replaying saved tool results, Flow keeps the result and omits the Undo card if it can’t decode the saved change. Replies already saved by an older server during an upgrade keep their existing cards.
 - Changing an issue’s status can reuse unread Inbox notifications and save them with their deliveries in batches. When memory is tight, Flow can release copies of related issues and read notifications individually.
-- Imported project and initiative updates appear newest first. If you delete the post that set the current health, Flow restores health from the newest remaining post or clears it if none remain. Deleting other posts leaves health alone.
+- Flow sorts project and initiative updates newest first on import. Deleting the post that set the current health restores health from the newest remaining post or clears it if none remain. Deleting another post preserves the current health and the order of the remaining posts.
 - On MySQL, Flow searches once per page for rule-based triage suggestions and reuses the matches to load issue details.
 - Loading more Inbox notifications skips the unread count. Refreshing still updates the badge.
 - MySQL can use the label index for the first page of an ungrouped workspace list filtered by one label.

@@ -177,3 +177,41 @@ func TestHealthAfterPostBehindImportedClock(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthAfterReorderedEdit(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws := f.data.Workspace.URLKey
+	ahead := time.Now().UTC().Add(time.Hour)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.update_history", "", nil, func(d *domain.Bootstrap) error {
+		d.Projects = append(d.Projects, domain.Project{ID: "edited", Name: "Edited", TeamIDs: []string{d.Teams[0].ID}, Status: d.ProjectStatuses[0], Health: "offTrack", UpdatedAt: ahead})
+		d.Initiatives = append(d.Initiatives, domain.Initiative{ID: "edited", Name: "Edited", Status: "active", Health: "offTrack", UpdatedAt: ahead})
+		d.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+		d.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
+		for i, id := range []string{"ahead", "older"} {
+			at := ahead.Add(-time.Duration(2*i) * time.Hour)
+			d.ProjectUpdates["edited"] = append(d.ProjectUpdates["edited"], domain.ProjectUpdate{ID: "p-" + id, ProjectID: "edited", Body: id, Health: "offTrack", CreatedAt: at, User: d.Viewer})
+			d.InitiativeUpdates["edited"] = append(d.InitiativeUpdates["edited"], domain.InitiativeUpdate{ID: "i-" + id, InitiativeID: "edited", Body: id, Health: "offTrack", CreatedAt: at, User: d.Viewer})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"project", "initiative"} {
+		t.Run(kind, func(t *testing.T) {
+			url := f.host.URL + "/api/" + kind + "s/edited"
+			updates := url + "/updates"
+			local := authRequest[struct{ ID string }](t, f.admin, http.MethodPost, updates, map[string]string{"body": "Local", "health": "onTrack"}, ws, http.StatusCreated)
+			edited := authRequest[struct{ EditedAt *time.Time }](t, f.admin, http.MethodPatch, updates+"/"+local.ID, map[string]string{"health": "atRisk"}, ws, http.StatusOK)
+			authRequest[any](t, f.admin, http.MethodDelete, updates+"/"+kind[:1]+"-older", nil, ws, http.StatusNoContent)
+			before := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if edited.EditedAt == nil || before.Health != "atRisk" || !before.UpdatedAt.Equal(*edited.EditedAt) {
+				t.Fatalf("expected edited health, got %+v", before)
+			}
+			authRequest[any](t, f.admin, http.MethodDelete, updates+"/"+local.ID, nil, ws, http.StatusNoContent)
+			got := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if got.Health != "offTrack" || !got.UpdatedAt.Equal(ahead) {
+				t.Fatalf("expected remaining imported health, got %+v", got)
+			}
+		})
+	}
+}
