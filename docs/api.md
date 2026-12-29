@@ -89,12 +89,17 @@ Lists are Relay-style connections:
 
 | Parameter | Meaning |
 | --- | --- |
-| `first` (alias `limit`) | Page size forward, 1-250, default 50 |
+| `first` (alias `limit`) | Requested rows forward, 1-250, default 50 |
 | `after` (alias `cursor`) | Continue after `pageInfo.endCursor` |
 | `last` / `before` | Page backward from `pageInfo.startCursor` |
 | `orderBy` | `createdAt` (default) or `updatedAt`; newest first |
 | `includeArchived` | Include archived resources (default `false`) |
 | `filter` | Filter object, see below |
+
+Connection pages return at most 100 nodes. The server accepts `first` and
+`last` up to 250 for compatibility, except issue connections which accept
+up to 100. Larger inputs return 400. Use `hasNextPage` or `hasPreviousPage`
+even when the response contains fewer rows than requested.
 
 Treat cursors as opaque. Keep the same filters and ordering between pages.
 New records can appear as you page. If a record’s sort key or membership in
@@ -152,7 +157,9 @@ does not select a connection. Use `last` without `before` for the final page.
 Add `includeTotal=true` for `totalCount`.
 
 Otherwise the response is `{items, hasMore, nextCursor, total}`. Page forward
-with `limit` (default 100, capped at 500) and `cursor`. The default order is
+with `limit` (default 100) and `cursor`. Browser sessions can receive up to
+500 issues per page. API keys and OAuth tokens receive at most 100.
+The default order is
 `sort=sortOrder&direction=asc`. Without `includeTotal=true`, `total` is -1.
 With `nested=true`, the page size applies to top-level items. Up to 1,000 matching
 sub-issues appear separately in `descendants`. Check `descendantsTruncated` for
@@ -182,8 +189,8 @@ are returned.
 uses project visibility and the credential's team grant. For a project spanning
 teams outside a selected-team API key's grant, all five series are empty.
 The optional `from` and `to` parameters are inclusive UTC dates (`YYYY-MM-DD`).
-Each response contains up to `limit` samples per series (default and maximum
-256), newest page first with samples in ascending date order. When `before`
+The server accepts `limit` from 1 to 256 and returns at most 100 samples
+per series (default 100), newest page first with samples in ascending date order. When `before`
 is returned, pass it back with the same date range to fetch the preceding page.
 
 Workspace bootstrap responses omit `issueCountHistory`, `scopeHistory`,
@@ -559,7 +566,7 @@ arrays of selected strings. When saving the same issue template, omitting
 them. The existing 2 MiB request limit includes metadata.
 `GET /api/drafts` returns a page of the owner's drafts. Pass the
 `X-Next-Cursor` response header as `cursor` until the header is absent.
-A page holds up to 1,000 drafts and 4 MiB. A single draft above 4 MiB
+A page holds up to 100 drafts and 4 MiB. A single draft above 4 MiB
 stops the list with HTTP 400.
 The owner's personal export includes saved form answers. Reload older browser
 tabs before editing or submitting a draft. Older editors cannot show saved
@@ -568,7 +575,7 @@ answers or include them in a new issue.
 ### Agent chat history
 
 The web app starts with `GET /api/agent/sessions?cursor=` and follows
-`nextCursor` until it is empty. Each page contains up to 200 active chats
+`nextCursor` until it is empty. Each page contains up to 100 active chats
 for the viewer, most recently updated first. If an item has
 `messagesOmitted: true`, fetch `GET /api/agent/sessions/{id}` to read it.
 Omitting the `cursor` parameter returns an array of all active chats in
@@ -849,7 +856,7 @@ configuration guide).
 (RFC 3339, `YYYY-MM-DD` or durations such as `-P7D`), plus a `filter` object
 over `id`, `type`, `action`, `resourceType`, `resourceId`, `actor`,
 `actorType`, `ip`, `result` and `createdAt`. Without pagination arguments it
-returns the newest 1,000 matching entries; with `first`/`after` it returns a
+returns the newest 100 matching entries. With `first`/`after` it returns a
 connection, and `format=csv` downloads the matching entries as CSV. Paging,
 CSV and the `type`/`actorEmail`/`filter` parameters read at most the newest
 50,000 entries that match the other parameters; use `since`/`until` to reach

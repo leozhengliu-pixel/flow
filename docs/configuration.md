@@ -1675,6 +1675,21 @@ text. Set `FLOW_CONNECTOR_SECRET_KEY` before upgrading:
 Losing every key that encrypted a value makes it unreadable: integrations and
 accounts must be connected again and signing secrets rotated.
 
+## List page sizes
+
+List pages return at most 100 rows, or fewer where an endpoint has a
+smaller limit. Follow the cursor even on a short page. The two exceptions
+keep large reads to one request per 500 rows instead of five.
+
+| Endpoint | Who can receive larger pages | Maximum | Purpose |
+| --- | --- | ---: | --- |
+| `GET /api/issue-records` with `limit` and optional `cursor` | Browser session, outside connection mode | 500 | Insights and scoped issue reads |
+| `GET /api/events` | All authorized callers, including API keys and OAuth tokens | 500 | Domain event consumers |
+
+History pages have cursors and use the ordinary limit. See the
+[list inventory](list-pages.md) for input ranges and continuation fields.
+Page sizes are fixed in code. Changing an hourly budget leaves them unchanged.
+
 ## API rate limits
 
 Public API requests are rate limited per credential subject with leaky
@@ -1891,7 +1906,7 @@ Flow implements SCIM 2.0 (RFC 7643/7644) for user and group provisioning.
   scan at most 100,000 users (`tooMany` beyond that). Invalid filters return
   400 `invalidFilter`.
 - **Paging and projection:** `startIndex` (1-based) and `count` (default 100,
-  maximum 1000, `0` returns only `totalResults`) apply to Users and Groups.
+  maximum 100, `0` returns only `totalResults`) apply to Users and Groups.
   `attributes` and `excludedAttributes` (for example
   `excludedAttributes=members`) are honoured on reads and writes.
 - **PATCH:** `op` is case-insensitive (`Add`, `Replace`, `Remove`); `replace`

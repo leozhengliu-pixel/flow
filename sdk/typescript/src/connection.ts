@@ -4,11 +4,11 @@ export type { PageInfo }
 
 /** Pagination arguments shared by every list. */
 export interface PageArgs {
-  /** Page size counting forward (1-250, default 50). */
+  /** Requested rows forward (1-250, default 50). Each response contains at most 100. */
   first?: number
   /** Continue after this cursor (`pageInfo.endCursor`). */
   after?: string
-  /** Page size counting backward. */
+  /** Requested rows backward. Each response contains at most 100. */
   last?: number
   /** Continue backward from this cursor (`pageInfo.startCursor`). */
   before?: string

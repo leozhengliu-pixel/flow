@@ -101,11 +101,11 @@ import type { ApiTransport, RequestOptions } from '../http.js'
 
 /** Query parameters of `GET /api/attachments`. */
 export interface GetAttachmentsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -131,11 +131,11 @@ export interface GetAttachmentsIdRequest {
 
 /** Query parameters of `GET /api/comments`. */
 export interface GetCommentsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -159,11 +159,11 @@ export interface GetCommentsRequest {
 
 /** Query parameters of `GET /api/customer-requests`. */
 export interface GetCustomerRequestsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -196,11 +196,11 @@ export interface PatchCustomerRequestsIdRequest {
 
 /** Query parameters of `GET /api/customers`. */
 export interface GetCustomersQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -245,11 +245,11 @@ export interface PatchCustomersIdRequest {
 
 /** Query parameters of `GET /api/cycles`. */
 export interface GetCyclesQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -286,11 +286,11 @@ export interface GetDocumentTemplatesRequest {
 
 /** Query parameters of `GET /api/documents`. */
 export interface GetDocumentsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -413,11 +413,11 @@ export interface PutFilesUploadsTokenRequest {
 
 /** Query parameters of `GET /api/initiatives`. */
 export interface GetInitiativesQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -479,11 +479,11 @@ export interface PatchInitiativesIdUpdatesUpdateIdRequest {
 
 /** Query parameters of `GET /api/issue-labels`. */
 export interface GetIssueLabelsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -525,7 +525,7 @@ export interface GetIssueRecordsQuery {
   includeArchived?: boolean
   /** Filter tree (JSON), see IssueFilter. */
   filter?: IssueFilter
-  /** Legacy page size (1-500, default 100), or an alias of first in connection form (1-100). */
+  /** Legacy page size (default 100, maximum 100 for credentials or 500 for browser sessions). Alias of first in connection form (1-100). */
   limit?: number
   /** Legacy continuation token (nextCursor), or an alias of after in connection form. */
   cursor?: string
@@ -562,7 +562,7 @@ export interface GetIssueRecordsLegacyQuery {
   includeArchived?: boolean
   /** Filter tree (JSON), see IssueFilter. */
   filter?: IssueFilter
-  /** Legacy page size (1-500, default 100), or an alias of first in connection form (1-100). */
+  /** Legacy page size (default 100, maximum 100 for credentials or 500 for browser sessions). Alias of first in connection form (1-100). */
   limit?: number
   /** Legacy continuation token (nextCursor), or an alias of after in connection form. */
   cursor?: string
@@ -764,11 +764,11 @@ export interface PostOauthApplicationsManifestValidateRequest {
 
 /** Query parameters of `GET /api/project-milestones`. */
 export interface GetProjectMilestonesQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -789,11 +789,11 @@ export interface GetProjectMilestonesRequest {
 
 /** Query parameters of `GET /api/projects`. */
 export interface GetProjectsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -897,7 +897,7 @@ export interface GetProjectsIdProgressHistoryQuery {
   to?: string
   /** UTC date of the exclusive upper bound (YYYY-MM-DD). */
   before?: string
-  /** Maximum samples per series. Default and maximum 256. */
+  /** Requested samples per series (1-256). Defaults to 100 and returns at most 100. Follow before for earlier samples. */
   limit?: number
 }
 
@@ -931,11 +931,11 @@ export interface PatchProjectsIdUpdatesUpdateIdRequest {
 
 /** Query parameters of `GET /api/releases`. */
 export interface GetReleasesQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -973,11 +973,11 @@ export interface GetReleasesLegacyRequest {
 
 /** Query parameters of `GET /api/teams`. */
 export interface GetTeamsQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -1032,11 +1032,11 @@ export interface PostTeamsIdMembersSyncRequest {
 
 /** Query parameters of `GET /api/users`. */
 export interface GetUsersQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -1062,11 +1062,11 @@ export interface GetUsersIdRequest {
 
 /** Query parameters of `GET /api/webhooks`. */
 export interface GetWebhooksQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -1165,11 +1165,11 @@ export interface PostWebhooksIdTestRequest {
 
 /** Query parameters of `GET /api/workflow-states`. */
 export interface GetWorkflowStatesQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -1195,11 +1195,11 @@ export interface GetWorkflowStatesIdRequest {
 
 /** Query parameters of `GET /api/workspace/audit-log`. */
 export interface GetWorkspaceAuditLogQuery {
-  /** Page size counting forward from `after` (1-250, default 50). Alias: limit. */
+  /** Requested rows after `after` (1-250, default 50). Returns at most 100. Alias: limit. */
   first?: number
   /** Return nodes after this cursor (pageInfo.endCursor). Alias: cursor. */
   after?: string
-  /** Page size counting backward from `before` (1-250). */
+  /** Requested rows before `before` (1-250). Returns at most 100. */
   last?: number
   /** Return nodes before this cursor (pageInfo.startCursor). */
   before?: string
@@ -1715,7 +1715,7 @@ export class FlowApi {
   /**
    * `GET /api/issue-records`
    * Query issues
-   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
+   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` and `cursor`. The default is 100. Browser sessions can receive up to 500 items per page. Other callers receive at most 100. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
    * Returns the connection form; `getIssueRecordsLegacy` returns the original response.
    */
   getIssueRecords(request?: GetIssueRecordsRequest, options?: RequestOptions): Promise<IssueConnection> {
@@ -1725,7 +1725,7 @@ export class FlowApi {
   /**
    * `GET /api/issue-records`
    * Query issues
-   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` (1-500, default 100) and `cursor`. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
+   * Without connection arguments, the response is {items, hasMore, nextCursor, total}. Page forward with `limit` and `cursor`. The default is 100. Browser sessions can receive up to 500 items per page. Other callers receive at most 100. Passing `first`, `last`, `after`, `before`, `orderBy` or `connection=1` returns a connection. Set the page size with `first` or `last` (1-100, default 50). Use pageInfo.endCursor with `first` and `after` to page forward, or pageInfo.startCursor with `last` and `before` to page backward. `last` alone returns the final page. Connections default to createdAt, newest first. Cursors are bound to the original filter and ordering.
    * Returns the original response (no pagination arguments); `getIssueRecords` returns the connection form.
    */
   getIssueRecordsLegacy(request?: GetIssueRecordsLegacyRequest, options?: RequestOptions): Promise<IssueRecordPage> {
@@ -2400,7 +2400,7 @@ export class FlowApi {
   /**
    * `GET /api/workspace/audit-log`
    * List audit log entries
-   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 1,000 matching entries.
+   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 100 matching entries.
    * Returns the connection form; `getWorkspaceAuditLogLegacy` returns the original response.
    */
   getWorkspaceAuditLog(request?: GetWorkspaceAuditLogRequest, options?: RequestOptions): Promise<AuditLogEntryConnection> {
@@ -2410,7 +2410,7 @@ export class FlowApi {
   /**
    * `GET /api/workspace/audit-log`
    * List audit log entries
-   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 1,000 matching entries.
+   * Admins. Filters: type (resourceType.action or action), actorId (the user, or the API key, OAuth client or SCIM token that acted), actorEmail, resourceType, resourceId, ip, since, until, or a filter object. Connection with pagination arguments; format=csv downloads the matching entries as CSV; otherwise an array of the newest 100 matching entries.
    * Returns the original response (no pagination arguments); `getWorkspaceAuditLog` returns the connection form.
    */
   getWorkspaceAuditLogLegacy(request?: GetWorkspaceAuditLogLegacyRequest, options?: RequestOptions): Promise<AuditLogEntry[]> {

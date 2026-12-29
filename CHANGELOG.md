@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- REST connections return at most 100 rows and keep accepting their previous input ranges.
+- Browser sessions can still load 500 issue records per page. API keys and OAuth tokens receive up to 100.
+- Notifications, related issues, histories, drafts and the audit log use pages of up to 100 rows. The browser follows their cursors.
+- Issue ID search returns up to 100 matches and flags additional results.
+- Change lists and loop run event pages return up to 100 entries. The domain event feed keeps its 500-entry pages.
+- Directory provisioning and paged MCP tools return at most 100 results per page.
+- Coding runners receive up to 100 inbox items per poll.
+
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
