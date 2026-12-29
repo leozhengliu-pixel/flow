@@ -217,3 +217,22 @@ func TestIssueBatchLabelReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestIssueBatchLabelLimit(t *testing.T) {
+	f, ids, labels := batchLabelFixture(t, 1000, 1600)
+	update := domain.IssueUpdateInput{LabelIDs: &labels}
+	payload := &issueBatchPayload{BatchIssueUpdateInput: domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update}}
+	ctx, closeReads := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), f.viewer))
+	defer closeReads()
+	ctx = store.ContextWithIssueBatchUpdate(store.WithIssueRecordMutations(ctx, ids...), update)
+	base := f.repository.MetadataWorkUsedForTesting()
+	err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "issue.batch_updated", "issue_batch_labels", payload, func(*domain.Bootstrap) error {
+		return errors.New("reached callback for an oversized label replacement")
+	})
+	if !errors.Is(err, store.ErrMetadataWorkBudget) {
+		t.Fatalf("expected work budget refusal before callback, got %v", err)
+	}
+	if held := f.repository.MetadataWorkUsedForTesting() - base; held != 0 {
+		t.Fatalf("retained %d bytes after refusal", held)
+	}
+}
