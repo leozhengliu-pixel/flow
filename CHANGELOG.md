@@ -7,9 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- On the Agent page, an unsent message edit stays in its original chat while the page is open. You can write a new message in another chat.
 - If Flow refuses a new message before the reply starts, its text reappears unless you’re editing another message.
-- Before the reply starts, a failed send or a click on Stop leaves your edit in place. You can retry in the original chat. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
+- Before the reply starts, a failed send or a click on Stop leaves your edit in place. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
 - Press Stop during startup to type again immediately. Flow cancels an unsent message. If the message has gone out, Flow waits up to 30 seconds for the reply ID. If it arrives, Flow asks to stop that reply in the original workspace, even if you’ve switched chats.
 - When an agent reply ends, focus returns to the message field if it’s still on Send or no control has focus. A tooltip won’t block this. Open menus, dialogs and other focused controls keep focus.
 - Coding sessions remember your 512 most recent expand and collapse choices. Reloading the page, signing out or switching accounts clears these choices.
