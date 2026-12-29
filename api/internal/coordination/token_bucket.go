@@ -56,7 +56,7 @@ func (r *Redis) CountList(ctx context.Context, keys []string, rows int64, _ time
 	for i, key := range keys {
 		keys[i] = r.key("bucket", "{list}:"+hash(key))
 	}
-	return r.client.Eval(ctx, `
+	return r.listClient.Eval(ctx, `
 local counts = {}
 for _, key in ipairs(KEYS) do
   table.insert(counts, redis.call('HINCRBY', key, 'pages', 1))
