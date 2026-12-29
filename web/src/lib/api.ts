@@ -579,8 +579,8 @@ export function listIssueRecords(filters: IssueQueryInput = {}, signal?: AbortSi
     if (value === undefined) continue
     params.set(key, key === 'filter' || key === 'groupCases' ? JSON.stringify(value) : Array.isArray(value) ? value.join(',') : String(value))
   }
-  const workspace = workspaceKey || currentWorkspaceKey()
-  const read = () => request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspace ? { headers: { 'X-Workspace-Key': workspace } } : {}) })
+  const send = workspaceRequest(workspaceKey || currentWorkspaceKey())
+  const read = () => send<IssueQueryPage>(`/api/issue-records?${params}`, { signal })
   const page = read()
   // Pickers and ID refreshes consume one window. Pagers pass cursor even on their first read and cache each page separately.
   const target = Math.min(filters.limit ?? 0, 500)
