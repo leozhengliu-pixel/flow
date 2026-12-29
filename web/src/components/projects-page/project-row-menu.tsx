@@ -18,7 +18,7 @@ import { toggleGroupedLabelIds } from '@/lib/labels'
 import { personMatchesQuery } from '@/lib/people'
 import { usePeopleDirectory } from '@/components/property/people-context'
 import { directoryPerson } from '@/lib/people'
-import { PULSE_EVENT, usePulseSubscription } from '@/lib/pulse-subscriptions'
+import { PULSE_EVENT, sessionPulseChoice, usePulseSubscription } from '@/lib/pulse-subscriptions'
 import { ProjectDatePicker } from './project-target-date-picker'
 import { ProjectStatusGlyph, type ProjectPropertyOption } from './project-property-picker'
 import type { ProjectAction, ProjectMenuIntegration, ProjectPageItem, ProjectProperty } from './projects-data-view'
@@ -99,7 +99,7 @@ function ProjectRowMenuContent({ project, options, integration, manualOrdering, 
     const next = new Set([...events].filter(event => event !== PULSE_EVENT))
     if (next.has(id)) next.delete(id); else next.add(id)
     // Inbox events keep the record's explicit Pulse subscribe so writing them never undoes it.
-    const keepPulse = pulse.explicitChoice() ?? events.has(PULSE_EVENT)
+    const keepPulse = (sessionPulseChoice('project', project.id) ?? events.has(PULSE_EVENT)) === true
     void integration?.onSubscriptionEventsChange(project.id, keepPulse ? [...next, PULSE_EVENT] : [...next])
   }
   const url = project.href ? new URL(project.href, window.location.origin).href : window.location.href

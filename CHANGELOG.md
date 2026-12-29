@@ -12,7 +12,6 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - While composing Chinese, Japanese or Korean text, you can navigate and confirm suggestions or press Escape without selecting a menu item, closing a dialog or submitting a draft.
 - When an agent reply finishes, focus returns to the composer if it’s still on Send or nowhere, even with a tooltip visible. Open menus, dialogs and other focused controls keep focus.
 - Opening a searchable menu with the keyboard puts focus in its filter, including Owner and Status in Customers. Confirming Chinese text in dropdown filters or phone Document options leaves the selection unchanged.
-- An open project notification menu follows changes to your Pulse preference and shows your selection while saving. If the bell fails to save, it respects newer confirmations. Changing Inbox notifications in either project header menu preserves your saved Pulse choice.
 - If a refresh and its first retry both fail, the loop list and loop details now offer Retry while keeping the last known data visible.
 - Opening a review loads saved tables and callouts without the editing controls.
 - Wide tables in saved comments fit the printed page.
