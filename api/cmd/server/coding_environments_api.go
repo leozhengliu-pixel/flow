@@ -10,6 +10,7 @@ package main
 // Secrets are write-only: responses list names, never values.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -391,6 +392,16 @@ func (s *server) codingSnapshotHash(ctx context.Context, environment domain.Codi
 // ---------------------------------------------------------------------------
 // Web routes
 
+func repositoryPage(r *http.Request) (string, int) {
+	query := r.URL.Query()
+	kind := cmp.Or(strings.ToLower(strings.TrimSpace(query.Get("codeHost"))), domain.CodeHostGitHub)
+	_, limit := pageRequest(r)
+	if kind == domain.CodeHostGitHub && intFromAny(query.Get("limit")) <= 0 {
+		limit = maxPageSize
+	}
+	return kind, limit
+}
+
 // listCodingRepositories serves the environment editor's repository picker.
 func (s *server) listCodingRepositories(w http.ResponseWriter, r *http.Request) {
 	request, ok := s.codingEnvironmentAccess(w, r)
@@ -398,10 +409,7 @@ func (s *server) listCodingRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := r.URL.Query()
-	kind := strings.ToLower(strings.TrimSpace(query.Get("codeHost")))
-	if kind == "" {
-		kind = domain.CodeHostGitHub
-	}
+	kind, limit := repositoryPage(r)
 	var host codehost.Host
 	if s.coding != nil {
 		host = s.coding.hosts[kind]
@@ -410,8 +418,7 @@ func (s *server) listCodingRepositories(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "codeHost must be github or gitlab")
 		return
 	}
-	limit, _ := strconv.Atoi(query.Get("limit"))
-	page, err := host.ListRepositories(r.Context(), request.workspace, codehost.ListOptions{HostName: query.Get("hostName"), Query: query.Get("q"), Cursor: query.Get("cursor"), Limit: listPageSize(r, max(limit, 0))})
+	page, err := host.ListRepositories(r.Context(), request.workspace, codehost.ListOptions{HostName: query.Get("hostName"), Query: query.Get("q"), Cursor: query.Get("cursor"), Limit: limit})
 	if err != nil {
 		switch {
 		case errors.Is(err, codehost.ErrNotImplemented):

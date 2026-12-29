@@ -384,6 +384,8 @@ func listReadRows(r *http.Request) int {
 	path := r.URL.Path
 	if mux, ok := r.Context().Value(coldAuthorizationMuxKey{}).(*http.ServeMux); ok {
 		_, pattern := mux.Handler(r)
+		r = r.WithContext(r.Context())
+		r.Pattern = pattern
 		path = strings.TrimPrefix(pattern, "GET ")
 	}
 	route := strings.TrimPrefix(path, "/api/")
@@ -392,7 +394,7 @@ func listReadRows(r *http.Request) int {
 	case provider + "/links", provider + "/remote/projects", provider + "/remote/projects/{projectId}/statuses", "integrations/" + provider + "/available-installations",
 		"issue-records/{id}/related", "issue-records/{id}/history", "issue-records/{id}/context", "issue-records/groups", "drafts", "agent/sessions", "loops/{id}/runs/{runId}/events", "agent-tasks", "agent-tasks/{id}", "coding/sessions",
 		"auth/providers", "account/code-host-accounts", "account/connections", "account/data-exports", "account/identities", "account/passkeys", "account/sessions", "api-keys", "application-installations", "application-policies", "identity-providers", "scim/tokens",
-		"oauth/authorized-applications", "oauth-applications", "oauth-applications/{id}/failures", "oauth-applications/{id}/installs", "oauth-applications/{id}/sync-groups", "workspace/agent-feedback", "workspace/audit-log/types", "workspaces/{workspaceKey}/deleted-teams",
+		"oauth/installation-teams", "oauth/authorized-applications", "oauth-applications", "oauth-applications/{id}/failures", "oauth-applications/{id}/installs", "oauth-applications/{id}/sync-groups", "workspace/agent-feedback", "workspace/audit-log/types", "workspaces/{workspaceKey}/deleted-teams",
 		"notification-deliveries", "push-subscriptions", "customer-taxonomy", "teams/{id}/default-favorites", "teams/{id}/email-intake-addresses", "teams/{id}/labels", "teams/{id}/members", "teams/{id}/recurring-issues", "teams/{id}/resources", "teams/{id}/states", "teams/{id}/templates", "teams/{id}/triage-responsibilities", "teams/{id}/triage-rules",
 		"labels", "issue-templates", "issues/{id}/comment-actions", "issues/{id}/permissions", "issues/{id}/suggestions", "issue-records/{id}/comment-actions", "issue-records/{id}/permissions", "issue-records/{id}/suggestions", "issue-suggestions", "search/filter-suggestions",
 		"project-templates", "document-templates", "documents/{id}/comments", "documents/{id}/permissions", "documents/{id}/subscribers", "agent/skills", "coding/environments", "coding/models", "coding/sessions/{id}/artifacts", "loop-templates", "loops", "loops/{id}/versions", "release-pipelines", "integrations", "integrations/{provider}/chat/initiatives/{initiativeId}/bindings", "integrations/{provider}/chat/projects/{projectId}/groups":
@@ -406,8 +408,12 @@ func listReadRows(r *http.Request) int {
 		return listPageSize(r, intFromAny(r.URL.Query().Get("limit")), 30)
 	case "webhooks/{id}/deliveries", "coding/environments/{id}/snapshots", "workflows", "workflow-runs", "imports", "exports", "migrations":
 		return listPageSize(r, intFromAny(r.URL.Query().Get("limit")), defaultPageSize)
-	case "projects/{id}/history", "initiatives/{id}/history", "documents/{id}/history", "projects/{id}/relations", "initiatives/{id}/relations", "documents/{id}/drafts", "releases/{id}/notes", "releases/{id}/history", "agent/activities", "ai/conversations", "reviews", "coding/repositories", "issues":
-		return listPageSize(r, cmp.Or(max(0, intFromAny(r.URL.Query().Get("limit"))), defaultPageSize))
+	case "projects/{id}/history", "initiatives/{id}/history", "documents/{id}/history", "projects/{id}/relations", "initiatives/{id}/relations", "documents/{id}/drafts", "releases/{id}/notes", "releases/{id}/history", "agent/activities", "ai/conversations", "reviews", "issues":
+		_, limit := pageRequest(r)
+		return limit
+	case "coding/repositories":
+		_, limit := repositoryPage(r)
+		return limit
 	case "documents", "releases", "webhooks", "workspace/audit-log":
 		if !connectionRequested(r) {
 			return maxPageSize
@@ -417,8 +423,25 @@ func listReadRows(r *http.Request) int {
 			return listPageSize(r, cmp.Or(max(0, intFromAny(r.URL.Query().Get("limit"))), maxPageSize))
 		}
 	case "notifications", "issue-records/search-ids", "events", "projects/{id}/progress-history", "resource-windows/members", "resource-windows/trash", "sync/records", "projects/{id}/updates", "initiatives/{id}/updates", "pulse/feed":
-		fallback := cmp.Or(map[string]int{"projects/{id}/updates": 20, "initiatives/{id}/updates": 20, "pulse/feed": 30}[route], maxPageSize)
-		return listPageSize(r, cmp.Or(max(0, intFromAny(r.URL.Query().Get("limit"))), fallback))
+		q := r.URL.Query()
+		fallback := maxPageSize
+		switch route {
+		case "projects/{id}/updates", "initiatives/{id}/updates":
+			if q.Get("window") != "1" {
+				return maxPageSize
+			}
+			if q.Get("update") != "" {
+				return 0
+			}
+			fallback = updatePageSize
+		case "sync/records":
+			if q.Get("surface") == "local-store" {
+				fallback = defaultPageSize
+			}
+		case "pulse/feed":
+			fallback = 30
+		}
+		return listPageSize(r, cmp.Or(max(0, intFromAny(q.Get("limit"))), fallback))
 	default:
 		if !publicConnectionPath(path) {
 			return 0

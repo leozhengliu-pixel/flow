@@ -104,7 +104,7 @@ func TestListReadRouteCharges(t *testing.T) {
 	cases := map[string]int64{
 		"issue-records?limit=500": 500, "issue-records?first=90": 90, "events?limit=501": 500, "notifications?limit=1&cursor=more": 1,
 		"users?last=250": 100, "teams": 50, "projects?connection=1": 50, "workspace/audit-log?limit=1": 100, "documents?limit=1": 100, "search?limit=4&first=1": 4, "reviews?limit=45": 45,
-		"sync/records?limit=99": 99, "issue-records/groups": 100, "drafts": 100, "issue-records/search-ids?limit=20000": 100, "projects/{id}/history?limit=200": 100,
+		"sync/records?limit=99": 99, "issue-records/groups": 100, "drafts": 100, "issue-records/search-ids?limit=20000": 100, "projects/{id}/history?limit=200": 200,
 		"issue-records/{id}/related?limit=2": 100, "issue-records/{id}/similar?limit=5": 5, "loops/{id}/runs/{runId}/events": 100,
 	}
 	for _, group := range []struct {
@@ -112,8 +112,10 @@ func TestListReadRouteCharges(t *testing.T) {
 		want         int64
 	}{
 		{"teams users workflow-states issue-labels cycles project-milestones initiatives comments attachments customers customer-requests customer-needs projects documents releases webhooks workspace/audit-log", "first=250", 100},
-		{"issue-records projects notifications issue-records/search-ids projects/{id}/progress-history resource-windows/members resource-windows/trash sync/records projects/{id}/updates initiatives/{id}/updates pulse/feed", "limit=99", 99},
-		{"issues projects/{id}/history initiatives/{id}/history documents/{id}/history projects/{id}/relations initiatives/{id}/relations documents/{id}/drafts releases/{id}/notes releases/{id}/history agent/activities ai/conversations reviews coding/repositories", "limit=101", 100},
+		{"issue-records projects notifications issue-records/search-ids projects/{id}/progress-history resource-windows/members resource-windows/trash sync/records pulse/feed", "limit=99", 99},
+		{"projects/{id}/updates initiatives/{id}/updates", "limit=99", 100},
+		{"projects/{id}/history initiatives/{id}/history documents/{id}/history", "limit=101", 101},
+		{"issues projects/{id}/relations initiatives/{id}/relations documents/{id}/drafts releases/{id}/notes releases/{id}/history agent/activities ai/conversations reviews coding/repositories", "limit=101", 100},
 		{"dashboards posts feed meetings search search/semantic", "limit=101", 30},
 		{"webhooks/{id}/deliveries coding/environments/{id}/snapshots workflows workflow-runs imports exports migrations", "limit=101", 50},
 		{"loops/{id}/runs webhooks/{id}/failures integrations/{provider}/chat/chats", "limit=1", 50},
@@ -282,5 +284,28 @@ func TestListReadServiceCredentials(t *testing.T) {
 	releaseCICall[any](t, http.HandlerFunc(ci.releaseCIRecentReleases), "GET", "/api/release-ci/releases?limit=17", key.Secret, nil, 200)
 	if fmt.Sprint(probe.rows) != "[100 10 17]" {
 		t.Fatalf("charges %v", probe.rows)
+	}
+}
+
+func TestListReadReviewShapes(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, url string
+		rows         int
+	}{
+		{"coding/repositories", "coding/repositories", 100},
+		{"oauth/installation-teams", "oauth/installation-teams?workspace=test", 100},
+		{"sync/records", "sync/records?surface=local-store&kind=issues&authzEpoch=1", 50},
+		{"projects/{id}/updates", "projects/p/updates?window=1&update=u", 0},
+		{"initiatives/{id}/updates", "initiatives/i/updates?window=1&update=u", 0},
+		{"projects/{id}/updates", "projects/p/updates?limit=1", 100},
+		{"initiatives/{id}/updates", "initiatives/i/updates", 100},
+		{"projects/{id}/updates", "projects/p/updates?window=1&limit=20", 20},
+	} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /api/"+tc.pattern, func(http.ResponseWriter, *http.Request) {})
+		r := listReadRequest("/api/"+tc.url, "session")
+		if got := listReadRows(r.WithContext(context.WithValue(r.Context(), coldAuthorizationMuxKey{}, mux))); got != tc.rows {
+			t.Errorf("%s charge %d want %d", tc.url, got, tc.rows)
+		}
 	}
 }

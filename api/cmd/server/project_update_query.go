@@ -76,6 +76,8 @@ func (s *server) scaleUpdatePage(w http.ResponseWriter, r *http.Request, kind st
 	s.scaleUpdateWindow(w, r, kind, scaleUpdateValues(values), finish)
 }
 
+const updatePageSize = 20
+
 // scaleUpdateWindow serves one window or one update fragment of a history.
 // The continuation binding covers every record value, so the first visit
 // streams them all into the binding; only the selected update or the page's
@@ -147,7 +149,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 		s.writeSyncJSON(w, r, map[string]any{"schema": 1, "revision": revision, "authzEpoch": access.Epoch(), "encoding": "base64-json", "data": base64.StdEncoding.EncodeToString(raw[offset:end]), "offset": offset, "hasMore": end < len(raw), "nextCursor": next}, store.MetadataRecordPageMaxBytes)
 		return
 	}
-	limit, err := syncPageNumber(r.URL.Query().Get("limit"), 20, 1, maxPageSize)
+	limit, err := syncPageNumber(r.URL.Query().Get("limit"), updatePageSize, 1, maxPageSize)
 	if err != nil {
 		writeSyncError(w, err)
 		return
