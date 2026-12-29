@@ -145,7 +145,7 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       const headers = { 'X-Workspace-Key': workspaceKey }
       const settings = await request.patch('/api/account/settings', { headers, data: { language: locale } })
       expect(settings.ok()).toBeTruthy()
-      const data = await (await request.get('/api/bootstrap', { headers })).json() as { viewer: { id: string }; teams: Array<{ id: string; key: string }> }
+      const data = await (await request.get('/api/bootstrap', { headers })).json() as { viewer: { id: string }; teams: Array<{ id: string; key: string }>; states: Array<{ name: string; type: string }> }
       const team = data.teams[0]
       const labelIds: string[] = []
       for (const name of ['A', '标签', longLabel]) {
@@ -225,6 +225,22 @@ for (const viewport of sizes) for (const colorScheme of ['dark', 'light'] as con
       }
       await field('Status')
       await expect(page.locator('[data-level="1"]')).toBeVisible()
+      if (locale === 'zh-CN' && viewport.width >= 768) {
+        // Keep the desktop submenu wide enough for the original workflow name.
+        const source = data.states.find(state => state.type === 'started' && /^In progress$/i.test(state.name))!
+        const label = page.locator('[data-level="1"]').getByText('进行中', { exact: true })
+        await expect(label).toBeVisible()
+        const widths = await label.evaluate((element, name) => {
+          const probe = document.createElement('span')
+          probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap'
+          probe.textContent = name
+          element.append(probe)
+          const result = { label: element.clientWidth, source: probe.offsetWidth }
+          probe.remove()
+          return result
+        }, source.name)
+        expect(widths.label).toBeGreaterThanOrEqual(widths.source)
+      }
       await expectContained(page)
       await capturePanels(page, `${prefix}-open-status`)
       await closeMenus(page)
