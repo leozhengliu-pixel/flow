@@ -26,7 +26,7 @@ import { ProjectsPageSurface } from './projects-page-surface'
 import { useDepsSnapshot } from '@/hooks/use-deps-snapshot'
 import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, projectDisplayProperties, projectsDisplayEqual, type ProjectsDisplaySettings } from './projects-display-model'
 import { ProjectsInsightsSidebar, type ProjectInsightFilter, type ProjectInsightMode } from './projects-insights-sidebar'
-import { projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
+import { latestProjectUpdateDate, projectStatusesForLayout, useProjectsViewState } from './use-projects-view-state'
 import { ProjectsFilterBar } from './projects-filter-bar'
 import { SavedViewBandCommands } from '@/components/issue-explorer/saved-view-filter-band'
 import { createProjectFilter, isProjectFilter, type ProjectFilter, type ProjectFilterField, type ProjectFilterOption } from './projects-filter-model'
@@ -663,7 +663,7 @@ export function ProjectsPage({
   const items = useMemo(() => scopedProjects.map(project => ({
     ...toPageItem(project, projectHref?.(project), itemIndexes, projectWindow.enabled
       ? projectWindow.metadata?.latestUpdates?.[project.id]
-      : projectUpdates[project.id] ? projectUpdates[project.id][0]?.createdAt : dates?.get(project.id)?.date, milestoneProgress, dateFormats),
+      : projectUpdates[project.id] ? latestProjectUpdateDate(projectUpdates[project.id]) : dates?.get(project.id)?.date, milestoneProgress, dateFormats),
     ...(customerSource ? projectCustomerFields(projectDirectoryCustomers.summaries[project.id] ? summaryRowData(projectDirectoryCustomers.summaries[project.id], customerSource) : projectCustomerRowData(project.id, issueIdsByProject.get(project.id) ?? new Set(), customerSource)) : {}),
     milestones: (project.milestones ?? []).map(milestone => ({ id: milestone.id, name: milestone.name, targetDate: milestone.targetDate, progress: milestoneProgress(project.id, milestone.id) })),
     blockedByIds: blockedByIds.get(project.id),

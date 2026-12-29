@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"time"
 
 	"flow/api/internal/domain"
 	"flow/api/internal/telemetry"
@@ -301,15 +302,39 @@ func snapshotHeaderWork(ctx context.Context, node metadataLogicalNode, fields []
 	return cost, err
 }
 
-func (r *SnapshotRead) firstUpdate(ctx context.Context, updates metadataLogicalNode, visit func(metadataLogicalNode) error) error {
-	err := r.owner.nativeArray(ctx, updates, func(_ int, update metadataLogicalNode) error {
-		if err := visit(update); err != nil {
+func (r *SnapshotRead) summaryUpdate(ctx context.Context, updates metadataLogicalNode, visit func(metadataLogicalNode) error) error {
+	var selected metadataLogicalNode
+	var latest time.Time
+	updates.sparse = true
+	err := r.owner.nativeArray(ctx, updates, func(i int, update metadataLogicalNode) error {
+		if update.typ == reflect.TypeFor[domain.InitiativeUpdate]() {
+			selected = update // Initiative pages only check whether a post exists.
+			return ErrMetadataIterationDone
+		}
+		// The fixed snapshot allowance covers one timestamp at a time.
+		update.sparse = true
+		field, err := legacyMetadataRecordField(ctx, update, "CreatedAt")
+		if err != nil {
 			return err
 		}
-		return ErrMetadataIterationDone
+		var at time.Time
+		if field.typ != nil {
+			value, err := field.WireValue(ctx, snapshotHeaderBaseWork)
+			if err != nil {
+				return err
+			}
+			at = value.Interface().(time.Time)
+		}
+		if i == 0 || at.After(latest) {
+			selected, latest = update, at
+		}
+		return nil
 	})
 	if errors.Is(err, ErrMetadataIterationDone) {
-		return nil
+		err = nil
+	}
+	if err == nil && selected.typ != nil {
+		return visit(selected)
 	}
 	return err
 }
@@ -390,7 +415,7 @@ func (r *SnapshotRead) projectedWork(ctx context.Context, fields []string, limit
 				if name == "initiativeUpdates" {
 					field = "InitiativeID"
 				}
-				return r.firstUpdate(ctx, updates, func(update metadataLogicalNode) error {
+				return r.summaryUpdate(ctx, updates, func(update metadataLogicalNode) error {
 					return add(snapshotHeaderWork(ctx, update, []string{"ID", field, "CreatedAt", "Health"}))
 				})
 			})
@@ -553,7 +578,7 @@ func (r *SnapshotRead) load(ctx context.Context, fields []string, projectsManife
 				if name == "initiativeUpdates" {
 					field = "InitiativeID"
 				}
-				if err := r.firstUpdate(ctx, updates, func(update metadataLogicalNode) error {
+				if err := r.summaryUpdate(ctx, updates, func(update metadataLogicalNode) error {
 					item, err := header.header(ctx, update, []string{"ID", field, "CreatedAt", "Health"})
 					if err == nil {
 						selected = reflect.Append(selected, item)

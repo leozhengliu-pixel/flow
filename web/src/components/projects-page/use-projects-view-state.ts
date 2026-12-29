@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useResetOnChange } from '@/hooks/use-reset-on-change'
-import type { IssueLabel, LabelGroup, ProjectStatus } from '@/types/flow'
+import type { IssueLabel, LabelGroup, ProjectStatus, ProjectUpdate } from '@/types/flow'
 import { defaultSubLabelGroupId, labelGroupOptions } from '@/components/issue-explorer/issue-grouping'
 import type { ProjectDataGroup, ProjectPageItem, ProjectProperty, ProjectsDataViewProps, ProjectSortColumn } from './projects-data-view'
 import { DEFAULT_PROJECTS_DISPLAY, filterProjectsByLeadTeam, type ProjectsDisplaySettings } from './projects-display-model'
@@ -352,6 +352,14 @@ function orderDate(project: ProjectPageItem, ordering: string) {
   if (ordering === 'Start date') return project.rawStartDate
   if (ordering === 'Target date') return project.rawTargetDate
   return project.healthUpdatedAt
+}
+
+export function latestProjectUpdateDate(updates: readonly ProjectUpdate[]) {
+  let latest: string | undefined
+  for (const { createdAt } of updates) {
+    if (createdAt && (!latest || compareDates(createdAt, latest, false, true) > 0)) latest = createdAt
+  }
+  return latest
 }
 
 function compareDates(left: string | undefined, right: string | undefined, descending: boolean, instant = false) {

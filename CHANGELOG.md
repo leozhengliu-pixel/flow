@@ -20,7 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If you edit only the text of an issue comment and nobody needs a notification, Flow can skip loading replies and notification history.
 - When you delete a label or label group, Flow reads references, updates affected projects and refreshes the project index in batches.
 - Chat history finds each page once and loads only the selected chats.
-- Project start and target dates sort in calendar order. **Health updated** sorts by the latest project update. Missing values come last in either direction.
+- Project start and target dates sort in calendar order. **Health updated** uses the latest post date, even when an imported post is dated later than a new one. Missing values come last in either direction.
 - Archived projects stay out of active pages and totals. Choosing **No grouping** turns off hidden subgroups.
 - If Undo stops, reopen the chat. On the original reply, Flow marks steps that may already be undone and blocks a second attempt. Cards saved on other replies by an older server during an upgrade may lack this warning.
 - Saving an SLA rule uses fewer database queries when a large project needs its first progress history.

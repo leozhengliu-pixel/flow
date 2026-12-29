@@ -308,7 +308,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Re-audited for #334: a projects manifest past its header budget
 		// selects referenced projects from the same locked source copy, after
 		// one SQL read of team default favorites. No new carrier or origin.
-		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
+		"query_window_metadata.go":    "502ddf3e48dd471cea48a367f018dec70d6de41365af2183ee405866240bddbc",
 		"record_selection.go":         "2ccd11a87efee5b2a0c77d29c7ed8c218d0c9f676e574986dd0cd0b3be132f0a",
 		"resource_reads.go":           "301e8a9817eff89f29fb6ee74929c294856583f42c2e3f7df901338f0fef318c",
 		"issue_authorization_read.go": "efe904501fb0cf6e57a1c0eb0ffc84020cbea7abe3e78ab1281df6bd9b2eae86",
@@ -374,7 +374,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// scope filters, and finishes it like Query.
 		// Re-audited for #334: referenced project headers decode from the
 		// read's own retained source under the same owner and budget.
-		"snapshot_read.go": "80a196798c27349aa50ee69937fbf7f59b543631ca0cc1476e8ca130679a898c",
+		"snapshot_read.go": "9a76a5ed5483e6dd4be39460ddc1af47adaf805004181bac7a537dd2b1d0509d",
 		// Project pages read display users and milestones within the page snapshot and its byte limit.
 		// One check of a raw row also locates its fields; projection reads those ranges from the same page-owned row. Issue counts are timed.
 		"project_directory_query.go": "80e88f0979e241dfc55522c713c5522f3939300cce297c3e55790a005cc061b3",

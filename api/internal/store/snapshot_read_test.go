@@ -42,8 +42,10 @@ func snapshotReadSeed(t *testing.T, f scaleFixture, prefix, body string) {
 			ProjectIDs: []string{prefix + "project"}, Revisions: []domain.DocumentRevision{{Content: body}}, CreatedAt: at}}
 		data.ProjectUpdates = map[string][]domain.ProjectUpdate{
 			prefix + "project": {
+				{ID: prefix + "earlier", CreatedAt: at.Add(-time.Nanosecond)},
 				{ID: prefix + "update", ProjectID: prefix + "different", CreatedAt: at, Health: "onTrack", Body: body,
 					BodyData: map[string]any{"body": body}, Comments: []domain.Comment{{Body: body}}, User: data.Viewer},
+				{ID: prefix + "tie", CreatedAt: at, Health: "offTrack"},
 				{ID: prefix + "ignored-update", Body: body},
 			},
 			prefix + "nil":   nil,
@@ -133,6 +135,9 @@ func TestSnapshotNativeWarmReloadBodyGrowth(t *testing.T) {
 					want, err := f.coldReceiver().ReadScaleSnapshot(WithSQLStatementObserver(t.Context(), func(string) { oldQueries++ }), workspace, f.data.Viewer.ID, unfiltered)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if posts := want.Data.ProjectUpdates[prefix+"project"]; unfiltered && (len(posts) != 1 || posts[0].ID != prefix+"update") {
+						t.Fatal("expected the first post with the latest timestamp")
 					}
 					// A literal read may recover an unknown installed copy.
 					// Capture the source it actually selected for this differential.

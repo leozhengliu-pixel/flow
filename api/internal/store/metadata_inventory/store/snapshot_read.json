@@ -5,7 +5,7 @@
     "snapshotAt": {
       "owner": "P21",
       "status": "reviewed",
-      "reason": "Retains the certified complete installed logical source while reading only the resident scalar next-issue number. Projects, initiatives, documents and first update headers are projected before materialization; auxiliary fields and versions are admitted before transfer. The decoded graph is owned and normalized in place, with the original SQL snapshot and viewer projection preserved. Snapshot tests cover exact native/canonical outputs, stamps/reload/pins, principals, cancellation/ownership and stable admission across 10x excluded-body growth. Query window routes cover server credential intersections. Complete summary work has a 128 MiB request ceiling and adds one version-size preflight query.",
+      "reason": "Retains the certified complete installed logical source while reading only the resident scalar next-issue number. The reader projects project, initiative and document headers. It selects the first project post with the latest timestamp and the first initiative post. It admits auxiliary fields and versions before transfer. The decoded graph is owned and normalized in place, with the original SQL snapshot and viewer projection preserved. Snapshot tests cover exact native/canonical outputs, stamps/reload/pins, principals, cancellation/ownership and stable admission across 10x excluded-body growth. Query window routes cover server credential intersections. Complete summary work has a 128 MiB request ceiling and adds one version-size preflight query.",
       "accessors": ["resident-state"],
       "temperature": "hot",
       "temperatureReason": "Owned project and initiative queries manifest/window summary source.",
