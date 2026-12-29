@@ -44,8 +44,12 @@ func TestIssueFreshInboxStatements(t *testing.T) {
 		n := size.recipients
 		pages := (n+limit-1)/limit + (2*n+limit-1)/limit
 		t.Logf("%s %s n=%d sql=%d length=%d writes=%d", db.driver, f.repository.RecordJournalCapture(), n, s.sql, s.lengthPages, s.inboxWrites)
-		if s.probes != 0 || s.lengthPages != pages || s.inboxWrites != pages || s.sql > 200 {
-			t.Errorf("n=%d point reads=%d length=%d writes=%d want %d pages, total=%d", n, s.probes, s.lengthPages, s.inboxWrites, pages, s.sql)
+		maxSQL := 200
+		if n == 5 {
+			maxSQL = 102
+		}
+		if s.probes != 0 || s.lengthPages != pages || s.inboxWrites != pages || s.sql > maxSQL {
+			t.Errorf("n=%d point reads=%d length=%d writes=%d want %d pages, total=%d limit=%d", n, s.probes, s.lengthPages, s.inboxWrites, pages, s.sql, maxSQL)
 		}
 		mu.Lock()
 		if len(signals) != n || !slices.IsSorted(signals) || len(slices.Compact(signals)) != n {
