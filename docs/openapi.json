@@ -22087,7 +22087,7 @@
                     },
                     "unreadCount": {
                       "type": "integer",
-                      "description": "Unread notifications across all pages. Omitted for cursor pages with skipUnreadCount=true."
+                      "description": "The count covers unread notifications across Inbox pages. A nonempty cursor with `skipUnreadCount=true` omits it. Browser requests for a specific `id` or `pendingDesktop=true` skip the count calculation and return zero when the field is present."
                     },
                     "nextCursor": {
                       "type": "string"

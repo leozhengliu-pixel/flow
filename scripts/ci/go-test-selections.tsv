@@ -594,6 +594,7 @@ dialect	./cmd/server	TestCustomerMergeDifferential
 dialect	./cmd/server	TestCustomerMergeIdentityLimits
 dialect	./cmd/server	TestCustomerMergeRestoresTrashedRequestAtTarget
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
+dialect	./cmd/server	TestCustomerOrderGroupedTiming
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCustomerWebhookReadRetry
@@ -803,6 +804,9 @@ dialect	./cmd/server	TestDocumentSaveStatements
 dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSavesWithInlineTeams
+dialect	./cmd/server	TestDocumentSearchBatchesCost
+dialect	./cmd/server	TestDocumentSearchKeyDrain
+dialect	./cmd/server	TestDocumentSearchLongTitles
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentTrashCost
@@ -2226,6 +2230,7 @@ dialect	./cmd/server	TestSearchHistoryAfterErasure
 dialect	./cmd/server	TestSearchSnapshotCheckpoint
 dialect	./cmd/server	TestSecretRotationDifferential
 dialect	./cmd/server	TestSelectedConnectorFailuresDifferential
+dialect	./cmd/server	TestSemanticDocumentBatchResults
 dialect	./cmd/server	TestSemanticSearchCheckpointDuringPeerLag
 dialect	./cmd/server	TestSemanticSearchDuringPeerLag
 dialect	./cmd/server	TestServingResidentImageAccessorCallers
@@ -3051,6 +3056,8 @@ dialect	./internal/store	TestCredentialTypedDifferential
 dialect	./internal/store	TestCurrentCommentActionSettings
 dialect	./internal/store	TestCurrentNotificationMailClaimsByID
 dialect	./internal/store	TestCustomerMergeProjectSummaryLockOrder
+dialect	./internal/store	TestCustomerOrderLabelPages
+dialect	./internal/store	TestCustomerOrderPages
 dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
@@ -3235,6 +3242,11 @@ dialect	./internal/store	TestDocumentSaveWithDefaultTeamSettings
 dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
+dialect	./internal/store	TestDocumentSearchBatchSnapshot
+dialect	./internal/store	TestDocumentSearchChangedTail
+dialect	./internal/store	TestDocumentSearchCustomerOrder
+dialect	./internal/store	TestDocumentSearchOrderedKeys
+dialect	./internal/store	TestDocumentSearchPageJoinOrder
 dialect	./internal/store	TestDraftDiscardRechecksRowsAtDelete
 dialect	./internal/store	TestDroppedCommitIsUnpublished
 dialect	./internal/store	TestDuplicateTeamIDsBeforeLegacyMigration
@@ -4410,6 +4422,8 @@ dialect	./internal/store	TestProjectScopedSummaryStalePreparation
 dialect	./internal/store	TestProjectScopedSummaryStoredViewer
 dialect	./internal/store	TestProjectScopedSummaryUnlockAfterInstall
 dialect	./internal/store	TestProjectScopedSummaryViewerTeams
+dialect	./internal/store	TestProjectSearchOrderedKeys
+dialect	./internal/store	TestProjectSearchPageCap
 dialect	./internal/store	TestProjectSearchProjection
 dialect	./internal/store	TestProjectSessionLock
 dialect	./internal/store	TestProjectStoredBodyEquality

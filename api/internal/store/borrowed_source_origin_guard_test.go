@@ -216,7 +216,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"issue_field_history.go": "699671541205562afab83efb064df2fe403c3889f5e607220e232d9badd67480",
 		// Release membership comes from the bound transaction at its original
 		// stamp. The request owns the selected IDs after the source closes.
-		"issue_query.go": "59729b6a1f886dd843f51a361687e8767e0d93db940fa8b27c7dc867d930b11d",
+		"issue_query.go": "fb23bc0251b6bfde5781af193a5ecfe2adb326d23dbabfd2ff0bc4894cedce78",
 		// SQL-reader borrower only: it never binds or edits snapshot metadata.
 		// Reads the actor index only for the authorized page's IDs.
 		"issue_activity_read.go": "8f427d6ec214d12377fd8d53364c2e8ef21724bbed0c5ead92e62cb6ac084bac",
@@ -423,7 +423,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// and fill stamp, including canonical-only cache misses. Per-kind
 		// readers close before publication. The MySQL batch stays request-local.
 		// A search with a pinned reader does not wait for another cache fill.
-		"search_metadata.go": "cd8022199872fff59e1c4cbfc2f5926db20f90e40d99c60a51522d745b74d45e",
+		"search_metadata.go": "5645c91b29c1f9fcdfd698cc3ff3feb7bd1ab35cb70a772c8bf86a5d5acd75a4",
 		// Cold-request route: the cold store stays inside its callback.
 		"../../cmd/server/oauth_authorized_applications.go": "8a0e9bec2c8ea317de40e3e4872b8587a6930369391d9e70fa7b895c38c94e9a",
 		// The issue read owns a SQL transaction and the policy it uses.

@@ -21,15 +21,12 @@ import (
 // a client's retries exhausted max_connections (#330). PostgreSQL's driver
 // sends a cancel request and SQLite interrupts the statement in process.
 //
-// A read-only MySQL transaction therefore tags each of its SELECTs with a
-// comment unique to the transaction and, when the statement's context has a
-// deadline, a MAX_EXECUTION_TIME hint slightly past it:
+// Read-only MySQL transactions tag SELECT and WITH statements. A leading
+// SELECT or one following just order_issues can also take an engine deadline.
 //
-//   - when the transaction's context ends before the transaction does, the
-//     statement still carrying the tag is stopped with KILL QUERY from the
-//     control pool, which is separate from the serving pool;
-//   - the engine deadline stops a deadline-bound statement even when no
-//     control connection can be opened.
+//   - When the transaction's context ends first, KILL QUERY stops the tagged
+//     statement through the control pool, separate from the serving pool.
+//   - The engine deadline stops a hinted SELECT even without that pool.
 //
 // Statements authorizationStatement already bounds and interrupts keep their
 // own prefix.
@@ -78,9 +75,24 @@ func (tx *sqlTx) endMySQLRead() {
 	}
 }
 
-// mysqlReadSQL tags a SELECT of a watched transaction and bounds it by ctx's
-// deadline. Any other statement is returned unchanged.
+func mysqlReadDeadlineHint(deadline time.Time) string {
+	limit := max((time.Until(deadline) + mysqlReadDeadlineGrace).Milliseconds(), 1)
+	return "MAX_EXECUTION_TIME(" + strconv.FormatInt(limit, 10) + ")"
+}
+
+// mysqlReadSQL tags WITH immediately so the first 512 characters identify the
+// read even for long CTEs. MySQL cannot take MAX_EXECUTION_TIME after WITH.
+// Only read-only transactions carry a tag. They cannot modify store tables.
 func (tx *sqlTx) mysqlReadSQL(ctx context.Context, query string) string {
+	if tx.readTag != "" && len(query) > 4 && strings.EqualFold(query[:4], "WITH") && strings.ContainsAny(query[4:5], " \t\r\n") {
+		// customerOrderSource ends its single CTE immediately before the page SELECT.
+		// MySQL 8.4 §15.2.20 shows that this outer hint also bounds the CTE.
+		if deadline, ok := ctx.Deadline(); ok && strings.HasPrefix(query, "WITH RECURSIVE order_issues AS (") {
+			const outer = ") SELECT "
+			query = strings.Replace(query, outer, outer+"/*+ "+mysqlReadDeadlineHint(deadline)+" */ ", 1)
+		}
+		return query[:4] + " " + tx.readTag + query[4:]
+	}
 	const verb = "SELECT"
 	if tx.readTag == "" || len(query) <= len(verb) || !strings.HasPrefix(query, verb) || !strings.ContainsRune(" \t\r\n", rune(query[len(verb)])) ||
 		strings.HasPrefix(query, "SELECT /*+ MAX_EXECUTION_TIME(") {
@@ -95,8 +107,7 @@ func (tx *sqlTx) mysqlReadSQL(ctx context.Context, query string) string {
 		hints, body = strings.TrimSpace(body[len("/*+ "):end]), strings.TrimLeft(body[end+len("*/"):], " ")
 	}
 	if deadline, ok := ctx.Deadline(); ok {
-		limit := max((time.Until(deadline) + mysqlReadDeadlineGrace).Milliseconds(), 1)
-		hints = strings.TrimSpace("MAX_EXECUTION_TIME(" + strconv.FormatInt(limit, 10) + ") " + hints)
+		hints = strings.TrimSpace(mysqlReadDeadlineHint(deadline) + " " + hints)
 	}
 	var out strings.Builder
 	out.Grow(len(query) + len(hints) + len(tx.readTag) + 16)
@@ -127,7 +138,7 @@ func (d *sqlDatabase) killMySQLStatements(tag string) (int, error) {
 	defer cancel()
 	conn, err := d.authorizationControl.Conn(ctx)
 	if err != nil {
-		return 0, err // The engine deadline still bounds a deadline-bound statement.
+		return 0, err // Hinted SELECTs still have an engine deadline.
 	}
 	defer conn.Close()
 	rows, err := conn.QueryContext(ctx, `SELECT ID FROM information_schema.PROCESSLIST

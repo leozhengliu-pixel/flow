@@ -20,11 +20,16 @@ node scripts/generate-openapi.mjs --check  # CI: fails when stale
 
 ## Inbox pages
 
-The internal `GET /api/notifications` route includes `unreadCount` by default,
-even when the count is zero. For Load more, pass the previous page’s
-`nextCursor` as `cursor` and set `skipUnreadCount=true` to omit that field. The same notifications, order,
-`hasMore` and `nextCursor` apply. Keep the current badge on Load more, even
-if an older server returns a count. Leave the option out on refresh.
+The internal `GET /api/notifications` route includes `unreadCount` by default.
+It counts unread notifications across Inbox pages. The first page always
+includes the field, even when the count is zero. Browser requests for a specific
+`id` or `pendingDesktop=true` skip the calculation and return zero when the
+field is present.
+
+For Load more, pass the previous page’s nonempty `nextCursor` as `cursor` and
+set `skipUnreadCount=true` to omit the count. The same notifications, order,
+`hasMore` and `nextCursor` apply. Keep the current badge on Load more, even if
+an older server returns a count. Leave the option out on refresh.
 
 ## Insights count charts
 
@@ -529,24 +534,25 @@ downloaded exports. See [Privacy and data subject rights](privacy.md#erasure).
 
 ## Import size
 
-Issue import previews accept CSV or JSON files up to 20 MiB. Migration previews
-accept bundles up to 128 MiB. Larger files return `413 INVALID_INPUT`.
-A smaller file can still exceed the transaction limit when saved.
+Issue import previews accept CSV or JSON files up to 20 MiB and multipart
+requests up to 21 MiB. Migration previews accept bundles up to 128 MiB.
+A smaller file can still exceed the transaction limit.
 
 The import and migration preview routes, `POST /api/imports/{id}/commit` and local
-migration execution return `413 INVALID_INPUT` for a confirmed size refusal. That
-request saved no changes. A refused preview releases its create key. A refused
+migration execution return `413 INVALID_INPUT` for a confirmed size refusal.
+That request saved no changes. Flow tries to release the preview’s create key
+for reuse. If the save outcome is unknown, the key can remain pending. A refused
 commit leaves the previous job intact. Try a smaller file or change the mapping.
 Keep linked records together in a smaller, self-contained migration bundle.
 
 A `202` queues the import. Check `GET /api/imports/{id}` or `GET /api/imports` for
-the result. If the save exceeds the transaction limit, no issues are imported.
-Flow records `status: failed` and an `error` if it can still update the same
-running attempt.
+the result. A confirmed transaction size refusal imports no issues. Flow records
+`status: failed` and an `error` if a separate write to the same running attempt
+succeeds.
 
-If `rows` is absent, use `rowsTotal` when present for the input count, including
-skipped rows. New failures omit `suggestedRows`. Older estimates cannot
-guarantee that a smaller file will fit.
+`rowsTotal` counts all input rows, including skipped rows. It can appear without
+`rows` and is omitted when zero. New failures omit `suggestedRows`. Older
+estimates cannot guarantee that a smaller file will fit.
 Correct skipped rows or remove duplicates before retrying. If you split
 independent rows across files, repeat the CSV header. Each file commits separately.
 
