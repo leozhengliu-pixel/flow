@@ -1210,6 +1210,9 @@ dialect	./cmd/server	TestLinkAuthorizationDifferential
 dialect	./cmd/server	TestLinkAuthorizationStatements
 dialect	./cmd/server	TestLinkedChatPreviewHeadersDifferential
 dialect	./cmd/server	TestListDraftsCursorPages
+dialect	./cmd/server	TestListPageBoundaries
+dialect	./cmd/server	TestListPageConnectionContinuation
+dialect	./cmd/server	TestListPageIssueCredentials
 dialect	./cmd/server	TestListReferenceReads
 dialect	./cmd/server	TestLiveEditAcknowledgedUpdates
 dialect	./cmd/server	TestLiveEditConcurrentDocumentPolicy
