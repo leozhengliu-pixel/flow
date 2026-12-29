@@ -1,3 +1,4 @@
+import { captureWriteScope } from '@/lib/api-client'
 import { SettingsRows } from './settings-rows'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { AppLink } from '@/components/ui/app-link'
@@ -203,7 +204,9 @@ export function DomainLabelsSettings({ data, resourceType, team, onReload }: { d
     : createWorkspaceLabel({ ...input, resourceType, groupId })
   const convertLabelToGroup = async (label: IssueLabel) => {
     const done = await run(async () => {
+      const isCurrent = captureWriteScope()
       await createLabelGroup({ name: label.name, color: label.color, description: label.description, resourceType, scope: isWorkspaceLabel(label) ? undefined : label.scope })
+      if (!isCurrent()) return false
       await deleteLabel(label, false)
       return true
     })
