@@ -70,16 +70,26 @@ function paragraphs({ body, data }: CommentProps) {
   return result
 }
 
-// Match the editor's text selection without including the next paragraph boundary.
-function selectParagraph(event: MouseEvent<HTMLDivElement>) {
+// Let the browser extend a triple click. Only a stationary click can leave a boundary to trim.
+function trimParagraphOnRelease(event: MouseEvent<HTMLDivElement>) {
   if (event.button !== 0 || event.detail !== 3 || !(event.target instanceof Element)) return
   const paragraph = event.target.closest('p')
-  if (!paragraph || !event.currentTarget.contains(paragraph)) return
-  event.preventDefault()
-  const text = paragraph.firstChild
-  const selection = paragraph.ownerDocument.getSelection()
-  if (text instanceof Text) selection?.setBaseAndExtent(text, 0, text, text.length)
-  else selection?.collapse(paragraph, 0)
+  const next = paragraph?.nextElementSibling
+  if (!paragraph || !next || !event.currentTarget.contains(paragraph)) return
+  const doc = paragraph.ownerDocument
+  const press = new AbortController()
+  const options = { signal: press.signal, capture: true }
+  doc.addEventListener('mousemove', () => press.abort(), options)
+  doc.addEventListener('mouseup', () => {
+    press.abort()
+    const selection = doc.getSelection()
+    if (selection?.rangeCount !== 1) return
+    const range = selection.getRangeAt(0)
+    if (!paragraph.contains(range.startContainer) || range.endOffset !== 0 || !next.contains(range.endContainer)) return
+    const text = paragraph.firstChild
+    if (text instanceof Text) range.setEnd(text, text.length)
+    else range.setEnd(paragraph, 0)
+  }, options)
 }
 
 // Preserve the editor's open paragraph slice for selections within one comment.
@@ -108,7 +118,7 @@ export function ActivityComment(props: CommentProps) {
   if (lines?.every(literalText)) {
     const native = !data && words.test(body)
     return <div><div contentEditable={false} role="document" aria-label={t('Comment')} translate="no" className="tiptap ProseMirror"
-      onMouseDown={native ? undefined : selectParagraph} onCopy={native ? undefined : copyParagraphs}>
+      onMouseDown={native ? undefined : trimParagraphOnRelease} onCopy={native ? undefined : copyParagraphs}>
       {lines.map((line, i) => <p key={i}>{line || <br className="ProseMirror-trailingBreak"/>}</p>)}
     </div></div>
   }

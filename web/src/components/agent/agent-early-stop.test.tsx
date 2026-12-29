@@ -256,7 +256,7 @@ it.each(['revision', 'reply'])('keeps a newer %s when a canceled edit finishes u
   await userEvent.click(button('Edit message'))
   let finish!: (response: Response) => void
   const upload = new Promise<Response>(resolve => { finish = resolve })
-  const request = vi.fn(fetch).mockResolvedValueOnce(upload)
+  const request = vi.fn(fetch).mockReturnValueOnce(upload)
   vi.stubGlobal('fetch', request)
   const file = new File(['pdf'], 'notes.pdf', { type: 'application/pdf' })
   await userEvent.upload(container.querySelector<HTMLInputElement>('input[type=file]')!, file)
