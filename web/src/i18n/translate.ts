@@ -102,7 +102,7 @@ export function translateToChinese(source: string): string {
     [/^No milestone (\d+) issues?$/, count => `无里程碑，${count} 个事项`],
     [/^View (\d+) issues in (.+)$/, (count, milestone) => `查看 ${milestone} 中的 ${count} 个事项`],
     [/^Delete (\d+) selected projects?\?$/, count => `删除已选择的 ${count} 个项目吗？`],
-    [/^Import from (\d+) rows?$/, count => `从 ${count} 行数据导入`],
+    [/^Import (\d+) issues?$/, count => `导入 ${count} 个事项`],
     [/^(\d+) unmatched values$/, count => `${count} 个未匹配值`],
     [/^and (\d+) more$/, count => `以及另外 ${count} 项`],
     [/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:, (\d{4}))?$/, (month, day, year) => `${year ? `${year}年` : ''}${shortMonth(month)}月${day}日`],

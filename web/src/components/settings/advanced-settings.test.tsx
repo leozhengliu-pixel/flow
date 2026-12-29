@@ -156,8 +156,8 @@ it.each([
 });
 
 it.each([
-  ["en-US", "Source ID mapping", "1 row · CSV", "1 unmatched value", "Import from 1 row"],
-  ["zh-CN", "来源编号映射", "1 行 · CSV", "1 个未匹配值", "从 1 行数据导入"],
+  ["en-US", "Source ID mapping", "1 row · CSV", "1 unmatched value", "Import 1 issue"],
+  ["zh-CN", "来源编号映射", "1 行 · CSV", "1 个未匹配值", "导入 1 个事项"],
 ])("labels import fields and singular counts in %s", async (locale, label, rows, warning, action) => {
   localStorage.setItem("flow:locale", locale);
   try {
@@ -172,8 +172,8 @@ it.each([
 });
 
 it.each([
-  ["en-US", "Upload a smaller file.", "Shorten the row or simplify the mapping and try again.", "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."],
-  ["zh-CN", "请上传较小的文件。", "请缩短该行内容或简化列映射后重试。", "此次导入超过了事务大小限制。请删除重复行或更正被跳过的行，并缩短过长的字段或拆分文件。"],
+  ["en-US", "Upload a smaller file.", "Shorten the row and upload it again.", "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."],
+  ["zh-CN", "请上传较小的文件。", "请缩短该行内容后重新上传。", "此次导入超过了事务大小限制。请删除重复行或更正被跳过的行，并缩短过长的字段或拆分文件。"],
 ])("shows safe size guidance after reopening settings in %s", (locale, batch, single, skipped) => {
   localStorage.setItem("flow:locale", locale);
   try {
@@ -182,7 +182,7 @@ it.each([
       { ...failed, suggestedRows: 20 },
       { ...failed, id: "large", error: "This import exceeds the transaction limit. No issues were imported. Upload a smaller file." },
       { ...failed, id: "warnings", error: "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file." },
-      { ...failed, id: "single", rowsTotal: 1, error: "This one-row import exceeds the transaction limit. Shorten the row or simplify the mapping and try again." },
+      { ...failed, id: "single", rowsTotal: 1, error: "This row exceeds the transaction limit. Shorten the row and upload it again." },
       { ...failed, id: "other", error: "private database detail" },
     ];
     openImports(jobs).unmount();
@@ -210,7 +210,7 @@ it.each([
       .mockResolvedValueOnce(Response.json({ error: reason, code: "INVALID_INPUT" }, { status: 413 }));
     const { container } = openImports([]);
     await act(async () => { fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File([""], "issues.csv")] } }); });
-    const submit = screen.getByRole("button", { name: locale === "zh-CN" ? "从 1 行数据导入" : "Import from 1 row" });
+    const submit = screen.getByRole("button", { name: locale === "zh-CN" ? "导入 1 个事项" : "Import 1 issue" });
     await act(async () => { fireEvent.click(submit); });
     await advance(5000);
     expect(show).toHaveBeenCalledWith(expected);
@@ -223,9 +223,9 @@ it.each([
 });
 
 it.each([
-  ["en-US", "Retry", 40, "40 rows · CSV", "Import from 40 rows", "Row checks are unavailable in this preview because the response omitted the rows."],
-  ["en-US", "Resume", 1, "1 row · CSV", "Import from 1 row", "Row checks are unavailable in this preview because the response omitted the rows."],
-  ["zh-CN", "继续", 40, "40 行 · CSV", "从 40 行数据导入", "由于响应中未包含行数据，此预览无法进行逐行检查。"],
+  ["en-US", "Retry", 40, "40 rows · CSV", "Import 40 issues", "Row checks are unavailable for saved imports."],
+  ["en-US", "Resume", 1, "1 row · CSV", "Import 1 issue", "Row checks are unavailable for saved imports."],
+  ["zh-CN", "继续", 40, "40 行 · CSV", "导入 40 个事项", "无法检查已保存的导入文件中的各行。"],
 ] as const)("uses the saved row count after reload in %s on %s", async (locale, action, rowsTotal, count, submit, hint) => {
   localStorage.setItem("flow:locale", locale);
   try {

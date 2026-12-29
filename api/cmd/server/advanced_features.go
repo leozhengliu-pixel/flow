@@ -4271,11 +4271,11 @@ func (s *server) commitImportSync(ctx context.Context, workspace, id string, inp
 		if errors.Is(err, store.ErrTransactionWriteBudget) && !store.MayHaveCommitted(err) {
 			switch {
 			case linked:
-				failure = "This import exceeds the transaction limit. Upload a smaller file and keep related issues together."
+				failure = "These linked issues exceed the transaction limit. Upload a smaller, self-contained file."
 			case skipped:
 				failure = "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file."
 			case single:
-				failure = "This one-row import exceeds the transaction limit. Shorten the row or simplify the mapping and try again."
+				failure = "This row exceeds the transaction limit. Shorten the row and upload it again."
 			default:
 				failure = "This import exceeds the transaction limit. No issues were imported. Upload a smaller file."
 			}

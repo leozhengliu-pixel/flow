@@ -261,8 +261,8 @@ func TestImportSizeSourceRows(t *testing.T) {
 		width              int
 	}{
 		{"duplicates", strings.Repeat("A,dup,,body\n", 40), "", 15000},
-		{"linked", "A,x,,body\nB,y,x,body\n", "This import exceeds the transaction limit. Upload a smaller file and keep related issues together.", 300000},
-		{"single", "A,z,,body\n", "This one-row import exceeds the transaction limit. Shorten the row or simplify the mapping and try again.", 600000},
+		{"linked", "A,x,,body\nB,y,x,body\n", "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.", 300000},
+		{"single", "A,z,,body\n", "This row exceeds the transaction limit. Shorten the row and upload it again.", 600000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rows := "title,id,parent,notes\n" + strings.ReplaceAll(tc.rows, "body", strings.Repeat("x", tc.width))
