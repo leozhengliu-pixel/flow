@@ -116,7 +116,7 @@ export function DirectoryFilterMenu({
       <DropdownMenu.Trigger asChild>
         {triggerNode ?? (trigger === "icon" ? (
           <button
-            aria-label="Add filter"
+            aria-label={t("Add filter")}
             aria-keyshortcuts="F"
             className={triggerClassName}
             type="button"
@@ -125,7 +125,7 @@ export function DirectoryFilterMenu({
           </button>
         ) : trigger === "add" ? (
           <button
-            aria-label="Add another filter"
+            aria-label={t("Add another filter")}
             className="workspace-filter-bar__add"
             type="button"
           >

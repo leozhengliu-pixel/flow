@@ -1,3 +1,4 @@
+import { isBuiltInProjectStatus } from '@/lib/project-status'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { CalendarPlus, Flag, LayoutTemplate, X } from 'lucide-react'
 import { PlusIcon } from './projects-page-icons'
@@ -60,7 +61,7 @@ export type NewProjectMilestoneDraft = {
   templateMilestoneId?: string
 }
 
-export type NewProjectChoice = { id: string, label: string, color?: string, teamKey?: string, teamIcon?: string, email?: string, name?: string, avatarUrl?: string, active?: boolean, online?: boolean, invited?: boolean, disabled?: boolean, end?: string, groupId?: string, groupLabel?: string, groupColor?: string, scope?: string, group?: 'your' | 'other', icon?: ReactNode, initials?: string, hoverContent?: ReactNode, hoverClassName?: string, previewData?: ProjectDependencyPreviewData }
+export type NewProjectChoice = { id: string, label: string, statusType?: string, color?: string, teamKey?: string, teamIcon?: string, email?: string, name?: string, avatarUrl?: string, active?: boolean, online?: boolean, invited?: boolean, disabled?: boolean, end?: string, groupId?: string, groupLabel?: string, groupColor?: string, scope?: string, group?: 'your' | 'other', icon?: ReactNode, initials?: string, hoverContent?: ReactNode, hoverClassName?: string, previewData?: ProjectDependencyPreviewData }
 export type NewProjectTemplateChoice = {
   id: string
   label: string
@@ -312,10 +313,11 @@ function ProjectDraftProperty(props: {
   const multiple = props.multiple === true
   const selected = Array.isArray(value) ? options.filter(option => value.includes(option.id)) : options.find(option => option.id === value)
   const hasValue = Array.isArray(selected) ? selected.length > 0 : Boolean(selected)
-  const valueIsEntityName = hasValue && !props.translateValue
+  const builtInStatus = (option?: NewProjectChoice) => Boolean(option?.statusType && isBuiltInProjectStatus(option.label, option.statusType))
+  const valueIsEntityName = hasValue && !props.translateValue && (Array.isArray(selected) || !builtInStatus(selected))
   const selectedIds = Array.isArray(value) ? value : [value]
   const display = Array.isArray(selected) ? selected.length ? `${placeholder} · ${selected.length}` : placeholder : selected?.label ?? placeholder ?? label
-  const propertyOptions: PropertyOption[] = options.map(option => ({ id: option.id, label: option.label, color: option.color, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor, icon: option.icon ?? (placeholder === 'Initiatives' ? <ViewGlyph color={option.color} icon="Initiative"/> : undefined), i18nIgnore: Boolean(option.id) }))
+  const propertyOptions: PropertyOption[] = options.map(option => ({ id: option.id, label: option.label, color: option.color, groupId: option.groupId, groupLabel: option.groupLabel, groupColor: option.groupColor, icon: option.icon ?? (placeholder === 'Initiatives' ? <ViewGlyph color={option.color} icon="Initiative"/> : undefined), i18nIgnore: Boolean(option.id) && !builtInStatus(option) }))
   const choose = (id: string) => {
     if (Array.isArray(value)) {
       if (props.multiple) { const target = options.find(option => option.id === id); const next = target?.groupId ? value.filter(selectedId => options.find(option => option.id === selectedId)?.groupId !== target.groupId) : value; props.onChange(value.includes(id) ? value.filter(item => item !== id) : [...next, id]) }

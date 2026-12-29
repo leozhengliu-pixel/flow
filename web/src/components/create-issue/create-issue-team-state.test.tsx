@@ -1,3 +1,5 @@
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import dialogStyles from './create-issue-dialog.module.css'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { createRef, useImperativeHandle, useLayoutEffect, useState, type Ref } from 'react'
 import userEvent from '@testing-library/user-event'
@@ -8,6 +10,9 @@ const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraf
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
 import * as titleEditor from '@/components/issue/issue-title-editor'
+import { EntityAgentThread } from '@/components/agent/entity-agent-thread'
+import { IssueExplorerSurface } from '@/components/issue-explorer/issue-explorer-surface'
+import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
 import { issueTemplateCreateUrl } from '@/lib/issue-templates'
 import { toast } from '@/lib/toast'
 import { ApiError } from '@/lib/api-client'
@@ -98,6 +103,73 @@ beforeEach(() => {
   stubEditorDom()
 })
 afterEach(() => { vi.unstubAllGlobals() })
+
+it.each(['Enter', 'c'])('returns focus to the control active before opening New issue with %s', async key => {
+  const user = userEvent.setup()
+  const data = workspace()
+  function Page() {
+    const [open, setOpen] = useState(false)
+    return <Shell data={data}>
+      <button onClick={() => setOpen(true)}>New issue</button>
+      <button onKeyDown={event => { if (event.key === 'c') setOpen(true) }}>Display options</button>
+      <CreateIssueDialog open={open} data={data} onOpenChange={setOpen} onCreate={vi.fn()}/>
+    </Shell>
+  }
+  render(<Page/>)
+  const previous = screen.getByRole('button', { name: key === 'Enter' ? 'New issue' : 'Display options' })
+  act(() => previous.focus())
+  await user.keyboard(key === 'Enter' ? '{Enter}' : key)
+  await settle()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(previous).toHaveFocus())
+})
+
+it('leaves focus for Ask Flow when the chat loads after New issue is suspended', async () => {
+  const data = workspace()
+  const page = (step: 'closed' | 'issue' | 'loading' | 'chat') => <Shell data={data}>
+    <button>New issue</button>
+    <CreateIssueDialog open={step !== 'closed'} suspended={step === 'loading' || step === 'chat'}
+      data={data} onOpenChange={vi.fn()} onCreate={vi.fn()}/>
+    {step === 'chat' && <EntityAgentThread focusComposer mentionData={data} conversationDraftKey="ask"
+      messages={[]} input="" onInputChange={vi.fn()} onSubmit={vi.fn()}/>}
+  </Shell>
+  const view = render(page('closed'))
+  act(() => screen.getByRole('button', { name: 'New issue' }).focus())
+  view.rerender(page('issue'))
+  await settle()
+  view.rerender(page('loading'))
+  // Let the dialog's deferred close autofocus run before the chat mounts.
+  await act(() => new Promise<void>(resolve => setTimeout(resolve, 0)))
+  view.rerender(page('chat'))
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Send a message to Flow Agent' })).toHaveFocus())
+})
+
+it.each(['desktop', 'phone'])('returns to the visible New issue button after switching from %s', async from => {
+  const user = userEvent.setup()
+  const data = workspace()
+  function Page() {
+    const [open, setOpen] = useState(false)
+    return <Shell data={data}>
+      <IssueExplorerSurface scopeName={teams[0].name} scopeTeam={teams[0]} activeView="all" viewHref={() => '#'}
+        filters={[]} displayOptions={createIssueDisplayOptions()} detailsOpen={false} onFilterToggle={vi.fn()}
+        onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()}
+        onCreateIssue={() => setOpen(true)}>Issues</IssueExplorerSurface>
+      <CreateIssueDialog open={open} data={data} onOpenChange={setOpen} onCreate={vi.fn()}/>
+    </Shell>
+  }
+  render(<Page/>)
+  const desktop = screen.getByText('New issue').closest('button')!
+  const phone = screen.getByLabelText('New issue')
+  const [opener, alternate] = from === 'desktop' ? [desktop, phone] : [phone, desktop]
+  alternate.style.display = 'none'
+  act(() => opener.focus())
+  await user.keyboard('{Enter}')
+  await settle()
+  opener.style.display = 'none'
+  alternate.style.display = ''
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(alternate).toHaveFocus())
+})
 
 it('keeps focus on the status field chosen while Create Issue opens', async () => {
   mount()
@@ -1348,4 +1420,31 @@ it('renders the title only once per edit with suggestions disabled', async () =>
     expect(titleRender).toHaveBeenCalledTimes(4)
     expect(api.fetchIssueSuggestionPreview).not.toHaveBeenCalled()
   } finally { titleRender.mockRestore() }
+})
+
+testLocalizedStyle('draft controls and description', async t => {
+  const draft: Draft = {
+    id: 'draft-1', type: 'issue', userId: viewer.id, title: 'Draft', body: 'Description',
+    metadata: { title: 'Draft', teamId: 'team-custom' }, createdAt: '', updatedAt: '',
+  }
+  mount({ draftId: draft.id }, workspace({ drafts: [draft] }))
+  await waitFor(() => expect(screen.getByLabelText(t('Issue title'))).toHaveFocus())
+  loadStyleRules('components/create-issue/create-issue-dialog.module', '.saveDraft', dialogStyles)
+  loadStyleRules('styles/tokens', '[role="dialog"]')
+  const discard = screen.getByLabelText(t('Discard draft'))
+  expect(getComputedStyle(discard).width).toBe('28px')
+  expect(getComputedStyle(discard.querySelector('svg')!).height).toBe('14px')
+  const dialog = screen.getByRole('dialog')
+  expect(dialog).toHaveAttribute('aria-label', t('Create issue'))
+  expect(getComputedStyle(dialog.querySelector('.description-editor p')!).color).toBe('var(--composer-text)')
+})
+
+it('uses the shared status names when creating an issue', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  mount({ initialTeamId: 'team-custom', initialStateId: 'cus-review' })
+  const trigger = screen.getByRole('combobox', { name: '更改状态' })
+  expect.soft(trigger).toHaveTextContent('Review')
+  await userEvent.click(trigger)
+  expect(screen.queryByRole('option', { name: /Review/ })).toBeInTheDocument()
 })

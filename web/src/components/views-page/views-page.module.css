@@ -52,8 +52,9 @@
 .viewIcon{width:17px;height:17px;display:grid;place-items:center;margin-top:1px;color:var(--muted)}
 .rowFavorite{margin:2px 0 0 2px;color:#d2b34e}
 .row time{color:var(--muted);font-size:12px}
-.more{position:absolute;z-index:2;right:9px;top:16px;width:28px;height:28px;display:none;place-items:center;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted)}
-.row:hover .more,.row:focus-within .more{display:grid}
+/* Keep the button focusable while its menu owns focus and through Escape. */
+.more{position:absolute;z-index:2;right:9px;top:16px;width:28px;height:28px;display:grid;place-items:center;padding:0;border:0;border-radius:9999px;background:transparent;color:var(--muted)}
+.row:not(:hover):not(:focus-within) .more{opacity:0;pointer-events:none}
 .more:hover{background:var(--bg-active);color:var(--text)}
 .owner{min-width:0;height:28px;display:flex;align-items:center;gap:8px;padding:3px 6px;border:0;border-radius:9999px;background:transparent;color:var(--text);font-size:12px;transition:background-color .15s,color .15s}
 .owner:hover,.owner[data-state=open]{background:var(--theme-surface-hover)}

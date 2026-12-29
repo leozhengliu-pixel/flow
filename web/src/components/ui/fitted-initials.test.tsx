@@ -5,7 +5,9 @@ import { FittedInitials } from './fitted-initials'
 it('reads geometry in one batch on mount, resize and font load, even inside a scaled menu', async () => {
   let ready!: () => void
   const fonts = Object.getOwnPropertyDescriptor(document, 'fonts')
-  Object.defineProperty(document, 'fonts', { configurable: true, value: { ready: new Promise<void>(resolve => { ready = resolve }) } })
+  const loaded = new Promise<void>(resolve => { ready = resolve })
+  const readReady = vi.fn(() => loaded)
+  Object.defineProperty(document, 'fonts', { configurable: true, value: { get ready() { return readReady() } } })
   const callbacks = new Set<() => void>()
   vi.stubGlobal('ResizeObserver', class {
     targets = new Set<Element>()
@@ -41,6 +43,7 @@ it('reads geometry in one batch on mount, resize and font load, even inside a sc
       expect(Array.from(container.querySelectorAll<HTMLElement>('.initials'), el => el.style.transform)).toEqual(expected)
     }
     await check(['', 'scale(0.5)', 'scale(0.25)'])
+    expect(readReady).toHaveBeenCalledTimes(1)
     width = 20
     menuScale = 0.5
     callbacks.forEach(notify => notify())
@@ -49,6 +52,7 @@ it('reads geometry in one batch on mount, resize and font load, even inside a sc
     ready()
     await Promise.resolve()
     await check(['', 'scale(0.5)', 'scale(0.25)'])
+    expect(readReady).toHaveBeenCalledTimes(1)
     unmount()
     callbacks.forEach(notify => notify())
     await Promise.resolve()

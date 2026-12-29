@@ -83,6 +83,7 @@ export function InitiativePageChromeActions({
   return (
     <>
       <button
+        data-initiative-updates=""
         aria-expanded={updatesOpen}
         aria-label={updatesOpen ? 'Close initiative updates' : 'Open initiative updates'}
         className={updatesOpen ? 'is-active' : undefined}

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { createAgentStreamEventCoalescer, streamNewAgentSession } from './agent-stream'
+import { createAgentStreamEventCoalescer, streamAgentSessionMessageEdit, streamNewAgentSession } from './agent-stream'
+import { stopAgentStream } from './agent-stream-stop'
+import { cancelSnapshotWrites, holdSnapshotWrites, releaseSnapshotWrites } from './snapshot-write-gate'
 
 function streamResponse(chunks: string[], status = 200) {
   const encoder = new TextEncoder()
@@ -29,6 +31,24 @@ describe('Agent stream client', () => {
     vi.advanceTimersByTime(20)
     expect(seen).toEqual(['a', 'b', 'tool.started', 'c'])
     vi.useRealTimers()
+  })
+
+  it.each(['message', 'edit'])('never sends a %s stopped while the workspace is being confirmed', async kind => {
+    const fetchMock = vi.fn(() => new Promise<Response>(() => undefined))
+    vi.stubGlobal('fetch', fetchMock)
+    holdSnapshotWrites('workspace')
+    const controller = new AbortController()
+    const stop = vi.fn(async () => undefined)
+    const sent = kind === 'edit'
+      ? streamAgentSessionMessageEdit('session-1', 'message-1', 'Hello', () => undefined, controller.signal)
+      : streamNewAgentSession({ message: 'Hello', location: 'page' }, () => undefined, controller.signal)
+    stopAgentStream(controller, stop)
+    await expect(sent).rejects.toMatchObject({ name: 'AbortError' })
+    expect(stop).toHaveBeenCalledOnce()
+    releaseSnapshotWrites('workspace')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(fetchMock).not.toHaveBeenCalled()
+    cancelSnapshotWrites()
   })
 
   it('parses split SSE frames and returns the completed session', async () => {

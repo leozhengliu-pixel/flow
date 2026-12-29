@@ -23,6 +23,18 @@ describe('ViewIconPicker', () => {
     expect(onChange).toHaveBeenCalledWith({ icon: 'Automation', color: '#8b8b90' })
   })
 
+  it('keeps focus in icon search during composition', async () => {
+    const user = userEvent.setup()
+    render(<I18nProvider><ViewIconPicker ariaLabel="Document icon" color="#95a2b3" icon="Page" onChange={vi.fn()}/></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Document icon' }))
+    const input = screen.getByRole('textbox', { name: 'Search icons…' })
+    await user.type(input, 'Automation')
+    fireEvent.keyDown(input, { key: 'ArrowDown', isComposing: true })
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    expect(screen.getByRole('button', { name: 'Automation' })).toHaveFocus()
+  })
+
   it('expands the custom color editor from the rainbow swatch', async () => {
     const user = userEvent.setup()
     render(<I18nProvider><ViewIconPicker ariaLabel="Document icon" color="#95a2b3" icon="Page" onChange={vi.fn()}/></I18nProvider>)

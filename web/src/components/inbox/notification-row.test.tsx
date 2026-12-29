@@ -47,6 +47,16 @@ describe('notification list updates', () => {
     for (const action of Object.values(first)) expect(action).not.toHaveBeenCalled()
   })
 
+  it('keeps the custom workflow name on the inbox status icon', () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const issueState = { id: 'review', name: 'Review', type: 'started', color: '#888' } as const
+    render(<I18nProvider><InboxNotificationList notifications={[{ ...notification, issueState }]} {...actions()}/></I18nProvider>)
+    const icon = document.querySelector('.flow-inbox-row__issue-state')
+    expect.soft(icon).toHaveAttribute('title', 'Review')
+    expect(icon).toHaveAttribute('aria-label', 'Review')
+  })
+
   it('updates status contrast and translated actions with unchanged inputs', async () => {
     const root = document.documentElement
     const { theme, locale: htmlLocale } = root.dataset

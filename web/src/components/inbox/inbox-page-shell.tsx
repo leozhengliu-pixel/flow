@@ -301,6 +301,7 @@ function NotificationActionsMenu({
 > & { pending?: boolean; hasUnread?: boolean }) {
   const phone = usePhoneLayout()
   const [phoneOpen, setPhoneOpen] = useState(false)
+  if (!phone && phoneOpen) setPhoneOpen(false)
   useInboxShortcut('Backspace', event => {
     if (!event.shiftKey) return false
     onDeleteAllRead()
@@ -407,7 +408,6 @@ function InboxPhoneActionsMenu({
           <input
             type="text"
             aria-label="Command menu"
-            autoFocus
             placeholder="Filter…"
             value={query}
             onChange={event => setQuery(event.target.value)}

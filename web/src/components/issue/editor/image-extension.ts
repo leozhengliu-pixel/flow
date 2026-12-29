@@ -109,10 +109,12 @@ export const DescriptionImage = Node.create({
         dom,
         update(updated) {
           if (updated.type.name !== 'image') return false
+          if (img.getAttribute('src') !== updated.attrs.src) closeImageContextMenu(frame)
           applyImageAttrs(img, updated.attrs)
           cropButton.hidden = !editor.isEditable
           return true
         },
+        destroy() { closeImageContextMenu(frame) },
       }
     }
   },
@@ -300,7 +302,7 @@ function imageActions(editor: Editor, getPos: () => number | undefined, img: HTM
 }
 
 function openImageContextMenu(x: number, y: number, actions: ReturnType<typeof imageActions>, frame: HTMLElement, editable: boolean) {
-  openDescriptionMenu(x, y, [
+  openDescriptionMenu(frame, x, y, [
     { label: 'Copy image', icon: copyImageIcon(), run: () => void actions.copyImage() },
     { label: 'Copy link', icon: linkIcon(), run: () => void actions.copyLink() },
     { label: 'Download', icon: downloadIcon(), run: () => void actions.download() },
@@ -313,9 +315,12 @@ function openImageContextMenu(x: number, y: number, actions: ReturnType<typeof i
 
 export type DescriptionMenuEntry = { label: string; icon: SVGSVGElement; run: () => void } | 'separator'
 
+let menuOwner: HTMLElement | undefined
+
 /** The context menu of an image or file card (the design reference's layout): icon + label rows, hairlines between groups. */
-export function openDescriptionMenu(x: number, y: number, entries: DescriptionMenuEntry[], kind?: 'image') {
+export function openDescriptionMenu(owner: HTMLElement, x: number, y: number, entries: DescriptionMenuEntry[], kind?: 'image') {
   closeImageContextMenu()
+  menuOwner = owner
   const menu = document.createElement('div')
   menu.className = 'description-image-menu'
   menu.setAttribute('role', 'menu')
@@ -368,7 +373,9 @@ export function openDescriptionMenu(x: number, y: number, entries: DescriptionMe
   ;(menu as HTMLDivElement & { _onKey?: (event: KeyboardEvent) => void })._onKey = onKey
 }
 
-export function closeImageContextMenu() {
+export function closeImageContextMenu(owner?: HTMLElement) {
+  if (owner && owner !== menuOwner) return
+  menuOwner = undefined
   document.querySelectorAll('.description-image-menu').forEach(node => {
     const menu = node as HTMLDivElement & { _onPointer?: EventListener; _onKey?: (event: KeyboardEvent) => void }
     if (menu._onPointer) window.removeEventListener('mousedown', menu._onPointer, true)

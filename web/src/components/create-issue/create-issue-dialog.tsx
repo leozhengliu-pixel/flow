@@ -43,7 +43,7 @@ import { defaultRecurrenceFirstDue, recurrenceDate, recurrencePresetOptions, toD
 import { AiBurstGlyph } from '@/components/ui/agent-glyph'
 import { FlowGlyph } from '@/components/ui/menu-glyphs'
 import { teamContentAccessible } from '@/lib/team-access'
-import { teamDefaultState, teamForWorkflowState, teamHasWorkflowState, teamStateIdFor, teamWorkflowStates } from '@/lib/team-workflow'
+import { isBuiltInWorkflowState, teamDefaultState, teamForWorkflowState, teamHasWorkflowState, teamStateIdFor, teamWorkflowStates } from '@/lib/team-workflow'
 import { usePhoneLayout } from '@/hooks/use-phone-layout'
 import { lazyPage } from '@/lib/lazy-page'
 import { ComposerStatusGlyph } from './composer-status-glyph'
@@ -696,10 +696,14 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
   }
 
   const returnControl = useRef<string | null>(null)
+  const opener = useRef<HTMLElement | null>(null)
+  // The portal's close handler outlives its render when another surface covers this draft.
+  const suspendedRef = useLatestRef(suspended)
   const focusTitleOnOpen = (event: Event) => {
     const dialog = event.currentTarget
     if (!(dialog instanceof HTMLElement)) return
     event.preventDefault()
+    if (!opener.current && document.activeElement instanceof HTMLElement) opener.current = document.activeElement
     const control = returnControl.current
     if (control) {
       const previous = Array.from(dialog.querySelectorAll('button')).find(button => button.getAttribute('aria-label') === control)
@@ -720,15 +724,20 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
   return <Dialog.Root open={dialogOpen} onOpenChange={changeOpen}>
     {!finished && !submissionHidden && !suspended && <Dialog.Portal>
       <Dialog.Overlay data-flow-motion="backdrop" className={styles.overlay} onPointerDown={() => changeOpen(false)}/>
-      <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} aria-label="Create issue" onFocusCapture={event => {
+      <Dialog.Content data-flow-motion="create" ref={createMotionRef} className={styles.dialog} data-expanded={expanded} data-create-issue-dialog="" aria-label="Create issue" onFocusCapture={event => {
           if (event.currentTarget.contains(event.target)) returnControl.current = event.target.getAttribute('aria-label')
-        }} onOpenAutoFocus={focusTitleOnOpen} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
+        }} onOpenAutoFocus={focusTitleOnOpen} onCloseAutoFocus={event => {
+          event.preventDefault()
+          if (suspendedRef.current || document.activeElement !== document.body || !opener.current?.isConnected) return
+          const buttons = opener.current.matches('[data-header-new-issue]') ? opener.current.closest('header')?.querySelectorAll<HTMLElement>('[data-header-new-issue]') : null
+          ;(Array.from(buttons ?? []).find(button => getComputedStyle(button).display !== 'none') ?? opener.current).focus({ preventScroll: true })
+        }} onPointerDownOutside={event => event.preventDefault()} onInteractOutside={event => event.preventDefault()} onEscapeKeyDown={event => { if (saving) event.preventDefault() }}>
         <form onSubmit={event => { event.preventDefault(); void submit() }}>
           <header className={styles.header}>
             <PropertyMenu compact label="Team" value={team?.key ?? 'Team'} selectedId={teamId} options={phone?issueTeams(data).map(item=>({id:item.id,label:item.name,keywords:item.key,icon:<TeamIcon team={item}/>,i18nIgnore:true})):teamTreeOptions(data,issueTeams(data))} tree={phone ? false : 'check'} hideSearch={!phone} groupHeading={phone?undefined:'Showing all items'} searchPlaceholder={phone?undefined:t('Move to team…')} trigger={<><TeamIcon team={team}/><span data-i18n-ignore>{team?.key ?? 'Team'}</span></>} triggerClassName={styles.team} ariaLabel="Set team" onChange={id=>{setTeamId(id);setCycleId('');setLabelIds([]);setTemplateId('');setFormValues({})}}/>
             {templateOptions.length > 0 && <PropertyMenu compact label="Template" ariaLabel="Choose a template" searchPlaceholder="Choose a template…" value={selectedTemplate?.name ?? 'Template'} valueIsEntityName={Boolean(selectedTemplate)} selectedId={templateId} triggerClassName={styles.team} trigger={<><TemplateGlyph name="page" size={13}/><span data-i18n-ignore={selectedTemplate ? true : undefined}>{selectedTemplate?.name ?? 'Template'}</span></>} options={[{ id: '', label: 'No template', icon: <TemplateGlyph name="page"/> }, ...templateOptions.map(item => ({ id: item.id, label: item.name, description: item.description, groupLabel: isWorkspaceIssueTemplate(item) ? 'Workspace' : data.teams.find(team => team.id === (item.visibilityTeamId || item.teamId))?.name, icon: <TemplateGlyph name="page"/>, i18nIgnore: true }))]} onChange={id => applyTemplate(id)}/>}
             <span className={styles.breadcrumb}>›</span><Dialog.Title>New issue</Dialog.Title>
-            {serverDraftId ? <button type="button" className={styles.saveDraft} aria-label="Discard draft" disabled={saving} onClick={() => setDiscardConfirmOpen(true)}><Trash2/></button> : hasDraftContent && <button type="button" className={styles.saveDraft} aria-label="Save draft" disabled={saving} onClick={() => void saveDraft()}>{saving ? 'Saving...' : 'Save as draft'}</button>}
+            {serverDraftId ? <button type="button" className={styles.saveDraft} data-discard-draft="" aria-label="Discard draft" disabled={saving} onClick={() => setDiscardConfirmOpen(true)}><Trash2/></button> : hasDraftContent && <button type="button" className={styles.saveDraft} aria-label="Save draft" disabled={saving} onClick={() => void saveDraft()}>{saving ? 'Saving...' : 'Save as draft'}</button>}
             <button type="button" className={`${styles.iconButton} ${styles.expandButton}`} aria-label={t(expanded ? 'Collapse' : 'Expand')} aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? <Minimize2/> : <><Maximize2 className={styles.compactGlyph}/><FlowGlyph name="openFullPage" className={styles.desktopGlyph}/></>}</button>
             <Dialog.Close asChild><button type="button" className={styles.iconButton} aria-label={t('Close')}><X className={styles.compactGlyph}/><FlowGlyph name="closeChat" className={styles.desktopGlyph}/></button></Dialog.Close>
           </header>
@@ -744,7 +753,7 @@ function IssueDialogForViewer({ suspended, data, draftId, initialContext, initia
 
           <div className={styles.properties}>
             <div className={styles.propertyGroup}>
-            <MiniProperty label="Status" ariaLabel={t('Change status')} phoneSurfaceClassName={styles.statusMenu} value={inTriage ? TRIAGE_STATUS.name : state?.name ?? 'Status'} selectedId={stateId} icon={inTriage || state ? <StatusIcon state={inTriage || !state ? TRIAGE_STATUS : state}/> : <CircleDashed aria-hidden="true"/>} options={[...availableStates].sort((a,b) => (a.position??0)-(b.position??0)).map((item,index) => ({ id:item.id,label:item.name,color:item.color,icon:phone ? <ComposerStatusGlyph state={item}/> : <StatusIcon state={item}/>,shortcut:index < 5 ? String(index+1) : undefined }))} onChange={pickStatus}/>
+            <MiniProperty label="Status" ariaLabel={t('Change status')} phoneSurfaceClassName={styles.statusMenu} valueIsEntityName={!inTriage && state && !isBuiltInWorkflowState(state)} value={inTriage ? TRIAGE_STATUS.name : state?.name ?? 'Status'} selectedId={stateId} icon={inTriage || state ? <StatusIcon state={inTriage || !state ? TRIAGE_STATUS : state}/> : <CircleDashed aria-hidden="true"/>} options={[...availableStates].sort((a,b) => (a.position??0)-(b.position??0)).map((item,index) => ({ id:item.id,label:item.name,i18nIgnore:!isBuiltInWorkflowState(item),color:item.color,icon:phone ? <ComposerStatusGlyph state={item}/> : <StatusIcon state={item}/>,shortcut:index < 5 ? String(index+1) : undefined }))} onChange={pickStatus}/>
             <MiniProperty label="Priority" ariaLabel={t(priority ? 'Change priority' : 'Change priority. No priority is selected')} phoneSurfaceClassName={styles.priorityMenu} value={priority ? priorityNames[priority] : 'Priority'} selectedId={String(priority)} icon={<PriorityIcon priority={priority}/>} options={[0,1,2,3,4].map(item => ({ id:String(item),label:priorityNames[item],icon:<PriorityIcon priority={item}/>,shortcut:String(item) }))} onChange={value => setPriority(Number(value))}/>
             <MiniProperty label="Assignee" ariaLabel={t(assignee ? 'Change assignee' : 'Change assignee. Currently no one is assigned.')} menuContext={phone ? 'Assigned users' : 'New issue'} phoneSurfaceClassName={styles.assigneeMenu} value={assignee?.displayName ?? 'Assignee'} selectedId={assigneeId} icon={assignee ? <Avatar id={assignee.id} name={assignee.displayName}/> : <NoAssigneeIcon/>} options={assigneeMenuOptions(data.users.filter(user => user.active), { teamId, allowAgents: agentsAvailable(data), phoneLayout: phone ? { viewerId: data.viewer.id, assigneeId, locale } : undefined })} searchPlaceholder="Assign to…" onChange={setAssigneeId}/>
             <MiniProperty label="Project" ariaLabel={t('Change project')} value={project?.name ?? 'Project'} valueIsEntityName={Boolean(project)} selectedId={projectId} icon={project ? <ProjectGlyph project={project}/> : <ProjectIcon/>} options={projectOptions} onChange={value => { setProjectId(value); setProjectMilestoneId('') }}/>

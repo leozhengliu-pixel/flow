@@ -1,3 +1,4 @@
+import { triggerImports } from './trigger-imports.ts'
 import { positionMigration } from './position-migration.ts'
 import { defineConfig, type HtmlTagDescriptor, type Plugin, type UserConfig } from 'vite'
 import react from '@vitejs/plugin-react'
@@ -104,7 +105,7 @@ function chunkSizeBudget() {
 export default defineConfig(async ({ command }): Promise<UserConfig> => ({
   // tourMedia: docs/media/*.gif → /tour/ (dev server and build output) for the Getting started issues.
   // releaseManifest: dist/asset-manifest.json, which lets other releases' servers find this build's assets.
-  plugins: [positionMigration(), layoutMedia(), snapFloatingPositions(), react(), tailwindcss(), inlineIconSprites(),
+  plugins: [triggerImports, positionMigration(), layoutMedia(), snapFloatingPositions(), react(), tailwindcss(), inlineIconSprites(),
     asyncStartupEntry(), preloadAppEntry(),
     command === 'serve' && process.env.FLOW_E2E_AGENT_PANEL_SEED === '1'
       ? (await import('./e2e/agent-panel-seed-plugin.ts')).agentPanelSeedPlugin(apiProxyTarget)
@@ -128,6 +129,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => ({
         // Group startup dependencies to avoid a long chain of app-shell cache lookups.
         codeSplitting: {
           groups: [
+            { name: 'app-locale', test: /[\\/]src[\\/]i18n[\\/](?:i18n\.(?:tsx|css)|(?:composition-keys|locale|translate)\.ts)$/, priority: 2, includeDependenciesRecursively: false },
             { name: 'startup', tags: ['$initial'], priority: 1, maxSize: 420_000 },
             { name: 'app-runtime', test: /[\\/]src[\\/](?:app-entry\.tsx|components[\\/](?:issue-explorer[\\/]issue-explorer-page|my-issues[\\/]my-issues-page)\.tsx)$/, maxSize: 900_000 },
           ],

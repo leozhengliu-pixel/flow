@@ -1,3 +1,4 @@
+import { StatusName } from './status-name'
 import type { ActivityEvent, WorkflowState } from '@/types/flow'
 import { StatusIcon, WorkflowStatusGlyph } from '@/components/issue/issue-icons'
 import { TRIAGE_STATUS } from '@/components/triage/triage-model'
@@ -11,7 +12,7 @@ export function StatusHoverPreview({ state, activities, issueCreatedAt, states, 
     <strong>Time in status</strong>
     {stints.map(stint => <div key={stint.key} data-current={stint.current || undefined}>
       {stint.type === 'triage' ? <WorkflowStatusGlyph state={TRIAGE_STATUS}/> : <StatusIcon state={{ id: stint.id ?? stint.key, name: stint.name, type: stint.type as WorkflowState['type'], color: stint.color ?? (stint.current ? state.color : 'var(--status-neutral)') }} size={14}/>}
-      <span data-i18n-ignore>{stint.name}</span>
+      <StatusName state={stint}/>
       <time>{loading && !stint.current ? '' : formatStatusDuration(stint.ms)}</time>
     </div>)}
     <footer><span>Change status</span><kbd>S</kbd></footer>

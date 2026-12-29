@@ -1,4 +1,5 @@
-import { jsonRequest, request } from './api-client'
+import type { IssueQueryInvalidation } from '@/components/issue-explorer/paged-issue-invalidation'
+import { currentWorkspaceKey, jsonRequest, request } from './api-client'
 import type { Issue } from '@/types/flow'
 
 export interface CommentAction {
@@ -18,6 +19,14 @@ export interface CommentAction {
 
 export const COMMENT_ACTIONS_CHANGED = 'flow:comment-actions-changed'
 export const COMMENT_ACTION_RESOLVED = 'flow:comment-action-resolved'
+// The workspace and a pending read can both receive the same reconnect.
+const refreshed = new WeakSet<Event>()
+export function refreshCommentActionsOnReconnect(event: Event) {
+  const detail = (event as CustomEvent<IssueQueryInvalidation>).detail
+  if (!detail?.reconnect || detail.workspaceKey !== currentWorkspaceKey() || refreshed.has(event)) return
+  refreshed.add(event)
+  window.dispatchEvent(new CustomEvent(COMMENT_ACTIONS_CHANGED))
+}
 
 export interface CommentActionResolution {
   workspaceKey: string

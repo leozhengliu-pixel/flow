@@ -329,6 +329,25 @@ describe('team documents list', () => {
     expect(pill.querySelector('.team-docs-avatar')).not.toBeNull()
   })
 
+  it('uses the latest group creation callback on the first click', () => {
+    window.history.replaceState(null, '', '/?doc-group=owner')
+    const documents = [makeDocument()]
+    const data = makeBootstrap({ documents })
+    const previous = vi.fn(), current = vi.fn()
+    const page = (create: () => void) => <I18nProvider><TooltipProvider>
+      <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 48 }}>
+        <TeamDocuments creating={false} data={data} documents={documents} onNavigate={vi.fn()} onNew={vi.fn()}
+          onNewInGroup={create} onReload={vi.fn()} onReloadResources={vi.fn()} resources={[]} team={data.teams[0]}/>
+      </VirtuosoMockContext.Provider>
+    </TooltipProvider></I18nProvider>
+    const view = render(page(previous))
+    const add = screen.getByRole('button', { name: /^Create document in / })
+    view.rerender(page(current))
+    fireEvent.click(add, { detail: 0 })
+    expect(current).toHaveBeenCalledExactlyOnceWith(undefined)
+    expect(previous).not.toHaveBeenCalled()
+  })
+
   it('groups by owner including a "No owner" group', () => {
     window.history.replaceState(null, '', '/?doc-group=owner')
     const owned = makeDocument({ id: 'doc-a', slugId: 'a', title: 'Alpha', permissions: [permission('doc-a', teammate.id, 'owner')] })

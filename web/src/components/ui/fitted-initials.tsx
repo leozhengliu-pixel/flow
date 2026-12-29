@@ -1,7 +1,9 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react'
 const targets = new WeakMap<Element, HTMLSpanElement>()
 const pending = new Set<HTMLSpanElement>()
+let checkFonts = false
 let observer: ResizeObserver | undefined
+const resize: ResizeObserverCallback = entries => entries.forEach(e => schedule(targets.get(e.target)))
 // Flush before paint. Reset every transform before reading any geometry, including in animated menus.
 function schedule(text?: HTMLSpanElement) {
   if (!text || !targets.has(text)) return
@@ -9,6 +11,11 @@ function schedule(text?: HTMLSpanElement) {
     const texts = Array.from(pending)
     pending.clear()
     for (const el of texts) el.style.removeProperty('transform')
+    // Reading ready can force layout. Share it across the batch that mounted.
+    if (checkFonts) {
+      checkFonts = false
+      void document.fonts?.ready.then(() => texts.forEach(el => schedule(el)))
+    }
     const scales = texts.map(el => {
       const slot = el.parentElement!
       const range = document.createRange()
@@ -27,10 +34,10 @@ export function FittedInitials({ children, className, wide }: { children: ReactN
   useLayoutEffect(() => {
     const text = ref.current, slot = text?.parentElement
     if (!text || !slot || typeof Range.prototype.getBoundingClientRect !== 'function') return
-    if (typeof ResizeObserver !== 'undefined') observer ??= new ResizeObserver(entries => entries.forEach(e => schedule(targets.get(e.target))))
+    if (typeof ResizeObserver !== 'undefined') observer ??= new ResizeObserver(resize)
     for (const el of [text, slot]) { targets.set(el, text); observer?.observe(el) }
+    checkFonts = true
     schedule(text)
-    void document.fonts?.ready.then(() => schedule(text))
     return () => {
       pending.delete(text)
       for (const el of [text, slot]) { targets.delete(el); observer?.unobserve(el) }

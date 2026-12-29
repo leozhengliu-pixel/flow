@@ -1,5 +1,5 @@
 import { simulateMenuExit } from '@/test/menu-exit'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -152,6 +152,80 @@ describe('Customers page (the reference app CustomersPage)', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Edit…' }))
     expect(await screen.findByRole('dialog', { name: 'Edit customer' })).toBeVisible()
     expect(screen.getByPlaceholderText('Customer name')).toHaveValue('Acme')
+  })
+
+  it('keeps customer status unchanged while confirming Chinese composition', async () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const user = userEvent.setup()
+    const { onUpdate } = renderDirectory(customerData({ customerStatuses: [statuses[0], { ...statuses[1], name: '暂停' }] }))
+    const trigger = within(rowFor('Acme')).getByText('Active').closest('button')!
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    const input = screen.getByRole('textbox', { name: '更改客户状态…' })
+    expect(input).toHaveFocus()
+    fireEvent.change(input, { target: { value: '暂' } })
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(onUpdate).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229, isComposing: true })
+    expect(input).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(customers[0], { status: statuses[1].id })
+  })
+
+  it.each([
+    { field: 'owner', query: 'amma', change: { ownerId: teammate.id } },
+    { field: 'status', query: 'urn', change: { status: 'st-churned' } },
+  ])('focuses the customer $field filter on keyboard open and returns focus on dismissal', async ({ field, query, change }) => {
+    const user = userEvent.setup()
+    const { onUpdate, onOpen } = renderDirectory()
+    const trigger = within(rowFor('Acme')).getByRole('button', { name: field === 'owner' ? 'Owner: Viewer' : 'Change customer status' })
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    const input = screen.getByRole('textbox', { name: `Change customer ${field}…` })
+    expect(input).toHaveFocus()
+    await user.keyboard(query)
+    expect(input).toHaveValue(query)
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1)
+    await user.keyboard('{Enter}')
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(customers[0], change)
+    await waitFor(() => expect(trigger).toHaveFocus())
+    await user.keyboard(' ')
+    expect(screen.getByRole('textbox', { name: `Change customer ${field}…` })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(onUpdate).toHaveBeenCalledTimes(1)
+    expect(onOpen).not.toHaveBeenCalled()
+  })
+
+  it('keeps customer picker arrow navigation and number shortcuts', async () => {
+    const user = userEvent.setup()
+    const { onUpdate } = renderDirectory()
+    const trigger = within(rowFor('Acme')).getByRole('button', { name: 'Change customer status' })
+    act(() => trigger.focus())
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('textbox', { name: 'Change customer status…' })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    expect(screen.getByRole('menuitem', { name: /Active/ })).toHaveFocus()
+    await user.keyboard('{ArrowDown}')
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: /Churned/ })).toHaveFocus())
+    await user.keyboard('{ArrowUp}')
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: /Active/ })).toHaveFocus())
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
+    await user.keyboard('{Enter}2')
+    expect(onUpdate).toHaveBeenCalledExactlyOnceWith(customers[0], { status: 'st-churned' })
+  })
+
+  it.each(['mouse', 'touch'])('keeps focus off customer filters on %s open', async input => {
+    const user = userEvent.setup()
+    renderDirectory()
+    const trigger = within(rowFor('Acme')).getByRole('button', { name: 'Owner: Viewer' })
+    if (input === 'mouse') await user.click(trigger)
+    else await user.pointer({ target: trigger, keys: '[TouchA]' })
+    expect(screen.getByRole('textbox', { name: 'Change customer owner…' }).closest('[role="menu"]')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(trigger).toHaveFocus())
   })
 
   it('changes status and owner from the row pickers', async () => {

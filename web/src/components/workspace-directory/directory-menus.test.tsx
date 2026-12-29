@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -8,6 +8,20 @@ import { DirectoryDisplayMenu, DirectoryFilterMenu } from './directory-menus'
 import { useTeamDirectoryControls } from './use-team-directory-controls'
 
 describe('directory menus', () => {
+  it('keeps focus in the directory filter during composition', async () => {
+    const user = userEvent.setup()
+    const groups = [{ id: 'members', label: 'Members', icon: null, choices: [{ id: 'one', label: 'One' }] }]
+    render(<I18nProvider><DirectoryFilterMenu groups={groups} selected={{}} onAdvanced={vi.fn()} onChoice={vi.fn()}/></I18nProvider>)
+    await user.click(screen.getByRole('button', { name: 'Add filter' }))
+    await user.hover(screen.getByRole('menuitem', { name: 'Members' }))
+    const input = await screen.findByRole('textbox', { name: 'Filter…' })
+    input.focus()
+    fireEvent.keyDown(input, { key: 'ArrowUp', isComposing: true })
+    expect(input).toHaveFocus()
+    fireEvent.keyDown(input, { key: 'ArrowUp' })
+    expect(screen.getByRole('menuitemcheckbox')).toHaveFocus()
+  })
+
   it('opens people on hover and supports employee ID search, selection and escape', async () => {
     const user = userEvent.setup(), choose = vi.fn()
     render(<DirectoryFilterMenu groups={[{ id: 'members', label: 'Members', icon: null, choices: [{ id: 'one', label: 'Same name', keywords: 'EMP001', meta: '2 teams' }, { id: 'two', label: 'Same name', keywords: 'EMP002', meta: '1 team' }] }]} selected={{}} onAdvanced={vi.fn()} onChoice={choose}/>)

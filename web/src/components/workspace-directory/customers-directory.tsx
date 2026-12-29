@@ -280,13 +280,13 @@ const CustomerRow = memo(function CustomerRow({ customer, data, grid, shown, sta
       {shown.map(column => <CustomerCell key={column} column={column} customer={customer} count={count} data={data} statuses={statuses} owner={owner} onUpdate={onUpdate}/>)}
     </a>
   )
-  return <DeferredMenu trigger={row}>{slot =>
+  return <DeferredMenu contextMenu trigger={row}>{slot =>
     <CustomerRowMenu customer={customer} data={data} onDelete={onDelete} onEdit={() => onEdit(customer)} onMerge={target => onMerge({ source: customer, target })}>{slot}</CustomerRowMenu>
   }</DeferredMenu>
 })
 
 function CustomerTooltip({ label, children }: { label: string; children: ReactElement<HTMLAttributes<HTMLElement>> }) {
-  return <DeferredMenu trigger={children}>{slot => <FlowTooltip label={label}>{slot}</FlowTooltip>}</DeferredMenu>
+  return <DeferredMenu hintOnly trigger={children}>{slot => <FlowTooltip label={label}>{slot}</FlowTooltip>}</DeferredMenu>
 }
 
 function CustomerCell({ column, customer, count, data, statuses, owner, onUpdate }: { column: CustomerColumn; customer: Customer; count: number; data: BootstrapData; statuses: CustomerStatus[]; owner?: User; onUpdate: (customer: Customer, input: CustomerMutationInput) => Promise<void> }) {
@@ -342,7 +342,7 @@ function CustomerOwnerPicker({ customer, owner, users, onUpdate }: { customer: C
   const trigger = <button aria-haspopup="menu" aria-label={owner ? `${t('Owner')}: ${owner.displayName}` : t('Change customer owner')} className="customers-picker is-icon" title={owner?.displayName} type="button" onClick={stop} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
     {owner ? <UserAvatar avatarUrl={owner.avatarUrl} className="avatar customers-avatar" userId={owner.id} name={owner.displayName}/> : <NoAssigneeIcon size={16}/>}
   </button>
-  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root onOpenChange={setOpen}>
+  return <DeferredMenu trigger={trigger}>{slot => <DropdownMenu.Root open={open} onOpenChange={setOpen}>
     <DropdownMenu.Trigger asChild>{slot}</DropdownMenu.Trigger>
     <DropdownMenu.Portal>
       <FlowDropdownMenuContent className="customers-picker-menu" label={t('Change customer owner…')}>

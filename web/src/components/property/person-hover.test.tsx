@@ -83,3 +83,15 @@ it.each(['cancel', 'blur'])('restores a warm preview after touch %s and accepts 
   expect(choose).toHaveBeenCalledOnce()
   expect(screen.queryByRole('tooltip')).toBeNull()
 })
+
+it('discards the first pending profile when focus moves in the same turn', () => {
+  render(<I18nProvider>
+    <PersonHover person={teammate}><button>Member</button></PersonHover>
+    <button>Next</button>
+  </I18nProvider>, { reactStrictMode: true })
+  const button = screen.getByText('Member'), next = screen.getByText('Next')
+  act(() => { button.focus(); next.focus() })
+  expect(next).toHaveFocus()
+  expect(button).not.toHaveAttribute('aria-describedby')
+  expect(screen.queryByRole('tooltip')).toBeNull()
+})

@@ -305,3 +305,18 @@ describe('issue layout at narrow widths', () => {
     expect(tokens).toContain('@media(max-width:1240px) and (min-width:801px){.issue-layout{width:calc(100% - 58px);grid-template-columns:minmax(0,1fr) 320px;gap:15px}.issue-document{padding-right:14px}}')
   })
 })
+
+it('fits saved tables to the printed page without resizing description tables', () => {
+  const sheet = new CSSStyleSheet()
+  sheet.replaceSync(bodyCss)
+  const print = Array.from(sheet.cssRules).filter(rule => rule instanceof CSSMediaRule && rule.conditionText === 'print')
+  const rules = print.flatMap(rule => Array.from((rule as CSSMediaRule).cssRules)) as CSSStyleRule[]
+  const root = document.createElement('div')
+  root.innerHTML = '<div class="ProseMirror" role="document"><div class="flow-table"><div class="tableWrapper"><table><colgroup><col></colgroup><tbody><tr><th></th><td></td></tr></tbody></table></div></div></div>'
+  const styles = (tag: string) => rules.filter(rule => root.querySelector(tag)!.matches(rule.selectorText)).map(rule => rule.style.cssText).join(' ')
+  expect(styles('table')).toContain('width: 100%')
+  expect(styles('col')).toContain('width: auto')
+  for (const tag of ['th', 'td']) expect(styles(tag)).toContain('min-width: 0')
+  root.className = 'description-editor'
+  for (const tag of ['table', 'col', 'th', 'td']) expect(styles(tag)).toBe('')
+})

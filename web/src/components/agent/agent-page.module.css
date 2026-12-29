@@ -1284,11 +1284,11 @@
   .page > header > .headerRow > .headerIcon svg {
     color: var(--agent-thread-muted);
   }
-  .page > header > .headerRow > [class*="headerIcon"][aria-label="Chat options"][data-state="open"] {
+  .page > header > .headerRow > [class*="headerIcon"][data-chat-options][data-state="open"] {
     background: var(--cs-agent-toggle-on-bg) !important;
     color: var(--cs-agent-toggle-on-fg) !important;
   }
-  .page > header > .headerRow > [class*="headerIcon"][aria-label="Chat options"][data-state="open"] svg {
+  .page > header > .headerRow > [class*="headerIcon"][data-chat-options][data-state="open"] svg {
     color: var(--cs-agent-toggle-on-fg) !important;
   }
   .conversation {

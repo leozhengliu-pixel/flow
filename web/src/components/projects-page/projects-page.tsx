@@ -705,13 +705,13 @@ export function ProjectsPage({
   const availableProjectStatuses = useMemo(() => projectStatusesForLayout(projectStatuses.length ? projectStatuses : uniqueStatuses(projectCollection.map(project => project.status)), 'board'), [projectCollection, projectStatuses])
   const defaultCreateStatus = availableProjectStatuses.find(status => status.type === 'backlog')?.name ?? availableProjectStatuses[0]?.name ?? ''
   const workspaceDefault = useMemo(() => parseProjectDisplayDefault(projectDisplayDefault), [projectDisplayDefault])
-  const savedDisplay = useMemo(() => parseProjectDisplayDefault(sourceView?.display), [sourceView?.display])
+  const savedDisplay = useDepsSnapshot([sourceView?.id, editingView, editingView ? undefined : sourceView?.display], () => parseProjectDisplayDefault(sourceView?.display))
   const relevanceViewer = useMemo(() => {
     if (!currentViewerId) return undefined
     const activeTeamIds = teams.map(team => team.id)
     return { id: currentViewerId, activeTeamIds }
   }, [currentViewerId, teams])
-  const view = useProjectsViewState(visibleItems, { initial: savedDisplay || handoff ? { ...(savedDisplay ? { display: savedDisplay } : {}), ...(handoff ? { selectedIds: handoff.selectedIds } : {}) } : undefined, projectStatuses: availableProjectStatuses, storageKey: `${workspaceKey}:${scopeTeamId ?? 'workspace'}:${savedView?.id ?? 'all'}`, workspaceDefault, relevanceViewer, groupingContext: itemIndexes, leadTeamId: scopeTeamId })
+  const view = useProjectsViewState(visibleItems, { initial: handoff ? { selectedIds: handoff.selectedIds } : undefined, projectStatuses: availableProjectStatuses, storageKey: `${workspaceKey}:${scopeTeamId ?? 'workspace'}:${savedView?.id ?? 'all'}`, workspaceDefault: savedDisplay ?? workspaceDefault, relevanceViewer, groupingContext: itemIndexes, leadTeamId: scopeTeamId })
   useEffect(() => {
     const client = projectWindow.client
     if (!projectWindow.enabled || !client) { clearProjectWindowHandoff(handoffScope); return }
@@ -841,16 +841,15 @@ export function ProjectsPage({
   const openedSettings = useDepsSnapshot([viewEditor, savedView?.id], () => ({ filters: savedViewSnapshot().filters, display: view.state.display }))
   const saveView = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
     if (viewSaving) return
+    const visit = editVisit.current
     setViewSaving(true)
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: owner and resource stay; scope moves only through "Save to".
         const snapshot = savedViewSnapshot()
-        const visit = editVisit.current
         await onUpdateSavedView(savedView.id, savedViewEdits({ ...savedView, display: { properties: DEFAULT_PROJECTS_DISPLAY.properties, ...savedView.display } }, openedSettings, { ...snapshot, name, description, ...visual }, target === initialSaveTarget ? undefined : target))
         if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
-        const visit = editVisit.current
         const destination = target ?? initialSaveTarget
         const created = await onCreateSavedView({ ...savedViewSnapshot(), name, description, ...visual, scope: destination.scope, teamId: destination.scope === 'team' ? destination.teamId : '' })
         if (visit !== editVisit.current) return
@@ -927,7 +926,7 @@ export function ProjectsPage({
     return loaded ? [loaded] : selected ? [{ ...selected, health: 'no-update' as const, priority: 'none' as const, issueCount: 0, progress: 0, status: '' }] : []
   }) : items.filter(item => view.state.selectedIds.includes(item.id))
   const bulkActionOptions = (action: ProjectBulkAction) => {
-    if (action === 'status') return statusOptions.map(option => ({ id: option.value, label: option.label, color: option.color }))
+    if (action === 'status') return statusOptions.map(option => ({ id: option.value, label: option.label, statusType: option.statusType, color: option.color }))
     if (action === 'priority') return [{ id: 'none', label: 'No priority' }, { id: 'urgent', label: 'Urgent', color: '#e56a68' }, { id: 'high', label: 'High' }, { id: 'medium', label: 'Medium' }, { id: 'low', label: 'Low' }]
     if (action === 'lead') return propertyOptions.lead?.map(option => ({ id: option.value, label: option.label, avatarUrl: option.avatarUrl }))
     if (action === 'targetDate') return propertyOptions.targetDate?.map(option => ({ id: option.value, label: option.label }))
@@ -961,10 +960,10 @@ export function ProjectsPage({
     displayDefault={view.displayDefault}
     displayProperties={displayProperties}
     displayTeamScoped={Boolean(scopeTeamId)}
-    filterBar={bandActive && !viewEditor ? <ProjectsFilterBar
+    filterBar={openFilter => bandActive && !viewEditor ? <ProjectsFilterBar
       band
       filters={extraFilters}
-      onAdd={() => document.querySelector<HTMLButtonElement>('.lp-projects__actions [aria-label="Add filter"]')?.click()}
+      onAdd={openFilter}
       onChange={next => setExtraFilters(current => current.map(filter => filter.id === next.id ? next : filter))}
       onClear={() => setExtraFilters([])}
       onRemove={id => setExtraFilters(current => current.filter(filter => filter.id !== id))}
@@ -974,7 +973,7 @@ export function ProjectsPage({
     /> : <ProjectsFilterBar
       inert={viewSaving}
       filters={projectFilters}
-      onAdd={() => document.querySelector<HTMLButtonElement>('.lp-projects__actions [aria-label="Add filter"]')?.click()}
+      onAdd={() => { if (!viewSaving) openFilter() }}
       onChange={next => setProjectFilters(current => current.map(filter => filter.id === next.id ? next : filter))}
       onClear={() => setProjectFilters([])}
       onRemove={id => setProjectFilters(current => current.filter(filter => filter.id !== id))}
@@ -1133,7 +1132,7 @@ export function ProjectsPage({
       labels={projectLabelOptions(projectLabels, labelGroups)}
       leads={peopleChoices}
       members={peopleChoices}
-      statuses={availableProjectStatuses.map(status=>({id:status.name,label:status.name,color:status.color,icon:<ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
+      statuses={availableProjectStatuses.map(status=>({id:status.name,label:status.name,statusType:status.type,color:status.color,icon:<ProjectStatusGlyph color={status.color} name={status.name} type={status.type}/> }))}
       templates={projectTemplateChoices(projectTemplates, { projectStatuses: availableProjectStatuses, projectLabels, projects: creationProjects })}
       onClose={closeCreate}
       onCreate={create}
@@ -1340,7 +1339,7 @@ function projectFilterOptions(items: ProjectPageItem[], users: User[], projectSt
   }
   const values = (field: ProjectFilterField, definitions: ProjectFilterOption[]) => definitions.map(option => ({ ...option, count: counts.get(field)?.get(option.id) ?? 0 }))
   return {
-    status: values('status', projectStatuses.length ? projectStatuses.map(status => ({ id: status.name, label: status.name, color: status.color })) : uniqueFilterOptions(items.map(item => ({ id: item.status, label: item.status, color: item.statusColor ?? '#77777c' })))),
+    status: values('status', projectStatuses.length ? projectStatuses.map(status => ({ id: status.name, label: status.name, statusType: status.type, color: status.color })) : uniqueFilterOptions(items.map(item => ({ id: item.status, label: item.status, statusType: item.statusType, color: item.statusColor ?? '#77777c' })))),
     priority: values('priority', [
       { id: 'urgent', label: 'Urgent', color: '#e56a68' }, { id: 'high', label: 'High', color: '#c8c8cb' }, { id: 'medium', label: 'Medium', color: '#a7a7ac' }, { id: 'low', label: 'Low', color: '#77777c' }, { id: 'none', label: 'No priority', color: '#68686d' },
     ]),
