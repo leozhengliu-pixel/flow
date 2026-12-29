@@ -146,17 +146,31 @@ func batchLabelFixture(t *testing.T, count, size int) (referenceFixture, []strin
 	return f, ids, labels
 }
 
-func TestIssueBatchLabelGrowth(t *testing.T) {
-	const count = 128
-	f, ids, labels := batchLabelFixture(t, count, 1600)
+func runLabelReplacement(t *testing.T, f referenceFixture, ids, labels []string, edit func(*domain.Bootstrap) error) error {
+	t.Helper()
 	update := domain.IssueUpdateInput{LabelIDs: &labels}
 	payload := &issueBatchPayload{BatchIssueUpdateInput: domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update}}
 	ctx, closeReads := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), f.viewer))
 	defer closeReads()
 	ctx = store.ContextWithIssueBatchUpdate(store.WithIssueRecordMutations(ctx, ids...), update)
+	return f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "issue.batch_updated", "issue_batch_labels", payload, edit)
+}
+
+func TestIssueBatchLabelGrowth(t *testing.T) {
+	const count = 128
+	f, ids, labels := batchLabelFixture(t, count, 1600)
 	base := f.repository.MetadataWorkUsedForTesting()
+	// The directory reservation alone can cover many copies. Compare with
+	// the same selection on one issue to isolate growth across the batch.
+	var one int
+	if err := runLabelReplacement(t, f, ids[:1], labels, func(*domain.Bootstrap) error {
+		one = f.repository.MetadataWorkUsedForTesting() - base
+		return store.ErrNoMutation
+	}); err != nil || one <= 0 {
+		t.Fatalf("single target work=%d err=%v", one, err)
+	}
 	observed := false
-	err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "issue.batch_updated", "issue_batch_labels", payload, func(d *domain.Bootstrap) error {
+	err := runLabelReplacement(t, f, ids, labels, func(d *domain.Bootstrap) error {
 		observed = true
 		if len(d.Issues) != count {
 			return fmt.Errorf("loaded %d issues", len(d.Issues))
@@ -175,6 +189,10 @@ func TestIssueBatchLabelGrowth(t *testing.T) {
 			if charged := f.repository.MetadataWorkUsedForTesting() - base; held > charged {
 				return fmt.Errorf("after %d issues, label slots alone hold %d bytes, all work charged %d", i+1, held, charged)
 			}
+		}
+		extra := held - cap(d.Issues[0].Labels)*int(reflect.TypeFor[domain.IssueLabel]().Size())
+		if growth := f.repository.MetadataWorkUsedForTesting() - base - one; growth < extra {
+			return fmt.Errorf("additional label slots hold %d bytes, additional work charged %d", extra, growth)
 		}
 		return store.ErrNoMutation
 	})
@@ -220,13 +238,8 @@ func TestIssueBatchLabelReplacement(t *testing.T) {
 
 func TestIssueBatchLabelLimit(t *testing.T) {
 	f, ids, labels := batchLabelFixture(t, 1000, 1600)
-	update := domain.IssueUpdateInput{LabelIDs: &labels}
-	payload := &issueBatchPayload{BatchIssueUpdateInput: domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update}}
-	ctx, closeReads := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), f.viewer))
-	defer closeReads()
-	ctx = store.ContextWithIssueBatchUpdate(store.WithIssueRecordMutations(ctx, ids...), update)
 	base := f.repository.MetadataWorkUsedForTesting()
-	err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "issue.batch_updated", "issue_batch_labels", payload, func(*domain.Bootstrap) error {
+	err := runLabelReplacement(t, f, ids, labels, func(*domain.Bootstrap) error {
 		return errors.New("reached callback for an oversized label replacement")
 	})
 	if !errors.Is(err, store.ErrMetadataWorkBudget) {
