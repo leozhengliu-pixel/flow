@@ -3748,6 +3748,7 @@ dialect	./internal/store	TestKeptDocumentHistory
 dialect	./internal/store	TestKeptDocumentLifetime
 dialect	./internal/store	TestKeptDocumentSnapshot
 dialect	./internal/store	TestKeyedIssueCreateBeginOutage
+dialect	./internal/store	TestLabelCustomerFilterScope
 dialect	./internal/store	TestLabelDeletionAuthorizationPanicReleasesSlot
 dialect	./internal/store	TestLabelDeletionBatchesReferencedIssues
 dialect	./internal/store	TestLabelDeletionBurstAndCancelledCommit

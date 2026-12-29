@@ -186,3 +186,18 @@ func TestLabelPageProbeCutoffs(t *testing.T) {
 		}
 	}
 }
+
+func TestLabelCustomerFilterScope(t *testing.T) {
+	f, q := customerOrderPageFixture(t)
+	q.Sort, q.Direction, q.IncludeTotal, q.Limit = "customerCount", "desc", true, 10
+	label := IssueFilter{Field: "labels", Values: []string{"order-label"}}
+	t.Run("nested", func(t *testing.T) {
+		query := q
+		query.Nested, query.Filter = true, label
+		page, err := f.queryIssueRecordsSQL(t.Context(), query)
+		if err != nil || page.Total != 3 || !slices.Contains(issueIDs(page.Items), "child") || len(page.Descendants) != 3 {
+			t.Fatalf("roots %v total %d descendants %v err %v", issueIDs(page.Items), page.Total, issueIDs(page.Descendants), err)
+		}
+		assertLabelEquivalence(t, f.SQLiteStore, query)
+	})
+}

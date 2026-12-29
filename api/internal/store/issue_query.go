@@ -1134,6 +1134,7 @@ const labelDrivenWorkspaceMaxIssues = 2000
 // makes issueRecordTotal's equivalence test check the same SQL the fallback
 // runs.
 func (s *SQLiteStore) issueRecordSelection(ctx context.Context, query IssueRecordQuery) (string, []any, string, string, []any, error) {
+	original := query
 	from, fromArgs, rest, driven := s.labelDrivenIssueSource(ctx, query)
 	if driven {
 		query.Filter = rest
@@ -1148,7 +1149,7 @@ func (s *SQLiteStore) issueRecordSelection(ctx context.Context, query IssueRecor
 		args = append(args, values...)
 	}
 	if query.Nested {
-		root, values, err := s.issueNestedRootClause(query)
+		root, values, err := s.issueNestedRootClause(original)
 		if err != nil {
 			return "", nil, "", "", nil, err
 		}
