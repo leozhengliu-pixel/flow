@@ -259,6 +259,9 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 					var token string
 					if stage == "changed key" {
 						token, key = apiKeyScopeCredential(t, f, "user", "selected", []string{"scope-public"}, []string{"read"})
+						if peer {
+							scaleWarmCredential(t, service.store, ws.URLKey, token)
+						}
 					}
 					if stage == "expired session" {
 						source.admin = otherClient
