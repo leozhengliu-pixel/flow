@@ -261,7 +261,7 @@ func (s *server) syncChangesWithJournal(w http.ResponseWriter, r *http.Request, 
 	}
 	limit := defaultChangesLimit
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
-		limit = min(value, maxChangesLimit)
+		limit = listPageSize(r, value)
 	}
 	encoding := s.syncPageEncoding(r.Context())
 	defer encoding.close()

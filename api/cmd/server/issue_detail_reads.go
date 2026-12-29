@@ -60,7 +60,7 @@ func (s *server) getIssueRecordRelated(w http.ResponseWriter, r *http.Request) {
 	}
 	query.Filter = store.IssueFilter{Field: "id", Values: ids}
 	query.Archived = "all"
-	query.Limit = 500
+	query.Limit = listPageSize(r, len(ids))
 	query.Summary = true
 	page, err := s.store.QueryIssueRecords(r.Context(), query)
 	if err != nil {
@@ -72,7 +72,14 @@ func (s *server) getIssueRecordRelated(w http.ResponseWriter, r *http.Request) {
 		issueRecordsError(w, err)
 		return
 	}
-	s.writeIssueRead(w, r, items)
+	if !s.validateIssueRead(w, r, nil) {
+		return
+	}
+	if page.NextCursor != "" {
+		w.Header().Set("X-Next-Cursor", page.NextCursor)
+		w.Header().Add("Access-Control-Expose-Headers", "X-Next-Cursor")
+	}
+	writeJSON(w, http.StatusOK, items)
 }
 
 func (s *server) issueRecordVisibility(w http.ResponseWriter, r *http.Request) {

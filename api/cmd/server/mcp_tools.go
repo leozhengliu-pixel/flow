@@ -1089,7 +1089,7 @@ func (s *server) pagedMCPIssues(ctx context.Context, actor mcpActor, data domain
 		}
 		anchor, q.Cursor = cursor.Anchor, cursor.Cursor
 	}
-	q.Limit = min(max(intArg(args, "limit", 50), 1), 250)
+	q.Limit = listPageSize(nil, max(intArg(args, "limit", 50), 1))
 	q.Sort = stringArg(args, "orderBy")
 	if q.Sort == "" {
 		q.Sort = "createdAt"
@@ -1500,7 +1500,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 	}
 	id := provided[0]
 	page := func(resource string) (any, error) {
-		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, resource, stringArg(args, "cursor"), intArg(args, "limit", 50))
+		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, resource, stringArg(args, "cursor"), listPageSize(nil, intArg(args, "limit", 50)))
 		return map[string]any{"items": items, "nextCursor": cursor}, err
 	}
 	if issue, err := mcpFindIssue(data, id); err == nil {
@@ -1513,7 +1513,7 @@ func (s *server) listMCPComments(ctx context.Context, data domain.Bootstrap, arg
 		return paginate(initiative.Comments, args), nil
 	}
 	if document, err := mcpFindDocument(data, id); err == nil {
-		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, document.ID, stringArg(args, "cursor"), intArg(args, "limit", 50))
+		items, cursor, err := s.store.ResourceCommentsPage(ctx, data.Workspace.URLKey, document.ID, stringArg(args, "cursor"), listPageSize(nil, intArg(args, "limit", 50)))
 		if err != nil {
 			return nil, err
 		}
@@ -1813,7 +1813,7 @@ func paginate[T any](items []T, args map[string]any) map[string]any {
 		start = len(items)
 	}
 	limit := intArg(args, "limit", 50)
-	limit = min(max(limit, 1), 250)
+	limit = listPageSize(nil, max(limit, 1))
 	end := min(start+limit, len(items))
 	next := ""
 	if end < len(items) {

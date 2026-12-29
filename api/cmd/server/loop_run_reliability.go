@@ -633,7 +633,7 @@ func (s *server) listLoopRunEvents(w http.ResponseWriter, r *http.Request) {
 		writeStoreFailure(w, err, "Could not load run events")
 		return
 	}
-	writeJSON(w, http.StatusOK, events)
+	writeJSON(w, http.StatusOK, events[:listPageSize(r, len(events))])
 }
 
 // loopViewerData is the small projection loop run handlers check permissions

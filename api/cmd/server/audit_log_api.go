@@ -16,8 +16,7 @@ import (
 )
 
 const (
-	// auditListLimit is how many entries the array form returns (the newest
-	// that match).
+	// auditListLimit bounds the source for resource histories.
 	auditListLimit = 1000
 	// auditScanLimit bounds the entries one request reads from the table when
 	// it pages, exports or filters beyond what the database query narrows
@@ -44,7 +43,7 @@ func (s *server) listAuditLog(w http.ResponseWriter, r *http.Request) {
 	}
 	values := r.URL.Query()
 	csvExport := strings.EqualFold(values.Get("format"), "csv")
-	query.Limit = auditListLimit
+	query.Limit = maxPageSize
 	if connectionRequested(r) || csvExport || refine || values.Get("filter") != "" {
 		query.Limit = auditScanLimit
 	}
@@ -70,7 +69,7 @@ func (s *server) listAuditLog(w http.ResponseWriter, r *http.Request) {
 		writeAuditCSV(w, entries)
 		return
 	}
-	s.writeIssueRead(w, r, entries[:min(len(entries), auditListLimit)])
+	s.writeIssueRead(w, r, entries[:listPageSize(r, len(entries))])
 }
 
 func auditEntryType(entry domain.AuditLogEntry) string {

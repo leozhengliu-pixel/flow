@@ -310,7 +310,7 @@ func apiRequestComplexity(r *http.Request) int {
 		}
 		size = defaultPageSize
 	}
-	return 1 + min(size, maxPageSize)
+	return 1 + min(size, maxRequestedPageSize)
 }
 
 // Endpoint limits (the reference app's X-RateLimit-Endpoint-*) for expensive operations.

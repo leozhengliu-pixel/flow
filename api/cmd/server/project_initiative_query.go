@@ -131,7 +131,7 @@ func (s *server) scaleWindow(w http.ResponseWriter, r *http.Request) {
 	if query.Now == "" {
 		query.Now = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	limit, err := syncPageNumber(values.Get("limit"), 100, 1, 100)
+	limit, err := syncPageNumber(values.Get("limit"), maxPageSize, 1, maxPageSize)
 	if err != nil {
 		writeSyncError(w, err)
 		return

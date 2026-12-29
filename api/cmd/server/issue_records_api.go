@@ -179,6 +179,7 @@ func (s *server) listIssueRecords(w http.ResponseWriter, r *http.Request) {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
+	query.Limit = listPageSize(r, query.Limit)
 	query.Nested = r.URL.Query().Get("nested") == "true"
 	page, err := s.store.QueryIssueRecords(r.Context(), query)
 	if err != nil {
@@ -483,7 +484,11 @@ func (s *server) searchIssueRecordIDs(w http.ResponseWriter, r *http.Request) {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit := query.Limit
+	if limit < 1 {
+		limit = maxPageSize
+	}
+	limit = listPageSize(r, limit)
 	ids, truncated, err := s.store.SearchIssueIDs(r.Context(), query, r.URL.Query().Get("q"), limit)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)

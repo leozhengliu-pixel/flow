@@ -24,8 +24,31 @@ import (
 
 const (
 	defaultPageSize = 50
-	maxPageSize     = 250
+	maxPageSize     = publicapi.MaxIssuePageSize
+	// Preserve the input range and complexity pricing of existing clients.
+	maxRequestedPageSize = 250
 )
+
+// listPageSize bounds the result before choosing the continuation cursor.
+// Some older routes reset out-of-range sizes to a smaller default.
+// Internal tools pass nil. Only the two routes below allow larger pages.
+func listPageSize(r *http.Request, requested int, fallback ...int) int {
+	if len(fallback) != 0 && (requested < 1 || requested > maxPageSize) {
+		return min(fallback[0], maxPageSize)
+	}
+	if r != nil && requested > maxPageSize {
+		switch r.URL.Path {
+		case "/api/events":
+			return min(requested, 500)
+		case "/api/issue-records":
+			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+			if credential.sessionToken != "" && credential.apiKey == nil && r.Context().Value(apiKeyContextKey{}) == nil && !connectionRequested(r) {
+				return min(requested, 500)
+			}
+		}
+	}
+	return min(requested, maxPageSize)
+}
 
 var errPageArgs = errors.New("invalid pagination arguments")
 
@@ -122,10 +145,10 @@ func parsePageArgs(r *http.Request, orderings ...string) (pageArgs, error) {
 				continue
 			}
 			value, err := strconv.Atoi(raw)
-			if err != nil || value < 1 || value > maxPageSize {
-				return 0, true, fmt.Errorf("%w: %s must be between 1 and %d", errPageArgs, name, maxPageSize)
+			if err != nil || value < 1 || value > maxRequestedPageSize {
+				return 0, true, fmt.Errorf("%w: %s must be between 1 and %d", errPageArgs, name, maxRequestedPageSize)
 			}
-			return value, true, nil
+			return listPageSize(r, value), true, nil
 		}
 		return 0, false, nil
 	}

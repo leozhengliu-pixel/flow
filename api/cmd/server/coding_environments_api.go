@@ -411,7 +411,7 @@ func (s *server) listCodingRepositories(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	limit, _ := strconv.Atoi(query.Get("limit"))
-	page, err := host.ListRepositories(r.Context(), request.workspace, codehost.ListOptions{HostName: query.Get("hostName"), Query: query.Get("q"), Cursor: query.Get("cursor"), Limit: min(max(limit, 0), 100)})
+	page, err := host.ListRepositories(r.Context(), request.workspace, codehost.ListOptions{HostName: query.Get("hostName"), Query: query.Get("q"), Cursor: query.Get("cursor"), Limit: listPageSize(r, max(limit, 0))})
 	if err != nil {
 		switch {
 		case errors.Is(err, codehost.ErrNotImplemented):
@@ -798,6 +798,7 @@ func (s *server) listCodingSnapshots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	limit = listPageSize(r, limit, 50)
 	snapshots, err := s.store.ListCodingSnapshots(r.Context(), request.workspace, environment.ID, limit)
 	if err != nil {
 		writeCodingEnvironmentError(w, err)

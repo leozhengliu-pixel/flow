@@ -147,7 +147,7 @@ func (s *server) scaleUpdateWindow(w http.ResponseWriter, r *http.Request, kind 
 		s.writeSyncJSON(w, r, map[string]any{"schema": 1, "revision": revision, "authzEpoch": access.Epoch(), "encoding": "base64-json", "data": base64.StdEncoding.EncodeToString(raw[offset:end]), "offset": offset, "hasMore": end < len(raw), "nextCursor": next}, store.MetadataRecordPageMaxBytes)
 		return
 	}
-	limit, err := syncPageNumber(r.URL.Query().Get("limit"), 20, 1, 100)
+	limit, err := syncPageNumber(r.URL.Query().Get("limit"), 20, 1, maxPageSize)
 	if err != nil {
 		writeSyncError(w, err)
 		return
