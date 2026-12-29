@@ -411,6 +411,23 @@ describe('team overview', () => {
     )
   })
 
+  it('checks the session between team membership batches', async () => {
+    const user = userEvent.setup()
+    const candidates = Array.from({ length: 6 }, (_, i) => ({ ...teammate, id: 'candidate-' + i, displayName: 'Candidate ' + i }))
+    const users = [viewer, ...candidates]
+    api.setTeamMembership.mockImplementation(async () => {
+      if (api.setTeamMembership.mock.calls.length === 5) clearSessionCaches(viewer.id)
+    })
+    renderPage('members', { users, members: users.map(person => ({ user: person, role: 'member', status: 'active', joinedAt: '' })) })
+    await user.click(screen.getByRole('button', { name: 'Add a member' }))
+    const dialog = screen.getByRole('dialog', { name: 'Add members to Test team' })
+    await user.click(within(dialog).getByRole('button', { name: 'Select members' }))
+    for (const candidate of candidates) await user.click(screen.getByRole('menuitemcheckbox', { name: candidate.displayName }))
+    await user.keyboard('{Escape}')
+    await user.click(within(dialog).getByRole('button', { name: 'Add members' }))
+    expect(api.setTeamMembership).toHaveBeenCalledTimes(5)
+  })
+
   it('retries only failed member additions while reconciliation is pending', async () => {
     const user = userEvent.setup()
     const candidate = { ...teammate, id: 'candidate', displayName: 'Candidate' }

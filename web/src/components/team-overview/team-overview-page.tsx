@@ -1456,12 +1456,14 @@ function AddMembersDialog({
   const save = async () => {
     if (!selected.length || saving) return;
     setSaving(true);
+    const isCurrent = captureWriteScope();
     const saved: string[] = [];
     const failed: string[] = [];
     let firstError: unknown;
     for (let offset = 0; offset < selected.length; offset += 5) {
       const batch = selected.slice(offset, offset + 5);
       const results = await Promise.allSettled(batch.map(userId => setTeamMembership(data.workspace.urlKey, team.id, userId, true, role)));
+      if (!isCurrent()) { setSaving(false); return; }
       results.forEach((result, index) => {
         if (result.status === 'fulfilled') saved.push(batch[index]);
         else { failed.push(batch[index]); firstError ??= result.reason; }
