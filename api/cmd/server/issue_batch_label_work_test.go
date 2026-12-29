@@ -1,0 +1,101 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/store"
+)
+
+func TestIssueBatchLabelRepeatedTargets(t *testing.T) {
+	f, ids, labels := batchLabelFixture(t, 1, 800)
+	repeated := make([]string, 1000)
+	for i := range repeated {
+		repeated[i] = ids[0]
+	}
+	w := httptest.NewRecorder()
+	input := domain.BatchIssueUpdateInput{IssueIDs: repeated, Update: domain.IssueUpdateInput{LabelIDs: &labels}}
+	f.host.Config.Handler.ServeHTTP(w, f.request(t, http.MethodPost, rowAuthorizationPath, input))
+	checkBatchLabels(t, w, map[string][]string{ids[0]: labels}, 2)
+}
+
+func TestIssueBatchLabelHistoryWork(t *testing.T) {
+	useProductionAggregateLookups(t)
+	const count, size = 256, 800
+	labels := make([]string, size)
+	f := seedReferenceRows(t, count, 1, 3, referenceSeedOptions{
+		seedWorkspace: func(d *domain.Bootstrap, _ domain.User, _ []string) {
+			for i := range labels {
+				id := fmt.Sprintf("%s%03d", strings.Repeat("&", 188), i)
+				labels[i] = id
+				d.Labels = append(d.Labels, domain.IssueLabel{ID: id, Name: fmt.Sprintf("area-%04d", i), Scope: "workspace", ResourceType: "issue"})
+			}
+		},
+	})
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = referenceIssue(i)
+	}
+	// Use the real activity merge and encode only one row.
+	var perIssue int
+	err := runLabelReplacement(t, f, ids[:1], labels, func(d *domain.Bootstrap) error {
+		row := &d.Issues[0]
+		changes, err := applyUpdate(d, row, domain.IssueUpdateInput{LabelIDs: &labels})
+		if err != nil {
+			return err
+		}
+		activity := appendIssueUpdateActivity(d, row.ID, changes)
+		perIssue = len(activity.Metadata["labels"]) + len(activity.Metadata["addedLabelIds"])
+		return store.ErrNoMutation
+	})
+	if err != nil || perIssue*count <= f.repository.MetadataWorkLimitForTesting() {
+		t.Fatalf("single activity bytes %d, err %v", perIssue, err)
+	}
+	reached := false
+	err = runLabelReplacement(t, f, ids, labels, func(*domain.Bootstrap) error {
+		reached = true
+		return fmt.Errorf("history needs %d bytes, all work held %d", count*perIssue, f.repository.MetadataWorkUsedForTesting())
+	})
+	if reached || !errors.Is(err, store.ErrMetadataWorkBudget) {
+		t.Fatalf("expected history admission before the callback, got %v", err)
+	}
+}
+
+func TestIssueBatchLabelIndexWork(t *testing.T) {
+	useProductionAggregateLookups(t)
+	const count, size = 320, 800
+	ids := make([]string, count)
+	labels := make([]string, size)
+	f := seedReferenceRows(t, count, 1, 3, referenceSeedOptions{
+		issueID: func(i int) string {
+			ids[i] = fmt.Sprintf("%s%03d", strings.Repeat("&", 188), i)
+			return ids[i]
+		},
+		seedWorkspace: func(d *domain.Bootstrap, _ domain.User, _ []string) {
+			for i := range labels {
+				id := fmt.Sprintf("area-%04d", i)
+				labels[i] = id
+				d.Labels = append(d.Labels, domain.IssueLabel{ID: id, Name: id, Scope: "workspace", ResourceType: "issue"})
+			}
+		},
+	})
+	// Every row has a distinct key of the same encoded size. Check admission
+	// without materializing the full index or writing any issue.
+	keyBytes := len(mustJSON(t, []string{ids[0], labels[0]})) * count * size
+	if keyBytes <= f.repository.MetadataWorkLimitForTesting() {
+		t.Fatalf("fixture needs keys above the work limit, got %d", keyBytes)
+	}
+	reached := false
+	err := runLabelReplacement(t, f, ids, labels, func(d *domain.Bootstrap) error {
+		reached = true
+		return fmt.Errorf("admitted %d targets with %d bytes of index keys and %d bytes held", len(d.Issues), keyBytes, f.repository.MetadataWorkUsedForTesting())
+	})
+	if reached || !errors.Is(err, store.ErrMetadataWorkBudget) {
+		t.Fatalf("expected index admission before the callback, got %v", err)
+	}
+}

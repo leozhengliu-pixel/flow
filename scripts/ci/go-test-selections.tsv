@@ -1015,7 +1015,10 @@ dialect	./cmd/server	TestIssueBatchAssignmentStatements
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBatchFamilyPreferences
 dialect	./cmd/server	TestIssueBatchLabelGrowth
+dialect	./cmd/server	TestIssueBatchLabelHistoryWork
+dialect	./cmd/server	TestIssueBatchLabelIndexWork
 dialect	./cmd/server	TestIssueBatchLabelLimit
+dialect	./cmd/server	TestIssueBatchLabelRepeatedTargets
 dialect	./cmd/server	TestIssueBatchLabelReplacement
 dialect	./cmd/server	TestIssueBatchMergedDelivery
 dialect	./cmd/server	TestIssueBatchPeopleWork

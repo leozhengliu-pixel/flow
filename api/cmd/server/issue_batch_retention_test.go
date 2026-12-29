@@ -175,22 +175,33 @@ func TestIssueBatchLabelGrowth(t *testing.T) {
 		if len(d.Issues) != count {
 			return fmt.Errorf("loaded %d issues", len(d.Issues))
 		}
+		update := domain.IssueUpdateInput{LabelIDs: &labels}
+		replacement := labelsByID(d, labels)
+		arrays := map[*domain.IssueLabel]bool{}
 		held := 0
 		for i := range d.Issues {
 			issue := &d.Issues[i]
-			if _, err := applyUpdate(d, issue, update); err != nil {
+			if _, err := applyUpdateWithLabels(d, issue, update, replacement); err != nil {
 				return err
 			}
 			if len(issue.Labels) != len(labels) {
 				return errors.New("missing labels")
 			}
 			// Count only the distinct arrays still attached to these issues.
-			held += cap(issue.Labels) * int(reflect.TypeFor[domain.IssueLabel]().Size())
+			if first := &issue.Labels[0]; !arrays[first] {
+				arrays[first] = true
+				held += cap(issue.Labels) * int(reflect.TypeFor[domain.IssueLabel]().Size())
+			}
+			if len(arrays) != 1 || &issue.Labels[0] != &replacement[0] {
+				return fmt.Errorf("issue %d did not retain the replacement", i)
+			}
 			if charged := f.repository.MetadataWorkUsedForTesting() - base; held > charged {
 				return fmt.Errorf("after %d issues, label slots alone hold %d bytes, all work charged %d", i+1, held, charged)
 			}
 		}
 		extra := held - cap(d.Issues[0].Labels)*int(reflect.TypeFor[domain.IssueLabel]().Size())
+		// Each additional target still needs its own list of IDs.
+		extra += (count - 1) * len(labels) * int(reflect.TypeFor[string]().Size())
 		if growth := f.repository.MetadataWorkUsedForTesting() - base - one; growth < extra {
 			return fmt.Errorf("additional label slots hold %d bytes, additional work charged %d", extra, growth)
 		}
