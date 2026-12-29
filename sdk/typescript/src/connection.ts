@@ -4,11 +4,11 @@ export type { PageInfo }
 
 /** Pagination arguments shared by every list. */
 export interface PageArgs {
-  /** Requested rows forward (1-250, default 50). Each response contains at most 100. */
+  /** Requested rows forward (1-250, issues 1-100, default 50). Each response contains at most 100. */
   first?: number
   /** Continue after this cursor (`pageInfo.endCursor`). */
   after?: string
-  /** Requested rows backward. Each response contains at most 100. */
+  /** Requested rows backward (1-250, issues 1-100). Use fetchPrevious() for earlier pages. */
   last?: number
   /** Continue backward from this cursor (`pageInfo.startCursor`). */
   before?: string
@@ -38,7 +38,10 @@ export type PageFetcher<T> = (request: PageRequest) => Promise<Page<T>>
  * for (const issue of issues.nodes) …
  * if (issues.pageInfo.hasNextPage) await issues.fetchNext() // appends to issues.nodes
  *
- * for await (const issue of await client.issues({ first: 100 })) …  // every page
+ * for await (const issue of await client.issues({ first: 100 })) …  // forward
+ *
+ * const teams = await client.teams({ last: 250 }) // up to 100 nodes per response
+ * while (teams.pageInfo.hasPreviousPage) await teams.fetchPrevious()
  * ```
  */
 export class Connection<T> implements AsyncIterable<T> {

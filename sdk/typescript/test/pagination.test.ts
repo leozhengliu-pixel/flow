@@ -232,3 +232,10 @@ describe('issues (connection API)', () => {
     expect(mock.calls[0].query.get('first')).toBeNull()
   })
 })
+
+it('walks every earlier page explicitly from last while all only reads forward', async () => {
+  const backward = await flowFor(teamServer(201, 100)).teams({ last: 250 })
+  expect(await backward.all()).toHaveLength(100)
+  while (backward.pageInfo.hasPreviousPage) await backward.fetchPrevious()
+  expect(backward.nodes).toHaveLength(201)
+})
