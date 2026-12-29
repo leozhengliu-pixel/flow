@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
 - Opening several documents together takes fewer database reads.

@@ -154,7 +154,7 @@ func (s *SQLiteStore) loadIssueBatchInputs(ctx context.Context, source *metadata
 	if err := source.Retain(); err != nil {
 		return nil, err
 	}
-	read := &issueBatchInputs{issueHotInputs: &issueHotInputs{store: s, source: source}}
+	read := &issueBatchInputs{issueHotInputs: &issueHotInputs{store: s, source: source, batchRecipients: map[string]bool{}}}
 	defer func() {
 		if err != nil {
 			read.close()
@@ -761,6 +761,14 @@ func (s *SQLiteStore) mutateBoundedIssueBatch(ctx context.Context, workspace, ev
 			beforeCallback.Viewer.Via = cloneSnapshotValue(reflect.ValueOf(data.Viewer.Via)).Interface().(*domain.ActorBot)
 		}
 		attempt.lookups.install(&data)
+		lookups, recipients := attempt.lookups, attempt.inputs.batchRecipients
+		data.IssueReaders = func(issue domain.Issue, people []domain.User) map[string]bool {
+			if slices.ContainsFunc(people, func(u domain.User) bool { return !recipients[u.ID] }) {
+				lookups.failure(ErrBoundedMetadataCoverage)
+				return nil
+			}
+			return lookups.issueReaders(issue, people)
+		}
 		if !registerMetadataOutputClose(ctx, attempt.Close) {
 			return ErrBoundedMetadataCoverage
 		}
