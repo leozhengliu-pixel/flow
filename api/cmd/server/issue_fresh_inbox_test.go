@@ -62,8 +62,12 @@ func TestIssueFreshInboxStatements(t *testing.T) {
 func TestIssueFreshInboxConcurrentEdits(t *testing.T) {
 	p := newIssueUpdatePeers(t)
 	var subscribers []string
+	channel := domain.NotificationChannelPreferences{Enabled: true}
+	prefs := domain.NotificationPreferences{Inbox: channel, Desktop: channel}
 	for i := range 3 {
-		_, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, fmt.Sprintf("Subscriber %d", i), idgen.New("subscriber-")+"@example.test", "member", "edit-private")
+		client, user := resourceAccessScaleJoin(t, p.scalePlatformFixture, fmt.Sprintf("Subscriber %d", i), idgen.New("subscriber-")+"@example.test", "member", "edit-private")
+		// The settings route creates the first stored row for a new member's defaults.
+		authRequest[domain.NotificationPreferences](t, client, http.MethodPatch, p.host.URL+"/api/notification-preferences", prefs, p.workspace, http.StatusOK)
 		subscribers = append(subscribers, user.ID)
 	}
 	ids := []string{"notice-first", "notice-left", "notice-right"}
@@ -79,13 +83,6 @@ func TestIssueFreshInboxConcurrentEdits(t *testing.T) {
 			if i == 2 {
 				slices.Reverse(issue.SubscriberIDs)
 			}
-		}
-		if data.NotificationPreferences == nil {
-			data.NotificationPreferences = map[string]domain.NotificationPreferences{}
-		}
-		for _, user := range subscribers {
-			channel := domain.NotificationChannelPreferences{Enabled: true}
-			data.NotificationPreferences[user] = domain.NotificationPreferences{UserID: user, Inbox: channel, Desktop: channel}
 		}
 		return nil
 	}); err != nil {
