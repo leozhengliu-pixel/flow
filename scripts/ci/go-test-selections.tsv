@@ -2545,6 +2545,8 @@ dialect	./cmd/server	TestWorkerChatPollRetriesRefusedRead
 dialect	./cmd/server	TestWorkerChatReceiptAfterApproval
 dialect	./cmd/server	TestWorkerChatReceiptAfterReclaim
 dialect	./cmd/server	TestWorkerChatReceiptOtherOwner
+dialect	./cmd/server	TestWorkerChatReceiptPendingReplay
+dialect	./cmd/server	TestWorkerChatReceiptReplayReads
 dialect	./cmd/server	TestWorkerChatReceiptSavedBeforeUpdate
 dialect	./cmd/server	TestWorkerChatReceiptSeparateReply
 dialect	./cmd/server	TestWorkerChatRecoveredPayload
