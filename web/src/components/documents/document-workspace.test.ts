@@ -65,3 +65,15 @@ it.each(['confirmation', 'first reply'])('stops a document selection when the se
   expect(result).toBe(false)
   expect(afterDelete).not.toHaveBeenCalled()
 })
+
+it.each([
+  ['move', 1], ['move', 2], ['move', 3], ['create', 1],
+] as const)('stops document %s after sign-out during write %i', async (action, count) => {
+  vi.mocked(fetch).mockImplementation(async () => {
+    if (vi.mocked(fetch).mock.calls.length === count) clearSessionCaches(data.viewer.id)
+    return Response.json(doc)
+  })
+  const result = await (action === 'move' ? moveDocument(ctx, doc, target) : createDocumentIn(ctx, target))
+  expect(fetch).toHaveBeenCalledTimes(count)
+  expect(result).toBeFalsy()
+})

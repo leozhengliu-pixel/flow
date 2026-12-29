@@ -292,10 +292,14 @@ export async function moveDocument(ctx: DocumentActionContext, document: FlowDoc
     : target.type === 'project' ? ctx.data.projects.find(item => item.id === target.id)?.name
       : ctx.data.initiatives.find(item => item.id === target.id)?.name
   return guarded(ctx, async () => {
+    const session = currentWriteSession()
     const linked = documentInitiatives(ctx.data, document)
     for (const initiative of linked) {
       if (target.type === 'initiative' && initiative.id === target.id) continue
-      for (const resource of (initiative.resources ?? []).filter(item => item.documentId === document.id)) await deleteInitiativeResource(initiative.id, resource.id, ctx.data.workspace.urlKey)
+      for (const resource of (initiative.resources ?? []).filter(item => item.documentId === document.id)) {
+        await deleteInitiativeResource(initiative.id, resource.id, ctx.data.workspace.urlKey)
+        session.throwIfAborted()
+      }
     }
     await updateDocument(document.id, {
       teamIds: target.type === 'team' ? [target.id] : [],
@@ -303,6 +307,7 @@ export async function moveDocument(ctx: DocumentActionContext, document: FlowDoc
       issueId: '',
     }, ctx.data.workspace.urlKey)
     if (target.type === 'initiative' && !linked.some(initiative => initiative.id === target.id)) {
+      session.throwIfAborted()
       await createInitiativeResource(target.id, { type: 'document', documentId: document.id, title: document.title || undefined }, ctx.data.workspace.urlKey)
     }
   }, ctx.t('Moved to {name}').replace('{name}', () => name ?? ''), 'Could not move document')
@@ -314,12 +319,14 @@ export async function moveDocument(ctx: DocumentActionContext, document: FlowDoc
  */
 export async function createDocumentIn(ctx: DocumentActionContext, target: DocumentMoveTarget, templateId?: string) {
   try {
+    const session = currentWriteSession()
     const created = await createDocument({
       title: '',
       teamIds: target.type === 'team' ? [target.id] : [],
       projectIds: target.type === 'project' ? [target.id] : [],
       ...(templateId ? { templateId } : {}),
     })
+    if (session.aborted) return
     if (target.type === 'initiative') await createInitiativeResource(target.id, { type: 'document', documentId: created.id }, ctx.data.workspace.urlKey)
     // Callers open the document right away (the page fetches one the loaded
     // data does not hold yet); the workspace refresh runs behind it.

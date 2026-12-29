@@ -65,6 +65,18 @@ it('links a new release document in the original workspace', async () => {
   expect(writes).toEqual(['workspace', 'workspace'])
 })
 
+it('stops linking a new release document after sign-out', async () => {
+  render(<MemoryRouter><I18nProvider><ReleaseDetailPage {...props} release={data.releases[0]} tab="release-notes" onOpenSidebar={vi.fn()}/></I18nProvider></MemoryRouter>)
+  fireEvent.pointerDown(screen.getByText('Add document or link…'), { button: 0, ctrlKey: false })
+  const create = await screen.findByText('Create new document…')
+  await act(async () => {
+    fireEvent.click(create)
+    expect(writes).toEqual(['workspace'])
+    clearSessionCaches()
+  })
+  expect(writes).toEqual(['workspace'])
+})
+
 it.each(['create', 'edit'])('publishes a release note %s in the original workspace', async action => {
   const source = action === 'create' ? { ...data, releaseNotes: [] } : data
   const view = render(<MemoryRouter><I18nProvider><ReleaseDetailPage {...props} data={source} release={data.releases[0]} tab="release-notes" onOpenSidebar={vi.fn()}/></I18nProvider></MemoryRouter>)

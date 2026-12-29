@@ -307,7 +307,9 @@ function ReleaseDetailsPanel({ data, pipeline, release, favorite, actions, issue
   const status = releaseStatusForStage(pipeline, stage, release.status)
   const createDocumentResource = async () => {
     try {
+      const session = currentWriteSession()
       const document = await createDocument({ title: release.name })
+      if (session.aborted) return
       await onSaveResources([...resources, { id: `release_resource_${Date.now()}`, type: 'document', title: document.title, documentId: document.id, createdAt: new Date().toISOString() }])
       onNavigate(documentPath(data.workspace.urlKey, document))
     } catch (error) { toast.error(error instanceof Error ? error.message : t('Could not create document')) }
