@@ -1,7 +1,6 @@
 /**
  * LS-0200 DiaryView — week-grouped personal diary entries backed by documents.
  */
-import { currentWriteSession } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { CalendarDays, Plus } from 'lucide-react'
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
@@ -95,7 +94,6 @@ export function DiaryView({
   }
 
   const persistEntry = async ({ id, document }: DiaryEntry) => {
-    const session = currentWriteSession()
     const draft = latest.current[id]
     if (!draft || draft.state === 'conflict') return
     if (draft.state) return setDraft(id, { ...draft, state: 'queued' })
@@ -106,7 +104,6 @@ export function DiaryView({
       try {
         if (document.version !== entry.document.version) return setDraft(id, { ...draft, state: 'conflict' })
         if (!draft.replacing) await deleteDocument(entry.id, data.workspace.urlKey)
-        if (session.aborted) return
         if (!isEmptyDiaryContent(latest.current[id].content)) {
           setDraft(id, { base: entry, content: latest.current[id].content, replacing: { key: crypto.randomUUID(), content: latest.current[id].content } })
           return void persistEntry(entry)
@@ -115,7 +112,6 @@ export function DiaryView({
         setDraft(id)
         refreshAfterConfirmedWrite(async () => onReload?.())
       } catch (error) {
-        if (session.aborted) return
         setDraft(id, { ...latest.current[id], state: undefined })
         toast.error(error instanceof Error ? error.message : t('Could not delete empty diary entry'))
       }
@@ -127,7 +123,6 @@ export function DiaryView({
         content,
         contentData: { ...(entry.contentData ?? {}), diaryDate: entry.date, kind: 'diary' },
       }, data.workspace.urlKey)
-      if (session.aborted) return
       setEntries(current => current.filter(item => item.id === id || item.id !== updated.id).map(item => item.id === id ? toDiaryEntry(updated) : item))
       const next = latest.current[id]
       if (updated.id !== id) setDraft(id)
@@ -137,7 +132,6 @@ export function DiaryView({
       }
       refreshAfterConfirmedWrite(async () => onReload?.())
     } catch (error) {
-      if (session.aborted) return
       setDraft(id, { ...latest.current[id], state: (error as { status?: number })?.status === 409 ? 'conflict' : undefined })
       if (latest.current[id]?.state === 'conflict') {
         const remote = (error as { current?: DiaryEntry['document'] }).current ?? await getDocument(id, undefined, data.workspace.urlKey).catch(() => undefined)

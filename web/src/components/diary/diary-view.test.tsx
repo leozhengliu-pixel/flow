@@ -3,7 +3,6 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mentionFixture, mentionUrls, searchMentionFixtureDocuments } from '@/components/editor/mentions/mention-fixtures'
 import { MentionShell, pasteText, stubEditorEnvironment } from '@/test/mention-host-harness'
-import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { DiaryView } from './diary-view'
 import type { BootstrapData, FlowDocument } from '@/types/flow'
 
@@ -221,48 +220,8 @@ describe('DiaryView', () => {
     await user.tab()
     expect(deleteDocument).not.toHaveBeenCalled()
     unmount()
-    clearSessionCaches('u1', 'alpha')
     await act(async () => { confirm({ ...entry('First'), version: 2 }) })
     expect(deleteDocument).toHaveBeenCalledWith('diary-1', 'alpha')
-  })
-
-  it.each(['DELETE', 'PATCH'])('stops queued diary saves after sign-out during %s', async method => {
-    const api = await vi.importActual<typeof import('@/lib/api')>('@/lib/api')
-    const user = userEvent.setup()
-    const writes: string[] = []
-    let finish!: () => void
-    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
-      writes.push(init.method!)
-      if (writes.length === 1) return new Promise<Response>(resolve => {
-        finish = () => resolve(method === 'DELETE' ? new Response(null, { status: 204 }) : Response.json(entry('First')))
-      })
-      return Response.json(entry('Mine'))
-    })
-    vi.mocked(listDocuments).mockResolvedValue([entry('Original')])
-    if (method === 'DELETE') vi.mocked(deleteDocument).mockImplementationOnce(api.deleteDocument)
-    const page = (id: string) => <MentionShell data={mentionFixture()}>
-      <DiaryView data={{ ...bootstrap(), viewer: { ...bootstrap().viewer, id } }} />
-    </MentionShell>
-    await vi.mocked(createDocument).withImplementation(api.createDocument, async () => {
-      await vi.mocked(updateDocument).withImplementation(api.updateDocument, async () => {
-        const first = render(page('u1'))
-        const box = await screen.findByRole('textbox', { name: 'Diary entry' })
-        await user.clear(box)
-        if (method === 'PATCH') await user.keyboard('First')
-        await user.tab()
-        await user.click(box)
-        await user.keyboard('Mine')
-        await user.tab()
-        expect(writes).toEqual([method])
-        first.unmount()
-        clearSessionCaches('u1')
-        vi.mocked(listDocuments).mockResolvedValue([])
-        render(page('u2'))
-        await screen.findByText('No entries yet')
-        await act(async () => finish())
-      })
-    })
-    expect(writes).toEqual([method])
   })
 
   it('retries the same replacement after a lost response and saves later edits on that entry', async () => {
