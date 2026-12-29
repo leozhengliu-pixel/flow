@@ -705,3 +705,69 @@ func TestProjectPageViewerWork(t *testing.T) {
 	}
 	measure(13, true)
 }
+
+func TestProjectPagePeerInstallation(t *testing.T) {
+	useProductionAggregateLookups(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	writer := openScaleServerTestStore(t, config)
+	f := scaleSmallReadFixture(t, writer, 0)
+	ctx, ws, team := t.Context(), f.data.Workspace.URLKey, f.data.Teams[0].ID
+	member, _ := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", team)
+	projectPageSeedBuiltin(t, f)
+	// The two servers share SQL but have no invalidation channel.
+	replica := &server{store: openScaleServerTestStore(t, config), uploadPath: t.TempDir()}
+	handler := newTestHandler(t, replica)
+	if err := replica.stopDeliveryScheduler(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state := func(current bool) store.PeerWorkspaceState {
+		t.Helper()
+		st, err := replica.store.WorkspacePeerState(ctx, ws)
+		if err != nil || st.Current != current {
+			t.Fatalf("peer current=%t want=%t revision=%d installed=%d error=%v", st.Current, current, st.MetadataRevision, st.InstalledRevision, err)
+		}
+		return st
+	}
+	read := func(current bool, id string) string {
+		t.Helper()
+		var viewer, full, grants int
+		observed := store.WithSQLStatementObserver(ctx, func(q string) {
+			switch {
+			case projectViewerSize(q):
+				viewer++
+			case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
+				full++
+			case strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "m.user_id=?"):
+				grants++
+			}
+		})
+		source := f
+		source.admin = member
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, scaleSmallReadRequest(source, "/api/projects?first=100").WithContext(observed))
+		var page connection[domain.Project]
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || !slices.ContainsFunc(page.Nodes, func(p domain.Project) bool { return p.ID == id }) {
+			t.Fatalf("status=%d, expected project %q", w.Code, id)
+		}
+		if current && (viewer != 1 || grants != 1 || full != 0) || !current && (viewer != 0 || grants != 0 || full != 1) || replica.store.MetadataWorkUsedForTesting() != 0 {
+			t.Fatalf("current=%t viewer=%d grants=%d full=%d", current, viewer, grants, full)
+		}
+		return w.Body.String()
+	}
+	read(true, "p03-target")
+	before := state(true)
+	created := authRequest[domain.Project](t, f.admin, http.MethodPost, f.host.URL+"/api/projects", map[string]any{"name": "Committed on writer", "teamIds": []string{team}}, ws, http.StatusCreated)
+	lag := state(false)
+	if lag.Head <= before.Head || lag.InstalledRevision != before.InstalledRevision || lag.MetadataRevision <= lag.InstalledRevision {
+		t.Fatalf("journal head %d -> %d, installed %d -> %d, current revision %d", before.Head, lag.Head, before.InstalledRevision, lag.InstalledRevision, lag.MetadataRevision)
+	}
+	recovered := read(false, created.ID)
+	state(false)
+	if err := replica.store.RefreshInstalledMetadataSource(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	state(true)
+	if read(true, created.ID) != recovered {
+		t.Fatal("installation changed the recovered project page")
+	}
+}
