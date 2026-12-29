@@ -3227,6 +3227,8 @@ dialect	./internal/store	TestDocumentSaveWithoutRoomForIndexes
 dialect	./internal/store	TestDocumentSavesKeepProjectIndex
 dialect	./internal/store	TestDocumentSavesReleaseOldIndexes
 dialect	./internal/store	TestDocumentSearchBatchSnapshot
+dialect	./internal/store	TestDocumentSearchChangedTail
+dialect	./internal/store	TestDocumentSearchCustomerOrder
 dialect	./internal/store	TestDocumentSearchOrderedKeys
 dialect	./internal/store	TestDocumentSearchPageJoinOrder
 dialect	./internal/store	TestDraftDiscardRechecksRowsAtDelete

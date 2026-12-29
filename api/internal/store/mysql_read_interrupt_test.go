@@ -32,6 +32,17 @@ func TestMySQLReadSQLTagsAndBoundsSelects(t *testing.T) {
 	if got := tx.mysqlReadSQL(t.Context(), "SELECT\n\t\tCASE WHEN 1 THEN 1 END"); got != "SELECT /* flow-read t-1 */ CASE WHEN 1 THEN 1 END" {
 		t.Fatalf("multi-line select: %q", got)
 	}
+	store := &SQLiteStore{dialect: "mysql"}
+	q := IssueRecordQuery{Sort: "customerRevenue", TeamIDs: []string{"private"}}
+	cte, from, where, _, score := store.customerOrderSource(q, "", "issue_records i", "i.team_id=?", nil)
+	page := "SELECT i.data," + score + " FROM " + from + " WHERE " + where
+	tagged := "WITH " + tx.readTag + cte[4:]
+	if got := tx.mysqlReadSQL(t.Context(), cte+page); got != tagged+page {
+		t.Fatalf("untimed customer page: %q", got)
+	}
+	if got := tx.mysqlReadSQL(ctx, cte+page); !strings.HasPrefix(got, tagged+"SELECT /*+ MAX_EXECUTION_TIME(") || !strings.HasSuffix(got, ") */ "+page[len("SELECT "):]) {
+		t.Fatalf("timed customer page: %q", got)
+	}
 	for _, query := range []string{
 		"WITH x AS (SELECT 1) SELECT * FROM x",
 		"WITH RECURSIVE x(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM x WHERE n<3) SELECT * FROM x",
@@ -103,7 +114,7 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 			WHERE ID<>CONNECTION_ID() AND COMMAND='Query' AND INFO LIKE CONCAT('%',?,'%') AND INFO NOT LIKE '%PROCESSLIST%'`, fixture).Scan(&id)
 		return id, err
 	}
-	awaitRunning := func(fixture string) uint64 {
+	awaitRunning := func(t *testing.T, fixture string) uint64 {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
 		for {
@@ -120,7 +131,7 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 			time.Sleep(5 * time.Millisecond)
 		}
 	}
-	threadGone := func(id uint64, within time.Duration) time.Duration {
+	threadGone := func(t *testing.T, id uint64, within time.Duration) time.Duration {
 		t.Helper()
 		start := time.Now()
 		for {
@@ -152,7 +163,7 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 			var value int
 			done <- db.DB.QueryRowContext(ctx, slow(fixture)).Scan(&value)
 		}()
-		id := awaitRunning(fixture)
+		id := awaitRunning(t, fixture)
 		cancel()
 		if err := <-done; !errors.Is(err, context.Canceled) {
 			t.Fatalf("cancelled statement: %v", err)
@@ -165,7 +176,7 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 		if err != nil || still != id {
 			t.Fatalf("expected the server to keep executing thread %d after the client cancelled: %d %v", id, still, err)
 		}
-		threadGone(id, 5*time.Second)
+		threadGone(t, id, 5*time.Second)
 	})
 
 	checkCancellation := func(t *testing.T, fixture, statement string, args ...any) {
@@ -192,7 +203,7 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 			}
 			done <- err
 		}()
-		id := awaitRunning(fixture)
+		id := awaitRunning(t, fixture)
 		defer func() {
 			if still, err := running(t.Context(), fixture); err == nil && still == id {
 				_, _ = db.authorizationControl.ExecContext(t.Context(), "KILL QUERY "+strconv.FormatUint(id, 10))
@@ -214,7 +225,7 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 		if tagErr != nil || tag != id {
 			t.Fatalf("statement does not carry the transaction tag: %d %v", tag, tagErr)
 		}
-		t.Logf("MySQL thread %d stopped %s after the interrupt", id, threadGone(id, 2*time.Second))
+		t.Logf("MySQL thread %d stopped %s after the interrupt", id, threadGone(t, id, 2*time.Second))
 	}
 	t.Run("cancelled", func(t *testing.T) {
 		fixture := idgen.New("read-cancel-")
@@ -240,6 +251,57 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 		checkCancellation(t, fixture, strings.Replace(statement, "SUM(c.revenue)", "SUM(c.revenue+"+work+")", 1), args...)
 	})
 
+	t.Run("filtered-deadline-without-control-pool", func(t *testing.T) {
+		q := scope
+		q.Access, q.TeamIDs = nil, []string{"private"}
+		q.Sort, q.Summary, q.Limit = "customerRevenue", true, 100
+		var statement string
+		var args []any
+		capture := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, values []any) {
+			if strings.Contains(query, "SUM(c.revenue)") {
+				statement, args = query, slices.Clone(values)
+			}
+		})
+		page, err := f.queryIssueRecordsSQL(capture, q)
+		if err != nil || len(page.Items) != 3 || len(args) == 0 {
+			t.Fatalf("filtered revenue page rows=%d args=%d err=%v", len(page.Items), len(args), err)
+		}
+		fixture := idgen.New("revenue-deadline-")
+		work := strings.TrimPrefix(slow(fixture), "SELECT ")
+		statement = strings.ReplaceAll(statement, "SUM(c.revenue)", "SUM(c.revenue+"+work+")")
+
+		control := db.authorizationControl
+		db.authorizationControl = nil
+		defer func() { db.authorizationControl = control }()
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		tx, err := db.BeginTx(ctx, metadataReadOptions(db.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		done := make(chan error, 1)
+		go func() {
+			rows, err := tx.QueryContext(ctx, statement, args...)
+			if err == nil {
+				rows.Next()
+				err = rows.Err()
+				rows.Close()
+			}
+			done <- err
+		}()
+		id := awaitRunning(t, fixture)
+		defer func() {
+			if still, err := running(t.Context(), fixture); err == nil && still == id {
+				_, _ = control.ExecContext(t.Context(), "KILL QUERY "+strconv.FormatUint(id, 10))
+			}
+		}()
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expired page: %v", err)
+		}
+		threadGone(t, id, mysqlReadDeadlineGrace+3*time.Second)
+	})
+
 	t.Run("deadline-without-control-pool", func(t *testing.T) {
 		// The engine deadline stops the statement when no control connection
 		// is available.
@@ -259,11 +321,11 @@ func TestScaleMySQLCancelledReadLeavesNoStatement(t *testing.T) {
 			var value int
 			done <- tx.QueryRowContext(ctx, slow(fixture)).Scan(&value)
 		}()
-		id := awaitRunning(fixture)
+		id := awaitRunning(t, fixture)
 		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expired statement: %v", err)
 		}
-		t.Logf("MySQL thread %d stopped %s after the client deadline", id, threadGone(id, mysqlReadDeadlineGrace+3*time.Second))
+		t.Logf("MySQL thread %d stopped %s after the client deadline", id, threadGone(t, id, mysqlReadDeadlineGrace+3*time.Second))
 	})
 
 	t.Run("finished-transaction", func(t *testing.T) {

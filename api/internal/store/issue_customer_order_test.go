@@ -203,6 +203,9 @@ func TestCustomerOrderLabelPages(t *testing.T) {
 					if len(statements) != 2 || !strings.Contains(statements[1], "shared_issues") || !strings.Contains(statements[1], "labels.issue_id") {
 						t.Fatal("expected a label count and an access-scoped label page")
 					}
+					if f.dialect == "mysql" && (!strings.Contains(statements[1], "STRAIGHT_JOIN customer_request_filter_records") || strings.Count(statements[1], "GROUP BY r.workspace_key,r.issue_id") != 1) {
+						t.Fatal("expected one customer aggregate over the matching labelled issues")
+					}
 					if got := issueIDs(page.Items); !slices.Equal(got, ids[start:start+q.Limit]) {
 						t.Fatalf("reverse page at %d: got %v, reference %v", start, got, ids)
 					}
