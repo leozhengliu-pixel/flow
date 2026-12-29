@@ -4254,6 +4254,7 @@ dialect	./internal/store	TestProjectEventSmallRow
 dialect	./internal/store	TestProjectIssueRootParity
 dialect	./internal/store	TestProjectIssueRootStatements
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
+dialect	./internal/store	TestProjectPageViewerBoundaries
 dialect	./internal/store	TestProjectProgressActivityExactResource
 dialect	./internal/store	TestProjectProgressAfterEarlierRetention
 dialect	./internal/store	TestProjectProgressBodyWorkBound
