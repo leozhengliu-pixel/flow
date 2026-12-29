@@ -1172,7 +1172,7 @@ export interface ImportJobStatus {
   id: string
   status: string
   error?: string
-  /** Input row count, including skipped rows. Available even when the response omits the rows. */
+  /** When present, `rowsTotal` counts all input rows, including skipped rows, even if `rows` is absent. A zero count is omitted. */
   rowsTotal?: number
   /** Older jobs may include an unverified estimate. Do not use it to choose a file size. */
   suggestedRows?: number

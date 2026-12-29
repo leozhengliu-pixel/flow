@@ -113,7 +113,7 @@ const objectBody = properties => ({ content: jsonBody({ type: 'object', properti
 }
 contract.schemas.ImportJobStatus = { type: 'object', required: ['id', 'status'], properties: {
   id: { type: 'string' }, status: { type: 'string' }, error: { type: 'string' },
-  rowsTotal: { type: 'integer', minimum: 0, description: 'Input row count, including skipped rows. Available even when the response omits the rows.' },
+  rowsTotal: { type: 'integer', minimum: 0, description: 'When present, `rowsTotal` counts all input rows, including skipped rows, even if `rows` is absent. A zero count is omitted.' },
   suggestedRows: { type: 'integer', minimum: 1, description: 'Older jobs may include an unverified estimate. Do not use it to choose a file size.' },
 } }
 const importJob = { $ref: '#/components/schemas/ImportJobStatus' }
@@ -198,7 +198,7 @@ paths['/api/notifications'].get.responses = {
     notifications: { type: 'array', items: { type: 'object', properties: {
       scheduleArchive: { type: 'boolean', description: 'True for a project update reminder archived by a schedule change. Returning to the previous schedule can restore it.' },
     } } },
-    unreadCount: { type: 'integer', description: 'Unread notifications across all pages. Omitted for cursor pages with skipUnreadCount=true.' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
+    unreadCount: { type: 'integer', description: 'The count covers unread notifications across Inbox pages. A nonempty cursor with `skipUnreadCount=true` omits it. Browser requests for a specific `id` or `pendingDesktop=true` skip the count calculation and return zero when the field is present.' }, nextCursor: { type: 'string' }, hasMore: { type: 'boolean' },
   }) },
   503: unavailable, default: errorResponse,
 }
