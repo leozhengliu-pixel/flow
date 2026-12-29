@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({ fetchIssueSuggestionPreview: vi.fn(), createDraf
 vi.mock('@/lib/api', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/api')>()), ...api, realtimeClientId: () => 'create-issue-team-state-test' }))
 
 import * as titleEditor from '@/components/issue/issue-title-editor'
+import { EntityAgentThread } from '@/components/agent/entity-agent-thread'
 import { IssueExplorerSurface } from '@/components/issue-explorer/issue-explorer-surface'
 import { createIssueDisplayOptions } from '@/components/my-issues/my-issues-display-defaults'
 import { issueTemplateCreateUrl } from '@/lib/issue-templates'
@@ -121,6 +122,26 @@ it.each(['Enter', 'c'])('returns focus to the control active before opening New 
   await settle()
   await user.keyboard('{Escape}')
   await waitFor(() => expect(previous).toHaveFocus())
+})
+
+it('leaves focus for Ask Flow when the chat loads after New issue is suspended', async () => {
+  const data = workspace()
+  const page = (step: 'closed' | 'issue' | 'loading' | 'chat') => <Shell data={data}>
+    <button>New issue</button>
+    <CreateIssueDialog open={step !== 'closed'} suspended={step === 'loading' || step === 'chat'}
+      data={data} onOpenChange={vi.fn()} onCreate={vi.fn()}/>
+    {step === 'chat' && <EntityAgentThread focusComposer mentionData={data} conversationDraftKey="ask"
+      messages={[]} input="" onInputChange={vi.fn()} onSubmit={vi.fn()}/>}
+  </Shell>
+  const view = render(page('closed'))
+  act(() => screen.getByRole('button', { name: 'New issue' }).focus())
+  view.rerender(page('issue'))
+  await settle()
+  view.rerender(page('loading'))
+  // Let the dialog's deferred close autofocus run before the chat mounts.
+  await act(() => new Promise<void>(resolve => setTimeout(resolve, 0)))
+  view.rerender(page('chat'))
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Send a message to Flow Agent' })).toHaveFocus())
 })
 
 it.each(['desktop', 'phone'])('returns to the visible New issue button after switching from %s', async from => {
