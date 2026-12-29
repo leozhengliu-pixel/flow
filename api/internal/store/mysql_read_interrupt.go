@@ -22,7 +22,7 @@ import (
 // sends a cancel request and SQLite interrupts the statement in process.
 //
 // Read-only MySQL transactions tag SELECT and WITH statements. A leading
-// SELECT can also take a MAX_EXECUTION_TIME hint just past the context deadline.
+// SELECT or one following just order_issues can also take an engine deadline.
 //
 //   - When the transaction's context ends first, KILL QUERY stops the tagged
 //     statement through the control pool, separate from the serving pool.
@@ -75,11 +75,22 @@ func (tx *sqlTx) endMySQLRead() {
 	}
 }
 
+func mysqlReadDeadlineHint(deadline time.Time) string {
+	limit := max((time.Until(deadline) + mysqlReadDeadlineGrace).Milliseconds(), 1)
+	return "MAX_EXECUTION_TIME(" + strconv.FormatInt(limit, 10) + ")"
+}
+
 // mysqlReadSQL tags WITH immediately so the first 512 characters identify the
 // read even for long CTEs. MySQL cannot take MAX_EXECUTION_TIME after WITH.
 // Only read-only transactions carry a tag. They cannot modify store tables.
 func (tx *sqlTx) mysqlReadSQL(ctx context.Context, query string) string {
 	if tx.readTag != "" && len(query) > 4 && strings.EqualFold(query[:4], "WITH") && strings.ContainsAny(query[4:5], " \t\r\n") {
+		// customerOrderSource ends its single CTE immediately before the page SELECT.
+		// MySQL 8.4 §15.2.20 shows that this outer hint also bounds the CTE.
+		if deadline, ok := ctx.Deadline(); ok && strings.HasPrefix(query, "WITH RECURSIVE order_issues AS (") {
+			const outer = ") SELECT "
+			query = strings.Replace(query, outer, outer+"/*+ "+mysqlReadDeadlineHint(deadline)+" */ ", 1)
+		}
 		return query[:4] + " " + tx.readTag + query[4:]
 	}
 	const verb = "SELECT"
@@ -96,8 +107,7 @@ func (tx *sqlTx) mysqlReadSQL(ctx context.Context, query string) string {
 		hints, body = strings.TrimSpace(body[len("/*+ "):end]), strings.TrimLeft(body[end+len("*/"):], " ")
 	}
 	if deadline, ok := ctx.Deadline(); ok {
-		limit := max((time.Until(deadline) + mysqlReadDeadlineGrace).Milliseconds(), 1)
-		hints = strings.TrimSpace("MAX_EXECUTION_TIME(" + strconv.FormatInt(limit, 10) + ") " + hints)
+		hints = strings.TrimSpace(mysqlReadDeadlineHint(deadline) + " " + hints)
 	}
 	var out strings.Builder
 	out.Grow(len(query) + len(hints) + len(tx.readTag) + 16)
