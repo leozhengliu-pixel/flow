@@ -252,7 +252,7 @@ func TestDocumentSearchOrderedKeys(t *testing.T) {
 		{"none", "createdAt", "asc", []string{}, 3, 2, 66},
 		{"peer edit", "updatedAt", "desc", []string{"tenth"}, 1, 1, 22},
 		{"only last", "updatedAt", "desc", []string{"last"}, 1, 2, 66},
-		{"titles", "title", "asc", []string{"last"}, 3, 2, 66},
+		{"titles", "title", "asc", []string{"last"}, 3, 0, 0},
 		{"dates", "createdAt", "desc", []string{"tenth"}, 2, 1, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -288,11 +288,19 @@ func TestDocumentSearchOrderedKeys(t *testing.T) {
 			}
 			q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: ws, AllowedTeamIDs: tc.teams, Sort: tc.order, Direction: tc.direction},
 				Types: map[string]bool{"document": true}, Terms: []string{"apricot", "harvest", "orchard"}[:tc.terms], Limit: limit, SkipSharedCache: true}
-			branches, lists, shells, texts := 0, 0, 0, 0
+			evaluations, lists, shells, texts := 0, 0, 0, 0
 			run := WithSQLStatementObserver(t.Context(), func(sql string) {
 				switch {
 				case strings.Contains(sql, "metadata_catalog) matching_records"):
-					branches += strings.Count(sql, "metadata_search_documents")
+					evaluations++
+					if branches := strings.Count(sql, "metadata_search_documents"); branches != tc.terms {
+						t.Errorf("evaluation %d term branches=%d want %d", evaluations, branches, tc.terms)
+					}
+					if tc.order == "title" {
+						if page, ok := searchCatalogPageSelection(sql); !ok || !strings.HasSuffix(page, " LIMIT 64") {
+							t.Error("expected a 64-row title page")
+						}
+					}
 					if strings.HasSuffix(sql, " LIMIT 4096") {
 						lists++
 					}
@@ -344,8 +352,12 @@ func TestDocumentSearchOrderedKeys(t *testing.T) {
 					t.Fatalf("expected updated document %s at the end of the fresh search, got %s", edited.ID, d.ID)
 				}
 			}
-			if lists != tc.lists || shells != chunks-3 || tc.shells >= 0 && shells != tc.shells || branches != tc.terms*(1+lists) || texts != min(1, len(want)) {
-				t.Fatalf("%s lists=%d shells=%d chunks=%d term branches=%d texts=%d", f.dialect, lists, shells, chunks, branches, texts)
+			wantShells, wantEvaluations := chunks-3, 1+tc.lists
+			if tc.order == "title" {
+				wantShells, wantEvaluations = 0, chunks
+			}
+			if lists != tc.lists || shells != wantShells || tc.shells >= 0 && shells != tc.shells || evaluations != wantEvaluations || texts != min(1, len(want)) {
+				t.Fatalf("%s lists=%d shells=%d chunks=%d evaluations=%d want %d texts=%d", f.dialect, lists, shells, chunks, evaluations, wantEvaluations, texts)
 			}
 		})
 	}
@@ -365,7 +377,7 @@ func TestProjectSearchOrderedKeys(t *testing.T) {
 		projects[i] = domain.Project{ID: id, Name: "Orchard " + id, TeamIDs: teams, Description: "Harvest " + id, CreatedAt: at, UpdatedAt: at}
 	}
 	view, policy, access := searchCatalogPageReader(t, f, projects)
-	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: f.data.Workspace.URLKey, Access: &access, Sort: "title", AllowedTeamIDs: []string{team}},
+	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: f.data.Workspace.URLKey, Access: &access, Sort: "updatedAt", AllowedTeamIDs: []string{team}},
 		Types: map[string]bool{"project": true}, Terms: []string{"orchard", "harvest"}, Limit: 160, SkipSharedCache: true}
 	lists, shells, first := 0, 0, 0
 	firstLimit := 192

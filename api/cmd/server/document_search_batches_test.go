@@ -219,6 +219,74 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 	check("apricot quince", "document", 160, 3)
 }
 
+func TestDocumentSearchLongTitles(t *testing.T) {
+	useProductionAggregateLookups(t)
+	enableLocalStoreShadowTest(t)
+	cfg := metadataPrepareDatabase(t)
+	f := seedReferenceRows(t, 0, 0, 2, referenceSeedOptions{config: &cfg,
+		afterProjects: func(d *domain.Bootstrap) {
+			at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+			// The common prefix exceeds MySQL's default sort key length.
+			// Put the last visible title at the end of the first 64 keys.
+			prefix := strings.Repeat("x", 1100)
+			d.Documents = make([]domain.Document, 192)
+			for i := 1; i <= len(d.Documents); i++ {
+				id := fmt.Sprintf("d%03d", i)
+				suffix := "b"
+				if i < 64 {
+					suffix = "a"
+				} else if i == 64 {
+					suffix = "z"
+				}
+				d.Documents[i-1] = domain.Document{
+					ID: id, SlugID: id, Title: prefix + suffix, Creator: d.Viewer, Restricted: i > 39 && i != 64,
+					Version: 1, CreatedAt: at, UpdatedAt: at,
+				}
+			}
+		},
+	})
+	f.resources.users, f.resources.workspaces = nil, nil
+	for _, name := range []string{"free", "taken"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "taken" {
+				// Leave room for the request, below the optional 4 MiB reservation.
+				release, err := f.repository.HoldMetadataReadWorkForTesting(f.repository.MetadataWorkReadRoomForTesting() - (3 << 20))
+				personalCheck(t, err)
+				defer release()
+			}
+			r := f.request(t, http.MethodGet, "/api/search/semantic?q=x&sort=title&includeArchived=false&limit=40&types=document", nil)
+			room := -1
+			ctx := store.WithSQLStatementObserver(r.Context(), func(sql string) {
+				if room < 0 && strings.Contains(sql, "metadata_catalog) matching_records") {
+					room = f.repository.MetadataWorkReadRoomForTesting()
+				}
+			})
+			w := httptest.NewRecorder()
+			f.host.Config.Handler.ServeHTTP(w, r.WithContext(ctx))
+			if w.Code != http.StatusOK {
+				t.Fatalf("search status %d", w.Code)
+			}
+			var page documentBatchPage
+			personalCheck(t, json.Unmarshal(w.Body.Bytes(), &page))
+			if page.Total != 40 || len(page.Results) != 40 || page.HasMore || page.NextCursor != "" {
+				t.Fatalf("total=%d results=%d hasMore=%t cursor=%q", page.Total, len(page.Results), page.HasMore, page.NextCursor)
+			}
+			for i, result := range page.Results {
+				want := fmt.Sprintf("d%03d", i+1)
+				if i == 39 {
+					want = "d064"
+				}
+				if result.ID != want {
+					t.Fatalf("result %d=%s want %s", i, result.ID, want)
+				}
+			}
+			if room < 0 || (room >= 4<<20) != (name == "free") {
+				t.Fatalf("read room at first catalog page=%d", room)
+			}
+		})
+	}
+}
+
 // Keep the real result and transaction. Only the first key pair is made
 // too large, so the next row is fetched during the drain.
 type documentKeyDrain struct {
@@ -280,7 +348,7 @@ func TestDocumentSearchKeyDrain(t *testing.T) {
 	defer cache.Close()
 	repo.SetWorkspaceCoordinator(cache)
 	defer repo.SetWorkspaceCoordinator(nil)
-	q := store.SearchMetadataQuery{Scope: store.IssueRecordQuery{Workspace: ws, Access: &access, Sort: "title"}, Terms: []string{"pear", "garden"}, Types: map[string]bool{"document": true}, Limit: 4}
+	q := store.SearchMetadataQuery{Scope: store.IssueRecordQuery{Workspace: ws, Access: &access, Sort: "updatedAt"}, Terms: []string{"pear", "garden"}, Types: map[string]bool{"document": true}, Limit: 4}
 	const room = 4 << 20
 	free, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting() - room)
 	personalCheck(t, err)

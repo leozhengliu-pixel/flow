@@ -306,8 +306,9 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 	const keyLimit = 4096
 	fetchSize, room := pageSize, 0
 	var release func()
-	// Keep the exact page cap when MySQL already filters project teams.
-	if pageSize == 64 && useCatalog && q.hits == nil && read.database == s.db && read.reader != nil &&
+	// Keep the exact page cap when MySQL already filters project teams. Titles
+	// keep the 64-row walk: MySQL compares long sort keys only in part.
+	if pageSize == 64 && useCatalog && q.Scope.Sort != "title" && q.hits == nil && read.database == s.db && read.reader != nil &&
 		(read.reader.repeatableRead || read.reader.dialect == "sqlite") {
 		const allowance = 4 << 20
 		if _, free, err := s.tryMetadataWork(ctx, allowance, true); err == nil {

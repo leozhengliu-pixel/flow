@@ -805,6 +805,7 @@ dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSavesWithInlineTeams
 dialect	./cmd/server	TestDocumentSearchBatchesCost
 dialect	./cmd/server	TestDocumentSearchKeyDrain
+dialect	./cmd/server	TestDocumentSearchLongTitles
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentTrashCost
