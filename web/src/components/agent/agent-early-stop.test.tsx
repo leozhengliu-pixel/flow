@@ -1,10 +1,10 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { makeBootstrap } from '@/test/fixtures'
-import type { AgentSession } from '@/types/flow'
+import type { AgentSession, PersonalAgentSkill } from '@/types/flow'
 import { AgentChatPanel } from './agent-chat-panel'
 import { AgentPage } from './agent-page'
 
@@ -75,8 +75,8 @@ const editor = () => screen.getByRole('textbox', { name: /Send a message to Flow
 const text = () => editor() instanceof HTMLTextAreaElement ? (editor() as HTMLTextAreaElement).value : editor().textContent
 const frame = () => act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())))
 
-function show(surface: string, existing = false) {
-  const data = makeBootstrap({ agentSessions: existing ? [original, other] : [], agentSkills: [] })
+function show(surface: string, existing = false, agentSkills: PersonalAgentSkill[] = []) {
+  const data = makeBootstrap({ agentSessions: existing ? [original, other] : [], agentSkills })
   data.workspace.urlKey = 'alpha'
   const navigate = vi.fn(), changed = vi.fn(), close = vi.fn()
   const view = (open = true, slug = existing ? 'q' : undefined) => (
@@ -291,6 +291,56 @@ it.each(['Stop', '503'])('sends the visible edit after interrupting a follow-up 
   await userEvent.click(button('Send message'))
   expect(request).toHaveBeenCalledWith('/api/agent/sessions/q/messages/q-question/stream',
     expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ message: visible }) }))
+  expect(visible).toBe('Original question')
+})
+
+it.each([
+  ['immediate 503', 'Hi'], ['rejected fetch', 'Hi'], ['503 after composition', '你好'],
+])('shows the first message sent again after %s', async (outcome, message) => {
+  show('page')
+  await waitFor(() => expect(editor()).toBeEnabled())
+  if (outcome === '503 after composition') {
+    fireEvent.compositionStart(editor())
+    editor().textContent = message
+    fireEvent.compositionEnd(editor(), { data: message })
+    fireEvent.input(editor(), { data: message })
+  } else await userEvent.type(editor(), message)
+  const request = vi.fn(fetch)
+  vi.stubGlobal('fetch', request)
+  if (outcome === 'rejected fetch') request.mockRejectedValueOnce(new TypeError('Offline'))
+  else request.mockResolvedValueOnce(new Response(null, { status: 503 }))
+  // Keep the clear and the immediate failure in the same React batch.
+  await act(async () => {
+    button('Send message').click()
+    await new Promise(requestAnimationFrame)
+  })
+  const visible = text()
+  await userEvent.click(button('Send message'))
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toMatchObject({ message })
+  expect(visible).toBe(message)
+})
+
+it.each(['Stop', '503'])('shows the first message sent again after adding a skill and %s', async outcome => {
+  show('page', false, [{ id: 'summary', userId: 'user-1', name: 'Summarize', instructions: 'Summarize', createdAt: stamp, updatedAt: stamp }])
+  const request = vi.fn(fetch)
+  vi.stubGlobal('fetch', request)
+  let fail!: (response: Response) => void
+  if (outcome === '503') request.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
+  const stream = await send('Original question')
+  await userEvent.click(button('Add files and more'))
+  await userEvent.click(screen.getByRole('menuitem', { name: /^Skill/ }))
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Summarize' }))
+  expect(editor().querySelector('[data-mention-id="summary"]')).toBeInTheDocument()
+  if (outcome === 'Stop') {
+    await userEvent.click(button('Stop responding'))
+    await stream.start()
+  } else await act(async () => fail(new Response(null, { status: 503 })))
+  const visible = text()
+  await userEvent.click(button('Send message'))
+  const posts = request.mock.calls.filter(([url]) => url === '/api/agent/sessions/stream')
+  expect(posts).toHaveLength(2)
+  expect(JSON.parse(String(posts[1][1]?.body))).toMatchObject({ message: 'Original question', skillIds: ['summary'] })
   expect(visible).toBe('Original question')
 })
 

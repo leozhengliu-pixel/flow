@@ -221,6 +221,7 @@ export function AgentPage({
   const draft = current && edits[current.id];
   const edit = draft && current?.messages.some((item) => item.id === draft.id) ? draft : undefined;
   const editingId = edit?.id, input = edit?.text ?? draftInput;
+  const latestEditingId = useLatestRef(editingId);
   const endEdit = () => {
     if (current && edit) setEdits(old => old[current.id] === edit ? { ...old, [current.id]: undefined } : old);
   };
@@ -411,8 +412,10 @@ export function AgentPage({
       // A stopped reply leaves the message in the chat and the composer empty; only a send that never
       // reached the server (nothing to show yet) puts the text back.
       const stopped = reason instanceof DOMException && reason.name === "AbortError";
-      // Restore the reply draft through value so an edit opened during the wait keeps its own text.
-      if (!editingId && !retrying && !answer && !failedInChat && !started) setInput(message);
+      if (!editingId && !retrying && !answer && !failedInChat && !started) {
+        if (latestEditingId.current) setInput(message);
+        else writeInput(message);
+      }
       if (stopped) {
         // Keep the stopped chat (the server already saved the message) in the workspace data too.
         if (started && streamed) saveSession(markAgentSessionStopped(streamed));
