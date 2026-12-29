@@ -142,6 +142,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 	// document restriction. Search projects the flag in its existing shell.
 	// Parent detail and directory reads check only their linked document ACLs.
 	// Batch conflicts project the locked issue rows within the result lease.
+	// After authorization the batch drops the headers and keeps the installed generation pinned.
 	// main.go's batch update takes the grants its issues inherit from the
 	// rows its writer has locked, and keeps only owned subjects.
 	// triage_suggestion_read.go's TrustedWorkspace reads whole installed

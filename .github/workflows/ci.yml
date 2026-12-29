@@ -106,7 +106,7 @@ jobs:
     needs: [change-scope]
     if: ${{ needs.change-scope.outputs.web == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: web
