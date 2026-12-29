@@ -334,7 +334,7 @@ export function ConnectorDialog({
         if (!isCurrent()) return;
         if (result.authorizationRequired) {
           refreshAfterConfirmedWrite(onSaved);
-          await authorizeConnector(policy.id);
+          await authorizeConnector(policy.id, isCurrent);
           return;
         }
         if (!result.connected) {

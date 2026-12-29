@@ -86,6 +86,39 @@ describe('personal MCP connectors', () => {
     expect(request).toHaveBeenCalledWith('/api/application-policies/wiki/connect', expect.objectContaining({ method: 'POST' }));
   });
 
+  it.each(['success', 'failure', 'authorization', 'late switch', 'late sign-out', 'same workspace'])('handles reconnect after navigation or sign-out: %s', async change => {
+    const loc = { ...window.location, assign: vi.fn(), pathname: '/workspace/settings' };
+    vi.stubGlobal('location', loc);
+    try {
+      respond([own]);
+      render(<I18nProvider><PersonalConnectorSettings viewerId="me" /></I18nProvider>);
+      const menu = await openMenu();
+      request.mockImplementationOnce(async () => {
+        if (change.startsWith('late') || change === 'same workspace') return { authorizationRequired: true };
+        loc.pathname = '/other/inbox';
+        return { connected: change === 'success', authorizationRequired: change === 'authorization' };
+      });
+      if (change.startsWith('late') || change === 'same workspace') {
+        request.mockImplementationOnce(async () => {
+          if (change === 'late sign-out') clearSessionCaches();
+          else loc.pathname = change === 'late switch' ? '/other/inbox' : '/workspace/inbox';
+          return { authorizationURL: '/continue' };
+        });
+      }
+      await act(async () => { fireEvent.click(within(menu).getByText('Reconnect')); });
+      expect(request).toHaveBeenCalledWith('/api/application-policies/wiki/connect', expect.anything());
+      if (change.startsWith('late')) expect(request).toHaveBeenCalledWith('/api/application-policies/wiki/oauth/start', expect.anything());
+      if (change === 'same workspace') expect(loc.assign).toHaveBeenCalledExactlyOnceWith('/continue');
+      else expect(loc.assign).not.toHaveBeenCalled();
+      expect(request.mock.calls.filter(([url]) => url === '/api/application-policies')).toHaveLength(1);
+      if (change === 'success') expect(toast.success).toHaveBeenCalledWith('MCP connector reconnected', expect.anything());
+      if (change === 'failure') expect(toast.error).toHaveBeenCalledWith('Could not reconnect MCP connector', expect.anything());
+      if (change === 'authorization') expect(request).not.toHaveBeenCalledWith(expect.stringMatching(/oauth/), expect.anything());
+      if (change === 'authorization' || change === 'late switch') expect(toast.error).toHaveBeenCalledWith('Connector still needs authorization in the original workspace.');
+      if (change === 'late sign-out') expect(toast.error).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('checks the session before authorizing a reconnected connector', async () => {
     respond([own]);
     render(<I18nProvider><PersonalConnectorSettings viewerId="me" /></I18nProvider>);
