@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"unicode"
 )
 
@@ -33,7 +34,8 @@ func validRequestPath(r *http.Request) bool {
 		path, _ = url.PathUnescape(r.URL.EscapedPath())
 	}
 	for depth := 1; ; depth++ {
-		start, punctuation, encoded := 0, false, false
+		var next strings.Builder
+		start, copied, punctuation := 0, 0, false
 		for i, c := range path {
 			switch {
 			case c == '/':
@@ -46,17 +48,26 @@ func validRequestPath(r *http.Request) bool {
 			case c == ';' || c == '\'' || c == '"':
 				punctuation = true
 			case c == '%' && directiveEscapeAt(path, i):
-				encoded = true
+				// Each slash decoded here would add a separator.
+				hi, _ := pathHex(path[i+1])
+				lo, _ := pathHex(path[i+2])
+				b := hi<<4 | lo
+				if depth == 5 || b == '/' {
+					return false
+				}
+				next.WriteString(path[copied:i])
+				next.WriteByte(b)
+				copied = i + 3
 			}
 		}
-		if !encoded || depth == 5 {
-			return depth == 1 && path[start:] != "." && path[start:] != ".." && (!punctuation || storedPathValue(r))
-		}
-		var err error
-		path, err = url.PathUnescape(path)
-		if err != nil {
+		if path[start:] == "." || path[start:] == ".." || punctuation && (depth > 1 || !storedPathValue(r)) {
 			return false
 		}
+		if copied == 0 {
+			return true
+		}
+		next.WriteString(path[copied:])
+		path = next.String()
 	}
 }
 
