@@ -551,3 +551,37 @@ func TestEveryNotificationSourceHasADeliveryRule(t *testing.T) {
 		}
 	}
 }
+
+func TestPersonalChatReviewRetriesDuringPeerLag(t *testing.T) {
+	p := newNoticePeers(t)
+	p.peers.stopListening(1)
+	peer := p.peers.servers[1]
+	user := p.data.Viewer
+	issue := p.issue(t, "Review target", "public", user)
+	review := domain.CodeReview{ID: idgen.New("review_"), SlugID: "new-review", Title: "Review details", IssueIDs: []string{issue.ID}}
+	notice := p.queueNotice(t, user, "single", domain.Notification{Type: "codeReview", IssueID: issue.ID, ReviewID: review.ID})
+	reload := func() {
+		t.Helper()
+		if err := peer.store.ReloadWorkspace(t.Context(), p.workspace); err != nil {
+			t.Fatal(err)
+		}
+	}
+	render := func() (notificationEmailItem, string, error) {
+		ctx, done := beginIndependentMetadataOutputReads(t.Context())
+		defer done()
+		return peer.chatPersonalNotificationItem(ctx, domain.ChatIntegrationRecord{WorkspaceKey: p.workspace},
+			chatPersonalJob{UserID: user.ID, NotificationID: notice.ID})
+	}
+	reload()
+	if _, code, err := render(); err != nil || code != chatPersonalNoAccess {
+		t.Fatalf("absent review: code=%q err=%v", code, err)
+	}
+	p.seed(t, func(data *domain.Bootstrap) { data.Reviews = append(data.Reviews, review) })
+	if _, code, err := render(); code != "" || !errors.Is(err, errReviewUnavailable) || chatJobFinal(err, domain.ChatJob{Attempts: 1}) {
+		t.Fatalf("expected a retry while the review is pending locally, got code=%q err=%v", code, err)
+	}
+	reload()
+	if item, code, err := render(); err != nil || code != "" || item.Title != review.Title || !strings.HasSuffix(item.URL, "/review/"+review.SlugID) {
+		t.Fatalf("after refresh: item=%+v code=%q err=%v", item, code, err)
+	}
+}

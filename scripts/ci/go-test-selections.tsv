@@ -1472,6 +1472,7 @@ dialect	./cmd/server	TestPeriodicApplicationWebhookRetry
 dialect	./cmd/server	TestPermissionReadDispatchIsExact
 dialect	./cmd/server	TestPersonalArchiveRequiresCompleteReads
 dialect	./cmd/server	TestPersonalChatMessageWaitsForItsAccessCheck
+dialect	./cmd/server	TestPersonalChatReviewRetriesDuringPeerLag
 dialect	./cmd/server	TestPersonalDataExport
 dialect	./cmd/server	TestPersonalDataExportCleanup
 dialect	./cmd/server	TestPersonalDataExportCleanupPastFailedPage

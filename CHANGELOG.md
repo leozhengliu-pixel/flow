@@ -8,6 +8,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ## [Unreleased]
 
 - Issue lists no longer show extra issues when you combine a label filter with another condition or miss matching sub-issues when you turn on nesting.
+- Personal chat notifications retry when a newly saved review has yet to appear on the sending server.
 - In new background agent replies, Undo stays with the reply that made the change, even after approval. When a resumed reply replays a saved tool result from an earlier run, Flow keeps the result without its Undo card if it can’t decode the earlier change. Replies already saved by an older server during an upgrade keep their existing cards.
 - Changing an issue’s status can reuse unread Inbox notifications and save them with their deliveries in batches. When memory is tight, Flow can release copies of related issues and read notifications individually.
 - Local migrations sort project and initiative posts newest first. Flow identifies the health source by timestamp, falling back to the newest post. If you delete that post and its health still matches, Flow restores the newest remaining post’s health and date or clears health if none remain. Other deletions preserve health and post order.
