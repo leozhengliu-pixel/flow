@@ -1132,6 +1132,9 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return false
 	}
+	var evidence *store.SessionAuthentication
+	var checkedPoint, documentPoint bool
+	role, status := data.ViewerRole, "active"
 	if !s.authDisabled && !enrollment {
 		if _, apiAuthenticated := r.Context().Value(apiKeyContextKey{}).(domain.APIKey); !apiAuthenticated {
 			identity, chatAuthenticated := chatIdentityFromRequest(r)
@@ -1148,7 +1151,30 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			} else {
 				preserveSession := inferredAccountWorkspace(r)
 				if err == nil && !checkedAge {
-					if preserveSession {
+					checkedPoint = !preserveSession && !snapshot && !streamRead && r.Method == http.MethodGet
+					documentPoint = checkedPoint && strings.HasPrefix(r.URL.Path, "/api/documents/") && documentPointRead(r)
+					if documentPoint || checkedPoint && issuePolicy && isIssueRecordsRequest(r) {
+						var auth store.SessionAuthentication
+						var memberRole, memberStatus string
+						auth, memberRole, memberStatus, err = s.store.EnforceReadSession(r.Context(), cookie.Value, durationDays, data.Workspace.ID, user.ID, !issuePolicy)
+						if err != nil && err != store.ErrAuthInvalid && err != store.ErrAuthExpired {
+							// Only the document role has its own statement deadline.
+							// A failed evidence read leaves the session intact.
+							switch {
+							case !issuePolicy && r.Context().Err() == nil && errors.Is(err, context.DeadlineExceeded):
+								writeAuthorizationReadFailure(w, r, err)
+							case r.Context().Err() == context.Canceled && errors.Is(err, context.Canceled):
+								writeRequestCanceled(w, err)
+							default:
+								s.workspaceAuthenticationFailure(r.Context(), key, data, role, policyPrincipal{err: err}, false).write(w)
+							}
+							return false
+						}
+						evidence = &auth
+						if !issuePolicy {
+							role, status = memberRole, memberStatus
+						}
+					} else if preserveSession {
 						err = s.store.CheckSessionDuration(r.Context(), cookie.Value, durationDays)
 					} else {
 						err = s.store.EnforceSessionDuration(r.Context(), cookie.Value, durationDays)
@@ -1175,8 +1201,8 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	role, status, err := data.ViewerRole, "active", error(nil)
-	if !issuePolicy && !boundedSettingsDeletionRequest(r) {
+	var err error
+	if evidence == nil && !issuePolicy && !boundedSettingsDeletionRequest(r) {
 		role, status, err = s.store.WorkspaceRole(r.Context(), data.Workspace.ID, user.ID)
 	}
 	if err != nil || status != "active" {
@@ -1189,7 +1215,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 		writeAIPolicyRefusal(w)
 		return false
 	}
-	if !enrollment && !s.authorizeAuthenticationPolicy(w, r, data, role) {
+	if !enrollment && !s.authorizeSignIn(w, r, data, role, evidence) {
 		return false
 	}
 	if read, ok := r.Context().Value(issueReadSnapshotKey{}).(*issueReadAttempt); ok && read.browser {
@@ -1333,7 +1359,7 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	if !s.authorizeResourceRequest(w, r, key, user.ID) {
+	if !s.authorizeResourceRoute(w, r, key, user.ID, documentPoint || !checkedPoint && documentPointRead(r)) {
 		return false
 	}
 	if streamRead || snapshot && (projectPointReadFor(r) != nil || r.URL.Path == "/api/sync/manifest" ||
@@ -1356,6 +1382,10 @@ func (s *server) authorizeWorkspaceRequest(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request, workspace, userID string, sourceErr ...*error) bool {
+	return s.authorizeResourceRoute(w, r, workspace, userID, documentPointRead(r), sourceErr...)
+}
+
+func (s *server) authorizeResourceRoute(w http.ResponseWriter, r *http.Request, workspace, userID string, documentPoint bool, sourceErr ...*error) bool {
 	if writeRequestCanceled(w, r.Context().Err()) {
 		return false
 	}
@@ -1388,7 +1418,7 @@ func (s *server) authorizeResourceRequest(w http.ResponseWriter, r *http.Request
 	if ref, ok := pointTriageReference(r); ok && s.pointRoute(r) {
 		allowed = s.triagePointAuthorization(r, ref)
 	} else {
-		allowed = s.authDisabled || documentPointRead(r) || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
+		allowed = s.authDisabled || documentPoint || projectProgressHistoryRead(r) || settingsRead || s.resourceAllowed(r, workspace, userID)
 	}
 	if !deferredBodyError(r) && writeAuthorizationBodyError(w, r) {
 		return false
@@ -1969,7 +1999,15 @@ func (s *server) resourceAllowedLegacy(r *http.Request, workspace string, userID
 				return false
 			}
 		}
-		data, err = repo.PagedWorkspaceMetadata(r.Context(), workspace, userID)
+		// Draft saves check membership here. The handler checks ownership,
+		// and draftRecordValidator projects current references with the
+		// credential's scope after decoding the body on this same facade.
+		if route, cold := scaleColdAuthorizationRoute(r); cold && s.store.BoundedMetadataEnabled() &&
+			(route.writer == "draft.created" || route.writer == "draft.updated") {
+			data, err = repo.LegacyIssueViewerPolicy(r.Context(), workspace, userID)
+		} else {
+			data, err = repo.PagedWorkspaceMetadata(r.Context(), workspace, userID)
+		}
 		ok = err == nil
 	}
 	if err != nil || !ok {

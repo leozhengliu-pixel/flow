@@ -240,3 +240,132 @@ func TestProjectProgressFullWriteRechecksUnrelatedHistory(t *testing.T) {
 	write(false)
 	storedOther(9)
 }
+
+func TestImportProjectProgressDifferential(t *testing.T) {
+	f := journalScaleDatabase(t)
+	key := f.data.Workspace.URLKey
+	ctx := WithColdWork(t.Context(), "import progress fixture")
+	today := utcDay(time.Now())
+	start := today.AddDate(0, 0, -14)
+	states := progressStates(f.data)
+	if states["state_todo"].Type != "unstarted" || states["state_done"].Type != "completed" {
+		t.Fatal("expected the default unstarted and completed states")
+	}
+	project := func(id string) *domain.ProjectSummary { return &domain.ProjectSummary{ID: id, Name: id} }
+	issue := func(number int, id string) domain.Issue {
+		name := fmt.Sprintf("I-%d", number)
+		return domain.Issue{ID: name, Number: number, Identifier: name, Version: 1, Title: name,
+			Team: f.data.Teams[0], Creator: f.data.Viewer, State: states["state_todo"], Estimate: new(2.0),
+			Project: project(id), CreatedAt: start, UpdatedAt: start}
+	}
+	if err := f.MutateWorkspace(ctx, key, "test.import_progress", "", nil, func(data *domain.Bootstrap) error {
+		for i, id := range []string{"from", "to", "stale", "steady"} {
+			data.Projects = append(data.Projects, domain.Project{ID: id, Name: id})
+			data.Issues = append(data.Issues, issue(i+1, id))
+		}
+		refreshProjectProgressHistories(data, today, f.db.projectProgressCompaction)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stored := func() []domain.Project {
+		t.Helper()
+		projects, err := f.fullProjectRecords(ctx, key)
+		if err != nil || len(projects) != 4 {
+			t.Fatalf("stored projects=%d err=%v", len(projects), err)
+		}
+		return projects
+	}
+	imported := issue(5, "from")
+	imported.ExternalSource = "csv:five"
+	run := func(name string, change func(*domain.Bootstrap), want ...string) {
+		t.Helper()
+		var rebuilt []string
+		var activities, checks int
+		write := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+			switch {
+			case strings.Contains(q, "FROM issue_records i LEFT JOIN issue_attribute_records") && strings.Contains(q, "i.project_id=?"):
+				rebuilt = append(rebuilt, args[1].(string))
+			case strings.Contains(q, progressActivityRows):
+				activities++
+			case strings.Contains(q, "FROM workspace_metadata_records") && strings.Contains(q, "field='projects'"):
+				checks++
+			}
+		})
+		if err := f.MutateWorkspace(write, key, "import.committed", name, nil, func(data *domain.Bootstrap) error {
+			change(data)
+			data.ImportJobs = append(data.ImportJobs, domain.ImportJob{ID: name, UserID: data.Viewer.ID, Status: "completed", UpdatedAt: today})
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		slices.Sort(rebuilt)
+		if !slices.Equal(rebuilt, want) || activities != len(want) {
+			t.Errorf("%s: rebuilt %v with %d activity queries, want %v", name, rebuilt, activities, want)
+		}
+		if name == "flat" && checks > 1 {
+			t.Errorf("an import without projects read the project histories %d times", checks)
+		}
+		// Replay every project from the committed records, as the full rebuild did.
+		for _, got := range stored() {
+			full := got
+			clearProjectProgressHistories(&full)
+			if _, err := rebuildProjectProgress(ctx, f.db, key, &f.data, &full, states, today); err != nil {
+				t.Fatal(err)
+			}
+			if !sameProjectProgressHistories(got, full) {
+				t.Errorf("%s project %s: stored %v, full rebuild %v", name, got.ID, got.ProgressHistory, full.ProgressHistory)
+			}
+		}
+	}
+	run("new", func(data *domain.Bootstrap) { data.Issues = append([]domain.Issue{imported}, data.Issues...) }, "from")
+	existing := func(data *domain.Bootstrap) *domain.Issue {
+		t.Helper()
+		for i := range data.Issues {
+			if data.Issues[i].ExternalSource == imported.ExternalSource {
+				return &data.Issues[i]
+			}
+		}
+		t.Fatal("missing imported issue")
+		return nil
+	}
+	run("move", func(data *domain.Bootstrap) { existing(data).Project = project("to") }, "from", "to")
+	run("complete", func(data *domain.Bootstrap) {
+		item := existing(data)
+		data.Activities[item.ID] = append(data.Activities[item.ID], domain.ActivityEvent{
+			ID: "transition", Type: "issue.updated", Actor: data.Viewer, CreatedAt: today,
+			Metadata: domain.ActivityMetadata{"stateBeforeId": item.State.ID, "stateBeforeType": item.State.Type},
+		})
+		item.State, item.CompletedAt = states["state_done"], &today
+	}, "to")
+	// A repeated source is already present and contributes no new issue.
+	run("repeat", func(data *domain.Bootstrap) { existing(data) })
+	run("title-only", func(data *domain.Bootstrap) { existing(data).Title = "Updated title" })
+	run("flat", func(data *domain.Bootstrap) {
+		next := issue(6, "")
+		next.Project = nil
+		data.Issues = append([]domain.Issue{next}, data.Issues...)
+	})
+
+	projects := stored()
+	index := slices.IndexFunc(projects, func(p domain.Project) bool { return p.ID == "stale" })
+	if index < 0 || len(projects[index].ProgressHistory) == 0 {
+		t.Fatal("missing history before stale import")
+	}
+	stale := projects[index]
+	stale.ProgressHistory[0].ScopeEstimate = 123
+	tx, err := f.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	journalScalePut(t, tx, key, "projects", stale.ID, stale)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(stored(), func(p domain.Project) bool { return p.ID == stale.ID && sameProjectProgressHistories(p, stale) }) {
+		t.Fatal("stored history did not become stale")
+	}
+	run("repeat-with-stale-history", func(data *domain.Bootstrap) { existing(data) }, "stale")
+}

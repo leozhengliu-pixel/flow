@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -564,10 +565,85 @@ func TestScaleTriageSuggestionStateWriterOutcomes(t *testing.T) {
 	// TestScaleTeamMoveAcceptDifferential.
 }
 
+func TestTriageProjectRestoredDuringPrune(t *testing.T) {
+	f := scaleTriageWriterSetup(t)
+	const project = "triage-p-archived"
+	job := store.PostCommitJob{Workspace: f.data.Workspace.URLKey, Subject: "project", IDs: []string{project}}
+	for _, size := range []int{1, 501} {
+		t.Run(fmt.Sprintf("issues=%d", size), func(t *testing.T) {
+			f.editBaseline = func(data *domain.Bootstrap) {
+				data.IssueSuggestions = nil
+				for i := range size {
+					issue := f.visible
+					issue.ID, issue.Number = fmt.Sprintf("prune-%03d", i), 5000+i
+					issue.Identifier = fmt.Sprintf("%s-%d", issue.Team.Key, issue.Number)
+					issue.SuggestedProjectIDs = []string{project}
+					data.Issues = append(data.Issues, issue)
+					data.IssueSuggestions = append(data.IssueSuggestions, domain.IssueSuggestion{
+						ID: "suggestion-" + issue.ID, IssueID: issue.ID, Type: "project", SuggestedProjectID: project, State: "active", CreatedAt: issue.CreatedAt,
+					})
+				}
+			}
+			// The cleanup replica receives no peer events from the restoring server.
+			service := f.reset(t, "reopened")
+			restored := false
+			restore := func() {
+				t.Helper()
+				if err := f.repository.ReloadWorkspace(t.Context(), job.Workspace); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), job.Workspace, "test.restore", project, nil, func(data *domain.Bootstrap) error {
+					p, err := fullProjectByID(data, project)
+					if err != nil {
+						return err
+					}
+					p.ArchivedAt = nil
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				restored = true
+			}
+			prunes := 0
+			service.store.SetRealtimeSink(func(_ string, event domain.RealtimeEvent) {
+				if event.Type == "issue.suggestions_pruned" {
+					prunes++
+					if size > 500 && prunes == 1 {
+						restore()
+					}
+				}
+			})
+			stale := postCommitStaleSuggestion(job)
+			attempts := store.IssueSuggestionWriteAttemptsForTesting()
+			err := service.pruneIssueSuggestionTargets(t.Context(), job, func(item domain.IssueSuggestion) bool {
+				if size == 1 && !restored && stale(item) {
+					restore()
+				}
+				return stale(item)
+			})
+			attempts = store.IssueSuggestionWriteAttemptsForTesting() - attempts
+			if err != nil || !restored || prunes != size/500 || attempts < int64(prunes+2) {
+				t.Fatalf("restore=%t committed batches=%d attempts=%d err=%v", restored, prunes, attempts, err)
+			}
+			last := fmt.Sprintf("prune-%03d", size-1)
+			if rows := f.storedSuggestions(t); len(rows) != 1 || rows[0].IssueID != last || rows[0].SuggestedProjectID != project {
+				t.Fatalf("expected only the restored suggestion for %s, got %d rows", last, len(rows))
+			}
+			if issue, err := f.repository.IssueRecord(t.Context(), job.Workspace, last); err != nil || !slices.Equal(issue.SuggestedProjectIDs, []string{project}) {
+				t.Fatalf("remaining project targets=%v err=%v", issue.SuggestedProjectIDs, err)
+			}
+		})
+	}
+}
+
 func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 	f := scaleTriageWriterSetup(t)
-	check := func(t *testing.T, workspace string, stale func(domain.IssueSuggestion) bool) {
+	check := func(t *testing.T, job store.PostCommitJob, remove func(domain.IssueSuggestion) bool) {
 		t.Helper()
+		stale := remove
+		if job.Subject != "" {
+			stale = postCommitStaleSuggestion(job)
+		}
 		for _, source := range []string{"warm", "reopened"} {
 			t.Run(source, func(t *testing.T) {
 				var head int64
@@ -575,14 +651,17 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 				got, _ := f.run(t, source, func(service *server) *httptest.ResponseRecorder {
 					head = issueGoldenHead(t, service.store, f.data.Workspace.URLKey)
 					before = f.storedSuggestions(t)
-					if err := service.pruneIssueSuggestionTargets(t.Context(), workspace, stale); err != nil {
+					if err := service.pruneIssueSuggestionTargets(t.Context(), job, stale); err != nil {
 						t.Fatal(err)
 					}
 					return nil
 				})
 				want := before
-				if workspace == f.data.Workspace.URLKey {
-					want = slices.DeleteFunc(slices.Clone(before), stale)
+				if job.Workspace == f.data.Workspace.URLKey {
+					want = slices.DeleteFunc(slices.Clone(before), remove)
+				}
+				if job.Subject != "" && (len(want) == len(before) || !slices.ContainsFunc(want, stale)) {
+					t.Fatal("expected both a removed and a retained cleanup candidate")
 				}
 				if persisted := f.storedSuggestions(t); !reflect.DeepEqual(want, persisted) {
 					t.Fatalf("pruned suggestions differ in content or order: %s", policyFirstDifference(scaleTriageNormalize(t, want, time.Time{}), scaleTriageNormalize(t, persisted, time.Time{})))
@@ -595,13 +674,34 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 			})
 		}
 	}
+	workspace := f.data.Workspace.URLKey
+	t.Run("project-across-issues", func(t *testing.T) {
+		// The job also names a project that is active again at cleanup.
+		job := store.PostCommitJob{Workspace: workspace, Subject: "project", IDs: []string{"triage-p-public", "triage-p-mixed", "triage-p-private"}}
+		f.editBaseline = func(data *domain.Bootstrap) {
+			archived := time.Date(2026, 4, 5, 0, 0, 0, 0, time.UTC)
+			for i := range data.Projects {
+				switch data.Projects[i].ID {
+				case "triage-p-public", "triage-p-mixed":
+					data.Projects[i].ArchivedAt = &archived
+				}
+			}
+		}
+		defer func() { f.editBaseline = nil }()
+		check(t, job, func(item domain.IssueSuggestion) bool {
+			return item.Type == "project" && (item.SuggestedProjectID == "triage-p-public" || item.SuggestedProjectID == "triage-p-mixed")
+		})
+	})
+	t.Run("issue-targets", func(t *testing.T) {
+		job := store.PostCommitJob{Workspace: workspace, Subject: "issue", IDs: []string{f.visible.ID, f.hidden.ID, f.gone.ID}}
+		check(t, job, func(item domain.IssueSuggestion) bool {
+			return (item.Type == "similarIssue" || item.Type == "relatedIssue") && item.SuggestedIssueID == f.gone.ID
+		})
+	})
 	for _, test := range []struct {
 		name  string
 		stale func(domain.IssueSuggestion) bool
 	}{
-		{"project-across-issues", func(item domain.IssueSuggestion) bool {
-			return item.Type == "project" && (item.SuggestedProjectID == "triage-p-public" || item.SuggestedProjectID == "triage-p-mixed")
-		}},
 		{"assignee", func(item domain.IssueSuggestion) bool { return item.Type == "assignee" }},
 		{"label-and-team", func(item domain.IssueSuggestion) bool {
 			return item.Type == "label" || item.Type == "team" && item.SuggestedTeamID == f.private
@@ -610,11 +710,11 @@ func TestScaleTriagePruneWriterOutcomes(t *testing.T) {
 		{"nothing", func(domain.IssueSuggestion) bool { return false }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			check(t, f.data.Workspace.URLKey, test.stale)
+			check(t, store.PostCommitJob{Workspace: workspace}, test.stale)
 		})
 	}
 	t.Run("missing-workspace", func(t *testing.T) {
-		check(t, "triage-missing-workspace", func(domain.IssueSuggestion) bool { return true })
+		check(t, store.PostCommitJob{Workspace: "triage-missing-workspace"}, func(domain.IssueSuggestion) bool { return true })
 	})
 }
 

@@ -39,6 +39,10 @@ func TestPulseRulesAreSharedPerWorkspaceCopy(t *testing.T) {
 
 // Concurrent streams asking for one event's projection build it once.
 func TestRealtimePayloadIsBuiltOncePerEvent(t *testing.T) {
+	synctest.Test(t, checkRealtimePayloadIsBuiltOncePerEvent)
+}
+
+func checkRealtimePayloadIsBuiltOncePerEvent(t *testing.T) {
 	var cache realtimePayloadCache
 	var builds atomic.Int32
 	release := make(chan struct{})
@@ -55,7 +59,7 @@ func TestRealtimePayloadIsBuiltOncePerEvent(t *testing.T) {
 			}))
 		}()
 	}
-	time.Sleep(50 * time.Millisecond)
+	synctest.Wait() // All readers are waiting on the build or its release.
 	close(release)
 	wg.Wait()
 	if builds.Load() != 1 || strings.Join(results, "") != strings.Repeat(`{"entity":1}`, 50) {

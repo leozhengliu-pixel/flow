@@ -56,21 +56,43 @@ func refreshProjectProgressForm(project *domain.Project, issues []progressIssue,
 	if start.IsZero() {
 		return clearProjectProgressHistories(project)
 	}
-	end := utcDay(now)
-	if end.Before(start) {
-		end = start
+	h := newQueuedHistory(states, teamSettings, start, now, compact || project.ProgressHistoryCompact)
+	for _, issue := range issues {
+		h.state.next, h.estimate.next = len(h.grid), len(h.grid)
+		unestimated := unestimatedPoints(teamSettings, issue.teamID)
+		state, estimate := issue.state.Type, estimateValue(issue.estimate, unestimated)
+		for _, event := range slices.Backward(activities[issue.id]) {
+			if event.Type != "issue.updated" {
+				continue
+			}
+			day, _ := slices.BinarySearchFunc(h.grid, utcDay(event.CreatedAt), time.Time.Compare)
+			if before, ok := h.stateBefore(event.Metadata); ok {
+				h.state.rewind(day, state)
+				state = before
+			}
+			if before, ok := progressEstimateBefore(event.Metadata, unestimated); ok {
+				h.estimate.rewind(day, estimate)
+				estimate = before
+			}
+		}
+		h.state.rewind(0, state)
+		h.estimate.rewind(0, estimate)
+		first, _ := slices.BinarySearchFunc(h.grid, utcDay(issue.created), time.Time.Compare)
+		for i := first; i < len(h.grid); i++ {
+			h.totals[i].add(h.state.values[i], h.estimate.values[i], 1)
+		}
 	}
-	if compact || project.ProgressHistoryCompact {
-		grid := compactProgressDates(start, end)
-		return storeCompactProgress(project, grid, func(date time.Time) domain.ProjectProgressHistoryPoint {
-			return progressPoint(date, progressTotalsAt(states, activities, issues, date, teamSettings))
-		})
+	changed, _ := h.store(context.Background(), project)
+	return changed
+}
+
+// Preserve samples on and after the change day. An out-of-order change can
+// reopen a longer prefix, independently for state and estimate.
+func (c *progressTransitionCursor[T]) rewind(day int, current T) {
+	for i := day; i < c.next; i++ {
+		c.values[i] = current
 	}
-	var series progressSeries
-	for _, date := range weeklyProgressDates(start, end) {
-		series.append(date, progressTotalsAt(states, activities, issues, date, teamSettings))
-	}
-	return series.store(project)
+	c.next = day
 }
 
 // progressTotals are the counts behind one progress history point.

@@ -268,6 +268,7 @@ Some responses include additional data, such as the current record.
 | `type` | HTTP | Meaning |
 | --- | --- | --- |
 | `INVALID_INPUT` | 400, 405, 413, 415, 422 | Malformed or invalid request |
+| `INVALID_INPUT` | 408 | The client canceled a lookup or an interactive write before commit |
 | `AUTHENTICATION_ERROR` | 401 | Missing, invalid or expired credentials |
 | `FORBIDDEN` | 403 | Not allowed for this user, key or scope |
 | `FEATURE_NOT_ACCESSIBLE` | 403 | The workspace has the feature turned off |
@@ -282,6 +283,18 @@ more specific (for example `VERSION_CONFLICT` with the current resource in
 `current`, `mfa_required`, or `write_unconfirmed`). `requestId` matches the `X-Request-ID` header;
 include it when reporting a problem. OAuth endpoints (`/oauth/*`) keep RFC 6749
 errors (`error`, `error_description`) and MCP keeps JSON-RPC errors.
+
+When your client cancels a lookup, including on timeout, Flow can return
+HTTP 408 with `Request canceled`. This applies to requests such as listing
+loops and resolving a loop slug. Both `type` and `code` are `INVALID_INPUT`.
+You can retry the lookup.
+
+For interactive writes, including issue deletions and team membership
+changes, Flow returns the same 408 response only when it confirms that
+cancellation occurred before commit. You can then retry the change. Reuse
+the original `Idempotency-Key` for a keyed POST. If the connection closed
+before you received a response, check the resource first because the
+change may have committed.
 
 If another write conflicts with yours, HTTP 409 means you should check the
 current record before editing again. If Flow is temporarily unable to check

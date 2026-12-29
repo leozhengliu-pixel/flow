@@ -3005,7 +3005,8 @@ func (s *server) deleteDraft(w http.ResponseWriter, r *http.Request) {
 	if query := r.URL.Query(); query.Has("updatedAt") {
 		r = r.WithContext(store.WithDraftRevisions(r.Context(), map[string]string{id: query.Get("updatedAt")}))
 	}
-	err := s.store.MutateWorkspaceScoped(r.Context(), workspaceKey(r), "draft.deleted", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "drafts", ID: id}}}, func(data *domain.Bootstrap) error {
+	ctx := store.WithScopedSelectionWrite(r.Context())
+	err := s.store.MutateWorkspaceScoped(ctx, workspaceKey(r), "draft.deleted", id, nil, store.MetadataRecordScope{Write: []store.RecordKey{{Kind: "drafts", ID: id}}}, func(data *domain.Bootstrap) error {
 		before := len(data.Drafts)
 		data.Drafts = slices.DeleteFunc(data.Drafts, func(item domain.Draft) bool { return item.ID == id && item.UserID == data.Viewer.ID })
 		if before == len(data.Drafts) {

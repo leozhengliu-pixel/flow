@@ -7,6 +7,38 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
+- CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
+- Saving or discarding a draft takes less work in large workspaces.
+- Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
+- Automatic rollover checks that the destination cycle still exists before moving a group of issues and saves their activity in batches.
+- When you change a project’s start date, Flow recalculates progress in one pass through each issue’s status and estimate history.
+- Flow reuses the member directory when checking the people on a new or edited project.
+- Team sync checks sub-team memberships in batches when previewing or applying removals.
+- Offline sync checks issue versions together when loading a page or refreshing a batch.
+- Issue lists can skip long project descriptions and member profiles they don’t display.
+- You can page through larger lists of projects and initiatives within the same memory limit.
+- You can’t select a suspended member as a new project lead or initiative owner.
+- Triage keeps suggestions for issues and active projects restored before cleanup.
+- Moving an issue from triage to another team takes less time in workspaces with many documents.
+- Issue history fills in missing status types from the team or shared workflow when available.
+- Issue edits can wait up to two seconds for recent API key activity to appear.
+- Comment edits and deletions load replies in groups. Posting or editing a comment checks unread notifications in batches.
+- Deleting a label or label group reads references in batches and can update many projects together.
+- Flow clears temporary sync records in batches after large updates.
+- Deleting a project archives and unlinks its issues in batches. Flow saves their milestone links so it can restore them with the project.
+- Deleting a workflow status moves issues to its replacement in batches, including on teams that inherit the workflow.
+- Flow can refuse a project or status deletion earlier if it exceeds the transaction limit. The HTTP 413 response confirms nothing changed and suggests moving linked issues before retrying.
+- The API can return HTTP 408 when you cancel a request to list loops or look up a loop by slug. For issue deletions and team membership changes, it returns 408 only when it confirms cancellation before commit.
+- The API can return HTTP 503 with retry advice when it temporarily can’t read account settings, passkeys, loop details or loop run counts.
+- Flow checks passkeys one workspace at a time and keeps only matching keys.
+- Chat notifications skip unrelated teams and projects. When required data is temporarily unavailable, affected notifications and triage jobs stay queued for retry.
+- Members who join by invitation can answer coding approvals right away. Flow checks membership again after saving the reply. Ordinary follow-ups skip the approval check.
+- Chat checks for Stop during startup, after saving an approval and when a late reply arrives. A final reply that sees Stop is saved and announced once as canceled. Actions already underway can finish.
+- When a worker takes over a thread, Flow checks that progress updates come from the current worker.
+- Agent chat keeps completed tool results and answered connector questions even without a final message. It reports a missing answer if the agent delivered neither text nor results.
+- Agent workers can retry temporary startup errors and report when they can’t start a session.
+- Chat retries temporary errors loading a reply, including while waiting for approval. An unavailable reply no longer blocks recovery of other expired runs.
 - Live project updates, including renames, keep newer milestone edits visible. Later milestone edits and removals still appear.
 - When you save the default display for an issue view, Flow keeps any personal display changes you make in another tab while the save is pending.
 - After a board reload, label search returns to the chip or overflow button you used, even if it moved. If it’s gone, the search stays closed.

@@ -337,6 +337,14 @@ func (tx *sqlTx) markUnpublishedWorkspaces(s *SQLiteStore, revisions map[cacheRe
 	}
 }
 
+// ResolveWorkspaceKey keeps an explicit key or selects the local default.
+func (s *SQLiteStore) ResolveWorkspaceKey(workspace string) string {
+	if workspace == "" {
+		return s.DefaultWorkspaceKey()
+	}
+	return workspace
+}
+
 // DefaultWorkspaceKey is the workspace a request without a key reads when
 // authentication is disabled.
 func (s *SQLiteStore) DefaultWorkspaceKey() string {

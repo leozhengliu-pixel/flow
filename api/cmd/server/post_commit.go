@@ -240,7 +240,7 @@ func (s *server) runPostCommitJob(ctx context.Context, job store.PostCommitJob) 
 		if err := s.ensureCurrentWorkspace(ctx, job.Workspace); err != nil {
 			return err
 		}
-		if err := s.pruneIssueSuggestionTargets(ctx, job.Workspace, postCommitStaleSuggestion(job)); err != nil {
+		if err := s.pruneIssueSuggestionTargets(ctx, job, postCommitStaleSuggestion(job)); err != nil {
 			return err
 		}
 	default:

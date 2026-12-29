@@ -390,18 +390,26 @@ func presentLoop(counts map[string]int, loop domain.Loop) domain.Loop {
 }
 
 func (s *server) listLoops(w http.ResponseWriter, r *http.Request) {
-	data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r), "loops")
+	data, ok, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "loops")
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
 	if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 		return
 	}
 	access, err := s.loopAccessData(r)
 	if err != nil {
-		writeError(w, http.StatusForbidden, "workspace access denied")
+		issueRequestAccessError(w, r, err)
 		return
 	}
 	readable := s.loopReadableFilter(&access)
-	counts := s.loopRunCounts(r.Context(), data.Workspace.URLKey)
+	counts, err := s.readLoopRunCounts(r.Context(), data.Workspace.URLKey)
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+		return
+	}
 	loops := make([]domain.Loop, 0, len(data.Loops))
 	for _, loop := range data.Loops {
 		if readable(loop) {
@@ -422,7 +430,7 @@ func (s *server) getLoop(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
-		issueRecordsError(w, err)
+		issueRequestAccessError(w, r, err)
 		return
 	}
 	if !ok {
@@ -430,7 +438,12 @@ func (s *server) getLoop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if loop := loopByID(&data, r.PathValue("id")); loop != nil {
-		writeJSON(w, http.StatusOK, presentLoop(s.loopRunCounts(r.Context(), data.Workspace.URLKey), *loop))
+		counts, err := s.readLoopRunCounts(r.Context(), data.Workspace.URLKey)
+		if err != nil {
+			issueRequestAccessError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, presentLoop(counts, *loop))
 		return
 	}
 	writeError(w, http.StatusNotFound, "loop not found")
@@ -442,18 +455,31 @@ func (s *server) getLoop(w http.ResponseWriter, r *http.Request) {
 func (s *server) withLoopRef(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if ref := r.PathValue("id"); domain.SlugSuffix(ref) != "" {
-			if data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r), "loops"); ok {
-				if index := domain.LoopIndexBySlugRef(data.Loops, ref); index >= 0 {
-					r.SetPathValue("id", data.Loops[index].ID)
-				}
+			data, _, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "loops")
+			if err != nil {
+				issueRequestAccessError(w, r, err)
+				return
+			}
+			if index := domain.LoopIndexBySlugRef(data.Loops, ref); index >= 0 {
+				r.SetPathValue("id", data.Loops[index].ID)
 			}
 		}
 		// Reads of a team's loop (and replies, feedback and cancels on its
 		// runs) follow the team's visibility: a private team's loop is not
 		// found by people outside it. Changes answer 403 in their handlers.
 		if !s.authDisabled && (r.Method == http.MethodGet || r.Method == http.MethodHead || r.PathValue("runId") != "") {
-			if data, ok := s.store.WorkspaceMetadataFields(workspaceKey(r), "loops"); ok {
-				if loop := loopByID(&data, r.PathValue("id")); loop != nil && !s.loopVisibleToRequest(r, *loop) {
+			data, _, err := s.store.WorkspaceMetadataFieldsContext(r.Context(), workspaceKey(r), "loops")
+			if err != nil {
+				issueRequestAccessError(w, r, err)
+				return
+			}
+			if loop := loopByID(&data, r.PathValue("id")); loop != nil && loop.TeamID != "" {
+				access, err := s.loopAccessData(r)
+				if accessReadFailed(err) {
+					issueRequestAccessError(w, r, err)
+					return
+				}
+				if err != nil || !s.loopReadable(&access, *loop) {
 					writeError(w, http.StatusNotFound, "loop not found")
 					return
 				}

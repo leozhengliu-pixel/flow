@@ -174,3 +174,58 @@ func TestIssueReleasePagesDuringPeerLag(t *testing.T) {
 	revokeBrowserPeerRead(t, p, groupClient, groupUser, "/api/issue-records/groups", groups, p.peer.listIssueRecordGroups, p.data.Teams[0].ID)
 	revokeBrowserPeerRead(t, p, client, user, "/api/issue-records", path, p.peer.listIssueRecords, "page-third")
 }
+
+func TestIssueStatusHistoryMemberStateTypes(t *testing.T) {
+	p, client, _ := issuePagePeer(t, func(data *domain.Bootstrap) {
+		issue := data.Issues[slices.IndexFunc(data.Issues, func(i domain.Issue) bool { return i.ID == "page-first" })]
+		data.States = append(data.States,
+			domain.WorkflowState{ID: "early", TeamID: issue.Team.ID, Name: "Early", Type: "backlog"},
+			domain.WorkflowState{ID: "middle", TeamID: issue.Team.ID, Name: "Middle", Type: "started"})
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		data.Activities[issue.ID] = []domain.ActivityEvent{
+			{ID: "start", Type: "issue.updated", Actor: data.Viewer, CreatedAt: issue.CreatedAt.Add(time.Minute),
+				Metadata: domain.ActivityMetadata{"stateBeforeId": "early", "stateId": "middle"}},
+			{ID: "finish", Type: "issue.updated", Actor: data.Viewer, CreatedAt: issue.CreatedAt.Add(2 * time.Minute),
+				Metadata: domain.ActivityMetadata{"stateBeforeId": "middle", "stateId": issue.State.ID}},
+		}
+	})
+	const path = "/api/issue-records?projection=list&includeStatusHistory=true&q=Orchard"
+	w := compareIssuePeerPage(t, p, holdBrowserPeer(t, p), client, path, "page-first", "page-hidden")
+	page := decodeRecorder[struct {
+		StatusIntervals map[string][]store.IssueStatusInterval
+	}](t, w, http.StatusOK)
+	if got := page.StatusIntervals["page-first"]; len(got) != 3 || got[0].StateType != "backlog" || got[1].StateType != "started" {
+		t.Fatalf("member status history: %+v", got)
+	}
+}
+
+func TestIssueStatusHistorySharedIssue(t *testing.T) {
+	p, client, user := issuePagePeer(t, func(data *domain.Bootstrap) {
+		issue := data.Issues[slices.IndexFunc(data.Issues, func(i domain.Issue) bool { return i.ID == "page-hidden" })]
+		data.States = append(data.States,
+			domain.WorkflowState{ID: "team-early", TeamID: issue.Team.ID, Name: "Early", Type: "backlog"},
+			domain.WorkflowState{ID: "team-mid", TeamID: issue.Team.ID, Name: "Middle", Type: "started"},
+			domain.WorkflowState{ID: "common", Name: "Common", Type: "unstarted"})
+		if data.Activities == nil {
+			data.Activities = map[string][]domain.ActivityEvent{}
+		}
+		data.Activities[issue.ID] = []domain.ActivityEvent{
+			{ID: "first", Type: "issue.updated", Actor: data.Viewer, CreatedAt: issue.CreatedAt.Add(time.Minute),
+				Metadata: domain.ActivityMetadata{"stateBeforeId": "team-early", "stateId": "team-mid"}},
+			{ID: "second", Type: "issue.updated", Actor: data.Viewer, CreatedAt: issue.CreatedAt.Add(2 * time.Minute),
+				Metadata: domain.ActivityMetadata{"stateBeforeId": "team-mid", "stateId": "common"}},
+		}
+	})
+	f := parentRelationFixture{initiativeLinkFixture: initiativeLinkFixture{scalePlatformFixture: p.scalePlatformFixture, key: p.data.Workspace.URLKey}, user: user}
+	f.share(t, "page-hidden", "viewer")
+	const path = "/api/issue-records?projection=list&includeStatusHistory=true&q=Orchard"
+	w := compareIssuePeerPage(t, p, holdBrowserPeer(t, p), client, path, "page-hidden")
+	page := decodeRecorder[struct {
+		StatusIntervals map[string][]store.IssueStatusInterval
+	}](t, w, http.StatusOK)
+	if got := page.StatusIntervals["page-hidden"]; len(got) != 3 || got[0].StateType != "" || got[1].StateType != "" || got[2].StateType != "unstarted" {
+		t.Fatalf("shared issue status history: %+v", got)
+	}
+}

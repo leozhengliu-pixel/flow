@@ -204,10 +204,11 @@ export class FlowAgentSession {
    * still picks the request's tool groups.
    */
   async send(message: string, sink: ActivitySink = () => {}, input?: AgentInputItem[]): Promise<TurnOutcome> {
+    const controller = this.beginTurn()
     const history = await this.history().getItems()
     const context = newRunContext(this.sessionId, message, [...new Set([...initialGroups(message, [...previousTools(history), ...(this.options.heldCalls ?? []).map(call => call.name)]), ...(this.options.groups ?? [])])], this.options.allowlist)
     if (this.options.allTools) context.allTools = true
-    return this.execute(input ?? message, context, sink)
+    return this.execute(controller, input ?? message, context, sink)
   }
 
   private async replayHeldCalls(outcome: TurnOutcome, sink: ActivitySink, signal: AbortSignal) {
@@ -266,6 +267,7 @@ export class FlowAgentSession {
   }
 
   private async resumeSuspended(sink: ActivitySink, approves: (item: RunToolApprovalItem, elicitation: Elicitation | undefined, context: FlowRunContext) => boolean): Promise<TurnOutcome> {
+    const controller = this.beginTurn()
     const store = this.suspendedStore()
     const suspended = await store.load()
     if (!suspended) throw new Error(`session ${this.sessionId} has no suspended run`)
@@ -277,10 +279,16 @@ export class FlowAgentSession {
       if (approves(item, elicitation, context)) state.approve(item)
       else state.reject(item, { message: 'The user rejected this action; nothing was changed. Do not retry it unless the user asks again.' })
     }
-    const outcome = await this.execute(state, context, sink)
+    const outcome = await this.execute(controller, state, context, sink)
     // A further approval has already saved the next suspended turn.
     if (outcome.status !== 'awaiting') await store.clear()
     return outcome
+  }
+
+  private beginTurn() {
+    const controller = new AbortController()
+    this.controller = controller
+    return controller
   }
 
   /** Stop signal: aborts the model stream and any running tool call. */
@@ -297,7 +305,7 @@ export class FlowAgentSession {
     if (this.connected) await Promise.all(this.mcp.map(server => server.close().catch(() => {})))
   }
 
-  private async execute(input: string | AgentInputItem[] | RunState<FlowRunContext, FlowAgent>, context: FlowRunContext, sink: ActivitySink, retries = 1, previous?: TurnOutcome, previousGuard?: RunGuard): Promise<TurnOutcome> {
+  private async execute(controller: AbortController, input: string | AgentInputItem[] | RunState<FlowRunContext, FlowAgent>, context: FlowRunContext, sink: ActivitySink, retries = 1, previous?: TurnOutcome, previousGuard?: RunGuard): Promise<TurnOutcome> {
     const session = this.history()
     const maxTurns = this.options.maxTurns ?? this.worker.config.maxTurns
     const outcome: TurnOutcome = { status: 'error', body: '', startedAt: previous?.startedAt ?? Date.now(), endedAt: 0, usage: summarizeUsage([]), modelCalls: [...(previous?.modelCalls ?? [])], toolCalls: [...(previous?.toolCalls ?? [])] }
@@ -310,7 +318,7 @@ export class FlowAgentSession {
     // first model-driven activity in the metrics.
     if (!previous) sink({ type: 'thought', at: Date.now(), body: input instanceof RunState ? 'Continuing…' : 'Working…', ephemeral: false })
     let guard = previousGuard
-    if (!guard && this.options.guard) {
+    if (!controller.signal.aborted && !guard && this.options.guard) {
       guard = new RunGuard(this.options.guard, maxTurns, this.toolErrors)
       // A loop's completion check may send the reply back more than once (Flow bounds it).
       guard.repeatNudges = Boolean(this.options.allTools)
@@ -365,13 +373,12 @@ export class FlowAgentSession {
         } })
       }
     }
-    const controller = new AbortController()
-    this.controller = controller
     let text = ''
     // Items this run produced, for history repair after a stop (the SDK does not persist an aborted run's items).
     const produced: AgentInputItem[] = []
     const questions = new QuestionStreamer()
     try {
+      controller.signal.throwIfAborted()
       await this.connect()
       await this.replayHeldCalls(outcome, emit, controller.signal)
       controller.signal.throwIfAborted()
@@ -404,6 +411,8 @@ export class FlowAgentSession {
         const elicitation = toElicitation(interruptions)
         // Long waits must not hold the process: the run is serialized and dropped; resume() can run anywhere.
         await this.suspendedStore().save(result.state.toString(), { elicitation })
+        if (controller.signal.aborted && !this.options.runId && !(input instanceof RunState)) await this.suspendedStore().clear()
+        controller.signal.throwIfAborted()
         emit({ type: 'elicitation', at: Date.now(), elicitation })
         return this.finish(outcome, 'awaiting', elicitation.body, elicitation)
       }
@@ -412,10 +421,11 @@ export class FlowAgentSession {
         // The run's last word goes through Flow: Coding when the run must enter it, a "done" claim replaced by the
         // session's real state.
         const last = await guard.finish(guard.decisionCut ? 'decision' : 'reply', guard.decisionCut ? '' : body)
+        controller.signal.throwIfAborted()
         if (last.nudge) {
           // The reply reported change outcomes (failures, permission errors, successes) no write of the run produced:
           // the model is told so once, as the person's next message, and its new answer is the run's last word.
-          return await this.execute(last.nudge, context, sink, retries, outcome, guard)
+          return await this.execute(controller, last.nudge, context, sink, retries, outcome, guard)
         }
         if (last.error) {
           // Flow ends the run with its own error (a reply that stayed empty, or kept asking for approval in text).
@@ -439,7 +449,7 @@ export class FlowAgentSession {
         if (last?.type === 'message' && last.role === 'user') await session.popItem()
         context.turns = []
         if (guard) guard.round = 0
-        return this.execute(input, context, sink, retries, outcome, guard)
+        return await this.execute(controller, input, context, sink, retries, outcome, guard)
       }
       if (!(input instanceof RunState) && retries > 0 && isTransient(error) && !wrote) {
         // A dropped stream (the SDK never replays one that already emitted events): nothing was written, so the
@@ -450,7 +460,7 @@ export class FlowAgentSession {
         context.turns = []
         sink({ type: 'thought', at: Date.now(), body: 'Connection to the model was lost; retrying…', ephemeral: true })
         if (guard) guard.round = 0
-        return this.execute(input, context, sink, retries - 1, outcome, guard)
+        return await this.execute(controller, input, context, sink, retries - 1, outcome, guard)
       }
       // Keep what already happened in history (a follow-up must not deny writes that ran), then report the error.
       await session.addMissing(produced)
@@ -459,6 +469,7 @@ export class FlowAgentSession {
         // At the turn limit a run that must enter Coding is moved into it, and one that started Coding reports the
         // session's state rather than a failed run.
         const last = await guard.finish('turnLimit', '')
+        if (controller.signal.aborted) return await this.canceled(outcome, emit, produced)
         if (last.reply) {
           emit({ type: 'response', at: Date.now(), body: last.reply, usage: summarizeUsage(outcome.modelCalls) })
           return this.finish(outcome, 'response', last.reply)

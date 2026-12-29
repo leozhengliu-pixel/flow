@@ -156,6 +156,62 @@ func TestAgentStateSaveReservesSQLiteWriter(t *testing.T) {
 	}
 }
 
+func TestThreadActivityLocksRunBeforeSession(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ctx, ws := t.Context(), f.data.Workspace.URLKey
+	run := enqueueTestRun(t, f.SQLiteStore, ws, "mention_"+f.data.Workspace.ID, AgentRunKindThread)
+	run.Status, run.LeaseOwner, run.Attempts = AgentRunLeased, "worker", 1
+	if _, err := f.db.ExecContext(ctx, "UPDATE agent_runs SET status='leased',lease_owner=?,attempts=? WHERE id=?", run.LeaseOwner, run.Attempts, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CreateMentionTask(ctx, domain.AgentTask{ID: run.SessionID, WorkspaceKey: ws, AppUserID: "agent", Trigger: "mention"}); err != nil {
+		t.Fatal(err)
+	}
+	var probe func()
+	if f.dialect == "sqlite" {
+		f.db.SetMaxOpenConns(2)
+		peer, err := f.db.DB.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close()
+		if _, err := peer.ExecContext(ctx, "PRAGMA busy_timeout=0"); err != nil {
+			t.Fatal(err)
+		}
+		probe = func() {
+			if _, err := peer.ExecContext(ctx, "UPDATE agent_runs SET heartbeat_at=heartbeat_at+1 WHERE id=?", run.ID); !sqliteBusy(err) {
+				t.Errorf("expected a reserved writer, got %v", err)
+			}
+		}
+	} else {
+		probe = func() {
+			reader := beginFenceTx(t, f.SQLiteStore)
+			err := lockRows(ctx, reader, "SELECT id FROM agent_runs WHERE id=? FOR SHARE NOWAIT", run.ID)
+			reader.Rollback()
+			if err != nil {
+				t.Errorf("concurrent shared read: %v", err)
+			}
+			writer := beginFenceTx(t, f.SQLiteStore)
+			defer writer.Rollback()
+			err = lockRows(ctx, writer, "SELECT id FROM agent_runs WHERE id=? FOR UPDATE NOWAIT", run.ID)
+			if code := DatabaseErrorCode(err); code != "mysql_3572" && code != "postgres_55P03" {
+				t.Errorf("expected a shared run lock before the session update, got %v", err)
+			}
+		}
+	}
+	var probes int
+	save := WithSQLStatementObserver(ctx, func(q string) {
+		if strings.HasPrefix(q, "UPDATE application_agent_tasks") {
+			probes++
+			probe()
+		}
+	})
+	task, err := f.AppendAgentActivityForRun(save, ws, run.SessionID, 1, domain.AgentActivity{Type: "output", Body: "Progress"}, &run)
+	if err != nil || task.Version != 2 || probes != 1 {
+		t.Fatalf("session version=%d probes=%d err=%v", task.Version, probes, err)
+	}
+}
+
 func TestLoopProgressLocksAgentBeforeRecord(t *testing.T) {
 	f := journalScaleDatabase(t)
 	ctx, ws := t.Context(), f.data.Workspace.URLKey

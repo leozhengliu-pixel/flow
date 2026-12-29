@@ -68,6 +68,9 @@ type TeamMembershipChangeRequest struct {
 	// RequireOrigins limits a removal to memberships with one of these
 	// origins; others fail with TeamMemberOriginMismatchError.
 	RequireOrigins []string
+	// MembershipCountHint is the sync roster count for this user. It only
+	// selects a query plan. Zero means unknown.
+	MembershipCountHint int
 	// KeepOwners makes a removal fail with ErrTeamOwnerProtected for an owner.
 	KeepOwners bool
 	// SelfLeave allows the last owner to remove their own membership.
@@ -281,17 +284,37 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if request.KeepOwners && currentRole == "owner" {
 			return keep(domain.TeamMemberKeptOwner, ErrTeamOwnerProtected)
 		}
-		for _, descendant := range domain.TeamSubtreeIDs(&data, []string{teamID}) {
-			if !domain.InheritsParentTeams(workspaceRole) || descendant == teamID {
-				continue
-			}
-			var descendantRole string
-			err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, descendant, userID).Scan(&descendantRole)
-			if err == nil {
-				return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return result, err
+		if domain.InheritsParentTeams(workspaceRole) {
+			// Bound both the number of bindings and their ID bytes. A lone
+			// ID always uses the point lookup, even if it exceeds the budget.
+			for remaining := descendantTeamIDs(&data, teamID); len(remaining) > 0; {
+				end, used := 1, len(remaining[0])
+				for end < len(remaining) && end < 100 && len(remaining[end]) <= (16<<10)-used {
+					used += len(remaining[end])
+					end++
+				}
+				ids := remaining[:end]
+				remaining = remaining[end:]
+				var err error
+				if len(ids) == 1 {
+					var role string
+					err = tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, ids[0], userID).Scan(&role)
+				} else {
+					clause, args := bindList("team_id", ids)
+					// Keep IN as a residual on the viewer index prefix for small
+					// rosters. Keep range lookups for large or unknown rosters.
+					if tx.dialect == "mysql" && len(ids) > 16 && request.MembershipCountHint > 0 && request.MembershipCountHint <= 16 {
+						clause = "CASE WHEN " + clause + " THEN 1 ELSE 0 END=1"
+					}
+					var found int
+					err = tx.QueryRowContext(ctx, `SELECT 1 FROM team_memberships WHERE workspace_id=? AND user_id=? AND `+clause+` LIMIT 1`, append([]any{workspaceID, userID}, args...)...).Scan(&found)
+				}
+				if err == nil {
+					return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return result, err
+				}
 			}
 		}
 		if currentRole == "owner" && !request.SelfLeave {

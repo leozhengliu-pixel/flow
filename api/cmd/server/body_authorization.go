@@ -9,29 +9,6 @@ import (
 	"flow/api/internal/store"
 )
 
-// boundedProjectedUser is the literal knownPerson's data.Users: every
-// member's user, and for a guest only themselves and members of their
-// visible teams.
-func (s *server) boundedProjectedUser(r *http.Request, access store.AccessContext, userID, id string) (bool, error) {
-	members, err := s.store.ListMembers(r.Context(), access.WorkspaceID)
-	if err != nil {
-		return false, err
-	}
-	if !slices.ContainsFunc(members, func(member domain.WorkspaceMember) bool { return member.User.ID == id }) {
-		return false, nil
-	}
-	if access.ViewerRole() != "guest" || id == userID {
-		return true, nil
-	}
-	teams, err := s.store.ListTeamMembers(r.Context(), access.WorkspaceID)
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(teams, func(membership domain.TeamMember) bool {
-		return membership.UserID == id && access.TeamRowVisible(membership.TeamID)
-	}), nil
-}
-
 // boundedInitiativeVisibleByID is "some projected initiative has this ID":
 // the literal projection removes every initiative for guests and hides one
 // scoped only to resources the viewer cannot read.
@@ -116,22 +93,8 @@ func (s *server) boundedProjectMutationAllowed(r *http.Request, access store.Acc
 	if allowed, err := s.boundedAllProjectsAllowed(r, access, input.DependencyIDs, false); err != nil || !allowed {
 		return false, err
 	}
-	knownPerson := func(id string) (bool, error) {
-		known, err := s.boundedProjectedUser(r, access, userID, id)
-		if err != nil || known {
-			return known, err
-		}
-		return s.formerMemberOutsideWrite(r.Context(), workspace, id)
-	}
-	if input.LeadID != nil && *input.LeadID != "" {
-		if known, err := knownPerson(*input.LeadID); err != nil || !known {
-			return false, err
-		}
-	}
-	for _, id := range input.MemberIDs {
-		if known, err := knownPerson(id); err != nil || !known {
-			return false, err
-		}
+	if allowed, err := s.boundedProjectPeopleAllowed(r, access, workspace, userID, input); err != nil || !allowed {
+		return false, err
 	}
 	for _, id := range input.Initiatives {
 		if visible, err := s.boundedInitiativeVisibleByID(r, access, id); err != nil || !visible {
@@ -148,6 +111,68 @@ func (s *server) boundedProjectMutationAllowed(r *http.Request, access store.Acc
 		}
 		if !slices.ContainsFunc(data.Customers, func(item domain.Customer) bool { return item.ID == id }) {
 			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func (s *server) boundedProjectPeopleAllowed(r *http.Request, access store.AccessContext, workspace, userID string, input domain.ProjectMutationInput) (bool, error) {
+	// A retry resolves the directories again with its own access. Guests
+	// need team visibility only for another current directory entry.
+	var members, teammates map[string]bool
+	var former *store.FormerMembersRead
+	defer func() { former.Close() }()
+	knownPerson := func(id string) (bool, error) {
+		if members == nil {
+			rows, err := s.store.ListMembers(r.Context(), access.WorkspaceID)
+			if err != nil {
+				return false, err
+			}
+			members = make(map[string]bool, len(rows))
+			for _, member := range rows {
+				members[member.User.ID] = true
+			}
+		}
+		if members[id] {
+			if access.ViewerRole() != "guest" || id == userID {
+				return true, nil
+			}
+			if teammates == nil {
+				rows, err := s.store.ListTeamMembers(r.Context(), access.WorkspaceID)
+				if err != nil {
+					return false, err
+				}
+				teammates = make(map[string]bool)
+				for _, row := range rows {
+					if access.TeamRowVisible(row.TeamID) {
+						teammates[row.UserID] = true
+					}
+				}
+			}
+			if teammates[id] {
+				return true, nil
+			}
+		}
+		if id == "" {
+			return false, nil
+		}
+		if former == nil {
+			var err error
+			former, err = s.store.BeginFormerMembersRead(r.Context(), workspace)
+			if err != nil {
+				return false, err
+			}
+		}
+		return former.Members()[id], nil
+	}
+	if input.LeadID != nil && *input.LeadID != "" {
+		if known, err := knownPerson(*input.LeadID); err != nil || !known {
+			return false, err
+		}
+	}
+	for _, id := range input.MemberIDs {
+		if known, err := knownPerson(id); err != nil || !known {
+			return false, err
 		}
 	}
 	return true, nil

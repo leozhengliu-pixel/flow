@@ -34,7 +34,7 @@ func TestScalePulseLegacyFeedBoundary(t *testing.T) {
 		"cmd/server/chat_update_cards.go:chatSendProjectUpdate":                  "d28aa38e558a4d26ea1d132d1ba9d9f8384880aa6d46fe119d18ea6f3b344c88",
 		"cmd/server/chat_update_cards.go:chatInitiativeUpdateCard":               "71b3b2396957a4d7ab45ade2cf7ce5480b0dae047ae75f561594e11f97405914",
 		"cmd/server/chat_notifications.go:chatSendInitiativeUpdate":              "3f8b870208c7296b70f403efe9851661276c0e876de6dcd976454a1e7949b654",
-		"cmd/server/chat_initiative_bindings.go:chatSendInitiativeBindingUpdate": "3441afdfa80aeb91eab535ce1241460120411fd6deb24b45c62c4673479e2c70",
+		"cmd/server/chat_initiative_bindings.go:chatSendInitiativeBindingUpdate": "7d75aed0347addd005df4bb3806b4d1def9158225badff7c1642d64ca767d535",
 		"cmd/server/pulse_summary.go:pulseWorkspaceKey":                          "08d3fb92e13de7bef03fe491e8e04307773062d5a290389d4e0162900823959c",
 		"cmd/server/pulse_summary.go:pulseSummaryWorkspaceKey":                   "95f75daa4d71fd722cee98e5f46999d431fdbde65f32c90849030907b7581bf1",
 	}

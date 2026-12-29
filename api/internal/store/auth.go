@@ -730,7 +730,7 @@ func (s *SQLiteStore) AuthenticateSessionDeferredActivity(ctx context.Context, t
 func (s *SQLiteStore) AuthenticatePollingSession(ctx context.Context, token string) (domain.User, error) {
 	ctx = s.PollingCredentialContext(ctx)
 	hash := tokenHash(token)
-	user, seen, err := s.readSessionIdentity(ctx, hash)
+	user, seen, err := s.readSessionIdentity(ctx, hash, nil)
 	if err != nil {
 		return domain.User{}, err
 	}
@@ -744,7 +744,7 @@ func (s *SQLiteStore) AuthenticatePollingSession(ctx context.Context, token stri
 func (s *SQLiteStore) AuthenticatePointReadSession(ctx context.Context, token string) (domain.User, func(), error) {
 	ctx = s.db.withCriticalReads(ctx)
 	hash := tokenHash(token)
-	user, seen, err := s.readSessionIdentity(ctx, hash)
+	user, seen, err := s.readSessionIdentity(ctx, hash, nil)
 	if err != nil {
 		if errors.Is(err, ErrAuthExpired) {
 			_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, hash)
@@ -755,15 +755,46 @@ func (s *SQLiteStore) AuthenticatePointReadSession(ctx context.Context, token st
 	return user, func() { s.queueSessionTouch(hash, seen, now) }, nil
 }
 
-func (s *SQLiteStore) readSessionIdentity(ctx context.Context, hash string) (domain.User, string, error) {
-	var user domain.User
-	var email, verified, deleted sql.NullString
-	var expires, seen string
-	var active int
-	err := s.db.scanCredentialRow(ctx, `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,s.expires_at,s.last_seen_at
-		FROM auth_sessions s JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?`, []any{hash},
-		&user.ID, &email, &user.Name, &user.DisplayName, &user.AvatarURL, &verified, &active, &deleted, &expires, &seen)
-	if errors.Is(err, sql.ErrNoRows) {
+// Joined reads distinguish an absent profile from an empty account ID.
+type accessProfile struct {
+	id, email, name, display, avatar, verified, deleted sql.NullString
+	active                                              sql.NullInt64
+}
+
+func (p *accessProfile) columns() []any {
+	return []any{&p.id, &p.email, &p.name, &p.display, &p.avatar, &p.verified, &p.active, &p.deleted}
+}
+
+func (p accessProfile) user() domain.User {
+	return domain.User{ID: p.id.String, Email: p.email.String, Name: p.name.String, DisplayName: p.display.String,
+		AvatarURL: p.avatar.String, EmailVerified: p.verified.Valid, Active: p.active.Int64 == 1, Deleted: p.deleted.Valid}
+}
+
+// Session callers requesting the expiry check it before account existence.
+// Point and polling reads require both rows before checking the deadline.
+func (s *SQLiteStore) readSessionIdentity(ctx context.Context, hash string, expiry *time.Time) (domain.User, string, error) {
+	return s.sessionIdentity(ctx, hash, expiry, s.dialect == "sqlite")
+}
+
+func (s *SQLiteStore) sessionIdentity(ctx context.Context, hash string, expiry *time.Time, sqlite bool) (domain.User, string, error) {
+	var profile accessProfile
+	separate := sqlite && expiry != nil
+	var id, expires, seen string
+	const columns = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,s.expires_at,s.last_seen_at
+		FROM auth_sessions s `
+	const account = "JOIN auth_users u ON u.id=s.user_id WHERE s.token_hash=?"
+	const query = columns + "LEFT " + account
+	var err error
+	if separate {
+		err = scanPresenceRow(ctx, s.db, telemetry.PresenceSession, `SELECT user_id,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?`, []any{hash}, &id, &expires, &seen)
+	} else if sqlite {
+		err = s.db.scanCredentialRow(ctx, columns+account, []any{hash}, &profile.id, &profile.email, &profile.name, &profile.display, &profile.avatar, &profile.verified, &profile.active, &profile.deleted, &expires, &seen)
+	} else if expiry == nil {
+		err = s.db.scanCredentialRow(ctx, query, []any{hash}, append(profile.columns(), &expires, &seen)...)
+	} else {
+		err = scanPresenceRow(ctx, s.db, telemetry.PresenceSession, query, []any{hash}, append(profile.columns(), &expires, &seen)...)
+	}
+	if errors.Is(err, sql.ErrNoRows) || err == nil && expiry == nil && !profile.id.Valid {
 		return domain.User{}, "", ErrAuthInvalid
 	}
 	if err != nil {
@@ -773,40 +804,35 @@ func (s *SQLiteStore) readSessionIdentity(ctx context.Context, hash string) (dom
 	if err != nil || time.Now().After(until) {
 		return domain.User{}, "", ErrAuthExpired
 	}
-	user.Email, user.EmailVerified, user.Active, user.Deleted = email.String, verified.Valid, active == 1, deleted.Valid
-	if err := s.decorateAppUser(ctx, &user); err != nil {
+	var user domain.User
+	if separate {
+		user, err = s.authUserByID(ctx, id)
+	} else {
+		user = profile.user()
+		err = s.decorateAppUser(ctx, &user)
+	}
+	if err != nil && (expiry == nil || !errors.Is(err, sql.ErrNoRows)) {
 		return domain.User{}, "", err
 	}
-	if !user.Active {
+	if err != nil || !user.Active {
 		return domain.User{}, "", ErrAuthInvalid
+	}
+	if expiry != nil {
+		*expiry = until
 	}
 	return user, seen, nil
 }
 
 func (s *SQLiteStore) authenticatedSession(ctx context.Context, token string, activity *sessionTouch) (domain.User, time.Time, error) {
-	// Session statements never queue behind metadata reads and writes for a
-	// connection (critical_reads.go).
 	ctx = s.db.withCriticalReads(ctx)
 	hash := tokenHash(token)
-	var userID, expiresRaw, lastSeenRaw string
-	err := scanPresenceRow(ctx, s.db, telemetry.PresenceSession, `SELECT user_id,expires_at,last_seen_at FROM auth_sessions WHERE token_hash=?`, []any{hash}, &userID, &expiresRaw, &lastSeenRaw)
+	var expires time.Time
+	user, lastSeenRaw, err := s.readSessionIdentity(ctx, hash, &expires)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			err = ErrAuthInvalid
+		if errors.Is(err, ErrAuthExpired) {
+			_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, hash)
 		}
 		return domain.User{}, time.Time{}, err
-	}
-	expires, err := time.Parse(time.RFC3339Nano, expiresRaw)
-	if err != nil || time.Now().After(expires) {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
-		return domain.User{}, time.Time{}, ErrAuthExpired
-	}
-	user, err := s.authUserByID(ctx, userID)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return domain.User{}, time.Time{}, err
-	}
-	if err != nil || !user.Active {
-		return domain.User{}, time.Time{}, ErrAuthInvalid
 	}
 	now := time.Now().UTC()
 	if activity != nil {
@@ -929,7 +955,10 @@ func (s *SQLiteStore) DocumentSaveSession(ctx context.Context, workspace, id, ac
 
 // EnforceSessionDuration ends a session that is older than days.
 func (s *SQLiteStore) EnforceSessionDuration(ctx context.Context, token string, days int) error {
-	err := s.CheckSessionDuration(ctx, token, days)
+	return s.enforceSessionAge(ctx, token, s.CheckSessionDuration(ctx, token, days))
+}
+
+func (s *SQLiteStore) enforceSessionAge(ctx context.Context, token string, err error) error {
 	if errors.Is(err, ErrAuthExpired) {
 		_, _ = s.db.ExecContext(ctx, `DELETE FROM auth_sessions WHERE token_hash=?`, tokenHash(token))
 	}

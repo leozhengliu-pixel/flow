@@ -1,0 +1,14 @@
+{
+  "source": "server/body_authorization.go",
+  "unmigrated": 0,
+  "consumers": {
+    "boundedProjectPeopleAllowed": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Project lead and member checks share a lazy former-member directory for one authorization attempt. The handle closes on every return, including read errors, before checking other references. TestProjectPeopleFormerDirectoryPerAttempt checks fresh reads on retry and exact ID matching.",
+      "accessors": [
+        "BeginFormerMembersRead"
+      ]
+    }
+  }
+}

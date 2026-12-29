@@ -182,7 +182,7 @@ func (r *scopedImageAttempt) persistenceInputs(ctx context.Context, source *meta
 	return data, err
 }
 
-func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, owner *ResourceRead) ([]string, error) {
+func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, workspace string, scope MutationScope, owner *ResourceRead, rollover bool) ([]string, error) {
 	checked := scope
 	checked.IssueIDs, checked.Resources, checked.IssueColumns, checked.Retires = nil, nil, nil, nil
 	if !reflect.DeepEqual(checked, MutationScope{}) {
@@ -194,7 +194,7 @@ func (s *SQLiteStore) scopedImageIssueIDs(ctx context.Context, tx *sqlTx, worksp
 	if err := owner.reserve(ctx, uint64(len(scope.IssueIDs))*256+64<<10); err != nil {
 		return nil, err
 	}
-	if _, err := lockRecordRows(ctx, tx, workspace, scope.Retires, true); err != nil {
+	if err := lockScopeRows(ctx, tx, workspace, scope.Retires, rollover); err != nil {
 		return nil, err
 	}
 	direct := slices.Clone(scope.IssueIDs)
@@ -612,7 +612,7 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 		}); ok {
 			ids, err = selector.selectIssueIDs(ctx, tx, workspace, direct, attempt.owner)
 		} else {
-			ids, err = s.scopedImageIssueIDs(ctx, tx, workspace, direct, attempt.owner)
+			ids, err = s.scopedImageIssueIDs(ctx, tx, workspace, direct, attempt.owner, profile.kind() == scopedImageCycleSchedule)
 		}
 		if err != nil {
 			return err
@@ -1143,7 +1143,12 @@ func (s *SQLiteStore) mutateBoundedScopedImage(ctx context.Context, workspace, e
 						return err
 					}
 				}
-				changed, err = s.persistScopedRecords(writeContext, tx, workspace, persistData, loaded, rawBefore, createIssues, keys)
+				if profile.kind() == scopedImageCycleSchedule {
+					// Keep 128-key journal pages and the original write-byte charge.
+					tx.batchImportJournal = true
+					defer tx.prepareRolloverActivities(ctx, s, attempt.before.Activities, persistData.Activities, loaded)()
+				}
+				changed, err = s.persistScopedRecords(writeContext, tx, workspace, eventType, persistData, loaded, rawBefore, createIssues, keys)
 				if err != nil {
 					return err
 				}
@@ -1777,6 +1782,9 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 				return err
 			}
 		}
+		if profile.kind() == scopedImageCycleSchedule {
+			tx.rolloverAdded = attempt.data.Cycles[len(attempt.before.Cycles):]
+		}
 		base.checkNumber = base.loaded["issue"] && len(attempt.data.Issues) > len(attempt.before.Issues)
 		baseStamp, err := issueImageStamp(ctx, tx, workspace, base)
 		if err != nil {
@@ -1800,7 +1808,7 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			}
 			fields := []string{"labels", "projects", "importJobs", "migrationJobs"}
 			for _, field := range persistedMetadataFields() {
-				if stored.fields[field.index] != counted.fields[field.index] && !slices.Contains(fields, field.name) {
+				if (stored.fields[field.index] != counted.fields[field.index] || field.name == "cycles" && tx.rolloverAdded != nil) && !slices.Contains(fields, field.name) {
 					fields = append(fields, field.name)
 				}
 			}
@@ -1810,6 +1818,29 @@ func (s *SQLiteStore) mutateBoundedScopedImageFull(ctx context.Context, workspac
 			}
 			if err := lockRows(ctx, tx, "SELECT label_id FROM issue_label_tombstones WHERE workspace_key=? ORDER BY "+rowLockOrder(tx.dialect, "label_id")+" FOR SHARE", workspace); err != nil {
 				return err
+			}
+		}
+		if profile.kind() == scopedImageCycleSchedule && tx.dialect != "sqlite" {
+			scope, _ := mutationScopeFromContext(ctx)
+			keys := scope.merge(scope.Resolve(attempt.before)).Retires
+			if err := lockScopeRows(ctx, tx, workspace, keys, true); err != nil {
+				return err
+			}
+			for _, key := range keys {
+				if key.Kind == "cycles" {
+					base.checkedCycles[key.ID] = true
+				}
+			}
+			extra := map[string]bool{}
+			for i, issue := range attempt.data.Issues {
+				if id := optionalString(issue.CycleID); id != "" && !base.checkedCycles[id] && id != optionalString(attempt.before.Issues[i].CycleID) {
+					extra[id] = true
+				}
+			}
+			for _, id := range sortedKeys(extra) {
+				if err := lockReplacedIssueCycle(ctx, tx, workspace, nil, &id, base.checkedCycles, base.owner); err != nil {
+					return err
+				}
 			}
 		}
 		if err := base.LockForPersistence(ctx, tx, workspace, counted); err != nil {

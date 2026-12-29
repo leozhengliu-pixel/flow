@@ -49,7 +49,12 @@ func (s *server) listPasskeys(w http.ResponseWriter, r *http.Request) {
 	actor := requestActor(s, r)
 	items := []domain.Passkey{}
 	if !s.authDisabled && workspaceKey(r) == "" {
-		for _, entry := range s.accountPasskeys(actor.ID) {
+		entries, err := s.accountPasskeys(r.Context(), actor.ID)
+		if err != nil {
+			writePasskeysUnavailable(w, err)
+			return
+		}
+		for _, entry := range entries {
 			items = append(items, passkeyPublic(entry.key))
 		}
 		writeJSON(w, http.StatusOK, items)
@@ -96,7 +101,8 @@ func webAuthnForRequest(r *http.Request) (*webauthn.WebAuthn, string, error) {
 
 func (s *server) beginPasskeyRegistration(w http.ResponseWriter, r *http.Request) {
 	actor := requestActor(s, r)
-	credentials := s.mfaWebAuthnUser(actor).credentials
+	registered, _ := s.mfaWebAuthnUser(r.Context(), actor) // Only keeps the same passkey from being added twice.
+	credentials := registered.credentials
 	instance, origin, err := webAuthnForRequest(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -183,7 +189,8 @@ func (s *server) finishPasskeyRegistration(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "passkey origin changed")
 		return
 	}
-	credentials := s.mfaWebAuthnUser(actor).credentials
+	registered, _ := s.mfaWebAuthnUser(r.Context(), actor) // Only keeps the same passkey from being added twice.
+	credentials := registered.credentials
 	parsed, err := protocol.ParseCredentialCreationResponseBytes(input.Credential)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid passkey response")

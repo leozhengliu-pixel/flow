@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -364,5 +366,84 @@ func TestLoopScheduleReadRecovery(t *testing.T) {
 				t.Fatalf("recovered runs: %+v %v", runs, err)
 			}
 		})
+	}
+}
+
+func TestLoopRunReadFailures(t *testing.T) {
+	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
+	_, key, loop := workerToolLoopFixture(t, repo)
+	ctx := context.WithValue(t.Context(), workspaceKeyContextKey{}, key)
+	ctx = context.WithValue(ctx, authUserContextKey{}, domain.User{ID: loop.OwnerID})
+	run := domain.LoopRun{ID: idgen.New("run-"), LoopID: loop.ID, Status: "completed", StartedAt: time.Now().UTC()}
+	personalCheck(t, repo.CreateLoopRun(ctx, key, run, store.LoopRunLease{}))
+	view, err := repo.BoundedMetadataViewForWorkspacesForTesting(ctx, key)
+	personalCheck(t, err)
+	s := &server{store: view, authDisabled: true}
+	for _, test := range []struct {
+		name, method, path string
+		handler            http.HandlerFunc
+	}{
+		{"viewer", "WorkspaceMetadataFieldsScoped", "/api/loops/" + loop.ID + "/runs/" + run.ID, s.getLoopRun},
+		{"run", "LoopRun", "/api/loops/" + loop.ID + "/runs/" + run.ID, s.getLoopRun},
+		{"list", "LoopRunCounts", "/api/loops", s.listLoops},
+		{"loop", "LoopRunCounts", "/api/loops/" + loop.ID, s.getLoop},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			get := func(ctx context.Context) *httptest.ResponseRecorder {
+				r := httptest.NewRequestWithContext(ctx, "GET", test.path, nil)
+				r.SetPathValue("id", loop.ID)
+				r.SetPathValue("runId", run.ID)
+				w := httptest.NewRecorder()
+				test.handler(w, r)
+				return w
+			}
+			fault := failRoleRead(ctx, test.method)
+			if w := get(fault); !fault.fired.Load() || w.Code != 503 || w.Header().Get("Retry-After") == "" {
+				t.Fatalf("read failed=%v HTTP %d retry=%q", fault.fired.Load(), w.Code, w.Header().Get("Retry-After"))
+			}
+			want := run.ID
+			if test.method == "LoopRunCounts" {
+				want = `"runCount30d":1`
+			}
+			if w := get(ctx); w.Code != 200 || !strings.Contains(w.Body.String(), want) {
+				t.Fatalf("retry HTTP %d, expected %q", w.Code, want)
+			}
+		})
+	}
+
+	cold, scope := store.WithColdScope(ctx, "GET /api/bootstrap")
+	defer scope.Close()
+	legacy, err := view.ColdRequestView(cold, key)
+	personalCheck(t, err)
+	if legacy.BoundedMetadataEnabled() {
+		t.Fatal("expected a legacy bootstrap view")
+	}
+	for name, source := range map[string]*store.SQLiteStore{"bounded": view, "legacy": legacy} {
+		service := &server{store: source, authDisabled: true}
+		for path, handler := range map[string]http.HandlerFunc{"/api/bootstrap": service.bootstrap, "/api/issue-records/bootstrap": service.issueRecordsBootstrap} {
+			t.Run(name+path, func(t *testing.T) {
+				for _, want := range []int{0, 0, 1} {
+					r := httptest.NewRequestWithContext(ctx, "GET", path, nil)
+					fault := failRoleRead(ctx, "LoopRunCounts")
+					if want == 0 {
+						r = r.WithContext(fault)
+					}
+					r, closeOutput := beginRequestResourceReads(r)
+					w := httptest.NewRecorder()
+					handler(w, r)
+					closeOutput()
+					if want == 0 && !fault.fired.Load() {
+						t.Fatal("count read did not fire")
+					}
+					var data domain.Bootstrap
+					if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || w.Code != http.StatusOK {
+						t.Fatalf("bootstrap HTTP %d err=%v", w.Code, err)
+					}
+					if got := loopByID(&data, loop.ID); got == nil || got.RunCount30d != want {
+						t.Fatalf("expected loop with count %d", want)
+					}
+				}
+			})
+		}
 	}
 }

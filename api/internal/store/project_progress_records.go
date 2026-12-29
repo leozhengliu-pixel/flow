@@ -593,11 +593,11 @@ func captureProjectProgressInputs(data domain.Bootstrap) projectProgressInputs {
 	return inputs
 }
 
-func (before projectProgressInputs) changedProjects(data domain.Bootstrap, imported bool) []string {
+func (before projectProgressInputs) changedProjects(data domain.Bootstrap) []string {
 	after := captureProjectProgressInputs(data)
 	changed := map[string]bool{}
 	for id, start := range after.starts {
-		if old, exists := before.starts[id]; imported || !exists || start != old {
+		if old, exists := before.starts[id]; !exists || start != old {
 			changed[id] = true
 		}
 	}

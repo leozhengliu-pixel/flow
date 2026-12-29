@@ -182,7 +182,7 @@ func (b *legacyRecordBase) persistIssueFrameTargets(ctx context.Context, tx *sql
 						return admissionError(err)
 					}
 				}
-				if err := history.appendFrame(ctx, workspace, frames, node, old); err != nil {
+				if err := history.appendFrame(ctx, tx, workspace, frames, node, old); err != nil {
 					return admissionError(err)
 				}
 				if len(previous) > 0 {

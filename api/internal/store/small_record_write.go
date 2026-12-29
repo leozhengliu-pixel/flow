@@ -148,6 +148,16 @@ func (tx *sqlTx) snapshotRecordBase(ctx context.Context, workspace string) (copy
 	return stamp, err
 }
 
+type staleMetadataRefresh struct{ error }
+
+func (e staleMetadataRefresh) Unwrap() error { return e.error }
+
+// IsStaleMetadataRefresh reports whether publication lag was the only failure.
+func IsStaleMetadataRefresh(err error) bool {
+	_, ok := err.(staleMetadataRefresh)
+	return ok
+}
+
 // RefreshInstalledMetadataSource lets a retry use a commit a local writer has
 // already installed. An exact source needs neither a reload nor writeMu.
 func (s *SQLiteStore) RefreshInstalledMetadataSource(ctx context.Context, workspace string) error {
@@ -169,11 +179,16 @@ func (s *SQLiteStore) RefreshInstalledMetadataSource(ctx context.Context, worksp
 		}
 	}
 	err = s.refreshWriterPublication(ctx, workspace)
+	stale := err == errMutationCopyStale || err == errResidentReloadRace ||
+		err == errColdPublishInexact || errors.Unwrap(err) == errColdPublishInexact
 	if errors.Is(err, errResidentReloadRace) || errors.Is(err, errColdPublishInexact) {
 		err = errors.Join(errMutationCopyStale, err)
 	}
 	// Authorization also refreshes here, before attempting a mutation.
 	// Preserve the conflict for writers and signal a safe retry to HTTP.
+	if stale && ctx.Err() == nil && !MayHaveCommitted(err) {
+		return staleMetadataRefresh{errors.Join(ErrDatabaseWriteBusy, err)}
+	}
 	if errors.Is(err, ErrConcurrentWrite) {
 		return errors.Join(ErrDatabaseWriteBusy, err)
 	}

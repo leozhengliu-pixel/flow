@@ -406,7 +406,7 @@ func (s *server) agentRunActivityAppender(ctx context.Context, run store.AgentRu
 			task = fresh
 		}
 		activity.ActorID = task.AppUserID
-		next, err := appendBuiltinActivity(ctx, s.store, task, activity)
+		next, err := appendBuiltinActivityForRun(ctx, s.store, task, activity, &run)
 		if err == nil {
 			task = next
 		}

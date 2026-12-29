@@ -56,7 +56,7 @@ func (d codingDirectory) CodingUser(ctx context.Context, workspaceKey, userID st
 
 // codingAnchorActivity routes a person's activity on a coding anchor to the
 // session: a stop signal (or cancel) stops it, a reply is a follow-up turn.
-func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity) {
+func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask, activity domain.AgentActivity, role string) {
 	if s.coding == nil || s.coding.service == nil {
 		return
 	}
@@ -74,7 +74,7 @@ func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask
 	case activity.Type == "prompt" && strings.TrimSpace(activity.Body) != "":
 		// Approve/Reject answers to an approval elicitation (track L) go to
 		// the triggers; every other reply is a follow-up turn.
-		if handled, answerErr := s.handleCodingElicitationAnswer(ctx, task.WorkspaceKey, activity.ActorID, s.codingMemberRoleOf(task.WorkspaceKey, activity.ActorID), activity.Body); handled {
+		if handled, answerErr := s.handleCodingElicitationAnswer(ctx, task.WorkspaceKey, activity.ActorID, role, activity.Body); handled {
 			err = answerErr
 			break
 		}
@@ -89,16 +89,16 @@ func (s *server) codingAnchorActivity(ctx context.Context, task domain.AgentTask
 
 func paddedVersion(version int64) string { return fmt.Sprintf("%020d", version) }
 
-// codingMemberRoleOf is a workspace member's role ("" when not found).
-func (s *server) codingMemberRoleOf(workspaceKey, userID string) string {
-	data, ok := s.store.WorkspaceMetadataFields(workspaceKey, "members")
-	if !ok {
-		return ""
+// codingMemberRoleOf is a workspace member's role ("guest" when not found).
+func (s *server) codingMemberRoleOf(ctx context.Context, workspaceKey, userID string) (string, error) {
+	data, _, err := s.store.WorkspaceMetadataFieldsContext(ctx, workspaceKey, "members")
+	if err != nil {
+		return "", err
 	}
 	for _, member := range data.Members {
 		if member.User.ID == userID {
-			return member.Role
+			return member.Role, nil
 		}
 	}
-	return "guest"
+	return "guest", nil
 }
