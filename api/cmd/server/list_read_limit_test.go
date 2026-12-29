@@ -64,8 +64,12 @@ func TestListReadDefaultSessionWindow(t *testing.T) {
 			t.Fatalf("early refusal at %d", i)
 		}
 	}
+	if got := listReadResponse(s, listReadRequest("/api/issue-records?limit=500", "browser")).Code; got != 200 || strings.Count(logs.String(), "list read signal") != 2 {
+		t.Fatalf("default status %d, logs %s", got, logs.String())
+	}
+	l.lists.Refuse = true
 	if got := listReadResponse(s, listReadRequest("/api/issue-records?limit=500", "browser")).Code; got != 429 {
-		t.Fatalf("default refusal status = %d", got)
+		t.Fatalf("opt-in refusal status = %d", got)
 	}
 }
 
@@ -153,6 +157,7 @@ func TestListReadRedisWindow(t *testing.T) {
 		s := &server{coordinator: c}
 		l := s.apiRateLimits()
 		l.now = func() time.Time { return now }
+		l.lists.Refuse = true
 		l.lists.Signal, l.lists.Refusal, l.lists.WindowSeconds = 202, 303, 60
 		return s
 	}
@@ -195,6 +200,7 @@ func TestListReadRedisWindow(t *testing.T) {
 func TestListReadCredentialAndAddress(t *testing.T) {
 	l := newAPIRateLimiter(defaultAPIRateLimitConfig(), nil)
 	l.now = func() time.Time { return time.Unix(6000, 0) }
+	l.lists.Refuse = true
 	l.lists.Signal, l.lists.Refusal = 100, 101
 	s := &server{apiRateLimiter: l}
 	logs := captureServerLogs(t)
@@ -212,7 +218,7 @@ func TestListReadCredentialAndAddress(t *testing.T) {
 			t.Fatalf("address status %d want %d", got, want)
 		}
 	}
-	l.lists.SignalOnly = true
+	l.lists.Refuse = false
 	for range 4 {
 		if listReadResponse(s, listReadRequest("/api/teams?first=100", "viewer")).Code != 200 {
 			t.Fatal("signal-only refusal")
@@ -226,6 +232,7 @@ func TestListReadCredentialAndAddress(t *testing.T) {
 func TestListReadWorkspaceAudit(t *testing.T) {
 	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
 	l := newAPIRateLimiter(defaultAPIRateLimitConfig(), nil)
+	l.lists.Refuse = true
 	l.lists.Signal, l.lists.Refusal = 101, 202
 	l.now = func() time.Time { return time.Unix(6000, 0) }
 	s := &server{store: f.repository, apiRateLimiter: l, auditLogIP: auditIPOff}

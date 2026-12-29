@@ -525,7 +525,7 @@ func (s *server) countList(w http.ResponseWriter, r *http.Request, workspace, ki
 		}
 	}
 	// The last pair belongs to the credential, or to the address for anonymous reads.
-	if limits.SignalOnly || counts[len(counts)-2]+counts[len(counts)-1] <= limits.Refusal {
+	if !limits.Refuse || counts[len(counts)-2]+counts[len(counts)-1] <= limits.Refusal {
 		return true
 	}
 	w.Header().Set("X-RateLimit-List-Limit", strconv.FormatInt(limits.Refusal, 10))

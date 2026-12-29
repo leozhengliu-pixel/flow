@@ -520,10 +520,10 @@ func TestListReadLimitsFile(t *testing.T) {
 	before := fileSettings()
 	t.Cleanup(func() { useFileSettings(before) })
 	useFileSettings(file.Settings)
-	if got := ListReads(); got.Signal != 51 || got.Refusal != 101 || got.WindowSeconds != 45 || !got.SignalOnly || len(file.Env) != 0 {
+	if got := ListReads(); got.Signal != 51 || got.Refusal != 101 || got.WindowSeconds != 45 || got.Refuse || len(file.Env) != 0 {
 		t.Fatalf("limits = %+v, environment settings = %d", got, len(file.Env))
 	}
-	for _, invalid := range []string{"windowSeconds: 0", "windowSeconds: 86401", "signal: -1", "refusal: 0", "refuse: 1", "signal: 101, refusal: 100", "signal: 4200000"} {
+	for _, invalid := range []string{"windowSeconds: 0", "windowSeconds: 86401", "signal: -1", "refusal: 0", "refuse: 1", "signal: 101, refusal: 100", "signal: 5, refusal: 5", "refusal: 10", "signal: 4200000"} {
 		if _, err := parse(t, "server:\n  listReads: {"+invalid+"}\n"); err == nil {
 			t.Errorf("accepted %s", invalid)
 		}
