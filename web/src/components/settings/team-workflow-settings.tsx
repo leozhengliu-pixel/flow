@@ -2846,11 +2846,13 @@ function StatusesSettings({
         const ids = move.map(item => item.teamId ? item.id : confirmed.find(state => state.id === `${team.id}_${item.id}`)?.id ?? item.id);
         confirmed = await reorderWorkflowStates(team.id, ids, data.workspace.urlKey);
       } catch (error) {
+        if (session.aborted) break;
         toast.error(t(message(error)));
         if (error instanceof ApiError && error.status === 409) break;
       }
     }
     pending.current = [];
+    if (session.aborted) return;
     lastReorder.current++;
     setStates(confirmed);
     setCounts(current => Object.fromEntries(confirmed.map(({ id }) => [id, current[id] ?? (id.startsWith(`${team.id}_`) ? current[id.slice(team.id.length + 1)] : 0)])));
