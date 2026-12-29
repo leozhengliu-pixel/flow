@@ -116,7 +116,7 @@ const scenarioMixes = {
   issues: 'issue.list=20,issue.detail=15,issue.history=5,issue.groups=8,issue.update=12,issue.create=3,issue.delete=2,issue.comment=5,search=5,page.bootstrap=3,sync.changes=5',
   comments: 'issue.comment=30,issue.update=12,issue.detail=12,notifications=8,sync.changes=8,search=3',
   'documents-api': 'document.detail=30,document.update=18,document.create=5,search=8,issue.list=8,sync.changes=8',
-  projects: 'project.list=18,project.detail=18,project.update=6,issue.groups=10,issue.list=12,notifications=6,search=4',
+  projects: 'project.first=18,project.detail=18,project.update=6,issue.groups=10,issue.list=12,notifications=6,search=4',
   inbox: 'notifications=50,sync.changes=20,issue.detail=10,issue.list=10,search=5',
   realtime: 'issue.update=25,issue.comment=15,document.update=10,project.update=8,sync.changes=8,notifications=8,issue.detail=6',
   search: 'search=65,issue.list=10,document.detail=10,notifications=5,sync.changes=5',
@@ -1140,6 +1140,7 @@ function extractLoadrigMetrics(report, databaseMetrics = null) {
     Number(replica.peakColdSlotsHeld) || 0,
   ), 0)
   return {
+    projectViewerPages: report.projectViewerPages,
     requests: overall.count ?? 0,
     throughputRps: overall.rps ?? 0,
     latencyMs: { p50: overall.p50Ms ?? null, p95: overall.p95Ms ?? null, p99: overall.p99Ms ?? null, max: overall.maxMs ?? null },
@@ -1342,6 +1343,10 @@ async function runLoadrigApi({ scenarios, database, size, concurrency, flagsToRu
               machine: machineObservation,
               metrics: report ? extractLoadrigMetrics(report, telemetry?.snapshot()) : null,
               failure: report ? null : { startExit: startResult.code, driveExit: driveResult.code },
+            }
+            if (scenario === 'projects' && report && !(report.projectViewerPages > 0)) {
+              record.status = 'failed'
+              record.failure = { reason: 'No measured project.first response used the viewer projection' }
             }
             records.push(record)
             onRecord?.(record)

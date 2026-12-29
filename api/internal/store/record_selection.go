@@ -257,6 +257,7 @@ func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Contex
 		// including on databases where lookup equality is less restrictive.
 		data.TeamMembers, err = s.listTeamMembers(ctx, data.Workspace.ID, userID)
 		if err == nil {
+			projection.ProjectViewerOnly = true
 			data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(m domain.TeamMember) bool { return m.UserID != userID })
 			projected, ok, err = s.finishMembershipProjection(ctx, data, userID, nil)
 		}

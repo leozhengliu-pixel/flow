@@ -1478,6 +1478,9 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 		s.writePinnedDocumentSpool(w, r, spool, read.Close, release)
 		return nil
 	}
+	if read.ProjectViewerOnly {
+		markLoadRigProjectViewer(w)
+	}
 	spool.send(w, r)
 	return nil
 }

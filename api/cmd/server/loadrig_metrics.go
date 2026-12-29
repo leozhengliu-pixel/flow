@@ -78,6 +78,8 @@ func withLoadRigRoute(ctx context.Context, pattern string) context.Context {
 	return coordination.WithRoute(ctx, pattern)
 }
 
+func markLoadRigProjectViewer(w http.ResponseWriter) { w.Header().Set("X-Flow-Project-Viewer", "1") }
+
 func workspaceCheckStart() time.Time { return time.Now() }
 
 func init() {

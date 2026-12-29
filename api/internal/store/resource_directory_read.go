@@ -39,6 +39,7 @@ const (
 // Visit and Load always restore the source's real names before returning values.
 type ResourceDirectoryRead struct {
 	Data                  domain.Bootstrap
+	ProjectViewerOnly     bool
 	projectAccess         AccessContext
 	owner                 *ResourceRead
 	nodes                 map[string][]metadataLogicalNode

@@ -742,7 +742,7 @@ func TestProjectPageViewerBoundaries(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer read.Close()
-		if !read.Data.IssueCollectionPaged || read.Data.Viewer.ID != user || read.projectAccess.policy != nil {
+		if read.ProjectViewerOnly != narrow || !read.Data.IssueCollectionPaged || read.Data.Viewer.ID != user || read.projectAccess.policy != nil {
 			t.Fatal("unexpected project connection policy")
 		}
 		if narrow {

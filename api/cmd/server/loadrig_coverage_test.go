@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -259,4 +261,39 @@ func TestLoadRigStreamReconnectBoundary(t *testing.T) {
 		rt["firstHandshakeFailures"] != 1 || rt["measurementScanErrors"] != 0 || rt["measurementEOF"] != 0 {
 		t.Fatalf("unexpected stream counts %v", rt)
 	}
+}
+
+func TestLoadRigProjectViewerWindow(t *testing.T) {
+	var calls atomic.Int64
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.RequestURI() != "/api/projects?first=5" {
+			t.Error("wrong connection request")
+		}
+		n := calls.Add(1)
+		if n != 2 {
+			w.Header().Set("X-Flow-Project-Viewer", "1")
+		}
+		if n == 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer host.Close()
+	d := &loadRigDriver{stats: map[string]*loadRigOpStats{}}
+	vu := &loadRigVU{base: host.URL, client: host.Client()}
+	for _, op := range loadRigOps() {
+		if op.name != "project.first" {
+			continue
+		}
+		op.run(t.Context(), d, vu) // Warmup
+		d.startMeasurement()
+		for range 3 {
+			op.run(t.Context(), d, vu)
+		}
+		report := d.report("projects", time.Second, 1, 0, nil, nil, nil, nil)
+		if report["projectViewerPages"] != int64(1) || d.opStats(op.name).count != 3 {
+			t.Fatal("expected only the successful measured viewer response")
+		}
+		return
+	}
+	t.Fatal("missing project.first")
 }
