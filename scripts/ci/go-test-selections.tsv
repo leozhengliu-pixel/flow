@@ -804,6 +804,7 @@ dialect	./cmd/server	TestDocumentSaveWithAKey
 dialect	./cmd/server	TestDocumentSaveWithoutAuthentication
 dialect	./cmd/server	TestDocumentSavesWithInlineTeams
 dialect	./cmd/server	TestDocumentSearchBatchesCost
+dialect	./cmd/server	TestDocumentSearchKeyDrain
 dialect	./cmd/server	TestDocumentSocketRoleOutsideItsTeam
 dialect	./cmd/server	TestDocumentSubscriberMembershipDifferential
 dialect	./cmd/server	TestDocumentTrashCost
@@ -4395,6 +4396,7 @@ dialect	./internal/store	TestProjectScopedSummaryStoredViewer
 dialect	./internal/store	TestProjectScopedSummaryUnlockAfterInstall
 dialect	./internal/store	TestProjectScopedSummaryViewerTeams
 dialect	./internal/store	TestProjectSearchOrderedKeys
+dialect	./internal/store	TestProjectSearchPageCap
 dialect	./internal/store	TestProjectSearchProjection
 dialect	./internal/store	TestProjectSessionLock
 dialect	./internal/store	TestProjectStoredBodyEquality

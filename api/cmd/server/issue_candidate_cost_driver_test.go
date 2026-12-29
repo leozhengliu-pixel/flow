@@ -60,6 +60,7 @@ type candidateStatement struct {
 
 type candidateTraceKey struct{}
 type candidateTrace struct {
+	orderedKeys          func(driver.Rows) driver.Rows
 	omitSearchCatalog    bool
 	nullDocumentKeyAt    int
 	mu                   sync.Mutex
@@ -235,6 +236,9 @@ func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Tim
 	elapsed := time.Since(start)
 	if err != nil || m == nil {
 		return rows, err
+	}
+	if m.orderedKeys != nil && strings.Contains(q, "metadata_catalog) matching_records") && strings.HasSuffix(q, " LIMIT 4096") {
+		return m.orderedKeys(rows), nil
 	}
 	if m.observe != nil || m.nullDocumentKeyAt > 0 || m.omitSearchCatalog {
 		return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, query: q}, nil

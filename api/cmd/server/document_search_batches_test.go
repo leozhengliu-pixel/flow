@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"flow/api/internal/coordination"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
+
+	"github.com/alicebob/miniredis/v2"
 )
 
 type documentBatchPage struct {
@@ -40,11 +45,11 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 		},
 		afterProjects: func(d *domain.Bootstrap) {
 			const closed = "closed-orchard"
-			d.Teams = append(d.Teams, domain.Team{ID: closed, Key: "CLO", Name: "Closed orchard"})
+			d.Teams = append(d.Teams, domain.Team{ID: closed, Key: "CLO", Name: "Closed orchard", Private: true})
 			if d.TeamSettings == nil {
 				d.TeamSettings = map[string]domain.TeamSettings{}
 			}
-			d.TeamSettings[closed] = domain.TeamSettings{Access: "private"}
+			d.TeamSettings[closed] = domain.TeamSettings{TeamID: closed, Access: "private"}
 			d.Projects[0].TeamIDs = []string{closed}
 			for i := range 300 {
 				id := fmt.Sprintf("fruit-%03d", i)
@@ -80,7 +85,7 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 						doc.Restricted = true
 					case 3:
 						doc.ProjectIDs = []string{d.Projects[0].ID}
-						doc.InheritedTeamIDs = []string{closed}
+						doc.InheritedTeamIDs = domain.InheritedDocumentTeams("", doc.ProjectIDs, d.Projects, d.Teams)
 					}
 				} else {
 					allowed = append(allowed, doc.ID)
@@ -212,4 +217,133 @@ func TestSemanticDocumentBatchResults(t *testing.T) {
 		t.Fatalf("visibility passes=%d err=%v", chunks, err)
 	}
 	check("apricot quince", "document", 160, 3)
+}
+
+// Keep the real result and transaction. Only the first key pair is made
+// too large, so the next row is fetched during the drain.
+type documentKeyDrain struct {
+	driver.Rows
+	scan   bool
+	cancel context.CancelFunc
+	late   error
+	count  int
+}
+
+func (r *documentKeyDrain) Next(dest []driver.Value) error {
+	if err := r.Rows.Next(dest); err != nil {
+		return err
+	}
+	r.count++
+	switch r.count {
+	case 1:
+		if r.scan {
+			dest[0] = nil
+		} else {
+			dest[1] = strings.Repeat("x", 4<<20)
+		}
+	case 2:
+		if r.cancel != nil {
+			r.cancel()
+		}
+	}
+	return nil
+}
+
+func (r *documentKeyDrain) Close() error {
+	if err := r.Rows.Close(); err != nil {
+		return err
+	}
+	return r.late
+}
+
+func TestDocumentSearchKeyDrain(t *testing.T) {
+	useProductionAggregateLookups(t)
+	enableLocalStoreShadowTest(t)
+	cfg := metadataPrepareDatabase(t)
+	f := seedReferenceRows(t, 0, 0, 2, referenceSeedOptions{config: &cfg,
+		beforeServe: func(repo *store.SQLiteStore) { candidatePools(repo, cfg.Driver) },
+		afterProjects: func(d *domain.Bootstrap) {
+			at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+			for i := range 80 {
+				id := fmt.Sprintf("drain-%03d", i)
+				d.Documents = append(d.Documents, domain.Document{ID: id, SlugID: id, Title: "Pear garden", Content: "fruit", Creator: d.Viewer, Version: 1, CreatedAt: at, UpdatedAt: at, Restricted: i < 64})
+			}
+		},
+	})
+	f.resources.users, f.resources.workspaces = nil, nil
+	repo, ws := f.repository, f.data.Workspace.URLKey
+	policy, access, err := repo.IssueQueryAccess(t.Context(), ws, f.viewer.ID)
+	personalCheck(t, err)
+	redis := miniredis.RunT(t)
+	cache, err := coordination.Open(t.Context(), coordination.Config{Mode: "standalone", Prefix: "shared-cache", Addrs: []string{redis.Addr()}, Cache: coordination.SharedCacheConfig{OpTimeout: time.Second}})
+	personalCheck(t, err)
+	defer cache.Close()
+	repo.SetWorkspaceCoordinator(cache)
+	defer repo.SetWorkspaceCoordinator(nil)
+	q := store.SearchMetadataQuery{Scope: store.IssueRecordQuery{Workspace: ws, Access: &access, Sort: "title"}, Terms: []string{"pear", "garden"}, Types: map[string]bool{"document": true}, Limit: 4}
+	const room = 4 << 20
+	free, err := repo.HoldMetadataReadWorkForTesting(repo.MetadataWorkReadRoomForTesting() - room)
+	personalCheck(t, err)
+	defer free()
+	late := errors.New("ordered key close error")
+	for _, name := range []string{"late close", "scan and late close", "cancel during drain", "clean fallback"} {
+		t.Run(name, func(t *testing.T) {
+			evictSharedCache(redis)
+			// Admit this request to the shared tier before the fault.
+			for range 2 {
+				cache.SharedCacheSearchReusable(ws, policy.Viewer.ID, "", q.Terms)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			drain := &documentKeyDrain{}
+			switch name {
+			case "late close":
+				drain.late = late
+			case "scan and late close":
+				drain.scan, drain.late = true, late
+			case "cancel during drain":
+				drain.cancel = cancel
+			}
+			trace := &candidateTrace{orderedKeys: func(rows driver.Rows) driver.Rows {
+				drain.Rows = rows
+				return drain
+			}}
+			ctx = context.WithValue(ctx, candidateTraceKey{}, trace)
+			pages := 0
+			ctx = store.WithSQLStatementObserver(ctx, func(sql string) {
+				if !strings.Contains(sql, "metadata_catalog) matching_records") {
+					return
+				}
+				pages++
+				want := 0
+				if pages > 2 {
+					want = room
+				}
+				if got := repo.MetadataWorkReadRoomForTesting(); got != want {
+					t.Errorf("page %d room=%d want=%d", pages, got, want)
+				}
+			})
+			got, err := repo.SearchMetadata(ctx, policy, q)
+			if drain.count < 2 || repo.MetadataWorkReadRoomForTesting() != room {
+				t.Fatalf("drained rows=%d room=%d err=%v", drain.count, repo.MetadataWorkReadRoomForTesting(), err)
+			}
+			entries := len(sharedCacheValues(t, redis, "search-meta"))
+			if name == "clean fallback" {
+				if err != nil || pages != 3 || entries != 1 || len(got.Documents) != 4 || got.Documents[0].ID != "drain-064" {
+					t.Fatalf("fallback pages=%d cached=%d documents=%d err=%v", pages, entries, len(got.Documents), err)
+				}
+				return
+			}
+			if pages != 2 || entries != 0 {
+				t.Errorf("failed drain pages=%d cached=%d", pages, entries)
+			}
+			if drain.cancel != nil {
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("cancel: %v", err)
+				}
+			} else if !errors.Is(err, late) || errors.Is(err, store.ErrMetadataWorkBudget) || drain.scan && !strings.Contains(strings.SplitN(err.Error(), "\n", 2)[0], "Scan error") {
+				t.Fatalf("drain error: %v", err)
+			}
+		})
+	}
 }

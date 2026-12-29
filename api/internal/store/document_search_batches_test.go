@@ -359,8 +359,12 @@ func TestProjectSearchOrderedKeys(t *testing.T) {
 	q := SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: f.data.Workspace.URLKey, Access: &access, Sort: "title", AllowedTeamIDs: []string{team}},
 		Types: map[string]bool{"project": true}, Terms: []string{"orchard", "harvest"}, Limit: 160, SkipSharedCache: true}
 	lists, shells, first := 0, 0, 0
+	firstLimit := 192
+	if f.dialect == "mysql" {
+		firstLimit = q.Limit
+	}
 	run := WithSQLStatementObserver(t.Context(), func(sql string) {
-		if page, ok := searchCatalogPageSelection(sql); ok && strings.HasSuffix(page, " LIMIT 192") {
+		if page, ok := searchCatalogPageSelection(sql); ok && strings.HasSuffix(page, fmt.Sprintf(" LIMIT %d", firstLimit)) {
 			first++
 		} else if strings.Contains(sql, "metadata_catalog) matching_records") && strings.HasSuffix(sql, " LIMIT 4096") {
 			lists++
@@ -383,5 +387,91 @@ func TestProjectSearchOrderedKeys(t *testing.T) {
 	}
 	if first != 1 || lists != wantLists || shells != 2*wantLists {
 		t.Fatalf("%s first=%d lists=%d shells=%d", f.dialect, first, lists, shells)
+	}
+}
+
+func TestProjectSearchPageCap(t *testing.T) {
+	f := journalScaleDatabase(t)
+	ws, team := f.data.Workspace.URLKey, f.data.Teams[0].ID
+	at := time.Date(2025, 2, 1, 0, 0, 0, 0, time.UTC)
+	projects := make([]domain.Project, 160)
+	for i := range projects {
+		id := fmt.Sprintf("orchard-%03d", i)
+		name := "Garden " + id
+		if i < 41 {
+			name += " apricot quince"
+		}
+		projects[i] = domain.Project{ID: id, Name: name, TeamIDs: []string{team}, CreatedAt: at, UpdatedAt: at}
+	}
+	view, policy, access := searchCatalogPageReader(t, f, projects)
+	check := func(t *testing.T, terms []string, limit int) {
+		t.Helper()
+		pages, chunks := 0, 0
+		wantLimit, wantPages := limit, 1
+		if f.dialect != "mysql" {
+			// Only the 160-result case needs more than one page, with no room for reuse.
+			wantLimit, wantPages = 64, (limit+63)/64
+		}
+		run := WithSQLStatementObserver(t.Context(), func(statement string) {
+			if page, ok := searchCatalogPageSelection(statement); ok {
+				pages++
+				if !strings.HasSuffix(page, fmt.Sprintf(" LIMIT %d", wantLimit)) {
+					t.Errorf("wrong SQL cap for %d projects", limit)
+				}
+			}
+		})
+		run = WithSearchMetadataTiming(run, func(phase string, _ time.Duration) {
+			if phase == "shell_decode" {
+				chunks++
+			}
+		})
+		got, err := view.SearchMetadata(run, policy, SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: ws, Access: &access}, Types: map[string]bool{"project": true}, Terms: terms, Limit: limit, SkipSharedCache: true})
+		if err != nil || len(got.Projects) != limit || pages != wantPages || chunks != wantPages {
+			t.Fatalf("limit %d projects=%d statements=%d decodes=%d err=%v", limit, len(got.Projects), pages, chunks, err)
+		}
+		for i, project := range got.Projects {
+			if project.ID != projects[i].ID {
+				t.Fatalf("project %d=%s", i, project.ID)
+			}
+		}
+	}
+	t.Run("no optional room", func(t *testing.T) {
+		free, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer free()
+		check(t, []string{"orchard", "garden"}, 160)
+	})
+	if f.dialect == "mysql" {
+		// The 41st shell stays team-visible but its lead cannot decode as a user.
+		raw, err := json.Marshal(map[string]any{"id": projects[40].ID, "teamIds": []string{team}, "lead": 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed, err := f.db.ExecContext(t.Context(), "UPDATE metadata_catalog SET summary=? WHERE workspace_key=? AND field='projects' AND record_key=?", raw, ws, projects[40].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n, err := changed.RowsAffected(); err != nil || n != 1 {
+			t.Fatalf("changed rows=%d err=%v", n, err)
+		}
+		_, err = view.SearchMetadata(t.Context(), policy, SearchMetadataQuery{Scope: IssueRecordQuery{Workspace: ws, Access: &access}, Types: map[string]bool{"project": true}, Terms: []string{"apricot", "quince"}, Limit: 41, SkipSharedCache: true})
+		var mismatch *json.UnmarshalTypeError
+		if !errors.As(err, &mismatch) {
+			t.Fatalf("expected an unreadable 41st project, got %v", err)
+		}
+	}
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("forty-refused-%t", refused), func(t *testing.T) {
+			if refused {
+				free, err := view.HoldMetadataReadWorkForTesting(view.MetadataWorkReadRoomForTesting())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer free()
+			}
+			check(t, []string{"apricot", "quince"}, 40)
+		})
 	}
 }
