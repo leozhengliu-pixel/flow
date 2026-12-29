@@ -1,0 +1,220 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"flow/api/internal/store"
+)
+
+// Install on this test's idle pools before starting the server. Keep the
+// store's connectors (including session options) and its pool limits.
+// Only the isolated caller captures carry a trace. Timed replays go
+// straight through to the same drivers without the per-row timers.
+func candidatePools(repo *store.SQLiteStore, dialect string) (scaleDB, *sql.DB, []*sql.DB) {
+	db := reflect.ValueOf(repo).Elem().FieldByName("db").Elem()
+	var pools []*sql.DB
+	var main, search *sql.DB
+	for _, name := range []string{"DB", "critical", "snapshots", "sqliteReads"} {
+		pool := (*sql.DB)(db.FieldByName(name).UnsafePointer())
+		if pool == nil || slices.Contains(pools, pool) {
+			continue
+		}
+		if name == "DB" {
+			main, search = pool, pool
+		}
+		if name == "snapshots" && dialect == "sqlite" {
+			search = pool
+		}
+		pools = append(pools, pool)
+		value := reflect.ValueOf(pool).Elem()
+		idle := int(value.FieldByName("maxIdleCount").Int())
+		pool.SetMaxIdleConns(0)
+		field := value.FieldByName("connector")
+		connector := reflect.NewAt(field.Type(), field.Addr().UnsafePointer()).Interface().(*driver.Connector)
+		*connector = candidateConnector{*connector}
+		pool.SetMaxIdleConns(idle)
+	}
+	return scaleDB{main, dialect}, search, pools
+}
+
+func candidatePoolWait(pools []*sql.DB) time.Duration {
+	var elapsed time.Duration
+	for _, pool := range pools {
+		elapsed += pool.Stats().WaitDuration
+	}
+	return elapsed
+}
+
+type candidateStatement struct {
+	query string
+	args  []any
+}
+
+type candidateTraceKey struct{}
+type candidateTrace struct {
+	mu                   sync.Mutex
+	candidate, other     time.Duration
+	statements, captures int
+	statement            candidateStatement
+}
+
+type candidateConnector struct{ driver.Connector }
+type candidateConn struct{ driver.Conn }
+type candidateStmt struct {
+	driver.Stmt
+	query string
+}
+type candidateRows struct {
+	driver.Rows
+	trace   *candidateTrace
+	elapsed time.Duration
+	match   bool
+}
+
+func (c candidateConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &candidateConn{conn}, nil
+}
+
+func (c *candidateConn) CheckNamedValue(v *driver.NamedValue) error {
+	if check, ok := c.Conn.(driver.NamedValueChecker); ok {
+		return check.CheckNamedValue(v)
+	}
+	return driver.ErrSkip
+}
+
+func (c *candidateConn) ResetSession(ctx context.Context) error {
+	if reset, ok := c.Conn.(driver.SessionResetter); ok {
+		return reset.ResetSession(ctx)
+	}
+	return nil
+}
+
+func (c *candidateConn) IsValid() bool {
+	if v, ok := c.Conn.(driver.Validator); ok {
+		return v.IsValid()
+	}
+	return true
+}
+
+func (c *candidateConn) Ping(ctx context.Context) error {
+	if p, ok := c.Conn.(driver.Pinger); ok {
+		return p.Ping(ctx)
+	}
+	return nil
+}
+
+func (c *candidateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+}
+
+func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	exec, ok := c.Conn.(driver.ExecerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	return exec.ExecContext(ctx, q, args)
+}
+
+func (c *candidateConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	query, ok := c.Conn.(driver.QueryerContext)
+	if !ok {
+		return nil, driver.ErrSkip
+	}
+	// Limit just this request's session lookup without changing the shared server.
+	if strings.HasSuffix(q, "@@SESSION.max_allowed_packet") {
+		if limit, ok := ctx.Value(issueGroupPacketKey{}).(int); ok {
+			q = "SELECT LEAST(@@SESSION.max_allowed_packet," + strconv.Itoa(limit) + ")"
+		}
+	}
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if trace == nil {
+		return query.QueryContext(ctx, q, args)
+	}
+	start := time.Now()
+	rows, err := query.QueryContext(ctx, q, args)
+	return trace.rows(q, args, start, rows, err)
+}
+
+// MySQL can return ErrSkip for bound queries and use a prepared statement.
+func (c *candidateConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	start := time.Now()
+	var stmt driver.Stmt
+	var err error
+	if p, ok := c.Conn.(driver.ConnPrepareContext); ok {
+		stmt, err = p.PrepareContext(ctx, q)
+	} else {
+		stmt, err = c.Conn.Prepare(q)
+	}
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if err != nil || trace == nil {
+		return stmt, err
+	}
+	trace.add(candidateProjection(q), time.Since(start))
+	return &candidateStmt{stmt, q}, nil
+}
+
+func (s *candidateStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	start := time.Now()
+	rows, err := s.Stmt.(driver.StmtQueryContext).QueryContext(ctx, args)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	return trace.rows(s.query, args, start, rows, err)
+}
+
+func candidateProjection(q string) bool {
+	return strings.Contains(q, "SELECT output.list_data,NULL,") && strings.Contains(q, "issue_search_documents")
+}
+
+func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Time, rows driver.Rows, err error) (driver.Rows, error) {
+	elapsed := time.Since(start)
+	if err != nil || m == nil {
+		return rows, err
+	}
+	match := candidateProjection(q)
+	m.mu.Lock()
+	m.statements++
+	if match {
+		m.captures++
+		m.statement.query = q
+		for _, arg := range args {
+			m.statement.args = append(m.statement.args, arg.Value)
+		}
+	}
+	m.mu.Unlock()
+	return &candidateRows{rows, m, elapsed, match}, nil
+}
+
+func (m *candidateTrace) add(match bool, elapsed time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if match {
+		m.candidate += elapsed
+	} else {
+		m.other += elapsed
+	}
+}
+
+func (r *candidateRows) Next(dest []driver.Value) error {
+	start := time.Now()
+	err := r.Rows.Next(dest)
+	r.elapsed += time.Since(start)
+	return err
+}
+
+func (r *candidateRows) Close() error {
+	start := time.Now()
+	err := r.Rows.Close()
+	r.trace.add(r.match, r.elapsed+time.Since(start))
+	return err
+}

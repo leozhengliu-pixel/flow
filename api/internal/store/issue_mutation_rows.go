@@ -34,6 +34,7 @@ type issueMutationRows struct {
 	workspace  string
 	results    []map[string]storedIssueRecord
 	discussion *discussionRowsOwned
+	targetOnly bool // A plain edit needs neither ancestors nor replies.
 	// rawOnly keeps only the stored payloads (record.raw, record.order):
 	// callers decode the issues they need under their own allowance.
 	rawOnly bool

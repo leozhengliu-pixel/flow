@@ -845,3 +845,63 @@ func TestAbsentMarkRetriesStamp(t *testing.T) {
 		t.Fatalf("stamp attempts=%d marked=%t", attempts, view.WorkspaceUnpublished(key))
 	}
 }
+
+func TestDiscussionPublishesOnlyCommittedEventID(t *testing.T) {
+	for _, outcome := range []string{"ordinary committed", "ordinary rolled back", "admitted committed", "admitted rolled back"} {
+		t.Run(outcome, func(t *testing.T) {
+			admitted := strings.HasPrefix(outcome, "admitted")
+			rollback := strings.HasSuffix(outcome, "rolled back")
+			f := newDiscussionWriteFixture(t)
+			issue := f.issues[0]
+			ops := f.operations(issue)
+			var hooks, live []string
+			f.view.SetWebhookSink(func(_ string, e domain.DomainEvent) { hooks = append(hooks, e.ID) })
+			f.view.SetRealtimeSink(func(_ string, e domain.RealtimeEvent) { live = append(live, e.ID) })
+			var inserted string
+			var probes []string
+			run := func(op discussionOperation) error {
+				inserted = ""
+				ctx := WithSQLStatementArgsObserverForTesting(scaleResourceOutputContext(t), func(q string, args []any) {
+					if q == insertDomainEventSQL {
+						inserted = args[0].(string)
+					}
+					if strings.Contains(q, "FROM domain_events WHERE id=?") {
+						probes = append(probes, args[0].(string))
+					}
+				})
+				return f.run(t, ctx, issue, op, admitted)
+			}
+			// Leave a committed event of the same type on the same issue.
+			if err := run(ops[0]); err != nil || inserted == "" || len(probes) != 0 {
+				t.Fatalf("ordinary commit: event=%q probes=%v err=%v", inserted, probes, err)
+			}
+			want := []string{inserted}
+			fired := 0
+			lost := errors.New("missing commit reply")
+			prior := f.view.db.commitHooks.Swap(&commitHooks{commitSQL: func(tx *sqlTx) error {
+				if tx.readOnly || tx.context().Value(sqlStatementObserverKey{}) == nil || inserted == "" {
+					return tx.Tx.Commit()
+				}
+				finish := tx.Tx.Commit
+				if rollback {
+					finish = tx.Tx.Rollback
+				}
+				if err := finish(); err != nil {
+					return err
+				}
+				fired++
+				return lost
+			}})
+			defer f.view.db.commitHooks.Store(prior)
+			if err := run(ops[1]); fired != 1 || !errors.Is(err, lost) || !errors.Is(err, ErrCommitOutcomeUnknown) {
+				t.Fatalf("lost replies=%d err=%v", fired, err)
+			}
+			if !rollback {
+				want = append(want, inserted)
+			}
+			if !slices.Equal(hooks, want) || !slices.Equal(live, want) || !slices.Equal(probes, []string{inserted}) {
+				t.Fatalf("webhooks=%v realtime=%v want=%v probes=%v attempted=%s", hooks, live, want, probes, inserted)
+			}
+		})
+	}
+}

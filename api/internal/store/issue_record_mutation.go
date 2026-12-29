@@ -21,6 +21,9 @@ var ErrIssueVersion = errors.New("issue version conflict")
 // ErrNoMutation discards an idempotent operation without persisting an event.
 var ErrNoMutation = errors.New("no mutation")
 
+type issueFamilyRowsObserverKey struct{}
+type issueFamilyWorkKey struct{}
+
 type IssueMutationScope struct {
 	archive           *scheduledIssueArchive
 	RelatedIDs        []string
@@ -305,12 +308,14 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		}
 		if bodies != nil {
 			raw = bodies[id]
+			if observe, ok := ctx.Value(issueFamilyRowsObserverKey{}).(func(map[string][]byte)); ok {
+				observe(bodies)
+			}
 		}
-		// Keep only a small target until persistence. The writer checks
-		// transaction identity and intervening writes before using it.
-		var prior lockedIssueRows
+		// The writer checks for intervening writes before using these rows.
+		prior := lockedIssueRows{tx, workspace, tx.metadataWrites, nil}
 		if scope.ReuseLockedTarget && len(ids) == 1 && len(raw) <= metadataSummaryMaxBytes {
-			prior = lockedIssueRows{tx, workspace, tx.metadataWrites, map[string][]byte{id: raw}}
+			prior.rows = map[string][]byte{id: raw}
 		}
 		locked = true
 		var original domain.Issue
@@ -454,6 +459,26 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 				}
 			}
 		}
+		// Only a status group can reuse family rows. A missing preimage selects single-row writes.
+		if len(bodies) > 1 && scope.IncludeFamily && input.StateID != nil && tx.expectedEpoch == nil && s.BoundedMetadataEnabled() &&
+			reflect.DeepEqual(input, domain.IssueUpdateInput{StateID: input.StateID, ExpectedVersion: input.ExpectedVersion}) {
+			keep, size := map[string][]byte{}, 0
+			for _, issue := range metadata.Issues {
+				if body := bodies[issue.ID]; len(body) > 0 && len(body) <= 64<<10 && size+cap(body)+128 <= issueRecordBatchBytes {
+					keep[issue.ID] = body
+					size += cap(body) + 128
+				}
+			}
+			if len(keep) > 1 && keep[id] != nil {
+				if _, release, err := s.tryMetadataWork(ctx, size, true); err == nil {
+					drop := func() { clear(keep); release() }
+					defer drop()
+					ctx = context.WithValue(ctx, issueFamilyWorkKey{}, drop)
+					prior.rows = keep
+				}
+			}
+		}
+		raw, bodies = nil, nil
 		for _, lookup := range lookups {
 			rows, err := tx.QueryContext(ctx, `SELECT data FROM issue_records WHERE workspace_key=? AND `+lookup.where+` ORDER BY `+rowLockOrder(tx.dialect, "id")+` LIMIT 1001`+lock, append([]any{workspace}, lookup.args...)...)
 			if err != nil {
@@ -789,17 +814,17 @@ func (s *SQLiteStore) UpdateIssueRecord(ctx context.Context, workspace, id strin
 		if s.BoundedMetadataEnabled() {
 			writeCtx = withIssueRecordWriteAdmission(ctx, s)
 		}
+		changed := make([]domain.Issue, 0, 1)
 		for _, issue := range metadata.Issues {
 			if !reflect.DeepEqual(previous[issue.ID], issue) {
-				if err := s.writeIssueRecordLocked(writeCtx, tx, workspace, issue, prior, metadata); err != nil {
-					return err
-				}
-				written = append(written, issue.ID)
-				if issue.ID != id && issue.Version != previous[issue.ID].Version {
-					affected = append(affected, domain.IssueVersion{ID: issue.ID, Version: issue.Version})
-				}
+				changed = append(changed, issue)
 			}
 		}
+		writer := issueRowWrite{store: s, workspace: workspace, id: id, input: input}
+		if err := writer.persistChanges(writeCtx, tx, prior, metadata, previous, changed); err != nil {
+			return err
+		}
+		written, affected = writer.written, writer.affected
 		if issueRenumbering(ctx) {
 			if err := advanceIssueNumberSequence(ctx, tx, workspace, metadata.Issues); err != nil {
 				return err

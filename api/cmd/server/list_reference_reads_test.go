@@ -37,6 +37,7 @@ func referenceIssue(i int) string { return fmt.Sprintf("reference-%05d", i) }
 
 type referenceSeedOptions struct {
 	config        *store.DatabaseConfig
+	beforeServe   func(*store.SQLiteStore)
 	issueID       func(int) string
 	editIssue     func(int, *domain.Issue, []domain.User)
 	seedWorkspace func(*domain.Bootstrap, domain.User, []string)
@@ -61,6 +62,9 @@ func seedReferenceRows(t *testing.T, issues, projects, people int, opts referenc
 		opts.issueID = referenceIssue
 	}
 	repo := openScaleServerTestStore(t, cfg)
+	if opts.beforeServe != nil {
+		opts.beforeServe(repo)
+	}
 	f := resourceAccessScaleFixture(t, repo)
 	ws, team := f.data.Workspace, f.data.Teams[0]
 	client, viewer := resourceAccessScaleJoin(t, f, "Editor", idgen.New("editor-")+"@example.test", "member", team.ID)

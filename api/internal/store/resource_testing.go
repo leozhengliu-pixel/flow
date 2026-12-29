@@ -168,6 +168,15 @@ func (s *SQLiteStore) ObserveDocumentEventWorkForTesting(documentID string) func
 	}
 }
 
+// FillDirectoryIndexForTesting reserves the remaining space before a frame is first read.
+func FillDirectoryIndexForTesting(t testing.TB) func() {
+	fill := directoryIndexLimit - directoryIndexBytes.Load()
+	if !testing.Testing() || !reserveMetadataLogicalBytes(&directoryIndexBytes, fill, directoryIndexLimit) {
+		t.Fatal("could not fill the directory index")
+	}
+	return func() { directoryIndexBytes.Add(-fill) }
+}
+
 // ObserveMetadataWorkForTesting reports snapshot requests under the budget
 // mutex, before admission. Stop observing before reading the collected counts.
 func (s *SQLiteStore) ObserveMetadataWorkForTesting(visit func(held, requested int, refused bool)) func() {

@@ -2563,6 +2563,10 @@ func appendIssueNotifications(data *domain.Bootstrap, issue domain.Issue, activi
 	// Following an issue, having created it or being mentioned in it is not
 	// access to it: people can leave its team, and it can move to another one.
 	delete(recipients, activity.Actor.ID)
+	if len(recipients) > 0 && data.HasAudience != nil {
+		*data.HasAudience = true
+		return false
+	}
 	readers := issueReaders(data, issue, slices.Sorted(maps.Keys(recipients)))
 	for recipientID, category := range recipients {
 		if !readers[recipientID] {

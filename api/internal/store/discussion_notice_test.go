@@ -468,3 +468,53 @@ func TestDiscussionNoticeMySQLPrimaryOrder(t *testing.T) {
 		})
 	}
 }
+
+// An equal stored body still needs its storage version checked after normalization.
+func TestDiscussionCreateStoredVersion(t *testing.T) {
+	f := newDiscussionWriteFixture(t)
+	for version, issue := range f.issues {
+		ops := f.operations(issue)
+		if err := f.run(t, scaleResourceOutputContext(t), issue, ops[0], true); err != nil {
+			t.Fatal(err)
+		}
+		const where = " WHERE workspace_key=? AND kind='notification' AND resource_id=?"
+		if _, err := f.db.ExecContext(t.Context(), "UPDATE workspace_content_records SET record_version=?"+where, version, f.ws, issue.ID); err != nil {
+			t.Fatal(err)
+		}
+		var before, after []byte
+		if err := f.db.QueryRowContext(t.Context(), "SELECT data FROM workspace_content_records"+where, f.ws, issue.ID).Scan(&before); err != nil {
+			t.Fatal(err)
+		}
+		op, edit := ops[1], ops[1].edit
+		op.edit = func(d *domain.Bootstrap, target domain.Issue) error {
+			if err := edit(d, target); err != nil {
+				return err
+			}
+			var notice domain.Notification
+			if err := json.Unmarshal(before, &notice); err != nil {
+				return err
+			}
+			notice.GroupKey += "\x00"
+			d.Notifications[0] = notice
+			return nil
+		}
+		var reads, writes, stored int
+		ctx := WithSQLStatementArgsObserverForTesting(scaleResourceOutputContext(t), func(q string, args []any) {
+			if strings.HasPrefix(q, contentRecordUpsertPrefix) && args[1] == "notification" {
+				writes++
+			}
+			if strings.HasSuffix(q, " FROM workspace_content_records WHERE workspace_key=? AND kind=? AND resource_id=? AND id=?") && args[len(args)-3] == "notification" {
+				reads++
+			}
+		})
+		if err := f.run(t, ctx, issue, op, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.QueryRowContext(t.Context(), "SELECT data,record_version FROM workspace_content_records"+where, f.ws, issue.ID).Scan(&after, &stored); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(before, after) || stored != 1 || writes != 1-version || reads != 2 {
+			t.Fatalf("version=%d stored=%d reads=%d writes=%d", version, stored, reads, writes)
+		}
+	}
+}
