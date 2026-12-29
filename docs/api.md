@@ -583,8 +583,21 @@ stored order. See the [history response](verification/loops-api-contract.md#agen
 
 ## Rate limits
 
-Flow uses a leaky-bucket model: each budget refills continuously at
-limit ÷ hour.
+List GETs have a separate [fixed window](configuration.md#list-read-limits).
+The default budget is 4,200,000 points per ten minutes per session or
+credential, or per address for anonymous reads. Each page costs one point
+plus its effective requested size. On a list 429, keep the rows already
+received, wait `Retry-After` seconds and retry the same cursor. The browser
+does this automatically. The TypeScript SDK exposes the following fields
+on the rate limit information.
+
+| Header on a list 429 | SDK field | Meaning |
+| --- | --- | --- |
+| `X-RateLimit-List-Limit` | `listLimit` | Points per window |
+| `X-RateLimit-List-Remaining` | `listRemaining` | Zero |
+| `X-RateLimit-List-Reset` | `listResetAt` | Window end in UTC epoch milliseconds, converted to a Date by the SDK |
+
+Hourly budgets refill continuously at the hourly limit divided by one hour.
 
 | Credential | Requests / hour | Complexity points / hour | Bucket |
 | --- | --- | --- | --- |

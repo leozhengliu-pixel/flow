@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- List reads now signal high volume in logs, metrics and workspace audits. Administrators can tune the window and thresholds in YAML or Helm.
+- List requests above the session, credential or anonymous address budget return 429 with a retry delay. Shared addresses only signal for signed-in users.
+- The browser keeps loaded rows and retries the same page after the server delay.
+- The TypeScript SDK exposes the list budget, remaining points and reset time on a 429.
+
 - REST connections return at most 100 rows and keep accepting their previous input ranges.
 - Browser sessions can still load 500 issue records per page. API keys and OAuth tokens receive up to 100.
 - Notifications, related issues, histories, drafts and the audit log use pages of up to 100 rows. The browser follows their cursors.
