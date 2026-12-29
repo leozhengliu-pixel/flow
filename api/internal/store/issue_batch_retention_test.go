@@ -3,6 +3,8 @@ package store
 import (
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -58,5 +60,50 @@ func TestIssueBatchRecipientCoverage(t *testing.T) {
 	})
 	if !errors.Is(err, ErrBoundedMetadataCoverage) {
 		t.Fatalf("recipient outside the batch inputs returned %v", err)
+	}
+}
+
+func TestIssueBatchLabelResultOwnership(t *testing.T) {
+	view := scaleHotLogoStore(t, nil)
+	labels := []domain.IssueLabel{{ID: "one"}, {ID: "two", Description: strings.Repeat("b", 1024)}}
+	for _, tc := range []struct {
+		name   string
+		second []domain.IssueLabel
+		shared bool
+	}{
+		{"shared", labels, true},
+		{"equal-copy", slices.Clone(labels), false},
+		{"longer", labels, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issues := []domain.Issue{{ID: "first", Labels: labels}, {ID: "second", Labels: tc.second}}
+			if tc.name == "longer" {
+				issues[0].Labels = labels[:1]
+			}
+			metered := slices.Clone(issues)
+			if tc.shared {
+				metered[1].Labels = nil
+			}
+			work, err := metadataAggregateNativeCost(t.Context(), reflect.ValueOf(metered), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sidecar, err := metadataAggregateNativeCost(t.Context(), reflect.ValueOf([]domain.IssueVersion(nil)), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var release func()
+			ctx := WithMetadataOutputOwner(t.Context(), func(close func()) bool { release = close; return true })
+			if err := view.KeepIssueResults(ctx, issues, nil); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := view.MetadataWorkUsedForTesting(), int(work+sidecar)+4096; got != want {
+				t.Errorf("result work %d, want %d", got, want)
+			}
+			release()
+			if view.MetadataWorkUsedForTesting() != 0 || len(issues[1].Labels) != 2 || &issues[1].Labels[0] != &tc.second[0] {
+				t.Fatal("result labels changed or work retained")
+			}
+		})
 	}
 }

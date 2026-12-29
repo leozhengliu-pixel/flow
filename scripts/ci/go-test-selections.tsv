@@ -1014,6 +1014,8 @@ dialect	./cmd/server	TestIssueBatchAccessChange
 dialect	./cmd/server	TestIssueBatchAssignmentStatements
 dialect	./cmd/server	TestIssueBatchCancelledSQL
 dialect	./cmd/server	TestIssueBatchFamilyPreferences
+dialect	./cmd/server	TestIssueBatchLabelGrowth
+dialect	./cmd/server	TestIssueBatchLabelReplacement
 dialect	./cmd/server	TestIssueBatchMergedDelivery
 dialect	./cmd/server	TestIssueBatchPeopleWork
 dialect	./cmd/server	TestIssueBootstrapBoundedRefusals

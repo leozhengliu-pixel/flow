@@ -2,12 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestIssueBatchFamilyPreferences(t *testing.T) {
@@ -118,5 +123,97 @@ func TestIssueBatchFamilyPreferences(t *testing.T) {
 				t.Fatalf("single %v batch %v want %v", single, batch, want)
 			}
 		})
+	}
+}
+
+func batchLabelFixture(t *testing.T, count, size int) (referenceFixture, []string, []string) {
+	t.Helper()
+	useProductionAggregateLookups(t)
+	labels := make([]string, size)
+	f := seedReferenceRows(t, count, 1, 3, referenceSeedOptions{
+		seedWorkspace: func(d *domain.Bootstrap, _ domain.User, _ []string) {
+			for i := range labels {
+				id := fmt.Sprintf("area-%04d", i)
+				labels[i] = id
+				d.Labels = append(d.Labels, domain.IssueLabel{ID: id, Name: id, Scope: "workspace", ResourceType: "issue"})
+			}
+		},
+	})
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = referenceIssue(i)
+	}
+	return f, ids, labels
+}
+
+func TestIssueBatchLabelGrowth(t *testing.T) {
+	const count = 128
+	f, ids, labels := batchLabelFixture(t, count, 1600)
+	update := domain.IssueUpdateInput{LabelIDs: &labels}
+	payload := &issueBatchPayload{BatchIssueUpdateInput: domain.BatchIssueUpdateInput{IssueIDs: ids, Update: update}}
+	ctx, closeReads := beginIndependentMetadataOutputReads(store.ContextWithActor(t.Context(), f.viewer))
+	defer closeReads()
+	ctx = store.ContextWithIssueBatchUpdate(store.WithIssueRecordMutations(ctx, ids...), update)
+	base := f.repository.MetadataWorkUsedForTesting()
+	observed := false
+	err := f.repository.MutateWorkspace(ctx, f.data.Workspace.URLKey, "issue.batch_updated", "issue_batch_labels", payload, func(d *domain.Bootstrap) error {
+		observed = true
+		if len(d.Issues) != count {
+			return fmt.Errorf("loaded %d issues", len(d.Issues))
+		}
+		held := 0
+		for i := range d.Issues {
+			issue := &d.Issues[i]
+			if _, err := applyUpdate(d, issue, update); err != nil {
+				return err
+			}
+			if len(issue.Labels) != len(labels) {
+				return errors.New("missing labels")
+			}
+			// Count only the distinct arrays still attached to these issues.
+			held += cap(issue.Labels) * int(reflect.TypeFor[domain.IssueLabel]().Size())
+			if charged := f.repository.MetadataWorkUsedForTesting() - base; held > charged {
+				return fmt.Errorf("after %d issues, label slots alone hold %d bytes, all work charged %d", i+1, held, charged)
+			}
+		}
+		return store.ErrNoMutation
+	})
+	if !observed && errors.Is(err, store.ErrMetadataWorkBudget) {
+		return
+	}
+	if err != nil || !observed {
+		t.Fatalf("callback reached=%t err=%v", observed, err)
+	}
+}
+
+// The response contains 81,920 label occurrences. Even the label portion
+// alone exceeds 256 MiB if charged as 128 independent copies.
+func TestIssueBatchLabelReplacement(t *testing.T) {
+	f, ids, labels := batchLabelFixture(t, 128, 640)
+	input := domain.BatchIssueUpdateInput{IssueIDs: ids, Update: domain.IssueUpdateInput{LabelIDs: &labels}}
+	w := httptest.NewRecorder()
+	f.host.Config.Handler.ServeHTTP(w, f.request(t, http.MethodPost, rowAuthorizationPath, input))
+	want := make(map[string][]string, len(ids))
+	for _, id := range ids {
+		want[id] = labels
+	}
+	checkBatchLabels(t, w, want, 2)
+	ws := f.data.Workspace.URLKey
+	for _, id := range []string{ids[0], ids[len(ids)-1]} {
+		var raw []byte
+		var activity domain.ActivityEvent
+		if err := f.db.QueryRow("SELECT data FROM workspace_content_records WHERE workspace_key=? AND kind='activity' AND resource_id=?", ws, id).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, &activity); err != nil {
+			t.Fatal(err)
+		}
+		if activity.Metadata["labels"] != strings.Join(labels, ",") || activity.Metadata["addedLabelIds"] != string(mustJSON(t, labels)) {
+			t.Fatalf("unexpected label history for %s", id)
+		}
+		row, err := f.repository.IssueRecord(t.Context(), ws, id)
+		if err != nil || row.Version != 2 || !sameStringSet(issueLabelIDs(row.Labels), labels) {
+			t.Fatalf("%s version=%d labels=%d err=%v", id, row.Version, len(row.Labels), err)
+		}
 	}
 }
