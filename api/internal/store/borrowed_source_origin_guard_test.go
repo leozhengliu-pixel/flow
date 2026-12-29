@@ -249,7 +249,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"notification_query.go":  "89bdc867d12d3b0cfa3b8c73473b3f15ef20be39d3fa04563a122af655841e96",
 		"project_detail_read.go": "11fa2c325fc413e0923e7a9bb8d0af3ce0ca01ca2ab7f2f1a3899f98030e414a",
 		// Account edits keep the existing SQL source and reject identities erased since the prior read.
-		"auth.go":                               "a602497febc64ddc55a522c1cfbe8413bcd0c72dd0e33587274f4f56a8544b38",
+		"auth.go":                               "f0302c743e21e66cb6d95998140114fc044f63b27bf743e67c5a553e6c79343d",
 		"team_default_favorites.go":             "58ac6d2528e689f5bfcd052fed47fb5145f11ea8b1529315b776397e81aa26a3",
 		"snapshot_buffers.go":                   "fbe25f3f8bb4d94d71cbb83b504021b8556ba7d904dcf67c3d14d3347cc570c0",
 		"snapshot_clone.go":                     "bcfe5ca7e770e749bddbd8969eb2efdcf3f321ebf2ed1936c617887092faf271",
@@ -307,7 +307,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// selects referenced projects from the same locked source copy, after
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
-		"record_selection.go":         "8d314a9478cfb1ce2b009bf66b319b9fb24294eb3373bd1dcc9c2733338c0be2",
+		"record_selection.go":         "e591159b05ff9592b484124546be4a61b53861e665542313d2fa02f692945551",
 		"resource_reads.go":           "301e8a9817eff89f29fb6ee74929c294856583f42c2e3f7df901338f0fef318c",
 		"issue_authorization_read.go": "efe904501fb0cf6e57a1c0eb0ffc84020cbea7abe3e78ab1281df6bd9b2eae86",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
@@ -350,7 +350,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "8f5aca8f8bd3b435343fe1e355de192fdbc22b49c11cfc3b1fd673e2c7b5e0bb",
-		"document_read.go":                 "5de722dc36c4b778ed6762411fbcddd465c0a15aa9ec3fcae3e00522dd5d283a",
+		"document_read.go":                 "fcad6a7eea5e84eda4da63cc759e5058f96c0362456136c8a2bc071da2ab9f2a",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "201322403840dcb84c362a239679c3e74dd82370cc6c505f8c3334bcb39d5a85",
@@ -393,7 +393,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// Each borrows only the request transaction through output validation.
 		// Project projection passes the directory and its reader only to the
 		// two access resolutions before rollback. Delivery still checks live SQL.
-		"resource_directory_read.go": "58ef52b9051c608650f34024a38ced8bfff019abe71c83933f286d723a19f418",
+		"resource_directory_read.go": "7e85c3cffe84347c00f57b1ee9384c142187d35c15bd039bf0cd20840f65e66b",
 		// Directory authorization shares the same SQL stamp check. It borrows
 		// only a matching installed generation, with its own projection owner.
 		"resource_policy_memo.go": "1b40039e7f201877953ec14ac8fc6245f602ea8b960162d4f22b160d856640ae",

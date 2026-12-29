@@ -107,6 +107,26 @@ func (s *SQLiteStore) BeginResourceDirectoryRead(ctx context.Context, workspace,
 	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed, resourceDirectoryDefault)
 }
 
+// BeginAuthorizedProjectConnectionRead accepts a session's collection policy
+// only as an eligibility check. The directory still resolves its own principal.
+func (s *SQLiteStore) BeginAuthorizedProjectConnectionRead(ctx context.Context, workspace, userID string, access AccessContext) (*ResourceDirectoryRead, error) {
+	if workspace == "" || userID == "" {
+		return nil, ErrAuthForbidden
+	}
+	return s.beginResourceDirectoryRead(ctx, workspace, userID, nil, "projects", nil, resourceDirectoryDefault, access)
+}
+
+func (r *ResourceDirectoryRead) projectMember(access AccessContext, userID string) bool {
+	s, p := r.owner.store, access.policy
+	return s.metadataResidency.requireCoverage && s.RecordJournalReady() &&
+		r.stamp.revision >= 0 && r.owner.source.Stamp() == r.stamp && !r.owner.source.behind.Load() &&
+		access.checkBinding(s) == nil && p.workspace == r.workspace && p.stamp == r.stamp && p.epoch == r.epoch &&
+		p.metadata.Workspace.ID == r.stamp.workspaceID && p.metadata.Workspace.URLKey == r.workspace &&
+		p.principal == userID && p.key == nil && p.pointContent == nil && p.projectRef == "" &&
+		p.metadata.ViewerRole == "member" && p.metadata.Viewer.ID == userID && p.metadata.Viewer.Active &&
+		!p.metadata.Viewer.Deleted && !p.metadata.Viewer.App && !isApplicationUserID(userID)
+}
+
 // BeginProjectConnectionRead keeps the projection's full policy for issue
 // counts when the request has no collection access yet.
 func (s *SQLiteStore) BeginProjectConnectionRead(ctx context.Context, workspace, userID string, key *domain.APIKey) (*ResourceDirectoryRead, error) {
@@ -126,7 +146,7 @@ func (s *SQLiteStore) BeginIssueLabelDirectoryRead(ctx context.Context, workspac
 	return s.beginResourceDirectoryRead(ctx, workspace, userID, key, "labels", handed, resourceDirectoryLabelPage)
 }
 
-func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap, mode resourceDirectoryMode) (_ *ResourceDirectoryRead, err error) {
+func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace, userID string, key *domain.APIKey, kind string, handed *domain.Bootstrap, mode resourceDirectoryMode, admitted ...AccessContext) (_ *ResourceDirectoryRead, err error) {
 	if !s.BoundedMetadataEnabled() {
 		return nil, ErrBoundedMetadataCoverage
 	}
@@ -147,6 +167,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		return page, nil
 	}
 	r := &ResourceDirectoryRead{owner: &ResourceRead{store: s}, nodes: map[string][]metadataLogicalNode{}, kind: kind, workspace: workspace, principal: userID != "", key: key}
+	var original *metadataLogicalSource
 	pinned := issueRecordSQLSnapshot(ctx)
 	if pinned {
 		if handed != nil || kind != "labels" && kind != "initiatives" {
@@ -173,6 +194,9 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		r.owner.source, err = installed.retainSource(ctx, installed.workspace)
 		if err != nil {
 			return nil, err
+		}
+		if len(admitted) == 1 && workspace == r.workspace && !installed.pinned && !workspaceReadPinned(ctx) && !r.owner.source.snapshotDerived {
+			original = r.owner.source
 		}
 	}
 	defer func() {
@@ -334,6 +358,9 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			if r.owner.source.Stamp().workspaceID != r.stamp.workspaceID {
 				err = ErrAuthForbidden
 			} else if kind == "projects" {
+				if original != nil && (original.Stamp() != r.stamp || original.behind.Load()) {
+					original = nil
+				}
 				// Derive the installed view when possible, keeping the raw SQL fallback.
 				err = r.owner.recoverDirectoryFields(snapshot, tx, r.workspace, r.stamp, fields, directoryProjects)
 			} else {
@@ -362,7 +389,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 		if kind == "labels" {
 			err = r.projectLabelDirectory(snapshot, userID, snapshotLabelList)
 		} else {
-			err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
+			var viewer *DocumentRead
+			if original != nil && original == r.owner.source && !r.captured && !borrowed && !relationSource && key == nil &&
+				r.Data.Workspace.URLKey == workspace && ctx.Value(collaborationProjectionCaptureKey{}) == nil && r.projectMember(admitted[0], userID) {
+				viewer = document
+				err = document.documentPrincipalWork(snapshot, r.stamp.workspaceID, userID)
+			} else {
+				err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
+			}
 			if err == nil {
 				memoContext, closeMemo := withResourcePolicyMemo(snapshot, r.owner)
 				var projection *ResourceDirectoryRead
@@ -372,7 +406,7 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 					projection = r
 				}
 				var access AccessContext
-				r.Data, access, err = s.projectDocumentRecordMetadataWithAccess(memoContext, r.workspace, userID, key, r.Data, projection, tx)
+				r.Data, access, err = s.projectDocumentRecordMetadataWithAccess(memoContext, r.workspace, userID, key, r.Data, projection, tx, viewer)
 				if mode == resourceDirectoryProjectPage && !borrowed && r.epoch != "" {
 					// The read owns the memo's policy reservation until Close.
 					r.projectAccess = access

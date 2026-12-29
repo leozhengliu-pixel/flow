@@ -228,16 +228,41 @@ func (s *SQLiteStore) projectSelectedMetadataAt(ctx context.Context, workspace, 
 }
 
 func (s *SQLiteStore) projectDocumentRecordMetadata(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap) (domain.Bootstrap, error) {
-	projected, _, err := s.projectDocumentRecordMetadataWithAccess(ctx, workspace, userID, key, data, nil, nil)
+	projected, _, err := s.projectDocumentRecordMetadataWithAccess(ctx, workspace, userID, key, data, nil, nil, nil)
 	return projected, err
 }
 
-func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, projection *ResourceDirectoryRead, reader *sqlTx) (domain.Bootstrap, AccessContext, error) {
+func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, projection *ResourceDirectoryRead, reader *sqlTx, viewer *DocumentRead) (domain.Bootstrap, AccessContext, error) {
 	before, err := s.resolveAccess(ctx, workspace, userID, key, false, nil, projection, reader)
 	if err != nil {
 		return domain.Bootstrap{}, AccessContext{}, err
 	}
-	projected, ok, err := s.projectBootstrapForUser(ctx, data, userID)
+	var narrow, ok bool
+	var projected domain.Bootstrap
+	if viewer != nil {
+		memo := resourcePolicyMemoFor(ctx, s, workspace)
+		if projection != nil && memo != nil && memo.owner == projection.owner && memo.tx == reader && projection.projectMember(before, userID) {
+			narrow, err = viewer.projectViewerWork(ctx, userID)
+		}
+		if err == nil && !narrow {
+			err = viewer.documentRosterWork(ctx, userID)
+		}
+		if err != nil {
+			return domain.Bootstrap{}, AccessContext{}, err
+		}
+	}
+	if narrow {
+		data.Viewer, data.ViewerRole = before.policy.metadata.Viewer, before.policy.metadata.ViewerRole
+		// Principal rows carry the requested ID. Projection uses stored IDs,
+		// including on databases where lookup equality is less restrictive.
+		data.TeamMembers, err = s.listTeamMembers(ctx, data.Workspace.ID, userID)
+		if err == nil {
+			data.TeamMembers = slices.DeleteFunc(data.TeamMembers, func(m domain.TeamMember) bool { return m.UserID != userID })
+			projected, ok, err = s.finishMembershipProjection(ctx, data, userID, nil)
+		}
+	} else {
+		projected, ok, err = s.projectBootstrapForUser(ctx, data, userID)
+	}
 	if err != nil {
 		return domain.Bootstrap{}, AccessContext{}, err
 	}

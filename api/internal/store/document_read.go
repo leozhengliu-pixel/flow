@@ -595,7 +595,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		err = read.documentProjectionWork(snapshot, stamp.workspaceID, userID)
 		if err == nil {
 			var access AccessContext
-			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data, nil, nil)
+			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data, nil, nil, nil)
 			if err == nil && wide {
 				read.windowPolicy = access.policy
 				err = read.documentTrash(snapshot, request)
@@ -756,19 +756,53 @@ func (r *DocumentRead) loadDocumentSummary(ctx context.Context, node metadataLog
 // the same repeatable snapshot. Installation JSON and its derived users have
 // their own reader, registered into this read's output lifetime above.
 func (r *DocumentRead) documentProjectionWork(ctx context.Context, accessWorkspaceID, userID string, actorIDs ...string) error {
-	// ResolveAccess runs before and after projection. Its principal query has
-	// an independent workspace binding and can repeat the user on each grant.
-	if err := r.documentProjectionRows(ctx,
-		[]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "t.team_id", "t.role"},
-		`FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id WHERE m.workspace_id=? AND m.user_id=?`,
-		accessWorkspaceID, userID); err != nil {
+	if err := r.documentPrincipalWork(ctx, accessWorkspaceID, userID); err != nil {
 		return err
 	}
+	return r.documentRosterWork(ctx, userID, actorIDs...)
+}
+
+func (r *DocumentRead) documentPrincipalWork(ctx context.Context, accessWorkspaceID, userID string) error {
+	// ResolveAccess runs before and after projection. Its principal query has
+	// an independent workspace binding and can repeat the user on each grant.
+	return r.documentProjectionRows(ctx,
+		[]string{"u.id", "u.email", "u.name", "u.display_name", "u.avatar_url", "u.email_verified_at", "u.active", "u.deleted_at", "m.role", "m.status", "t.team_id", "t.role"},
+		`FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id WHERE m.workspace_id=? AND m.user_id=?`,
+		accessWorkspaceID, userID)
+}
+
+func (r *DocumentRead) documentRosterWork(ctx context.Context, userID string, actorIDs ...string) error {
 	role, _, err := r.owner.store.WorkspaceRole(ctx, r.Data.Workspace.ID, userID)
 	if err != nil {
 		return err
 	}
 	return r.documentDirectoryProjectionWork(ctx, userID, role, actorIDs...)
+}
+
+// A full projection decorates every joined application, even suspended ones.
+// Decide before reserving any viewer-only rows. SQLite can also return a blob
+// as a string even when a text predicate would leave that row out.
+func (r *DocumentRead) projectViewerWork(ctx context.Context, userID string) (bool, error) {
+	workspace := r.Data.Workspace.ID
+	selection, args := taskMemberSelection(workspace, []string{userID})
+	size := r.documentProjectionQuery([]string{"team_id", "user_id", "role", "joined_at", "origin"},
+		"FROM team_memberships m WHERE workspace_id=?"+selection)
+	guard := `EXISTS (SELECT 1 FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
+		WHERE m.workspace_id=? AND SUBSTR(u.id,1,4)='app_')`
+	bindings := []any{workspace}
+	if r.owner.store.dialect == "sqlite" {
+		guard += ` OR EXISTS (SELECT 1 FROM workspace_memberships m LEFT JOIN auth_users u ON u.id=m.user_id
+			WHERE m.workspace_id=? AND (typeof(m.user_id)<>'text' OR typeof(u.id)<>'text'))
+			OR EXISTS (SELECT 1 FROM team_memberships WHERE workspace_id=? AND typeof(user_id)<>'text')`
+		bindings = append(bindings, workspace, workspace)
+	}
+	query := "SELECT row_count,byte_count,CASE WHEN " + guard + " THEN 1 ELSE 0 END FROM (" + size + ") projection_work"
+	var count, bytes int64
+	var full int
+	if err := r.owner.store.db.QueryRowContext(ctx, query, append(bindings, args...)...).Scan(&count, &bytes, &full); err != nil || full != 0 {
+		return false, err
+	}
+	return true, r.reserveDocumentProjection(ctx, count, bytes)
 }
 
 func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string, actorIDs ...string) error {
@@ -829,6 +863,10 @@ func (r *DocumentRead) admitDocumentProjection(ctx context.Context, query string
 	if err := r.owner.store.db.QueryRowContext(ctx, query, args...).Scan(&count, &size); err != nil {
 		return err
 	}
+	return r.reserveDocumentProjection(ctx, count, size)
+}
+
+func (r *DocumentRead) reserveDocumentProjection(ctx context.Context, count, size int64) error {
 	if count < 0 || size < 0 || uint64(count) > uint64(metadataWorkBytes())/4096 || uint64(size) > uint64(metadataWorkBytes())/32 {
 		return ErrMetadataWorkBudget
 	}

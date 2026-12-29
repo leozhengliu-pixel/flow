@@ -7,6 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Project connection pages can read just the signed-in member’s team memberships when the workspace copy is current.
 - Project pages read the workspace revision and permission version fewer times. SQLite and PostgreSQL can count visible issues for up to 500 projects without opening a separate transaction.
 - Replies respect thread mutes saved before the reply locks the issue.
 - Posting a comment retries when the set of unread notifications changes during the write.
