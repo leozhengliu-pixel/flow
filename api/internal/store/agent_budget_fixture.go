@@ -42,7 +42,7 @@ func (s *SQLiteStore) SeedAgentBudgetMembersForTesting(t *testing.T, workspace, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
 		clause, args := bindList("user_id", ids)
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM team_memberships WHERE workspace_id=? AND `+clause, append([]any{workspaceID}, args...)...); err != nil {
