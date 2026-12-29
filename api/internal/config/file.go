@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -65,6 +66,7 @@ type File struct {
 // set nor override them. Every new server setting goes here; the older ones
 // keep their variables. A zero value is unset (Load applies the default).
 type FileSettings struct {
+	listReads                     ListReadLimits
 	AuthorizationStatementTimeout time.Duration
 	// UploadMaxBytes is server.storage.uploadMaxBytes (Config.UploadMaxBytes).
 	UploadMaxBytes int64
@@ -80,6 +82,20 @@ type FileSettings struct {
 	DocumentTeamRestrictions    *bool
 	ProjectProgressCompaction   bool
 	telemetry                   fileTelemetry
+}
+
+type ListReadLimits struct {
+	Signal, Refusal, WindowSeconds int64
+	SignalOnly                     bool
+}
+
+func ListReads() ListReadLimits { return fileSettings().listReads.defaults() }
+
+func (l ListReadLimits) defaults() ListReadLimits {
+	l.Signal = cmp.Or(l.Signal, 1_700_000)
+	l.Refusal = cmp.Or(l.Refusal, 4_200_000)
+	l.WindowSeconds = cmp.Or(l.WindowSeconds, 600)
+	return l
 }
 
 // loadedFileSettings are the file-only settings of the file LoadFileFromArgs
@@ -203,6 +219,9 @@ func ParseFile(path string, content []byte) (*File, error) {
 	parser := fileParser{path: path, file: file, labels: labelNames{}}
 	if err := parser.section(root, "", fileSchema); err != nil {
 		return nil, err
+	}
+	if l := file.Settings.listReads.defaults(); l.Signal >= l.Refusal {
+		return nil, parser.errorf(root, "server.listReads", "signal must be below refusal")
 	}
 	if telemetry := file.Settings.telemetry; telemetry.enabled != nil && *telemetry.enabled {
 		if err := telemetry.validate(); err != nil {
@@ -421,6 +440,12 @@ func SecretEnvName(name string) bool {
 var fileSchema = map[string]*field{
 	"version": {kind: kindInt, min: 1, max: 1, limited: true},
 	"server": section(map[string]*field{
+		"listReads": section(map[string]*field{
+			"windowSeconds": fileInt(1, 86400, func(s *FileSettings, v int64) { s.listReads.WindowSeconds = v }),
+			"signal":        fileInt(1, math.MaxInt32, func(s *FileSettings, v int64) { s.listReads.Signal = v }),
+			"refusal":       fileInt(1, math.MaxInt32, func(s *FileSettings, v int64) { s.listReads.Refusal = v }),
+			"refuse":        fileBool(func(s *FileSettings, v bool) { s.listReads.SignalOnly = !v }),
+		}),
 		"httpAddr":    envString("FLOW_HTTP_ADDR"),
 		"appUrl":      {kind: kindString, env: "FLOW_APP_URL", check: httpURL},
 		"staticPath":  envString("FLOW_STATIC_PATH"),
