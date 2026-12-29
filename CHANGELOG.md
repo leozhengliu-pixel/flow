@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- In background agent chats, Undo stays with the reply that made the change, including when it resumes after approval.
+- In background agent chats, Undo stays with the reply that made the change, including when it resumes after approval. If a resumed reply can’t decode a saved change, it keeps the tool result and finishes without that Undo card.
 - Changing an issue’s status can reuse unread Inbox notifications and save them with their deliveries in batches. When memory is tight, Flow can release copies of related issues and read notifications individually.
 - Imported project and initiative updates appear newest first. If you delete the post that set the current health, Flow restores health from the newest remaining post or clears it if none remain. Deleting other posts leaves health alone.
 - On MySQL, Flow searches once per page for rule-based triage suggestions and reuses the matches to load issue details.

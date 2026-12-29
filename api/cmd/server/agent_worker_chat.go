@@ -879,10 +879,12 @@ func (d *workerChatDraft) applyStored(ctx context.Context, final bool) (waiting 
 			}
 			// Recheck a card resolved by an earlier server before advancing the reply.
 			if ref := activity.Change; ref != nil && ref.RunID != run && activity.ChangeData != nil {
-				activity.ChangeData, err = d.c.s.workerChatChange(ctx, d.c.run, ref)
-				if err != nil {
+				change, err := d.c.s.workerChatChange(ctx, d.c.run, ref)
+				if err != nil && !errors.Is(err, store.ErrStoredValueInvalid) {
 					return false, err
 				}
+				// Keep the saved tool result even when its change cannot be decoded.
+				activity.ChangeData = change
 			}
 			if cursor := d.message.WorkerCursor; cursor != nil && cursor.Run == run && cursor.Attempt < attempt && cursor.Seq != math.MaxInt64 {
 				d.c.reset(d)
