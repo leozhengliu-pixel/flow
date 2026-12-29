@@ -49,3 +49,19 @@ func (r *Redis) TakeTokens(ctx context.Context, key string, capacity float64, pe
 	}
 	return values[0] == 1, float64(values[1]) / 1000, nil
 }
+
+// CountList returns cumulative (pages, rows) pairs in key order. Both
+// counters and subjects share one cluster slot and one atomic command.
+func (r *Redis) CountList(ctx context.Context, keys []string, rows int64, _ time.Time, window time.Duration) ([]int64, error) {
+	for i, key := range keys {
+		keys[i] = r.key("bucket", "{list}:"+hash(key))
+	}
+	return r.client.Eval(ctx, `
+local counts = {}
+for _, key in ipairs(KEYS) do
+  table.insert(counts, redis.call('HINCRBY', key, 'pages', 1))
+  table.insert(counts, redis.call('HINCRBY', key, 'rows', ARGV[1]))
+  redis.call('PEXPIRE', key, ARGV[2])
+end
+return counts`, keys, rows, window.Milliseconds()).Int64Slice()
+}

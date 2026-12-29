@@ -1734,19 +1734,67 @@ These sizes apply only to authorized callers. See the
 [list inventory](list-pages.md) for input ranges and continuation fields.
 Page sizes are fixed in code. Changing an hourly budget leaves them unchanged.
 
+## List read limits
+
+Each list GET costs one point per page plus one per requested row after
+the endpoint applies its page size rules. A fixed list uses its fixed
+size, normally 100. A short or empty result costs the same as a full page.
+Writes, bootstrap, live updates and the notification badge are excluded.
+
+The server counts each session or credential and its client address in
+fixed ten-minute windows. At the signal threshold each subject emits once
+per window. A shared address can signal even when each person is below
+the threshold. Only the individual session or credential can receive a
+429 after exceeding the refusal threshold. Anonymous reads have a separate
+address budget that can also return 429. Redis coordination shares counts
+across servers. If Redis is unavailable, the server logs a warning and
+allows the list read. Without coordination each process counts locally.
+
+**Investigating a signal.** Alert on increases in
+`flow.api.list_read.signals` in the metrics export. Check the
+`list read signal` log for the subject type, pages and requested rows.
+For a workspace request, look for action `signal` on `list_read` in
+that workspace's audit log. This best-effort background entry uses the
+usual actor and IP settings. No query text or extra address is recorded.
+Check whether a scheduled sync or several users behind a proxy explain
+the volume. A signal alone does not imply that any request was refused.
+
+**Tuning.** Set these defaults in the YAML file, or use
+`config.file.server.listReads` in Helm. Apply the same values on all
+replicas and restart them. Use `refuse: false` to observe signals alone.
+Choose a window of 1–86,400 seconds and positive integer thresholds up
+to 2,147,483,647 with `signal` below `refusal`. Review the observed
+volume over the new window before enabling refusal.
+
+```yaml
+server:
+  listReads:
+    windowSeconds: 600
+    signal: 1700000
+    refusal: 4200000
+    refuse: true
+```
+
+The browser test replays 20,000 issues with simulated responses. Insights
+first requests counts (101 points), then falls back to 40 × 501 points.
+Scrolling the list requests 200 × 101 plus 101 for its group list. Ten
+tabs repeating both reads within one window cost 404,420 points across
+2,420 requests. Four times that is 1,617,680 and ten times is 4,044,200.
+The defaults round up to 1,700,000 and 4,200,000 respectively.
+
 ## API rate limits
 
 Public API requests are rate limited per credential subject with leaky
 buckets (see [api.md](api.md#rate-limits)). Buckets are kept in memory, or in
 Redis when Redis coordination is enabled so limits hold across instances.
-Browser sessions are exempt unless a session budget is set. Set
+Browser sessions have no hourly budget by default. The separate list read limits still apply. Set
 `FLOW_TRUST_PROXY_HEADERS=true` behind a trusted proxy so unauthenticated
 budgets apply per client address rather than to the proxy (see
 [HTTPS detection and trusted proxies](#https-detection-and-trusted-proxies)).
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `FLOW_API_RATE_LIMIT` | on | `off` disables API rate limiting. |
+| `FLOW_API_RATE_LIMIT` | on | `off` disables API rate limiting, including list read limits. |
 | `FLOW_API_RATE_LIMIT_API_KEY_REQUESTS` / `_COMPLEXITY` | `2500` / `3000000` | Hourly budgets per user for personal API keys. |
 | `FLOW_API_RATE_LIMIT_OAUTH_REQUESTS` / `_COMPLEXITY` | `5000` / `2000000` | Hourly budgets per user (or app user) and OAuth application. |
 | `FLOW_API_RATE_LIMIT_UNAUTHENTICATED_REQUESTS` / `_COMPLEXITY` | `600` / `100000` | Hourly budgets per client address and public route class: MCP (`/mcp`), OAuth (`/oauth/*`, `/api/oauth/token`), upload links and signed file links each keep their own bucket, so MCP retries before a client holds a token never use up the OAuth exchange that issues it. Behind a proxy, set `FLOW_TRUST_PROXY_HEADERS` and `FLOW_TRUSTED_PROXIES` so each client gets its own address. |

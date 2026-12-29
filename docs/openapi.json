@@ -4047,6 +4047,9 @@
         "summary": "GET /api/auth/providers",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -17701,6 +17704,9 @@
         "summary": "GET /api/issue-records/groups",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.\n\nFor aggregate=insightCountsV1, groupBy=none, slice and segment are required. Supply each query parameter at most once. Use archived=false (default) or archived=all. Example request\n\nGET /api/issue-records/groups?aggregate=insightCountsV1&groupBy=none&slice=status&segment=priority",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Issue groups or a complete count chart or page fallback for insightCountsV1.",
             "content": {
@@ -22079,6 +22085,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
@@ -28180,6 +28189,9 @@
         "summary": "GET /api/release-ci/releases",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -30226,6 +30238,9 @@
         "summary": "GET /api/sync/records",
         "description": "Internal route of the Flow web app and administration. It is not part of the typed public contract and may change without notice.",
         "responses": {
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "2XX": {
             "description": "Success. The response is not described by this document.",
             "content": {
@@ -38460,6 +38475,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -38956,6 +39017,52 @@
           }
         ],
         "responses": {
+          "429": {
+            "description": "List read limit exceeded.",
+            "headers": {
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-RateLimit-List-Limit": {
+                "$ref": "#/components/headers/X-RateLimit-List-Limit"
+              },
+              "X-RateLimit-List-Remaining": {
+                "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+              },
+              "X-RateLimit-List-Reset": {
+                "$ref": "#/components/headers/X-RateLimit-List-Reset"
+              }
+            },
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "schemas": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "scimType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "schemas",
+                    "status",
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
           "503": {
             "$ref": "#/components/responses/ScimUnavailable"
           },
@@ -54806,6 +54913,25 @@
         "schema": {
           "type": "integer"
         }
+      },
+      "X-RateLimit-List-Limit": {
+        "description": "List budget in pages plus requested rows per session, credential or anonymous address.",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "X-RateLimit-List-Remaining": {
+        "description": "List points remaining on refusal (zero).",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "X-RateLimit-List-Reset": {
+        "description": "End of the fixed list window in UTC epoch milliseconds.",
+        "schema": {
+          "type": "integer",
+          "format": "int64"
+        }
       }
     },
     "responses": {
@@ -54984,10 +55110,19 @@
         }
       },
       "RateLimited": {
-        "description": "RATELIMITED: a request, complexity or endpoint budget is exhausted.",
+        "description": "RATELIMITED. A list, request, complexity or endpoint budget is exhausted. Retry the same cursor after Retry-After seconds. List headers apply only to a list refusal.",
         "headers": {
           "Retry-After": {
             "$ref": "#/components/headers/Retry-After"
+          },
+          "X-RateLimit-List-Limit": {
+            "$ref": "#/components/headers/X-RateLimit-List-Limit"
+          },
+          "X-RateLimit-List-Remaining": {
+            "$ref": "#/components/headers/X-RateLimit-List-Remaining"
+          },
+          "X-RateLimit-List-Reset": {
+            "$ref": "#/components/headers/X-RateLimit-List-Reset"
           }
         },
         "content": {

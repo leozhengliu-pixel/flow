@@ -18,6 +18,7 @@ type issueReadRetryKey struct{}
 type installedAnchorKey struct{}
 
 type issueReadRetry struct {
+	listCharged    bool
 	workspaceID    string
 	anchorRetry    bool
 	projectRetried bool

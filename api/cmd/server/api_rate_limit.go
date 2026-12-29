@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	appconfig "flow/api/internal/config"
 	"flow/api/internal/domain"
 	"flow/api/internal/store"
 )
@@ -56,10 +58,12 @@ type apiRateLimitConfig struct {
 // tokenBucketBackend is satisfied by the in-memory limiter and by the Redis
 // coordinator, which shares buckets between API instances.
 type tokenBucketBackend interface {
+	CountList(context.Context, []string, int64, time.Time, time.Duration) ([]int64, error)
 	TakeTokens(ctx context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error)
 }
 
 type apiRateLimiter struct {
+	lists   appconfig.ListReadLimits
 	config  apiRateLimitConfig
 	backend tokenBucketBackend
 	now     func() time.Time
@@ -134,7 +138,7 @@ func newAPIRateLimiter(config apiRateLimitConfig, backend tokenBucketBackend) *a
 	if config.Period <= 0 {
 		config.Period = time.Hour
 	}
-	return &apiRateLimiter{config: config, backend: backend, now: time.Now}
+	return &apiRateLimiter{config: config, backend: backend, now: time.Now, lists: appconfig.ListReads()}
 }
 
 // memoryTokenBuckets is the single-instance backend. Full buckets carry no
@@ -146,6 +150,7 @@ type memoryTokenBuckets struct {
 }
 
 type memoryTokenBucket struct {
+	pages   int64
 	tokens  float64
 	updated time.Time
 	period  time.Duration
@@ -155,9 +160,8 @@ func newMemoryTokenBuckets() *memoryTokenBuckets {
 	return &memoryTokenBuckets{buckets: map[string]memoryTokenBucket{}}
 }
 
-func (m *memoryTokenBuckets) TakeTokens(_ context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error) {
+func (m *memoryTokenBuckets) lockBuckets(now time.Time) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if now.Sub(m.lastSweep) > time.Minute || len(m.buckets) > 200_000 {
 		for name, bucket := range m.buckets {
 			if now.Sub(bucket.updated) >= bucket.period {
@@ -166,6 +170,24 @@ func (m *memoryTokenBuckets) TakeTokens(_ context.Context, key string, capacity 
 		}
 		m.lastSweep = now
 	}
+}
+
+func (m *memoryTokenBuckets) CountList(_ context.Context, keys []string, rows int64, now time.Time, window time.Duration) ([]int64, error) {
+	m.lockBuckets(now)
+	defer m.mu.Unlock()
+	counts := make([]int64, 0, 2*len(keys))
+	for _, key := range keys {
+		b := m.buckets[key]
+		b.updated, b.period, b.pages, b.tokens = now, window, b.pages+1, b.tokens+float64(rows)
+		m.buckets[key] = b
+		counts = append(counts, b.pages, int64(b.tokens))
+	}
+	return counts, nil
+}
+
+func (m *memoryTokenBuckets) TakeTokens(_ context.Context, key string, capacity float64, period time.Duration, cost float64, now time.Time) (bool, float64, error) {
+	m.lockBuckets(now)
+	defer m.mu.Unlock()
 	bucket, ok := m.buckets[key]
 	if !ok {
 		bucket = memoryTokenBucket{tokens: capacity, updated: now}
@@ -470,10 +492,72 @@ func (retry *issueReadRetry) charge(w http.ResponseWriter, r *http.Request, limi
 	return retry.rate.write(w)
 }
 
+func (s *server) countList(w http.ResponseWriter, r *http.Request, workspace, kind, id string, rows int) bool {
+	l := s.apiRateLimits()
+	if l.config.Disabled || r.Method != http.MethodGet {
+		return true
+	}
+	now, limits, window := l.now(), l.lists, time.Duration(l.lists.WindowSeconds)*time.Second
+	reset := now.Truncate(window).Add(window)
+	stamp := "list:" + strconv.FormatInt(reset.UnixMilli(), 10)
+	subjects, keys := []string{"address"}, []string{stamp + ":address:" + strconv.FormatBool(id != "") + secretHash(authClientAddress(r))}
+	if id != "" {
+		subjects, keys = append(subjects, kind), append(keys, stamp+":"+kind+":"+secretHash(id))
+	}
+	counts, err := l.backend.CountList(r.Context(), keys, int64(rows), now, window)
+	if err != nil || len(counts) != 2*len(keys) {
+		slog.Warn("list read backend unavailable")
+		return true
+	}
+	for i, subject := range subjects {
+		pages, total := counts[i*2], counts[i*2+1]
+		if used := pages + total; used >= limits.Signal && used-int64(rows)-1 < limits.Signal {
+			slog.Warn("list read signal", "subject", subject, "pages", pages, "rows", total)
+			s.telemetry.RecordListReadSignal()
+			if path, ok := strings.CutPrefix(r.URL.Path, "/api/workspaces/"); ok {
+				workspace, _, _ = strings.Cut(path, "/")
+			}
+			if id != "" && workspace != "" && s.store != nil && (!accountScopedPath(r) || accountWorkspacePath(r)) {
+				details, _ := store.AuditRequestFrom(r.Context())
+				entry := newAuditEntry(authUser(r), "signal", "list_read", subject, map[string]any{"subject": subject, "pages": pages, "rows": total})
+				s.goBackground(func(ctx context.Context) { s.recordAudit(store.WithAuditRequest(ctx, details), workspace, entry) })
+			}
+		}
+	}
+	// The last pair belongs to the credential, or to the address for anonymous reads.
+	if limits.SignalOnly || counts[len(counts)-2]+counts[len(counts)-1] <= limits.Refusal {
+		return true
+	}
+	w.Header().Set("X-RateLimit-List-Limit", strconv.FormatInt(limits.Refusal, 10))
+	w.Header().Set("X-RateLimit-List-Remaining", "0")
+	w.Header().Set("X-RateLimit-List-Reset", strconv.FormatInt(reset.UnixMilli(), 10))
+	w.Header().Add("Access-Control-Expose-Headers", "X-RateLimit-List-Limit, X-RateLimit-List-Remaining, X-RateLimit-List-Reset, Retry-After")
+	w.Header().Set("Retry-After", strconv.FormatInt(reset.Unix()-now.Unix(), 10))
+	write, code := writeAPIError, apiErrorRateLimited
+	if kind == "scim" {
+		write, code = writeSCIMError, ""
+	}
+	write(w, http.StatusTooManyRequests, code, "List read limit exceeded")
+	return false
+}
+
 // limitAuthenticatedAPI runs after authentication so the bucket belongs to
 // the resolved user or application rather than to an individual token.
 func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subject, ok := subjectForAuthenticatedRequest(r)
+		installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry)
+		if r.Method == http.MethodGet && !(r.URL.Path == "/api/notifications" && r.URL.RawQuery == "limit=1") {
+			outer, _ := r.Context().Value(readRateRetryKey{r.URL}).(*issueReadRetry)
+			if retry, rows := cmp.Or(outer, installed, new(issueReadRetry)), listReadRows(r); rows > 0 && !retry.listCharged {
+				retry.listCharged = true
+				credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+				key, _ := r.Context().Value(apiKeyContextKey{}).(domain.APIKey)
+				if !s.countList(w, r, workspaceKey(r), string(subject.Category), cmp.Or(key.ID, credential.sessionToken), rows) {
+					return
+				}
+			}
+		}
 		if s.authDisabled || r.Context().Value(readRateChargedKey{}) != nil || r.Method == http.MethodOptions || r.URL.Path == "/api/health" || !apiRateLimitedRoute(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
@@ -484,7 +568,6 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 			return
 		}
 		limiter := s.apiRateLimits()
-		subject, ok := subjectForAuthenticatedRequest(r)
 		if !ok {
 			subject, ok = subjectForPublicRequest(r)
 		}
@@ -500,7 +583,7 @@ func (s *server) limitAuthenticatedAPI(next http.Handler) http.Handler {
 			if !restart.rate.write(w) {
 				return
 			}
-		} else if installed, _ := r.Context().Value(installedReadKey{}).(*issueReadRetry); installed != nil {
+		} else if installed != nil {
 			if !installed.charge(w, r, limiter, subject) {
 				return
 			}

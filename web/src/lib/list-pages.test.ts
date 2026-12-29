@@ -16,3 +16,35 @@ it('fills a 250 issue picker across shorter pages', async () => {
   expect(String(send.mock.calls[2][0])).toContain('limit=50')
   expect(String(send.mock.calls[2][0])).toContain('cursor=second')
 })
+
+it('counts full Insights and list reads for ten cold tabs at 20,000 issues', async () => {
+  const { readInsightPages } = await import('../components/issue-explorer/use-insight-source')
+  const { listInsightCounts, listIssueRecordGroups } = await import('./api')
+  const totals = new Map<number, number>()
+  const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    const { pathname, searchParams } = new URL(String(url), location.href)
+    if (searchParams.get('aggregate') === 'insightCountsV1') return Response.json({ kind: 'insightCountsV1', complete: false, fallback: 'pages' })
+    if (pathname.endsWith('/groups')) return Response.json({ groups: [{ value: 'all', count: 20000 }] })
+    const start = Number(searchParams.get('cursor'))
+    const size = Number(searchParams.get('limit'))
+    if (size !== 100 && size !== 500) throw new Error('unexpected page size')
+    totals.set(size, (totals.get(size) ?? 0) + 1)
+    return Response.json({ items: rows(start, size), hasMore: start + size < 20000, nextCursor: String(start + size) })
+  })
+  for (let tab = 0; tab < 10; tab++) {
+    const signal = new AbortController().signal
+    expect(await listInsightCounts({}, { slice: 'status', segment: 'none' }, signal, 'ws')).toMatchObject({ fallback: 'pages' })
+    expect((await readInsightPages({}, signal, 'ws')).items).toHaveLength(20000)
+    await listIssueRecordGroups({ groupBy: 'none' }, signal, 'ws')
+    let cursor: string | undefined
+    let count = 0
+    do {
+      const result = await listIssueRecords({ limit: 100, cursor, includeTotal: false }, signal, 'ws')
+      count += result.items.length
+      cursor = result.hasMore ? result.nextCursor : undefined
+    } while (cursor)
+    expect(count).toBe(20000)
+  }
+  expect(totals).toEqual(new Map([[500, 400], [100, 2000]]))
+  expect(send).toHaveBeenCalledTimes(2420)
+})

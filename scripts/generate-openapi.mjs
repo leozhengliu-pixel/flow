@@ -309,6 +309,25 @@ const scimErrorContent = { 'application/scim+json': { schema: { type: 'object', 
 }, required: ['schemas', 'status', 'detail'] } } }
 const scopes = contract.scopes
 
+// A list refusal has its own window, independent of the hourly headers.
+const listDefinitions = {}
+const listHeaders = { ...retryHeaders }
+for (const [field, meaning] of Object.entries({
+  Limit: 'List budget in pages plus requested rows per session, credential or anonymous address.',
+  Remaining: 'List points remaining on refusal (zero).',
+  Reset: 'End of the fixed list window in UTC epoch milliseconds.',
+})) {
+  const name = 'X-RateLimit-List-' + field
+  listDefinitions[name] = rateLimitHeader(meaning, field === 'Reset' ? 'int64' : undefined)
+  listHeaders[name] = { $ref: '#/components/headers/' + name }
+}
+for (const resource of ['Users', 'Groups']) {
+  paths['/scim/v2/{workspace}/' + resource].get.responses[429] = { description: 'List read limit exceeded.', headers: listHeaders, content: scimErrorContent }
+}
+for (const path of ['issue-records/groups', 'notifications', 'release-ci/releases', 'auth/providers', 'sync/records']) {
+  paths['/api/' + path].get.responses[429] = { $ref: '#/components/responses/RateLimited' }
+}
+
 const document = {
   openapi: '3.1.0',
   info: {
@@ -363,6 +382,7 @@ const document = {
       'X-RateLimit-Complexity-Remaining': rateLimitHeader('Complexity points left in the bucket.'),
       'X-RateLimit-Complexity-Reset': rateLimitHeader('When the complexity bucket is full again (UTC epoch milliseconds).', 'int64'),
       'Retry-After': rateLimitHeader('Seconds to wait before retrying.'),
+      ...listDefinitions,
     },
     responses: {
       Error: errorResponseFor('Error envelope.'),
@@ -375,7 +395,7 @@ const document = {
       Forbidden: errorResponseFor('FORBIDDEN or FEATURE_NOT_ACCESSIBLE: the caller may not access this resource.'),
       NotFound: errorResponseFor('NOT_FOUND: the resource does not exist or is not visible to the caller.'),
       Unavailable: errorResponseFor('UNAVAILABLE. Retry-After gives the delay for a temporary refusal. With code write_unconfirmed the header is absent and the write may have committed. Check the resource before retrying.', retryHeaders),
-      RateLimited: errorResponseFor('RATELIMITED: a request, complexity or endpoint budget is exhausted.', retryHeaders),
+      RateLimited: errorResponseFor('RATELIMITED. A list, request, complexity or endpoint budget is exhausted. Retry the same cursor after Retry-After seconds. List headers apply only to a list refusal.', listHeaders),
     },
     securitySchemes: {
       sessionCookie: { type: 'apiKey', in: 'cookie', name: 'flow_clone_session', description: 'First-party browser session (send X-Workspace-Key).' },
