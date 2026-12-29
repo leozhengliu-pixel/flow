@@ -8,7 +8,7 @@ import { fetchInboxNotifications, listIssueRecords } from '@/lib/api'
 import { INBOX_ACTIVITY_EVENT, INBOX_STATE_EVENT, accessReadWindow, inboxAccessChanged, inboxUnread, type InboxStateActivity } from '@/lib/inbox-unread'
 import type { Issue, Notification, RealtimeEvent } from '@/types/flow'
 
-/** Notifications per page (the server caps a page at 500). */
+/** Notifications per page. */
 export const INBOX_PAGE_SIZE = 50
 const PAGE_ALLOWANCE = 5
 const MAX_RELOAD = 500
@@ -80,6 +80,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
       const requested = Math.max(INBOX_PAGE_SIZE, pageRef.current.scope === targetScope ? pageRef.current.items.length : 0)
       const recipientOverlay = inboxUnread.overlayEnabled(workspaceKey)
       const target = recipientOverlay ? requested : Math.min(MAX_RELOAD, requested)
+      const fillWindow = recipientOverlay || target > 100
       const items: Notification[] = []
       let cursor: string | undefined
       let hasMore = false
@@ -96,7 +97,7 @@ export function usePagedInbox({ enabled, workspaceKey, viewerId = '', live, load
         if (!result.nextCursor || cursor === result.nextCursor) hasMore = false
         cursor = result.nextCursor
         if (!result.notifications?.length && ++empty === PAGE_ALLOWANCE) break
-      } while (hasMore && cursor && (recipientOverlay ? items.length < target : !items.length))
+      } while (hasMore && cursor && (fillWindow ? items.length < target : !items.length))
       if (run !== generation.current || scopeRef.current !== targetScope) return
       const id = link.scope === targetScope && hasMore ? link.id : undefined
       if (id && active.current === id && !items.some(item => item.id === id)) {

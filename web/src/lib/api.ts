@@ -1,3 +1,4 @@
+import { readHistory } from "./history-page";
 import { localDay } from '@/lib/calendar-day'
 import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
@@ -579,7 +580,28 @@ export function listIssueRecords(filters: IssueQueryInput = {}, signal?: AbortSi
     if (value === undefined) continue
     params.set(key, key === 'filter' || key === 'groupCases' ? JSON.stringify(value) : Array.isArray(value) ? value.join(',') : String(value))
   }
-  const page = request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspaceKey ? { headers: { 'X-Workspace-Key': workspaceKey } } : {}) })
+  const workspace = workspaceKey || currentWorkspaceKey()
+  const read = () => request<IssueQueryPage>(`/api/issue-records?${params}`, { signal, ...(workspace ? { headers: { 'X-Workspace-Key': workspace } } : {}) })
+  const page = read()
+  // Pickers and ID refreshes consume one window. Detailed queries manage their own cursors.
+  const target = Math.min(filters.limit ?? 0, 500)
+  if (target > 100 && !filters.cursor && !filters.includeStatusHistory && !filters.includeViewerActivity && !filters.nested) {
+    return page.then(async result => {
+      const seen = new Set<string>()
+      while (result.hasMore && result.items.length < target) {
+        const cursor = result.nextCursor
+        if (!cursor || seen.has(cursor)) throw new Error('Invalid issue cursor')
+        seen.add(cursor)
+        params.set('cursor', cursor)
+        params.set('limit', String(target - result.items.length))
+        const more = await read()
+        result.items.push(...more.items)
+        result.nextCursor = more.nextCursor
+        result.hasMore = more.hasMore
+      }
+      return result
+    })
+  }
   if (!filters.includeViewerActivity) return page
   return page.then(result => {
     const decorate = (issue: Issue) => ({ ...issue, myActivityAt: result.viewerActivity?.[issue.id] })
@@ -641,7 +663,7 @@ export function fetchIssueHistory(id: string, signal?: AbortSignal, cursors?: { 
   })
 }
 export function fetchIssueRelated(id: string, signal?: AbortSignal): Promise<Issue[]> {
-  return request(`/api/issue-records/${encodeURIComponent(id)}/related`,{signal})
+  return readArrayPages<Issue>(`/api/issue-records/${encodeURIComponent(id)}/related`, currentWorkspaceKey(), signal)
 }
 export type SimilarIssueMatch = { issue: Issue; score: number; possibleDuplicate: boolean; matchedTerms: string[] }
 /** Server-ranked similar issues (TF-IDF over title and description, synonym-aware, workspace-wide). */
@@ -1549,18 +1571,25 @@ export function disconnectIntegrationConnection(
   return request(`/api/integrations/${provider}/${id}`, { method: "DELETE" });
 }
 export async function listReviews(workspaceKey = currentWorkspaceKey()): Promise<CodeReview[]> {
-  const reviews: CodeReview[] = [];
+  return readArrayPages<CodeReview>("/api/reviews", workspaceKey);
+}
+
+async function readArrayPages<T>(url: string, workspaceKey: string, signal?: AbortSignal): Promise<T[]> {
+  const items: T[] = [];
+  const seen = new Set<string>();
   const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
   let cursor: string | null = null;
   do {
-    const path: string = cursor ? `/api/reviews?cursor=${encodeURIComponent(cursor)}` : "/api/reviews";
-    const page = await request<CodeReview[]>(path, {
-      headers,
-      onResponse: (response) => { cursor = response.headers.get("X-Next-Cursor"); },
+    const path: string = cursor ? `${url}?cursor=${encodeURIComponent(cursor)}` : url;
+    const page = await request<T[]>(path, {
+      headers, signal,
+      onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
     });
-    reviews.push(...page);
+    if (cursor && seen.has(cursor)) throw new Error("Repeated page cursor");
+    if (cursor) seen.add(cursor);
+    items.push(...page);
   } while (cursor);
-  return reviews;
+  return items;
 }
 export function getReview(id: string): Promise<CodeReview> {
   return request(`/api/reviews/${id}`);
@@ -2081,7 +2110,7 @@ export function deleteDocument(id: string, workspace?: string): Promise<void> {
 }
 /** A document's versions with their bodies (newest first; documents keep at most 100). */
 export function fetchDocumentRevisions(id: string, signal?: AbortSignal): Promise<DocumentRevision[]> {
-  return request<{ nodes: DocumentRevision[] }>(`/api/documents/${encodeURIComponent(id)}/history?limit=200`, { signal }).then(page => page.nodes ?? []);
+  return readHistory<DocumentRevision>(`/api/documents/${encodeURIComponent(id)}/history?limit=200`, signal).then(page => page.nodes ?? []);
 }
 export function restoreDocumentRevision(
   id: string,
@@ -2631,7 +2660,7 @@ export function listProjectRelations(
 export function listProjectHistory(
   id: string,
 ): Promise<PageResult<import("@/types/flow").AuditLogEntry>> {
-  return request(`/api/projects/${encodeURIComponent(id)}/history?limit=200`);
+  return readHistory<import("@/types/flow").AuditLogEntry>(`/api/projects/${encodeURIComponent(id)}/history?limit=200`);
 }
 export function createProjectRelation(
   id: string,
@@ -2650,7 +2679,7 @@ export function deleteProjectRelation(
 export function listInitiativeHistory(
   id: string,
 ): Promise<PageResult<import("@/types/flow").AuditLogEntry>> {
-  return request(`/api/initiatives/${encodeURIComponent(id)}/history?limit=200`);
+  return readHistory<import("@/types/flow").AuditLogEntry>(`/api/initiatives/${encodeURIComponent(id)}/history?limit=200`);
 }
 export function listInitiativeRelations(
   id: string,
@@ -3392,8 +3421,21 @@ export function replyToLoopRun(
   return request(`/api/loops/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/replies`, jsonRequest("POST", payload));
 }
 /** The workspace audit log (admins), for refreshing the audit log page without a bootstrap reload. */
-export function listAuditLog(): Promise<import("@/types/flow").AuditLogEntry[]> {
-  return request("/api/workspace/audit-log");
+export async function listAuditLog(): Promise<import("@/types/flow").AuditLogEntry[]> {
+  const entries: import("@/types/flow").AuditLogEntry[] = [];
+  const headers = { "X-Workspace-Key": currentWorkspaceKey() };
+  const query = new URLSearchParams({ first: "100" });
+  const seen = new Set<string>();
+  do {
+    const { nodes, pageInfo } = await request<{ nodes: typeof entries; pageInfo: { hasNextPage: boolean; endCursor?: string } }>(`/api/workspace/audit-log?${query}`, { headers });
+    entries.push(...nodes);
+    if (!pageInfo.hasNextPage) break;
+    const cursor = pageInfo.endCursor;
+    if (!cursor || seen.has(cursor)) throw new Error("Invalid audit cursor");
+    seen.add(cursor);
+    query.set("after", cursor);
+  } while (entries.length < 1000);
+  return entries;
 }
 /** Uploads a file for the "Ask Flow to build the loop" prompt (sent as `attachmentIds` on create). */
 export function uploadLoopAttachment(file: File): Promise<LoopAttachment> {
