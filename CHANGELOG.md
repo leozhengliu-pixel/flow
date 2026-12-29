@@ -7,7 +7,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
-- Review attachments upload only while you stay signed in to the same workspace.
+- Signing out or switching workspaces stops the next review attachment upload or team member batch. Flow also checks the session and workspace between steps when pinning a new team document, changing email or automation settings, converting labels and groups, moving a skill, setting up or reconnecting a connector, revoking app access or registering a passkey.
 - Signing out stops queued issue edits, status moves and follow-up writes for document links, loop drafts, connection setup and replies. Discard all keeps loop deletions in the original workspace.
 - If Flow refuses a new message before the reply starts, its text reappears unless you’re editing another message.
 - Before the reply starts, a failed send or a click on Stop leaves your edit in place. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
