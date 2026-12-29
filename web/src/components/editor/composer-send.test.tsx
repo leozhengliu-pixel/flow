@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import * as toolbar from '@/components/issue/editor/selection-toolbar'
@@ -28,6 +28,19 @@ const renderComposer = (props: Parameters<typeof Composer>[0]) => render(<I18nPr
 const box = () => screen.findByRole('textbox', { name: 'Leave a comment…' })
 
 describe('sending a comment', () => {
+  it('keeps a comment draft on Escape and Enter during composition', async () => {
+    const onCancel = vi.fn(), onSubmit = vi.fn()
+    renderComposer({ initialValue: '你好', onCancel, onSubmit })
+    const input = await box()
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
+    expect(onCancel).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(input).toHaveTextContent('你好')
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledOnce()
+  })
+
   it('keeps the selection toolbar mounted without rendering it for plain typing', async () => {
     const renders = vi.spyOn(toolbar, 'SelectionToolbar')
     try {

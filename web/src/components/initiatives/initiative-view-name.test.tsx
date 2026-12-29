@@ -28,13 +28,13 @@ it('refreshes the untouched initiative view name and saves continued typing', as
   await waitFor(() => expect(save).toHaveBeenCalledWith(data.savedViews[0].id, expect.objectContaining({ name: 'Again here' })))
 })
 
-function viewEditor() {
+function viewEditor(route: Partial<Parameters<typeof InitiativeDetailPage>[0]> = {}) {
   const data = mentionFixture({ projectTemplates: [] }), user = userEvent.setup()
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const save = vi.fn().mockResolvedValue(undefined)
-  const page = (name: string, description = 'Old', color = '#123456', id = data.savedViews[0].id) => {
+  const page = (name: string, description = 'Old', color = '#123456', id = data.savedViews[0].id, copies: typeof data.savedViews = []) => {
     const savedViews = !name ? [] : [{ ...data.savedViews[0], id, name, description, color, resource: 'initiativeProjects', filters: [{ field: 'initiative', operator: 'is', values: [initiative.id] }] }]
-    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews, onUpdateSavedView: save } as unknown as Parameters<typeof InitiativeDetailPage>[0]
+    const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'overview', savedViews: [...savedViews, ...copies], onUpdateSavedView: save, ...route } as unknown as Parameters<typeof InitiativeDetailPage>[0]
     return <MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>
   }
   const { rerender } = render(page('Original'))
@@ -144,16 +144,32 @@ it('keeps the initiative view open on Escape during composition', async ({ onTes
   expect(save).not.toHaveBeenCalled()
 })
 
-function newViewEditor() {
+function newViewEditor(nameLabel = 'All projects') {
   const data = mentionFixture({ projectTemplates: [] })
   const initiative = { ...data.initiatives[0], notificationRules: {}, updateSchedule: { cadence: 'none' } }
   const cancel = vi.fn(), create = vi.fn(), open = vi.fn()
   const props = { ...data, data, initiative, initiativeUpdates: [], tab: 'new', onTabChange: cancel,
     onOpenView: open, onCreateSavedView: create } as unknown as Parameters<typeof InitiativeDetailPage>[0]
   const { unmount } = render(<MentionShell data={data}><InitiativeDetailPage {...props}/></MentionShell>)
-  Object.assign(document.querySelector('.li-roadmap')!, { scrollTo: vi.fn() })
-  return { unmount, name: screen.getByLabelText('All projects'), cancel, create, open, data }
+  const roadmap = Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
+  return { unmount, name: screen.getByLabelText(nameLabel), cancel, create, open, data, roadmap }
 }
+
+it('centers the Chinese initiative timeline from both Today buttons', async ({ onTestFinished }) => {
+  stubEditorEnvironment()
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => { vi.unstubAllGlobals(); localStorage.removeItem('flow:locale') })
+  const { roadmap } = newViewEditor('所有项目')
+  await act(async () => { await new Promise(requestAnimationFrame) })
+  roadmap.scrollTo.mockClear()
+  fireEvent.click(screen.getByRole('button', { name: '将时间线居中到今天' }))
+  expect(roadmap.scrollTo).toHaveBeenCalledOnce()
+  const [target] = roadmap.scrollTo.mock.calls[0]
+  roadmap.scrollTo.mockClear()
+  fireEvent.scroll(roadmap, { target: { scrollLeft: 100 } })
+  fireEvent.click(screen.getByRole('button', { name: '今天' }))
+  expect(roadmap.scrollTo).toHaveBeenCalledExactlyOnceWith(target)
+})
 
 it('ignores Enter and Escape during composition in a new initiative view', ({ onTestFinished }) => {
   stubEditorEnvironment()
@@ -227,6 +243,55 @@ it.for([true, false])('keeps initiative fields read only during save, rename %s'
   expect(description).not.toHaveAttribute('readonly')
   expect(save).toHaveBeenCalledOnce()
   expect(save.mock.calls[0].at(-1)).toMatchObject({ name: 'First' })
+})
+
+it.for(['new', 'view'] as const)('keeps the next initiative %s open after a late duplicate', async (tab, { onTestFinished }) => {
+  stubEditorEnvironment()
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  let finish!: () => void
+  const route = {
+    tab: 'view' as 'view' | 'new', viewId: 'first', onOpenView: vi.fn(),
+    onCreateSavedView: vi.fn(),
+  }
+  const { page, rerender, user, data, save } = viewEditor(route)
+  route.onCreateSavedView.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve(copy) }))
+  rerender(page('Original', undefined, undefined, 'first'))
+  Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
+  fireEvent.contextMenu(screen.getByRole('link', { name: 'Original' }), { clientX: 40, clientY: 40 })
+  await user.click(await screen.findByRole('menuitem', { name: /Duplicate…/ }))
+  expect(route.onCreateSavedView).toHaveBeenCalledOnce()
+  const copy = { ...data.savedViews[0], ...route.onCreateSavedView.mock.calls[0][0], id: 'copy' }
+  route.tab = tab
+  route.viewId = 'second'
+  rerender(page('Next', undefined, undefined, 'second'))
+  Object.assign(document.querySelector<HTMLElement>('.li-roadmap')!, { scrollTo: vi.fn() })
+  if (tab === 'new') await user.type(screen.getByLabelText('All projects'), 'Latest')
+  let complete!: () => void
+  if (tab === 'view') {
+    save.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve }))
+    await user.click(screen.getByRole('button', { name: 'Add filter' }))
+    const input = await screen.findByLabelText('Filter projects')
+    await user.click(input)
+    await user.paste('Latest')
+    expect(save).toHaveBeenCalledOnce()
+  }
+  await act(async () => finish())
+  rerender(page('Next', undefined, undefined, 'second', [copy]))
+  if (tab === 'new') {
+    expect(screen.getByLabelText('All projects')).toHaveValue('Latest')
+    expect(screen.getByLabelText('All projects')).toHaveFocus()
+  } else {
+    expect(screen.getByRole('link', { name: 'Next', hidden: true })).toHaveAttribute('aria-current', 'page')
+    expect(save).toHaveBeenCalledOnce()
+    const input = screen.getByLabelText('Filter projects')
+    expect(input).toHaveFocus()
+    expect(input).toHaveValue('Latest')
+    await user.keyboard('x')
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1]).toMatchObject(['second', { display: { query: 'Latestx' } }])
+    await act(async () => complete())
+  }
+  expect(route.onOpenView).not.toHaveBeenCalled()
 })
 
 it('leaves the new initiative view in place when an earlier create succeeds', async ({ onTestFinished }) => {

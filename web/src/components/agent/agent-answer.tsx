@@ -124,7 +124,7 @@ function AgentReferencedCard({ data, reference }: { data: BootstrapData; referen
       <AppLink className={styles.referenceCard} data-agent-entity={state.entity.kind} data-i18n-ignore href={agentEntityHref(data, state.entity)}>
         <span className={styles.referenceCardTitle}>{parts.icon}<span>{parts.title}</span></span>
         <span className={styles.referenceCardMeta}>
-          {project && <span className={styles.referenceCardRow}><ProjectIcon size={16} style={{ color: project.color }}/>{project.name}</span>}
+          {project && <span className={styles.referenceCardRow} data-i18n-ignore><ProjectIcon size={16} style={{ color: project.color }}/>{project.name}</span>}
           {owner && <span className={styles.referenceCardRow}><UserAvatar avatarUrl={owner.avatarUrl} className={styles.referenceAvatar} name={owner.displayName || owner.name} userId={owner.id}/>{owner.displayName || owner.name}</span>}
           <span className={styles.referenceCardRow}><CalendarIcon className={styles.dim} size={16} variant="start"/>{parts.detail}</span>
         </span>

@@ -51,11 +51,11 @@ export function estimateValues(settings: EstimateScaleSettings | undefined): num
 }
 
 /** "(0, 1, 2, 4, 8, 16 Points)"-style summary shown next to a scale name. */
-export function estimateScaleDetails(type: EstimateType, allowZero = false, extended = false): string {
+export function estimateScaleDetails(type: EstimateType, allowZero = false, extended = false, t: (source: string) => string = (source) => source): string {
   if (type === "notUsed") return "";
   const values = estimateValues({ estimateType: type, estimateAllowZero: allowZero, estimateExtended: extended });
   if (type === "tShirt") return `(${values.map((value) => T_SHIRT_LABELS[value]).join(", ")})`;
-  return `(${values.join(", ")} Points)`;
+  return t("({points} Points)").replace("{points}", () => values.join(", "));
 }
 
 export function estimateLabel(value: number | undefined, type: EstimateType): string {

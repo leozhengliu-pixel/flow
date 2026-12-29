@@ -1,4 +1,4 @@
-import { RowMenuContext, useReloadMenus } from '@/components/property/use-property-command'
+import { RowMenuContext, type RowMenuMoves, useReloadMenus } from '@/components/property/use-property-command'
 import { onlyRemoteListIssues } from '@/store/apply-realtime-patch'
 import { confirmedIssueChoices, useLabelPreview } from '@/lib/issue-label-choices'
 import { accessReadWindow } from '@/lib/inbox-unread'
@@ -20,7 +20,7 @@ import { issuePageHierarchy, nestedIssuePage, nestedPageLines, offsetIndex, type
 import { readIssueHierarchy } from '@/hooks/use-scoped-issue-records'
 import { stripDeletedIssueLabels } from '@/lib/issue-detail-cache'
 import { teamEquivalentState } from '@/lib/team-workflow'
-import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
+import { focusGroupDescriptor, groupDescriptors, groupMoveUpdate, groupSummaries, issueGroupLabel, PRIORITY_LABELS, type IssueGroupSummary } from './issue-grouping'
 import { pagedGroupFilter, pagedGroupId, pagedGroupQuery, pagedGroupValue, pagedStatusGroups, sortPagedGroups } from './paged-issue-groups'
 import { issueListState, pagedIssueListSignature, retainIssueList, trimPagedIssueListCache, type IssueListGroup } from './paged-issue-list-cache'
 import { ISSUE_QUERY_INVALIDATED, ISSUE_SELECTION_VERSIONS, issueMayMatchQuery, queryUsesLabels, type IssueQueryInvalidation } from './paged-issue-invalidation'
@@ -937,11 +937,11 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
       }
       const options = rowProps.propertyOptions ?? { status: [], priority: [], assignee: [], dueDate: [], labels: [], project: [] }
       return <BoardPickerProvider value={options}><div className={boardStyles.board} role="list" aria-label={translate('Issue board')} data-dragging={Boolean(dragging)}>
-        {visibleBoardGroups.map(group => {
+        {visibleBoardGroups.map((group, index) => {
           const groupData = descriptor(group)
-          const columnLabel = groupData.translatableLabel ? translate(groupData.label) : groupData.label
-          return <VisibleIssueColumn key={group.value} label={columnLabel}>
-          <IssueBoardGroupHeader group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
+          const titleId = `${id}-column-${index}`
+          return <VisibleIssueColumn key={group.value} titleId={titleId} label={issueGroupLabel(groupData, translate)} generated={groupData.translatableLabel}>
+          <IssueBoardGroupHeader titleId={titleId} group={groupData} estimateSum={boardPoints?.[group.value]} onCreateIssue={onCreateIssue} onHideGroup={onHideGroup} onSelectAll={rowProps.onSelectIssue ? () => void selectGroup(group) : undefined}/>
           <div className={boardStyles.cards} data-virtualized={group.count > 0 || undefined} style={{ display: 'flex', flexDirection: 'column' }} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); drop(group) }}>
             {group.count > 0 && <Virtuoso className={boardStyles.virtualCards} style={{ flex: '1 1 auto', minHeight: 120 }} totalCount={group.loaded + (group.hasMore ? 1 : 0)} defaultItemHeight={120} initialItemCount={group.loaded || group.hasMore ? 1 : 0} context={revision} increaseViewportBy={240} computeItemKey={index => itemKey(group.value, index)} itemContent={index => {
               const pageIndex = cache.pageAt(group.value, index), page = cache.get(group.value, pageIndex), issue = page?.items[index - cache.start(group.value, pageIndex)]
@@ -949,7 +949,7 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
               const items = issuePageHierarchy(page!), row = rowFor(issue, items)
               const inputs = [issue, issue.parentId || issue.subIssueIds?.length ? items : undefined, ...dependencies]
               const open = (id: string) => openPageIssue(id, page!, group, visibleBoardGroups.filter(item => item.count > 0))
-              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><RowMenuContext value={{ id: JSON.stringify([group.value, issue.id]), moves: menus }}><PagedCard inputs={inputs} issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></RowMenuContext></div>
+              return <div className={boardStyles.pagedCard}><StalePageProbe id={issue.id} mounted={mounted} stale={staleKeys.current.has(cache.key(group.value, pageIndex))} revision={revision} run={() => revalidate(group.value, pageIndex)}/><PagedCard menuId={JSON.stringify([group.value, issue.id])} menuMoves={menus} inputs={inputs} issue={row} properties={rowProps.displayProperties ?? new Set(['id','status','priority','assignee'])} propertyOptions={options} selected={Boolean(rowProps.selectedIds?.has(issue.id))} dragging={dragging?.issue.id === issue.id} dropBefore={false} onDragStart={() => setDragging({ issue, group: group.value })} onDragEnd={() => setDragging(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); event.stopPropagation(); drop(group, issue) }} onOpen={() => open(issue.id)} onOpenSubIssue={child => open(child.id)} onPropertyChange={(property, value) => rowProps.onPropertyChange?.(row, property, value)} onSelect={(selected, range) => rowProps.onSelectIssue?.(issue.id, selected, range)}/></div>
             }}/>}
             <button className={boardStyles.addIssue} data-board-add-issue type="button" onClick={() => onCreateIssue?.(groupData)}><span className={boardStyles.desktopIcon}><Plus size={14}/></span><span className={boardStyles.phoneIcon}><BoardPlusIcon size={16}/></span>{translate('Add new issue')}</button>
           </div>
@@ -991,17 +991,23 @@ export function PagedIssueList({ data, query: listQuery, queryAtOpen, collapsedG
   return <LastContent key={authority + (hideGroupHeaders ? 'flat' : 'grouped')} content={loading ? null : renderList()} loading={loading} epoch={lastContentEpoch}/>
 }
 
-function PagedCard({ inputs, ...props }: React.ComponentProps<typeof IssueBoardCard> & { inputs: unknown[] }) {
+function PagedCard({ inputs, menuId, menuMoves, ...props }: React.ComponentProps<typeof IssueBoardCard> & {
+  inputs: unknown[]
+  menuId: string
+  menuMoves: RowMenuMoves
+}) {
   const latest = useLatestRef(props)
+  const menu = useMemo(() => ({ id: menuId, moves: menuMoves }), [menuId, menuMoves])
   // The record and hierarchy cover edits. Directory changes only affect the fields shown on the card.
   const { issue, properties } = props
   const project = properties.has('project') && issue.project
-  return useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties, ...(issue.subIssues?.map(child => child.state) ?? []),
+  const card = useDepsSnapshot([...inputs, props.selected, props.dragging, props.dropBefore, ...properties, ...(issue.subIssues?.map(child => child.state) ?? []),
     ...(properties.has('labels') ? issue.labels ?? [] : []), properties.has('status') && issue.state, properties.has('cycle') && issue.cycleName,
     project && project.name, project && project.icon, project && project.color, properties.has('timeInStatus') && issue.timeInStatusMinutes != null && formatTimeInStatus(issue.timeInStatusMinutes),
     ...(properties.has('assignee') ? [issue.assignee?.name, issue.assignee?.avatarUrl, issue.delegate?.name, issue.delegate?.avatarUrl] : [])], () =>
     <IssueBoardCard {...props} onOpen={() => latest.current.onOpen()} onOpenSubIssue={child => latest.current.onOpenSubIssue(child)}
       onDragStart={() => latest.current.onDragStart()} onDrop={event => latest.current.onDrop(event)} onSelect={(selected, range) => latest.current.onSelect(selected, range)} onPropertyChange={(key, value) => latest.current.onPropertyChange(key, value)}/>)
+  return <RowMenuContext value={menu}>{card}</RowMenuContext>
 }
 
 /** Keeps the previous list during a reload until the result or authority changes. */
@@ -1021,7 +1027,7 @@ function LastContent({ content, loading, epoch }: { content: ReactNode; loading:
     loading={loading} label="Loading issues" caretDelay={node === null ? 0 : undefined}>{node}</LoadingContainer>
 }
 
-function VisibleIssueColumn({ label, children }: { label: string; children: ReactNode }) {
+function VisibleIssueColumn({ label, titleId, generated, children }: { label: string; titleId: string; generated?: boolean; children: ReactNode }) {
   const ref = useRef<HTMLElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
   useLayoutEffect(() => {
@@ -1036,7 +1042,7 @@ function VisibleIssueColumn({ label, children }: { label: string; children: Reac
     observer.observe(column)
     return () => observer.disconnect()
   }, [])
-  return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={label} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong data-i18n-ignore>{label}</strong></header>}</section>
+  return <section ref={ref} className={boardStyles.column} role="listitem" aria-label={generated ? label : undefined} aria-labelledby={titleId} data-board-column style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>{visible ? children : <header className={boardStyles.columnHeader}><strong id={titleId} data-i18n-ignore>{label}</strong></header>}</section>
 }
 
 function issueQueryChanged(before: Issue, after: Issue, query: IssueQueryInput, mode: 'rows' | 'points' | 'filter' = 'rows') {

@@ -630,3 +630,9 @@ it('accepts a routed identifier rename and follows the next team without a secon
   renamed.blur()
   expect(save).toHaveBeenCalledExactlyOnceWith(team.id, { identifier: 'DEF' })
 })
+
+it('names the API key creation permission in Chinese', () => {
+  const input = props()
+  render(<I18nProvider><SettingsPage {...input} page="permissions" data={{ ...input.data, viewerRole: 'owner' }}/></I18nProvider>)
+  expect(screen.getByText('创建 API 密钥')).toBeInTheDocument()
+})

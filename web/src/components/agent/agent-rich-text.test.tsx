@@ -1,3 +1,4 @@
+import { I18nProvider } from '@/i18n/i18n'
 import { Editor } from '@tiptap/core'
 import { render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
@@ -60,4 +61,12 @@ it('matches full Markdown list structure and selectable text across ordered mark
     const [actual, reference] = section.querySelectorAll('[role=document]')
     expect.soft(structure(actual), inputs[index]).toEqual(structure(reference))
   })
+})
+
+it('names both plain and formatted messages in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><AgentRichText content="你好"/><AgentRichText content="**你好**"/></I18nProvider>)
+  await screen.findByRole('strong')
+  expect(screen.getAllByRole('document', { name: 'AI 消息' })).toHaveLength(2)
 })

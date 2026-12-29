@@ -1,3 +1,4 @@
+import { isBuiltInStatusOption } from '@/components/filter/status-option'
 import { useStableCallback } from '@/hooks/use-latest-ref'
 import { useWindowedRows } from '@/hooks/use-windowed-rows'
 import { WindowedRows } from '@/components/ui/windowed-rows'
@@ -412,7 +413,9 @@ function fitValueMenu(menu: HTMLElement, options: MyIssuesFilterOption[], field:
       const kind = valueRowKind(field, item)
       const name = isSystemOption(field, item) ? t(item.label) : item.label
       // Both paddings, then the checkbox and icon slots with their gaps.
-      let width = 32 + (kind === 'check' ? 22 : 0) + (kind === 'plain' || item.kind === 'customerTier' ? 0 : 24) + text.measureText(name).width
+      const nameWidth = text.measureText(name).width
+      const labelWidth = item.kind === 'status' && name !== item.label ? Math.max(nameWidth, text.measureText(item.label).width) : nameWidth
+      let width = 32 + (kind === 'check' ? 22 : 0) + (kind === 'plain' || item.kind === 'customerTier' ? 0 : 24) + labelWidth
       if (item.groupLabel && (field === 'labels' || item.kind === 'labels')) width += 21 + text.measureText(item.groupLabel).width
       if (item.kind === 'team') width += 2 + (item.indent ?? 0) * 24
       if (item.agent) {
@@ -496,7 +499,7 @@ function isCategoryList(field: MyIssuesFilterKey, options: MyIssuesFilterOption[
 }
 /** Labels Flow defines (presets, "No …", categories) are translated; names users typed are not. */
 function isSystemOption(field: MyIssuesFilterKey, option: MyIssuesFilterOption) {
-  return !option.id || option.id === '*' || option.id.endsWith(':*') || option.id.endsWith(':') || Boolean(option.children?.length) || Boolean(option.numberInput) || option.kind === 'priority' || option.kind === 'projectPriority' || option.label === 'Current user' || field === 'relations' || field === 'dates' || field === 'agentSession' || valueRowKind(field, option) !== 'check'
+  return isBuiltInStatusOption(option) || !option.id || option.id === '*' || option.id.endsWith(':*') || option.id.endsWith(':') || Boolean(option.children?.length) || Boolean(option.numberInput) || option.kind === 'priority' || option.kind === 'projectPriority' || option.currentUser || option.kind === 'currentUser' || field === 'relations' || field === 'dates' || field === 'agentSession' || valueRowKind(field, option) !== 'check'
 }
 
 function FilterValueItems({ windowed, listId, activeId, field, isSelected = () => false, layer, onActive = () => {}, onChoose, options }: { windowed: boolean; listId?: string; activeId?: string; field: MyIssuesFilterKey; isSelected?: (id: string) => boolean; layer: number; onActive?: (id: string) => void; onChoose: (option: MyIssuesFilterOption) => void; options: MyIssuesFilterOption[] }) {
@@ -553,7 +556,7 @@ function FilterValueItem({ position, field, layer, option, treeThrough, active, 
     </Popover.Root>
   }
   if(kind!=='check')return <button type="button" role="option" {...position} aria-selected={active} className={styles.valueItem} data-row-kind={kind} onMouseMove={onActive} onClick={()=>onChoose(option)}>{mark}<span className={styles.valueLabel} data-i18n-ignore>{label}</span>{count}</button>
-  return <PersonHover userId={isPeopleProperty(option.kind ?? field) ? option.id : undefined}><button type="button" role="option" {...position} aria-selected={active} aria-checked={selected} className={styles.valueItem} data-row-kind={kind} data-label-value={field==='labels'||undefined} data-team={option.kind==='team'||undefined} data-indent={option.indent||undefined} style={option.indent?{'--option-indent':option.indent} as CSSProperties:undefined} onMouseMove={onActive} onClick={()=>onChoose(option)}>{option.indent?<TreeElbow through={treeThrough}/>:null}<span className={styles.checkbox} role="checkbox" aria-checked={selected}>{selected&&<CheckboxMark/>}</span>{mark}{option.groupLabel&&(field==='labels'||option.kind==='labels')?<><span className={styles.valueGroup} data-i18n-ignore>{option.groupLabel}</span><svg className={styles.valueGroupChevron} aria-hidden="true" width="5" height="9" viewBox="0 0 5 9"><path d="M1 1.25 3.75 4.5 1 7.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25"/></svg><span className={`${styles.valueLabel} ${styles.valueGroupLabel}`} data-i18n-ignore>{label}</span></>:<span className={styles.valueLabel} data-i18n-ignore>{label}</span>}{option.agent&&<AgentBadge/>}{count}</button></PersonHover>
+  return <PersonHover userId={isPeopleProperty(option.kind ?? field) ? option.id : undefined}><button type="button" role="option" {...position} aria-selected={active} aria-checked={selected} className={styles.valueItem} data-row-kind={kind} data-label-value={field==='labels'||undefined} data-team={option.kind==='team'||undefined} data-indent={option.indent||undefined} style={option.indent?{'--option-indent':option.indent} as CSSProperties:undefined} onMouseMove={onActive} onClick={()=>onChoose(option)}>{option.indent?<TreeElbow through={treeThrough}/>:null}<span className={styles.checkbox} role="checkbox" aria-checked={selected}>{selected&&<CheckboxMark/>}</span>{mark}{option.groupLabel&&(field==='labels'||option.kind==='labels')?<><span className={styles.valueGroup} data-i18n-ignore>{option.groupLabel}</span><svg className={styles.valueGroupChevron} aria-hidden="true" width="5" height="9" viewBox="0 0 5 9"><path d="M1 1.25 3.75 4.5 1 7.75" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.25"/></svg><span className={`${styles.valueLabel} ${styles.valueGroupLabel}`} data-i18n-ignore>{label}</span></>:<span className={styles.valueLabel} data-status-name={desktop && option.kind === 'status' && label !== option.label ? option.label : undefined} data-i18n-ignore>{label}</span>}{option.agent&&<AgentBadge/>}{count}</button></PersonHover>
 }
 
 function NestedValueMenu({ isSelected, category, field, label, layer, onChoose, onClose, options }: { isSelected: (id: string) => boolean; category?: MyIssuesFilterOption; field: MyIssuesFilterKey; label: string; layer: number; onChoose: (option: MyIssuesFilterOption) => void; onClose: () => void; options: MyIssuesFilterOption[] }) {
@@ -670,7 +673,7 @@ export function OptionMark({ field, option }: { field: MyIssuesFilterKey; option
   if(kind==='projectPriority')return <PriorityIcon aria-label={undefined} priority={option.priority??0} size={14}/>
   if(kind==='projectLabels')return option.color?<i className={styles.optionMark} style={{backgroundColor:option.color}}/>:<ProjectPropertyCategoryIcon kind="labels"/>
   if(kind==='projectLeadCategory')return <ProjectPropertyCategoryIcon kind="lead"/>
-  if(kind==='projectLead'){const leadId=option.id.startsWith('project-lead:')?option.id.slice(13):option.id;return leadId&&option.label!=='Current user'?<OptionAvatar option={option}/>:<NoAssigneeIcon size={14}/>}
+  if(kind==='projectLead'){const leadId=option.id.startsWith('project-lead:')?option.id.slice(13):option.id;return leadId&&!option.currentUser?<OptionAvatar option={option}/>:<NoAssigneeIcon size={14}/>}
   if(kind==='projectMilestone'||kind==='projectMilestoneCategory')return <ProjectPropertyCategoryIcon kind="milestone"/>
   if(kind==='customerNameCategory'||kind==='customerCountCategory')return <CustomerGlyph/>
   if(kind==='customerImportantCountCategory')return <ImportantCustomerGlyph/>
@@ -679,7 +682,7 @@ export function OptionMark({ field, option }: { field: MyIssuesFilterKey; option
   if(kind==='customerTierCategory')return <CustomerTierIcon/>
   if(kind==='customerRevenueCategory')return <CustomerRevenueGlyph/>
   if(kind==='customerSizeCategory')return <CustomerSizeGlyph/>
-  if(kind==='customerOwner'){const ownerId=option.id.startsWith('customer-owner:')?option.id.slice(15):option.id;if(!ownerId)return <NoAssigneeIcon size={14}/>;if(option.label==='Current user')return <CustomerOwnerGlyph size={14}/>;return <OptionAvatar option={option}/>}
+  if(kind==='customerOwner'){const ownerId=option.id.startsWith('customer-owner:')?option.id.slice(15):option.id;if(!ownerId)return <NoAssigneeIcon size={14}/>;if(option.currentUser)return <CustomerOwnerGlyph size={14}/>;return <OptionAvatar option={option}/>}
   if(kind==='customerStatus')return <CustomerStatusIcon color={option.color}/>
   if(kind==='customerTier')return <CustomerTierIcon size={14}/>
   if(kind==='customerName')return <CustomerLogoPile size={14} customers={option.id==='customer:'?[]:[{id:option.id,name:option.label,logoUrl:option.avatarUrl}]} appendNoCustomer={option.id==='customer:'}/>

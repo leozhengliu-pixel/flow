@@ -195,10 +195,11 @@ export function AgentMentionInput({
   }, [editorRef])
 
   const sync = useCallback(() => {
-    const { text, mentions, skills } = read()
     const editor = editorRef.current
-    const quoted = Boolean(editor?.querySelector('[data-agent-quote]'))
-    const found = [...(editor?.querySelectorAll<HTMLElement>('[data-agent-block]') ?? [])]
+    if (!editor) return // An upload can finish after this composer was replaced.
+    const { text, mentions, skills } = read()
+    const quoted = Boolean(editor.querySelector('[data-agent-quote]'))
+    const found = [...editor.querySelectorAll<HTMLElement>('[data-agent-block]')]
     setEmpty(!text.trim() && !mentions.length && !skills.length && !quoted && !found.length)
     setChips(current => current.filter(chip => chip.el.isConnected))
     // Blocks written in from outside (an edited message, a draft) join the ones pasted here.

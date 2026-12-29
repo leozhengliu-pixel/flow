@@ -5,6 +5,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu'
 import { I18nProvider } from '@/i18n/i18n'
 import { label, makeBootstrap, makeIssue } from '@/test/fixtures'
 import { explorerPropertyOptions, issueToExplorerRow } from '@/components/issue-explorer/issue-explorer-model'
+import * as commands from '@/components/property/use-property-command'
 import * as previews from '@/components/property/label-hover-preview'
 import * as actions from './use-issue-row-actions'
 import { MyIssuesList } from './my-issues-list'
@@ -109,6 +110,56 @@ it('shares one local midnight timer and redraws only the newly overdue row', () 
     expect(container.querySelectorAll('.is-overdue')).toHaveLength(1)
     expect(reads).toHaveBeenCalledOnce()
     unmount()
-    timer.mockRestore()
+  } finally { vi.restoreAllMocks(); vi.useRealTimers() }
+})
+
+it('opens priority without binding the row context menu', async () => {
+  render(list(row, vi.fn()))
+  await userEvent.click(screen.getByRole('combobox', { name: /Priority/ }))
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+})
+
+it('starts property search only in the opened issue submenu', async () => {
+  const data = makeBootstrap()
+  render(<I18nProvider><MyIssuesList hideGroupHeaders groups={[{ id: 'all', label: 'All', issues: [row] }]}
+    propertyOptions={explorerPropertyOptions(data)} onPropertyChange={vi.fn()}/></I18nProvider>)
+  const search = vi.spyOn(commands, 'usePropertyCommand')
+  fireEvent.contextMenu(screen.getByText(row.title))
+  const assignee = await screen.findByRole('menuitem', { name: /^Assignee/ })
+  expect(search).not.toHaveBeenCalled()
+  fireEvent.keyDown(assignee, { key: 'ArrowRight' })
+  expect(await screen.findByRole('textbox', { name: /Assign to/ })).toBeVisible()
+  expect(search).toHaveBeenCalled()
+})
+
+it.each(['ContextMenu', 'F10'])('returns to the original issue after opening its first menu with %s', async key => {
+  const action = vi.fn()
+  render(list(row, action), { reactStrictMode: true })
+  const link = screen.getByText(row.title).closest('a')!
+  act(() => link.focus())
+  if (fireEvent.keyDown(link, { key, shiftKey: key === 'F10' })) fireEvent.contextMenu(link)
+  expect(screen.getByRole('menu')).toHaveTextContent('Delete')
+  await userEvent.keyboard('{Escape}')
+  await vi.waitFor(() => expect(link).toHaveFocus())
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(action).not.toHaveBeenCalled()
+})
+
+it.each(['touch', 'pen'])('cancels a pending %s row menu on movement and opens on the next hold', pointerType => {
+  vi.useFakeTimers()
+  try {
+    const action = vi.fn()
+    render(list(row, action), { reactStrictMode: true })
+    const title = screen.getByText(row.title)
+    fireEvent.pointerDown(title, { pointerType })
+    fireEvent.pointerMove(title, { pointerType })
+    act(() => vi.advanceTimersByTime(700))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.pointerUp(title, { pointerType })
+    fireEvent.pointerDown(title, { pointerType })
+    act(() => vi.advanceTimersByTime(700))
+    expect(screen.getByRole('menu')).toHaveTextContent('Delete')
+    expect(action).not.toHaveBeenCalled()
   } finally { vi.useRealTimers() }
 })

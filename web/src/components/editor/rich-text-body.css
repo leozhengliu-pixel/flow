@@ -300,6 +300,10 @@
 }
 
 @media print {
+  .ProseMirror[role="document"]:not(.description-editor *) .flow-table .tableWrapper { overflow: visible; }
+  .ProseMirror[role="document"]:not(.description-editor *) .flow-table table { table-layout: fixed; width: 100% !important; min-width: 0 !important; }
+  .ProseMirror[role="document"]:not(.description-editor *) .flow-table col { width: auto !important; min-width: 0 !important; }
+  .ProseMirror[role="document"]:not(.description-editor *) .flow-table :is(th, td) { min-width: 0; padding: 2px !important; overflow-wrap: anywhere; }
   .project-detail-page:has(.project-detail-page__main .project-activity):not(:is(dialog, [role="dialog"]) *) {
     position: absolute;
     width: 100%;

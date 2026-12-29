@@ -7,6 +7,11 @@ export function savedViewEdits(view: SavedView, opened: SavedViewMutationInput, 
   if (JSON.stringify(opened.filters) !== JSON.stringify(draft.filters)) patch.filters = draft.filters
   const direction = view.resource === 'projects' ? 'orderingDirection' : 'orderDirection'
   const changes = displayEdits(opened.display, draft.display, direction)
+  if (view.resource !== 'projects' && changes.properties) {
+    const properties = mergeProperties(view.display.properties, opened.display?.properties, draft.display?.properties)
+    if (properties) changes.properties = properties
+    else delete changes.properties
+  }
   if (Object.keys(changes).length) patch.display = { ...view.display, ...changes }
   return patch
 }
@@ -29,8 +34,20 @@ export function displayEdits(opened: SavedView['display'] = {}, draft: SavedView
   return changes
 }
 
-export function remainingIssueDisplay(defaults: SavedView['display'], opened: SavedView['display'], draft: SavedView['display']) {
+// Apply only toggled columns, keeping the order of the latest shared display.
+function mergeProperties(shared: unknown, before: unknown, after: unknown) {
+  if (!Array.isArray(shared) || !Array.isArray(before) || !Array.isArray(after)) return
+  const result = new Set<string>(shared)
+  for (const key of before) if (!after.includes(key)) result.delete(key)
+  for (const key of after) if (!before.includes(key)) result.add(key)
+  if (result.size !== shared.length || shared.some(key => !result.has(key))) return [...result]
+}
+
+export function remainingIssueDisplay(defaults: SavedView['display'], opened: SavedView['display'], draft: SavedView['display'], shared: SavedView['display']) {
   const personal = displayEdits(defaults, opened, 'orderDirection')
   for (const key of Object.keys(displayEdits(opened, draft, 'orderDirection'))) delete personal[key]
+  const properties = mergeProperties(shared.properties, defaults.properties, draft.properties)
+  if (properties) personal.properties = properties
+  else delete personal.properties
   return personal
 }

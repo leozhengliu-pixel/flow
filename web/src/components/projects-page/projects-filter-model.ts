@@ -1,9 +1,16 @@
+import { isBuiltInProjectStatus } from '@/lib/project-status'
 import { createBlockSelection, blockSelectionToModelFilter, uiOperatorToCompare } from '@/components/filter/filter-block-helper'
 import type { FilterModelNode } from '@/components/filter/filter-block-types'
 export type ProjectFilterField = 'status' | 'priority' | 'lead' | 'members' | 'health' | 'dates' | 'milestones' | 'labels' | 'teams' | 'project' | 'customers'
 /** `gte` / `lte` / `eq` / `neq` are the Customers number blocks (Customer count ≥ 3). */
 export type ProjectFilterOperator = 'is' | 'isNot' | 'gte' | 'lte' | 'eq' | 'neq'
-export type ProjectFilterOption = { id: string; label: string; color?: string; avatarUrl?: string; teamIcon?: string; count?: number; /** A sub-team's nesting level in the Teams list. */ indent?: number }
+export type ProjectFilterOption = { id: string; label: string; statusType?: string; color?: string; avatarUrl?: string; teamIcon?: string; count?: number; /** A sub-team's nesting level in the Teams list. */ indent?: number }
+
+export function isGeneratedProjectFilterValue(field: string, option: ProjectFilterOption) {
+  return !option.id || ['Priority', 'Health', 'Dates', 'Relations'].includes(field)
+    || (field === 'Status' && isBuiltInProjectStatus(option.label, option.statusType))
+}
+
 export type ProjectFilter = {
   id: string
   field: ProjectFilterField

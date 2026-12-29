@@ -91,11 +91,16 @@ describe('issue activity timeline', () => {
     }
   })
 
-  it.each(['edit', 'reply'])('retains an unsent %s through incoming changes and collapsing a thread', async mode => {
+  it.each([
+    ['edit', 'markdown'], ['reply', 'markdown'], ['edit', 'structured'], ['reply', 'structured'],
+  ])('retains an unsent %s on a %s comment through incoming changes and collapsing a thread', async (mode, format) => {
     stubEditorEnvironment()
     const show = editorViewport()
     const user = userEvent.setup()
-    const root = { id: '250', body: '**Original**', version: 1, user: viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
+    const saved = format === 'structured'
+      ? { body: 'Original. Ready?', bodyData: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Original. Ready?' }] }] } }
+      : { body: '**Original**' }
+    const root = { id: '250', ...saved, version: 1, user: viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} } as Comment
     const incoming = { ...root, id: 'earlier', createdAt: '2026-09-01T00:00:00Z' }
     const timeline = (comments: Comment[]) => <I18nProvider><ActivityTimeline events={[]} comments={comments} viewerId={viewer.id} onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/></I18nProvider>
     try {
@@ -110,7 +115,7 @@ describe('issue activity timeline', () => {
       await user.click(box)
       await user.keyboard('unsent')
       show([])
-      rerender(timeline([incoming, { ...root, version: 2, body: 'Remote', resolved: true }]))
+      rerender(timeline([incoming, { ...root, version: 2, body: 'Remote', bodyData: undefined, resolved: true }]))
       expect(box).toHaveFocus()
       expect(box).toHaveTextContent('unsent')
       show([card])

@@ -1,0 +1,8 @@
+.flow-table { position: relative; margin: 14px 0; }
+.flow-table .tableWrapper { max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
+.flow-table .tableWrapper table { margin: 0; border: .5px solid var(--theme-border); border-radius: 6px; font-size: 13px; }
+.flow-table .tableWrapper table > tbody > tr > :is(th, td) { position: relative; box-sizing: border-box; min-width: 90px; padding: 7px 9px; border: 0; border-right: .5px solid var(--theme-border); border-bottom: .5px solid var(--theme-border); text-align: left; vertical-align: top; }
+.flow-table .tableWrapper table > tbody > tr > :is(th, td) > p { margin: 0; }
+.flow-table .tableWrapper table > tbody > tr:last-child > :is(th, td) { border-bottom: 0; }
+.flow-table .tableWrapper table > tbody > tr > :is(th, td):last-child { border-right: 0; }
+.flow-table .tableWrapper table > tbody > tr > th, .flow-table .tableWrapper table > tbody > tr > .flow-table-header { background: var(--bg-subtle); color: var(--bright); font-weight: 600; }

@@ -275,7 +275,7 @@ export function WelcomeOnboarding({
   return (
     <main className="welcome-onboarding" aria-label="Welcome">
       <div className="welcome-onboarding-brand">
-        <strong>{workspace.name}</strong>
+        <strong data-i18n-ignore>{workspace.name}</strong>
         <span>Welcome to Flow</span>
       </div>
       <OnboardingNavigationProvider

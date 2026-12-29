@@ -297,6 +297,7 @@ function settingsWorkspace(viewerRole: BootstrapData['viewerRole'] = 'member', o
     if (url === '/api/auth/session') return Response.json({ user: viewer })
     if (url === '/api/account/bootstrap') return Response.json({ viewer, workspaces: [{ workspace: data.workspace }] })
     if (url === '/api/issue-records/bootstrap') return Response.json(data)
+    if (url.startsWith('/api/search?')) return Response.json({ results: [], history: [], recent: [] })
     return Response.json([])
   })
 }

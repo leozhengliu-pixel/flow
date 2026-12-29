@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import type { ReactNode } from 'react'
 import { X } from 'lucide-react'
 import type { SplitViewOriginLink } from '@/components/split-view'
@@ -61,7 +62,7 @@ function IssueLitePreview({ issue }: { issue: MyIssuesRowData }) {
     <div className={styles.litePreview}>
       <h3>{issue.title}</h3>
       <dl className={styles.liteProperties}>
-        <div><dt>Status</dt><dd><i style={{ backgroundColor: issue.state.color }} />{issue.state.name}</dd></div>
+        <div><dt>Status</dt><dd><i style={{ backgroundColor: issue.state.color }} /><StatusName state={issue.state}/></dd></div>
         <div><dt>Priority</dt><dd>{['No priority', 'Urgent', 'High', 'Medium', 'Low'][issue.priority]}</dd></div>
         <div><dt>Assignee</dt><dd>{issue.assignee?.name ?? 'Unassigned'}</dd></div>
         <div><dt>Project</dt><dd>{issue.project?.name ?? 'Add to project'}</dd></div>

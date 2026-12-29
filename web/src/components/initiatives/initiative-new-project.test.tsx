@@ -1,3 +1,6 @@
+import * as menus from './initiative-header-menus'
+import { setViewerCanEditInitiatives } from '@/lib/initiative-permission'
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
 import * as shared from './initiative-shared'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -43,6 +46,88 @@ describe('a new project of an initiative', () => {
     return (changes: Partial<Detail> = {}) => <MemoryRouter><I18nProvider><InitiativeDetailPage {...props} {...changes}/></I18nProvider></MemoryRouter>
   }
 
+  it('keeps initiative menus idle and uses the current hierarchy, directory and shortcuts', async ({ onTestFinished }) => {
+    const actions = vi.spyOn(menus, 'InitiativeActionsMenu')
+    const bell = vi.spyOn(menus, 'InitiativeNotificationMenu')
+    onTestFinished(() => { actions.mockRestore(); bell.mockRestore() })
+    const page = linkedDetail('projects')
+    const user = userEvent.setup()
+    const view = render(page())
+    const changes: Parameters<typeof page>[0] = {}
+    const refresh = (patch: Parameters<typeof page>[0]) => {
+      Object.assign(changes, patch)
+      view.rerender(page(changes))
+    }
+    expect(actions).toHaveBeenCalled()
+    expect(bell).toHaveBeenCalled()
+    actions.mockClear()
+    bell.mockClear()
+    const initialUpdate = vi.fn()
+    refresh({ data: makeBootstrap(), onUpdate: initialUpdate, onCreateReminder: vi.fn() })
+    expect.soft(actions.mock.calls.length).toBe(0)
+    expect.soft(bell.mock.calls.length).toBe(0)
+    for (const patch of [{ users: [viewer] }, { teams: [] }, { labels: [] }, { viewer: { ...viewer } }]) {
+      actions.mockClear()
+      refresh(patch)
+      expect(actions.mock.lastCall?.[0]).toMatchObject(patch)
+    }
+    refresh({ projects: [] })
+    expect(actions.mock.lastCall?.[0].pulseSubscribed).toBe(false)
+    expect(bell.mock.lastCall?.[0].pulseSubscribed).toBe(false)
+    const current = { ...initiative, name: 'Renamed', favorite: true, subscribed: true }
+    refresh({ initiative: current })
+    expect(screen.getByLabelText('Setup initiative notifications')).toHaveClass('is-active')
+    const favorite = () => fireEvent.keyDown(document.body, { code: 'KeyF', key: 'ƒ', altKey: true })
+    favorite()
+    expect(initialUpdate).toHaveBeenCalledExactlyOnceWith(current.id, { favorite: false })
+    const update = vi.fn()
+    refresh({ onUpdate: update })
+    favorite()
+    expect(update).toHaveBeenCalledExactlyOnceWith(current.id, { favorite: false })
+    expect(initialUpdate).toHaveBeenCalledOnce()
+    refresh({ initiatives: [current, other] })
+    fireEvent.keyDown(document.body, { code: 'KeyP', key: 'P', ctrlKey: true, shiftKey: true })
+    await screen.findByRole('menuitemcheckbox', { name: /Platform/ })
+    refresh({ initiatives: [current, { ...other, name: 'New parent' }] })
+    await user.click(screen.getByRole('menuitemcheckbox', { name: /New parent/ }))
+    expect(update).toHaveBeenCalledWith(current.id, { parentInitiativeIds: [other.id] })
+  })
+
+  it('keeps the reminder search and roadmap offset and applies live project permissions', async ({ onTestFinished }) => {
+    const user = userEvent.setup()
+    const page = linkedDetail('projects')
+    const view = render(page())
+    const roadmap = view.container.querySelector('.li-roadmap')!
+    roadmap.scrollLeft = 246
+    fireEvent.keyDown(document.body, { code: 'KeyH', key: 'H', shiftKey: true })
+    const query = await screen.findByPlaceholderText(/Try: 4 pm/)
+    await user.type(query, '2 days')
+    view.rerender(page({ data: makeBootstrap() }))
+    expect(query).toHaveFocus()
+    expect(query).toHaveValue('2 days')
+    await user.keyboard('{Escape}{Escape}')
+    onTestFinished(() => setViewerCanEditInitiatives(true))
+    await user.click(screen.getByLabelText('Add project'))
+    expect(screen.getByText('Create new project…')).toBeVisible()
+    setViewerCanEditInitiatives(false)
+    view.rerender(page({ data: makeBootstrap() }))
+    expect(screen.queryByText('Create new project…')).toBeNull()
+    expect(screen.getByText('Add existing projects…')).toBeVisible()
+    expect(view.container.querySelector('.li-roadmap')?.scrollLeft).toBe(246)
+  })
+
+  it('creates a child from Projects using the current tab handler', async () => {
+    const page = linkedDetail('projects')
+    const view = render(page({ onTabChange: vi.fn() }))
+    const user = userEvent.setup()
+    await user.click(screen.getByLabelText('Initiative actions'))
+    const change = vi.fn()
+    view.rerender(page({ onTabChange: change }))
+    await user.click(screen.getByRole('menuitem', { name: /Sub-initiatives/ }))
+    await user.click(await screen.findByRole('menuitem', { name: /Create new…/ }))
+    expect(change).toHaveBeenCalledWith('overview')
+  })
+
   it('keeps initiative properties idle and uses a renamed owner and latest status action on first open', async () => {
     const draws = vi.spyOn(shared, 'InitiativeProperties')
     const key = 'flow:initiative:initiative-1:details'
@@ -77,6 +162,19 @@ describe('a new project of an initiative', () => {
     expect(avatar.querySelector('img')).toHaveAttribute('src', '/new.png')
     view.rerender(detail({ users: [] }))
     expect(avatar).toHaveAttribute('aria-label', viewer.displayName)
+  })
+
+  it('matches project status headings and counts to the overview rows', async ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const detail = linkedDetail('overview')
+    const view = render(detail({ projectStatuses: [{ ...project.status, name: 'Review' }] }))
+    expect.soft(view.container.querySelector('.li-project-group > button')).toHaveTextContent('Review')
+    view.rerender(detail())
+    const toggle = screen.queryByRole('button', { name: '打开目标详情' })
+    if (toggle) await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('tab', { name: '状态' }))
+    expect(view.container.querySelector('.li-progress-rows')).toHaveTextContent('进行中')
   })
 
   it('shows the current status in the overview and falls back to the project status', () => {
@@ -303,4 +401,13 @@ describe('a new project of an initiative', () => {
     await finish(user)
     expect([...stored.values()]).toEqual([expect.objectContaining({ templateId: 'template-1', initiatives: ['initiative-1', 'initiative-2'] })])
   })
+})
+
+testLocalizedStyle('initiative copy and new view actions', t => {
+  mount()
+  loadStyleRules('components/initiatives/initiative-detail-mobile', '.li-detail-header > button')
+  loadStyleRules('components/initiatives/initiative-desktop-parity', '.li-detail-toolbar nav > button')
+  expect(getComputedStyle(screen.getByLabelText(t('Copy page URL'))).marginLeft).toBe('-2px')
+  const add = screen.getByLabelText(t('Add new view'))
+  expect(getComputedStyle(add.querySelector('.li-detail-desktop-icon')!).fill).toBe('var(--issue-dim)')
 })

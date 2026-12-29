@@ -20,13 +20,13 @@
 .description-editor ul[data-type="taskList"]>li[data-checked="true"]>label::before{border-color:var(--accent-primary);background:var(--accent-primary)}
 .description-editor ul[data-type="taskList"]>li>div{min-width:0}
 .description-editor ul[data-type="taskList"] p{margin:0}
-.description-editor [data-type="details"]{position:relative;display:block;margin:16px 0 12px;padding-left:24px}
-.description-editor [data-type="details"]>button{position:absolute;left:0;top:2px;width:21px;height:20px;display:flex;align-items:center;justify-content:center;padding:0 2px;border:.5px solid transparent;border-radius:9999px;background:transparent;color:var(--issue-fg);cursor:pointer}
-.description-editor [data-type="details"]>button:hover{background:var(--theme-surface-hover)}
-.description-editor [data-type="details"]>button::before{content:'';width:0;height:0;border-style:solid;border-width:5px 0 5px 8px;border-color:transparent transparent transparent currentColor}
-.description-editor [data-type="details"].is-open>button::before{transform:rotate(90deg)}
-.description-editor [data-type="details"]>div{min-width:0}
-.description-editor summary{font-weight:450;min-height:24px;line-height:24px;list-style:none}
+:is(.description-editor,.ProseMirror:where([role="document"])) [data-type="details"]{position:relative;display:block;margin:16px 0 12px;padding-left:24px}
+:is(.description-editor,.ProseMirror:where([role="document"])) [data-type="details"]>button{position:absolute;left:0;top:2px;width:21px;height:20px;display:flex;align-items:center;justify-content:center;padding:0 2px;border:.5px solid transparent;border-radius:9999px;background:transparent;color:var(--issue-fg);cursor:pointer}
+:is(.description-editor,.ProseMirror:where([role="document"])) [data-type="details"]>button:hover{background:var(--theme-surface-hover)}
+:is(.description-editor,.ProseMirror:where([role="document"])) [data-type="details"]>button::before{content:'';width:0;height:0;border-style:solid;border-width:5px 0 5px 8px;border-color:transparent transparent transparent currentColor}
+:is(.description-editor,.ProseMirror:where([role="document"])) [data-type="details"].is-open>button::before{transform:rotate(90deg)}
+:is(.description-editor,.ProseMirror:where([role="document"])) [data-type="details"]>div{min-width:0}
+:is(.description-editor,.ProseMirror:where([role="document"])) summary{font-weight:450;min-height:24px;line-height:24px;list-style:none}
 .description-selection-comment{width:min(500px,calc(100vw - 24px));padding:20px}
 .description-selection-comment>blockquote,.comment-selection-quote{margin:8px 0;padding:8px 12px;border:0;border-left:2px solid var(--border-strong);background:var(--theme-surface-1);color:var(--theme-text-secondary);white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto;text-align:left;font:inherit}
 .comment-selection-quote{display:block;width:100%;cursor:pointer}

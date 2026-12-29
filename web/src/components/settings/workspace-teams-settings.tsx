@@ -31,7 +31,8 @@ import { SettingsSearchGlyph } from './settings-nav-glyphs';
 import { MobileTeamsTable } from './mobile-teams-table';
 import './mobile-teams.css';
 
-type Visibility = "Active" | "Retired" | "Recently deleted";
+const visibilityNames = { active: "Active", retired: "Retired", deleted: "Recently deleted" } as const;
+type Visibility = keyof typeof visibilityNames;
 type TeamSort = 'name' | 'description' | 'visibility' | 'members' | 'issues' | 'created';
 
 
@@ -49,13 +50,13 @@ export function WorkspaceTeamsSettings({
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState("");
-  const [visibility, setVisibility] = useState<Visibility>("Active");
+  const [visibility, setVisibility] = useState<Visibility>("active");
   const desktop = useDesktopSettings();
   const phone = usePhoneLayout();
   const [sort, setSort] = useState<TeamSort>('name');
   const [descending, setDescending] = useState(false);
   const admin = data.viewerRole === "admin" || data.viewerRole === "owner";
-  const visibilities: Visibility[] = admin ? ["Active", "Retired", "Recently deleted"] : ["Active", "Retired"];
+  const visibilities: Visibility[] = admin ? ["active", "retired", "deleted"] : ["active", "retired"];
   const [deleted, setDeleted] = useState<DeletedTeam[]>();
   const loadDeleted = useCallback(async () => {
     try {
@@ -67,14 +68,14 @@ export function WorkspaceTeamsSettings({
   }, [data.workspace.urlKey, t]);
   useEffect(() => {
     // Started from a microtask so the effect itself never sets state.
-    if (visibility === "Recently deleted") queueMicrotask(() => { void loadDeleted(); });
+    if (visibility === "deleted") queueMicrotask(() => { void loadDeleted(); });
   }, [visibility, loadDeleted, data.teams]);
   const memberCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const item of data.teamMembers) counts.set(item.teamId, (counts.get(item.teamId) ?? 0) + 1);
     return counts;
   }, [data.teamMembers]);
-  const issueGroups = useIssueRecordGroups(data, visibility !== 'Recently deleted' ? { groupBy: 'team', archived: 'all' } : undefined);
+  const issueGroups = useIssueRecordGroups(data, visibility !== 'deleted' ? { groupBy: 'team', archived: 'all' } : undefined);
   const issueCounts = useMemo(() => {
     const counts = new Map<string, number>();
     if (data.issueCollectionPaged) return new Map(issueGroups?.map(({ value, count }) => [value, count]));
@@ -83,13 +84,13 @@ export function WorkspaceTeamsSettings({
   }, [data.issueCollectionPaged, data.issues, issueGroups]);
   const normalized = query.trim().toLowerCase();
   const teams = data.teams
-    .filter((team) => (visibility === "Retired" ? Boolean(team.retiredAt) : !team.retiredAt))
+    .filter((team) => (visibility === "retired" ? Boolean(team.retiredAt) : !team.retiredAt))
     .filter((team) => !normalized || `${team.name} ${team.key}`.toLowerCase().includes(normalized))
     .sort((left, right) => {
       const value = (team: Team): string | number => {
         switch (sort) {
           case 'description': return data.teamSettings?.[team.id]?.description ?? '';
-          case 'visibility': return visibility === 'Retired' ? team.retiredAt ?? '' : t(visibilityLabel(team));
+          case 'visibility': return visibility === 'retired' ? team.retiredAt ?? '' : t(visibilityLabel(team));
           case 'members': return memberCounts.get(team.id) ?? 0;
           case 'issues': return issueCounts.get(team.id) ?? 0;
           case 'created': return team.createdAt ?? '';
@@ -151,7 +152,7 @@ export function WorkspaceTeamsSettings({
   };
   const header = (key: TeamSort, label: string) => desktop ? <span role="columnheader" aria-sort={sort === key ? descending ? 'descending' : 'ascending' : 'none'}><button type="button" data-sorted={sort === key} aria-label={`${t('Order by')} ${t(label)}${sort === key ? `, ${t(descending ? 'sorted descending' : 'sorted ascending')}` : ''}`} onClick={() => { if (sort === key) setDescending(value => !value); else { setSort(key); setDescending(key === 'members' || key === 'issues'); } }}><span>{t(label)}</span>{sort === key && descending ? <ArrowUp size={12}/> : <ArrowDown size={12}/>}</button></span> : <span>{t(label)}</span>;
   const actions = <>
-    {!phone && admin && visibility !== "Recently deleted" && data.teams.length > 0 && (
+    {!phone && admin && visibility !== "deleted" && data.teams.length > 0 && (
       <button className="settings-action" type="button" onClick={exportCsv}>
         {t("Export CSV")}
       </button>
@@ -175,14 +176,14 @@ export function WorkspaceTeamsSettings({
         </label>
         <SettingsSelect
           label={t("Team visibility filter")}
-          value={t(visibility)}
-          options={visibilities.map((item) => t(item))}
-          onChange={(value) => setVisibility(visibilities.find((item) => t(item) === value) ?? "Active")}
+          value={visibility}
+          options={visibilities.map((value) => ({ value, label: t(visibilityNames[value]) }))}
+          onChange={(value) => setVisibility(value as Visibility)}
         />
         <span />
         {desktop ? <div className="settings-team-actions">{actions}</div> : actions}
       </div>
-      {visibility === "Recently deleted" ? (
+      {visibility === "deleted" ? (
         <DeletedTeamsTable
           teams={(deleted ?? []).filter((team) => !normalized || `${team.name} ${team.key}`.toLowerCase().includes(normalized))}
           loading={deleted === undefined}
@@ -195,13 +196,13 @@ export function WorkspaceTeamsSettings({
           }
         />
       ) : phone ? (
-        <MobileTeamsTable data={data} teams={teams} visibility={visibility} memberCounts={memberCounts} issueCounts={issueCounts} sort={sort} descending={descending} filtered={Boolean(normalized)} onSort={(key) => { if (sort === key) setDescending(value => !value); else { setSort(key); setDescending(key === 'members' || key === 'issues'); } }} onOpen={onOpen} />
+        <MobileTeamsTable data={data} teams={teams} retired={visibility === "retired"} memberCounts={memberCounts} issueCounts={issueCounts} sort={sort} descending={descending} filtered={Boolean(normalized)} onSort={(key) => { if (sort === key) setDescending(value => !value); else { setSort(key); setDescending(key === 'members' || key === 'issues'); } }} onOpen={onOpen} />
       ) : (
       <div className="settings-members-directory">
         <div className="settings-members-columns">
           {header('name', 'Name')}
           <span>{t('Description')}</span>
-          {header('visibility', visibility === 'Retired' ? 'Retired' : 'Visibility')}
+          {header('visibility', visibility === 'retired' ? 'Retired' : 'Visibility')}
           {header('members', 'Members')}
           {header('issues', 'Issues')}
           {header('created', 'Created')}
@@ -209,7 +210,7 @@ export function WorkspaceTeamsSettings({
         </div>
         {teams.length > 0 && (
           <div className="settings-members-group">
-            <strong>{t(visibility)}</strong>
+            <strong>{t(visibilityNames[visibility])}</strong>
             <span>{teams.length}</span>
           </div>
         )}
@@ -222,12 +223,12 @@ export function WorkspaceTeamsSettings({
         ))}
         {!teams.length && (
           <div className="settings-team-members-empty">
-            {normalized ? t("No matching teams") : t(visibility === "Retired" ? "No retired teams" : "No active teams")}
+            {normalized ? t("No matching teams") : t(visibility === "retired" ? "No retired teams" : "No active teams")}
           </div>
         )}
       </div>
       )}
-      {admin && visibility !== "Recently deleted" && data.teams.length > 0 && (
+      {admin && visibility !== "deleted" && data.teams.length > 0 && (
         <button className="settings-export-mobile" type="button" onClick={exportCsv}>
           {t("Export CSV")}
         </button>

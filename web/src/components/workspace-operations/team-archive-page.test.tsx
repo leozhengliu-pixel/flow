@@ -215,3 +215,10 @@ it('moves to the next action after the focused entry moved outside the visible w
   await act(async () => rerender(issueArchive(remaining)))
   expect(action(61)).toHaveFocus()
 })
+
+it('names the team archive on recently deleted pages in Chinese', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  renderArchive([])
+  expect(screen.getByRole('main', { name: 'Test team 的归档' })).toBeVisible()
+})

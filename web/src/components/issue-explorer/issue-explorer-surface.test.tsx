@@ -1,7 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import * as filterMenus from '@/components/my-issues/my-issues-filter-menu'
+import { loadStyleRules, testLocalizedStyle } from '@/test/localized-styles'
+import explorerStyles from './issue-explorer.module.css'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
-import { I18nProvider } from '@/i18n/i18n'
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { I18nProvider, useAccountLanguage } from '@/i18n/i18n'
 import * as tooltips from '@/components/ui/tooltip'
 import { makeBootstrap } from '@/test/fixtures'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -139,4 +142,127 @@ it('offers the AI filter when the workspace allows AI', async () => {
   render(<I18nProvider><IssueExplorerSurface creatingView scopeName="Workspace" activeView="all" viewHref={() => '#'} filters={[]} displayOptions={display} detailsOpen={false} onFilterToggle={vi.fn()} onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => undefined} viewEditor={controls => <div>Editor{controls.filterButton}</div>}>Content</IssueExplorerSurface></I18nProvider>)
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
   expect(screen.getByRole('option', { name: 'AI filter' })).toBeInTheDocument()
+})
+
+testLocalizedStyle('team notification bell', t => {
+  render(<I18nProvider><TooltipProvider><IssueExplorerSurface scopeName="Verify" scopeTeam={{ id: 'team-1', key: 'VER', name: 'Verify' } as never}
+    activeView="all" viewHref={() => '#'} filters={[]} displayOptions={display} detailsOpen={false} teamNotificationsHref="/verify/notifications"
+    onFilterToggle={vi.fn()} onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => []}>
+    Content
+  </IssueExplorerSurface></TooltipProvider></I18nProvider>)
+  loadStyleRules('components/issue-explorer/issue-explorer.module', '[data-content-view-header] a', explorerStyles)
+  const bell = screen.getByLabelText(t('Setup team notifications')).querySelector('svg')!
+  expect(getComputedStyle(bell).fill).toBe('var(--issue-muted)')
+})
+
+it.each([false, true])('keeps first team toolbar actions separate across successive inputs (phone %s)', async phone => {
+  const media = window.matchMedia
+  vi.stubGlobal('matchMedia', (query: string) => ({ ...media.call(window, query), matches: phone && query === '(max-width: 767px)' }))
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const team = makeBootstrap().teams[0]
+  const favorite = vi.fn(), create = vi.fn(), add = vi.fn()
+  render(<I18nProvider><TooltipProvider>
+    <IssueExplorerSurface scopeName={team.name} scopeHref="#overview" scopeTeam={team} teamNotificationsHref="#settings"
+      activeView="all" viewHref={() => '#'} teamFavorite={false} onToggleTeamFavorite={favorite} onCreateIssue={create}
+      onAddView={add} filters={[]} displayOptions={display} detailsOpen={false} onFilterToggle={vi.fn()}
+      onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()} filterOptions={() => []}>
+      Content
+    </IssueExplorerSurface>
+  </TooltipProvider></I18nProvider>, { reactStrictMode: true })
+  const star = screen.getByRole('switch', { name: 'Add to favorites' })
+  expect(star).toHaveAttribute('aria-checked', 'false')
+  fireEvent.click(star, { detail: 0 })
+  const notifications = screen.getByLabelText('Setup team notifications')
+  expect(notifications).toHaveAttribute('href', '#settings')
+  notifications.focus()
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Notification settings')
+  const user = userEvent.setup()
+  await user.keyboard('{Escape}')
+  expect(notifications).toHaveFocus()
+  const crumb = document.querySelector<HTMLAnchorElement>('a[href="#overview"]')!
+  crumb.focus()
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('Team overview')
+  const issue = screen.getAllByRole('button', { name: 'New issue' }).at(-1)!
+  issue.focus()
+  await user.keyboard(' ')
+  const view = screen.getByLabelText('Add new view')
+  fireEvent.pointerDown(view, { pointerType: 'pen' })
+  fireEvent.pointerUp(view, { pointerType: 'pen' })
+  fireEvent.click(view)
+  expect(favorite).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledOnce()
+  expect(add).toHaveBeenCalledOnce()
+})
+
+it('reuses the closed toolbar filter and follows live labels, counts, focus and language', async () => {
+  const draws = vi.spyOn(filterMenus, 'MyIssuesFilterMenu')
+  onTestFinished(() => { draws.mockRestore(); localStorage.removeItem('flow:locale') })
+  const user = userEvent.setup()
+  function Locale({ language }: { language: string }) {
+    useAccountLanguage(language)
+    return null
+  }
+  const toggle = vi.fn()
+  const page = (label: string, count: number, active = false, language = 'en-US') => <I18nProvider>
+    <Locale language={language}/>
+    <TooltipProvider><IssueExplorerSurface scopeName="Workspace" activeView="all" viewHref={() => '#'}
+      filters={[]} filterActive={active} displayOptions={display} detailsOpen={false}
+      onFilterToggle={active ? toggle : vi.fn()} onDisplayOptionsChange={vi.fn()} onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()}
+      filterOptions={field => field === 'project' ? [{ id: 'p', label, count }] : undefined}>Content</IssueExplorerSurface></TooltipProvider>
+  </I18nProvider>
+  const view = render(page('Original', 1))
+  const trigger = screen.getByLabelText('Add filter')
+  expect(draws).toHaveBeenCalled()
+  draws.mockClear()
+  view.rerender(page('Launch', 3))
+  expect.soft(draws.mock.calls.length).toBe(0)
+  await user.keyboard('f')
+  const query = await screen.findByRole('combobox', { name: 'Add Filter…' })
+  await user.type(query, 'Launch')
+  expect(screen.getByRole('option', { name: /Project.*Launch/ })).toHaveTextContent('3 issues')
+  view.rerender(page('Launch plan', 7))
+  expect(query).toHaveFocus()
+  expect(query).toHaveValue('Launch')
+  expect(screen.getByRole('option', { name: /Project.*Launch plan/ })).toHaveTextContent('7 issues')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+  view.rerender(page('Launch plan', 7, true))
+  expect(screen.getByLabelText('Add another filter')).toBe(trigger)
+  expect(trigger).toHaveAttribute('aria-pressed', 'true')
+  view.rerender(page('Revised', 8, true))
+  await user.click(trigger)
+  fireEvent.mouseMove(screen.getByRole('option', { name: 'Project' }))
+  await user.click(await screen.findByRole('option', { name: /Revised/ }))
+  expect(toggle).toHaveBeenCalledWith('project', expect.objectContaining({ id: 'p', label: 'Revised', count: 8 }))
+  view.rerender(page('Revised', 8, true, 'zh-CN'))
+  expect(await screen.findByLabelText('添加另一个筛选条件')).toBe(trigger)
+})
+
+it('keeps a text condition live after closing the filter and clears it on refresh', async () => {
+  const user = userEvent.setup()
+  const page = (toggle: () => void, refreshing = false) => <I18nProvider><TooltipProvider>
+    <IssueExplorerSurface scopeName="Workspace" activeView="all" viewHref={() => '#'} filters={[]} refreshing={refreshing}
+      displayOptions={display} detailsOpen={false} onFilterToggle={toggle} onDisplayOptionsChange={vi.fn()}
+      onDetailsOpenChange={vi.fn()} onNavigateView={vi.fn()}
+      filterOptions={field => field === 'links' ? [{ id: 'url', label: 'URL contains', textConditionPrefix: 'url:' }] : undefined}>
+      Content
+    </IssueExplorerSurface>
+  </TooltipProvider></I18nProvider>
+  const open = async () => {
+    await user.click(screen.getByLabelText('Add filter'))
+    fireEvent.mouseMove(screen.getByRole('option', { name: 'Links' }))
+    await user.click(await screen.findByRole('option', { name: /URL contains/ }))
+    return screen.findByRole('textbox', { name: 'URL contains' })
+  }
+  const view = render(page(vi.fn()))
+  const input = await open()
+  await user.type(input, 'draft')
+  const toggle = vi.fn()
+  view.rerender(page(toggle))
+  expect(input).toHaveValue('draft')
+  await user.click(screen.getByRole('button', { name: 'Apply' }))
+  expect(toggle).toHaveBeenCalledWith('links', expect.objectContaining({ id: 'url:draft' }))
+  const again = await open()
+  view.rerender(page(toggle, true))
+  expect(again).not.toBeInTheDocument()
 })

@@ -108,7 +108,7 @@ export function translateToChinese(source: string): string {
     [/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:, (\d{4}))?$/, (month, day, year) => `${year ? `${year}年` : ''}${shortMonth(month)}月${day}日`],
     [/^Activity, (\d+) issues?$/, count => `动态，${count} 个事项`],
     [/^Select issue(?: (.+))?$/, detail => `选择事项${detail ? `：${translateEmbedded(detail)}` : ''}`],
-    [/^Change status\. Current status is (.+)$/, status => `更改状态。当前状态为${translateNoun(status)}`],
+    [/^Change status\. Current status is (.+)$/, status => `更改状态。当前状态为${status}`],
     [/^Change labels\. (.+) selected$/, labels => `更改标签。已选择 ${labels}`],
     [/^Change labels\. (.+)$/, labels => `更改标签。${labels}`],
     [/^Change project\. Current project is (.+)$/, project => `更改项目。当前项目为 ${project}`],

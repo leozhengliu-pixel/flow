@@ -45,3 +45,13 @@ describe('estimate picker', () => {
     expect(menu.querySelector('[aria-checked=true] .property-command-check')).not.toBeNull()
   })
 })
+
+it('shows point values and the selected estimate in Chinese', async ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  render(<I18nProvider><EstimatePicker value={3} settings={fibonacci} onChange={vi.fn()}/></I18nProvider>)
+  const trigger = screen.getByRole('combobox')
+  expect.soft(trigger).toHaveAccessibleName('更改估算。当前估算为 3 点')
+  await userEvent.setup().click(trigger)
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['无估算', '1 点', '2 点', '3 点', '5 点', '8 点'])
+})

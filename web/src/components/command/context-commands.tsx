@@ -36,7 +36,8 @@ import { configuredIssueBranch, copyIssueForWork } from '@/lib/issue-work-action
 import { commonIssueLabels, labelsForResource, labelChoice, isIssueChoice, subscriberChoice } from '@/lib/labels'
 import { resolvedTeamSettings } from '@/lib/team-hierarchy'
 import { issueMoveTeams } from '@/lib/issue-team-move'
-import { statesForTeams, teamStateChanges } from '@/lib/team-workflow'
+import { isBuiltInProjectStatus } from '@/lib/project-status'
+import { isBuiltInWorkflowState, statesForTeams, teamStateChanges } from '@/lib/team-workflow'
 import type { BootstrapData, Issue, IssueRelationType, IssueUpdateInput, WorkflowState } from '@/types/flow'
 import type { CommandContext, CommandIssueRef, IssueCommandContext } from './command-context'
 import type { LabelCommandLabel, LabelCommandState } from './label-command-items'
@@ -323,7 +324,7 @@ function issueCommands({ context, data, page, query, handlers, close, t, refs, i
     if (page.id === 'issueRelease' || page.id === 'issueReleaseRemove') return releaseCommands.options
     if (page.id === 'status') {
       const current = same(issue => issue.state.id)
-      return statesFor(data, teamIds).map(state => ({ id: state.id, label: state.name, icon: <StatusIcon state={state}/>, current: current === state.id, select: choose(() => applyStatus(state.id)) }))
+      return statesFor(data, teamIds).map(state => ({ id: state.id, label: state.name, entity: !isBuiltInWorkflowState(state), icon: <StatusIcon state={state}/>, current: current === state.id, select: choose(() => applyStatus(state.id)) }))
     }
     if (page.id === 'priority') {
       const current = same(issue => issue.priority)
@@ -404,7 +405,7 @@ function projectCommands(context: Extract<CommandContext, { kind: 'project' }>, 
     actions.push({ id: 'ctx-project-pulse', label: 'Subscribe to project updates in Pulse', icon: <PulseIcon size={14}/>, keywords: 'feed pulse updates', checked: subscribed, run: () => { close(); return changePulseSubscription('project', project.id, !subscribed).catch(() => toast.error(t('Could not update subscription'))) } })
   }
   let options: PageOption[] = []
-  if (page?.id === 'projectStatus') options = [...data.projectStatuses].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).map(status => ({ id: status.id, label: status.name, icon: <ProjectStatusIcon color={status.color} name={status.name} type={status.type}/>, current: project.status.id === status.id, select: update({ statusId: status.id }) }))
+  if (page?.id === 'projectStatus') options = [...data.projectStatuses].sort((a, b) => (a.position ?? 0) - (b.position ?? 0)).map(status => ({ id: status.id, label: status.name, entity: !isBuiltInProjectStatus(status.name, status.type), icon: <ProjectStatusIcon color={status.color} name={status.name} type={status.type}/>, current: project.status.id === status.id, select: update({ statusId: status.id }) }))
   if (page?.id === 'projectLead') options = [
     { id: '', label: 'No lead', icon: <NoAssigneeIcon/>, current: !project.lead, select: update({ leadId: '' }) },
     ...data.users.filter(user => user.active !== false).map(user => ({ id: user.id, label: user.displayName || user.name, entity: true, keywords: `${user.name} ${user.email ?? ''}`, icon: <UserAvatar className="command-avatar" avatarUrl={user.avatarUrl} userId={user.id} name={user.displayName || user.name}/>, current: project.lead?.id === user.id, select: update({ leadId: user.id }) })),

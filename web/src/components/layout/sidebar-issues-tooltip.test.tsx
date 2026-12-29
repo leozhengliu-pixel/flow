@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
@@ -36,4 +36,22 @@ describe('sidebar issue shortcuts', () => {
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
     expect(screen.getByRole('link')).toHaveFocus()
   })
+})
+
+it('keeps shortcuts idle on a tap and available on the next keyboard focus', async () => {
+  const tips = vi.spyOn(hints, 'FlowTooltip')
+  onTestFinished(() => tips.mockRestore())
+  const open = vi.fn()
+  render(<I18nProvider><SidebarIssuesTooltip><a href="/issues" onClick={event => { event.preventDefault(); open() }}>Issues</a></SidebarIssuesTooltip></I18nProvider>)
+  const link = screen.getByRole('link')
+  fireEvent.pointerOver(link, { pointerType: 'touch' })
+  fireEvent.pointerDown(link, { pointerType: 'touch' })
+  fireEvent.pointerUp(link, { pointerType: 'touch' })
+  fireEvent.focusIn(link)
+  fireEvent.click(link)
+  expect(open).toHaveBeenCalledOnce()
+  expect(tips).not.toHaveBeenCalled()
+  fireEvent.focusOut(link)
+  await userEvent.tab()
+  expect(await screen.findByRole('tooltip')).toHaveTextContent('All issues')
 })

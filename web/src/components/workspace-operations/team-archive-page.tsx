@@ -101,7 +101,7 @@ export function TeamArchivePage({data,team,tab:tabId,onNavigate,onOpenSidebar,on
     const id = event.target.closest<HTMLElement>('[data-trash-id]')?.dataset.trashId
     setFocused(id ? { id, index: trash.findIndex(item => item.id === id) } : undefined)
   }} onBlurCapture={event => { if (event.relatedTarget) setFocused(undefined) }}
-    className="main-panel operations-page archive-page" aria-label={`${team.name} archive`}>
+    className="main-panel operations-page archive-page" aria-label={t('{team} archive').replace('{team}', () => team.name)}>
     <header className="operations-header operations-special-header archive-header">
       <button className="operations-mobile-menu" aria-label={t('Open sidebar')} data-sidebar-trigger onClick={onOpenSidebar}><Menu/></button>
       <div className="operations-heading"><h2>{t(tab.title)}</h2><span className="archive-count">{tab.id==='issues' && archivedLoader.totalCount != null ? archivedLoader.totalCount : count}</span></div>

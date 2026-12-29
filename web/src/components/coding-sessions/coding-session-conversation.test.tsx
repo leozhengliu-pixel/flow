@@ -15,6 +15,7 @@ import { AgentRichText } from '@/components/agent/agent-rich-text'
 import { AGENT_TASK_ACTIVITY_EVENT, getApplicationTask, type ApplicationActivity, type ApplicationTask } from '@/lib/application-agents'
 import type { BootstrapData } from '@/types/flow'
 import type { CodingSession } from '@/types/coding-sessions'
+import { CodingActionRow } from './coding-session-stream'
 import { CodingSessionConversation } from './coding-session-conversation'
 import { makeSession } from './coding-session-test-fixtures'
 
@@ -47,6 +48,52 @@ beforeEach(() => {
 afterEach(() => localStorage.clear())
 
 describe('work groups', () => {
+  it('keeps disclosures through folding, refetch and reopening until the viewer session ends', async () => {
+    const user = userEvent.setup()
+    const session = makeSession({ state: 'complete', phase: 'done' })
+    const thought = activity('thought', 'Check files', { id: 'check-files' })
+    const action = activity('action', 'Inspect', { id: 'inspect', metadata: { result: 'File found' } })
+    stream(thought, action, activity('response', 'Done'))
+    const view = renderConversation(session)
+    const group = () => screen.findByRole('button', { name: /Worked for/ })
+    await user.click(await group())
+    await user.click(screen.getByRole('button', { name: 'Inspect' }))
+    await user.click(await group())
+    expect(screen.queryByText('File found')).toBeNull()
+    stream({ ...thought }, { ...action }, activity('response', 'Updated'))
+    act(() => window.dispatchEvent(new CustomEvent(AGENT_TASK_ACTIVITY_EVENT)))
+    await screen.findByText('Updated')
+    await user.click(await group())
+    expect(screen.getByText('File found')).toBeVisible()
+    view.unmount()
+    clearSessionCaches(viewer.id, 'workspace')
+    const reopened = renderConversation(session)
+    expect(await group()).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('File found')).toBeVisible()
+    reopened.unmount()
+    clearSessionCaches()
+    renderConversation(session)
+    expect(await group()).toHaveAttribute('aria-expanded', 'false')
+    await user.click(await group())
+    expect(screen.getByRole('button', { name: 'Inspect' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('bounds remembered tool results without collapsing mounted rows', () => {
+    clearSessionCaches()
+    onTestFinished(() => clearSessionCaches())
+    const actions = Array.from({ length: 513 }, (_, i) =>
+      activity('action', 'Read', { id: `read-${i}`, metadata: { result: 'Done' } }))
+    const rows = (items: ApplicationActivity[]) => items.map(item =>
+      <CodingActionRow key={item.id} action={{ kind: 'action', activity: item, loading: false }}/>)
+    const view = render(<>{rows(actions)}</>)
+    const buttons = view.container.querySelectorAll<HTMLElement>('[aria-expanded]')
+    act(() => buttons.forEach(button => button.click()))
+    expect(view.container.querySelectorAll('[aria-expanded="true"]')).toHaveLength(actions.length)
+    view.unmount()
+    const reopened = render(<>{rows([actions[0], actions.at(-1)!])}</>)
+    expect([...reopened.container.querySelectorAll('[aria-expanded]')].map(button => button.ariaExpanded)).toEqual(['false', 'true'])
+  })
+
   it('folds thoughts and actions into "Worked for …" and expands them with the triangle', async () => {
     const user = userEvent.setup()
     stream(activity('prompt', 'Fix the login'), activity('thought', 'Reading the code'), activity('action', 'Read', { metadata: { action: 'Read', parameter: '`src/login.ts`', result: 'export function login() {}' } }), activity('response', 'Fixed it.'))
