@@ -439,6 +439,12 @@ func (s *server) chatPersonalNotificationItem(ctx context.Context, record domain
 	}
 	language := chatLanguage(data, payload.UserID, record.Provider)
 	item, err := chatPersonalSummary(language, data.UserSettings[payload.UserID].Timezone, &data, s.chatAppOrigin()+"/"+url.PathEscape(record.WorkspaceKey), notification)
+	if err != nil && notification.ReviewID != "" {
+		stored, lookupErr := s.store.ChatReviewStored(ctx, record.WorkspaceKey, notification.ReviewID)
+		if stored || lookupErr != nil {
+			return item, "", errors.Join(errReviewUnavailable, lookupErr)
+		}
+	}
 	if err != nil {
 		return item, chatPersonalNoAccess, nil
 	}
