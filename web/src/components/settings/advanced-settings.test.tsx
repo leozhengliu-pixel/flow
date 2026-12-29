@@ -5,6 +5,7 @@ import { I18nProvider } from "@/i18n/i18n";
 import { clearSessionCaches } from "@/lib/session-cache-registry";
 import { toast } from "@/lib/toast";
 import { makeBootstrap, teammate, viewer } from "@/test/fixtures";
+import { loadStyleRules } from "@/test/localized-styles";
 import type { ImportJob, MigrationJob } from "@/types/flow";
 import { ImportExportSettings } from "./advanced-settings";
 
@@ -187,6 +188,14 @@ function chooseColumn(field: string, column: string) {
 const [defaultTeam] = makeBootstrap().teams;
 const secondTeam = { ...defaultTeam, id: "team-2", name: "Second team" };
 
+it("lets a waiting CSV filename wrap beside Edit mapping", () => {
+  const filename = "customer_requests_2026.csv";
+  openImports([{ ...saved, filename }]);
+  loadStyleRules("components/settings/advanced-settings", ".advanced-job");
+  expect(screen.getByText("Edit mapping")).toBeVisible();
+  expect(getComputedStyle(screen.getByText(filename)).overflowWrap).toBe("anywhere");
+});
+
 it("shows and queues the saved CSV team even when another team comes first", async () => {
   openImports([{ ...saved, teamId: secondTeam.id }], [defaultTeam, secondTeam]);
   fireEvent.click(screen.getByText("Edit mapping"));
@@ -206,6 +215,9 @@ it("requires a visible replacement for an unavailable CSV team", async () => {
   expect(request).not.toHaveBeenCalled();
   const picker = screen.getByLabelText("Target team");
   expect(picker).toHaveTextContent("Select a team");
+  loadStyleRules("components/settings/advanced-settings", ".advanced-import-mapping");
+  const captionWidth = getComputedStyle(screen.getByText("Target team")).width;
+  expect(getComputedStyle(screen.getByText("Select a team")).width).not.toBe(captionWidth);
   fireEvent.keyDown(picker, { key: "Enter" });
   fireEvent.click(screen.getByRole("option", { name: secondTeam.name }));
   expect(picker).toHaveTextContent(secondTeam.name);
