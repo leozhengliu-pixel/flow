@@ -607,6 +607,7 @@ dialect	./cmd/server	TestCycleGraphStatusEntryType
 dialect	./cmd/server	TestCycleGraphUsesInheritedEstimateOptions
 dialect	./cmd/server	TestCycleResourceDocumentAccess
 dialect	./cmd/server	TestCycleRolloverCost
+dialect	./cmd/server	TestCycleRolloverMixedPages
 dialect	./cmd/server	TestCycleRolloverWrites
 dialect	./cmd/server	TestCycleScheduleAdmissionShape
 dialect	./cmd/server	TestCycleScheduleFirstWeekday
@@ -924,6 +925,7 @@ dialect	./cmd/server	TestHTTPCreateRetryAfterTemplateLookup
 dialect	./cmd/server	TestHarnessWaitsForWebhookWrite
 dialect	./cmd/server	TestHealthAfterPostBehindImportedClock
 dialect	./cmd/server	TestHealthAfterReorderedEdit
+dialect	./cmd/server	TestHealthAfterUnsortedImports
 dialect	./cmd/server	TestHistoryAndPulseRestrictedKeyDuringPeerLag
 dialect	./cmd/server	TestHistoryAuthorizationOutcomes
 dialect	./cmd/server	TestHistorySummaryBehindPeer
@@ -3056,6 +3058,7 @@ dialect	./internal/store	TestCredentialTypedDifferential
 dialect	./internal/store	TestCurrentCommentActionSettings
 dialect	./internal/store	TestCurrentNotificationMailClaimsByID
 dialect	./internal/store	TestCustomerMergeProjectSummaryLockOrder
+dialect	./internal/store	TestCustomerOrderBrowserLabel
 dialect	./internal/store	TestCustomerOrderLabelPages
 dialect	./internal/store	TestCustomerOrderPages
 dialect	./internal/store	TestCycleCloneNativeOwnership

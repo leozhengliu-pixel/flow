@@ -227,3 +227,94 @@ func TestCustomerOrderLabelPages(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomerOrderBrowserLabel(t *testing.T) {
+	f, q := customerOrderPageFixture(t)
+	all := "all"
+	q.GroupBy, q.GroupValue, q.IncludeTotal = "none", &all, true
+	leaf := IssueFilter{Field: "labels", Operator: "in", Values: []string{"order-label"}}
+	q.Filter = IssueFilter{And: []IssueFilter{{And: []IssueFilter{leaf}}}}
+	walk := func(q IssueRecordQuery, sparse bool, want []issueRecordCursor, siblings []string) {
+		t.Helper()
+		for n := range want {
+			i := n
+			if q.Reverse {
+				i = len(want) - 1 - n
+			}
+			var sql []string
+			ctx := WithSQLStatementObserver(t.Context(), func(s string) { sql = append(sql, s) })
+			p, err := f.queryIssueRecordsSQL(ctx, q)
+			if err != nil || p.Total != int64(len(want)) || len(p.Items) != 1 || p.Items[0].ID != want[i].ID || p.HasPrevious != (i > 0) || p.HasMore != (i+1 < len(want)) {
+				t.Fatalf("%+v at %d: %v total %d want %v err %v", q, i, issueIDs(p.Items), p.Total, want, err)
+			}
+			var children []string
+			if q.Nested && want[i].ID == "burst-issue-0014" {
+				children = siblings
+			}
+			if p.DescendantsTruncated || !slices.Equal(issueIDs(p.Descendants), children) {
+				t.Fatal(issueIDs(p.Descendants), children)
+			}
+			probe := f.dialect == "mysql" && !q.Nested && !q.Reverse && n == 0
+			if len(sql) == 0 || strings.Contains(sql[0], "issue_collection_counts") != probe {
+				t.Fatal(sql)
+			}
+			if probe {
+				sql = sql[1:]
+			}
+			if len(sql) != 2 && !q.Nested || q.Nested && len(sql) != 3 || strings.Contains(sql[1], "labels.issue_id") != (probe && sparse) {
+				t.Fatal(sql)
+			}
+			for _, stmt := range sql[1:] {
+				grouped := strings.Count(stmt, "GROUP BY r.workspace_key,r.issue_id") == 1 && strings.Contains(stmt, "STRAIGHT_JOIN customer_request_filter_records")
+				if !strings.Contains(stmt, "shared_issues") || grouped != (f.dialect == "mysql") || !grouped && !strings.Contains(stmt, customerSortExpression(q.Sort)) {
+					t.Fatal(stmt)
+				}
+			}
+			raw, err := base64.RawURLEncoding.DecodeString(p.StartCursor)
+			var cur issueRecordCursor
+			if err != nil || json.Unmarshal(raw, &cur) != nil || cur.Value != want[i].Value || cur.ID != want[i].ID || cur.Scope == "" || p.StartCursor != p.EndCursor {
+				t.Fatal(cur, want[i])
+			}
+			q.Cursor = p.NextCursor
+			if q.Reverse {
+				q.Cursor = p.StartCursor
+			}
+		}
+	}
+	for _, sparse := range []bool{false, true} {
+		if sparse {
+			extra := make([]domain.Issue, 8)
+			for i := range extra {
+				extra[i] = labelBurstIssue(f, 20+i)
+			}
+			importNestedCountIssues(t, f.SQLiteStore, q.Workspace, extra)
+		}
+		for _, order := range []string{"customerCount", "customerImportantCount", "customerRevenue"} {
+			for _, direction := range []string{"asc", "desc"} {
+				q.Sort, q.Direction, q.Nested, q.Reverse = order, direction, false, false
+				keys := customerOrderReference(t, f, q)
+				var roots []issueRecordCursor
+				var siblings []string
+				for _, k := range keys {
+					switch k.ID {
+					case "burst-issue-0010", "burst-issue-0011", "burst-issue-0012":
+						siblings = append(siblings, k.ID)
+					case "child", "burst-issue-0013", "burst-issue-0014":
+						roots = append(roots, k)
+					default:
+						t.Fatal(k.ID)
+					}
+				}
+				if len(siblings) != 3 || len(roots) != 3 {
+					t.Fatal(keys)
+				}
+				for _, reverse := range []bool{false, true} {
+					q.Nested, q.Reverse = false, reverse
+					walk(q, sparse, keys, nil)
+					q.Nested = true
+					walk(q, sparse, roots, siblings)
+				}
+			}
+		}
+	}
+}

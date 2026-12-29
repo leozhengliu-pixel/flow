@@ -215,3 +215,54 @@ func TestHealthAfterReorderedEdit(t *testing.T) {
 		})
 	}
 }
+
+func TestHealthAfterUnsortedImports(t *testing.T) {
+	f := resourceAccessScaleFixture(t, openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t)))
+	ws := f.data.Workspace.URLKey
+	ahead := time.Now().UTC().Add(time.Hour)
+	old := ahead.Add(-2 * time.Hour)
+	if err := f.repository.MutateWorkspace(workspaceFixtureContext(t.Context()), ws, "test.history", "", nil, func(d *domain.Bootstrap) error {
+		d.Projects = append(d.Projects, domain.Project{ID: "clock", Name: "Clock", TeamIDs: []string{d.Teams[0].ID}, Status: d.ProjectStatuses[0], Health: "atRisk", UpdatedAt: ahead.Add(time.Hour)})
+		d.Initiatives = append(d.Initiatives, domain.Initiative{ID: "clock", Name: "Clock", Status: "active", Health: "atRisk", UpdatedAt: ahead.Add(time.Hour)})
+		d.ProjectUpdates = map[string][]domain.ProjectUpdate{}
+		d.InitiativeUpdates = map[string][]domain.InitiativeUpdate{}
+		for i, id := range []string{"old", "other", "ahead", "manual"} {
+			at, health := []time.Time{old, old.Add(-time.Hour), ahead, ahead.Add(time.Hour)}[i], []string{"onTrack", "atRisk", "offTrack", "offTrack"}[i]
+			d.ProjectUpdates["clock"] = append(d.ProjectUpdates["clock"], domain.ProjectUpdate{ID: "p-" + id, ProjectID: "clock", User: d.Viewer, CreatedAt: at, Body: id, Health: health})
+			d.InitiativeUpdates["clock"] = append(d.InitiativeUpdates["clock"], domain.InitiativeUpdate{ID: "i-" + id, InitiativeID: "clock", User: d.Viewer, CreatedAt: at, Body: id, Health: health})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"project", "initiative"} {
+		url := f.host.URL + "/api/" + kind + "s/clock"
+		posts := url + "/updates"
+		remove := func(id string) {
+			authRequest[any](t, f.admin, http.MethodDelete, posts+"/"+id, nil, ws, http.StatusNoContent)
+		}
+		check := func(health string, at time.Time) {
+			t.Helper()
+			got := authRequest[updateHealthResult](t, f.admin, http.MethodGet, url, nil, ws, http.StatusOK)
+			if got.Health != health || !at.IsZero() && !got.UpdatedAt.Equal(at) {
+				t.Fatalf("%s got %+v want %s %v", kind, got, health, at)
+			}
+		}
+		remove(kind[:1] + "-manual")
+		check("atRisk", ahead.Add(time.Hour))
+		local := authRequest[struct{ ID string }](t, f.admin, http.MethodPost, posts, map[string]string{"body": "local", "health": "onTrack"}, ws, http.StatusCreated)
+		edit := authRequest[struct{ EditedAt time.Time }](t, f.admin, http.MethodPatch, posts+"/"+local.ID, map[string]string{"health": "atRisk"}, ws, http.StatusOK)
+		remove(kind[:1] + "-other")
+		check("atRisk", edit.EditedAt)
+		rows := authRequest[[]struct{ Body string }](t, f.admin, http.MethodGet, posts, nil, ws, http.StatusOK)
+		if len(rows) != 3 || rows[0].Body != "local" || rows[1].Body != "old" || rows[2].Body != "ahead" {
+			t.Fatal(kind, rows)
+		}
+		remove(local.ID)
+		check("offTrack", ahead)
+		remove(kind[:1] + "-ahead")
+		check("onTrack", old)
+		remove(kind[:1] + "-old")
+		check("noUpdate", time.Time{})
+	}
+}
