@@ -242,7 +242,7 @@ func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Contex
 	if viewer != nil {
 		memo := resourcePolicyMemoFor(ctx, s, workspace)
 		if projection != nil && memo != nil && memo.owner == projection.owner && memo.tx == reader && projection.projectMember(before, userID) {
-			narrow, err = viewer.projectViewerWork(ctx, userID)
+			narrow, err = viewer.projectViewerWork(ctx, reader, userID)
 		}
 		if err == nil && !narrow {
 			err = viewer.documentRosterWork(ctx, userID)

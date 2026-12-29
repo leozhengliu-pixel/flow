@@ -307,7 +307,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		// selects referenced projects from the same locked source copy, after
 		// one SQL read of team default favorites. No new carrier or origin.
 		"query_window_metadata.go":    "3a23a96ab6827533a8c54a35f1cf247fca7dcf6ada56fd11f0b08ac7a80cf626",
-		"record_selection.go":         "e591159b05ff9592b484124546be4a61b53861e665542313d2fa02f692945551",
+		"record_selection.go":         "ee8bfffb87d8688e1eeb27b6327f69013c879210a8a67a5313b0ca4d421f96ca",
 		"resource_reads.go":           "301e8a9817eff89f29fb6ee74929c294856583f42c2e3f7df901338f0fef318c",
 		"issue_authorization_read.go": "efe904501fb0cf6e57a1c0eb0ffc84020cbea7abe3e78ab1281df6bd9b2eae86",
 		// Creation binds only the attempt transaction to the membership and session checks. Failed installs mark the same workspace stale under its residency lock.
@@ -350,7 +350,7 @@ func TestBorrowedSourceOriginGuard(t *testing.T) {
 		"desktop_ack_write.go":             "2786871ad81eca33fda05167899ec673c85236be656e6e49fd17836857804e19",
 		"document_auxiliary_read.go":       "d0ad436927ef68730f5da4fc8bcdbee066623771567ed491bf925d70667f1b15",
 		"document_directory_read.go":       "8f5aca8f8bd3b435343fe1e355de192fdbc22b49c11cfc3b1fd673e2c7b5e0bb",
-		"document_read.go":                 "fcad6a7eea5e84eda4da63cc759e5058f96c0362456136c8a2bc071da2ab9f2a",
+		"document_read.go":                 "dc156d6a2a53761932c495e3af91d5f17c301873a7602965ad888a28bb6460ad",
 		"general_bootstrap_read.go":        "5f593a4b78928e16ebefc92d6ed146df804aa35b333e23ab4c684d0be3fba3ff",
 		"installed_resource_point_read.go": "552c7a491378a72c00de202b0ead97b7f946884ac79e6922c9aac764701eabaf",
 		"issue_authorization_policy.go":    "201322403840dcb84c362a239679c3e74dd82370cc6c505f8c3334bcb39d5a85",

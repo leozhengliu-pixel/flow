@@ -165,6 +165,35 @@ func TestScaleApplicationAccessNativeAndOutputOwnership(t *testing.T) {
 		if err := view.decorateAppUser(ctx, &user); err != nil || !reflect.DeepEqual(user, want.User()) || len(closes) != 2 {
 			t.Fatal("app user projection differs or lacks owner", err)
 		}
+		// The project preflight supplies bytes only for one SQL identity and transaction.
+		tx, err := f.db.BeginTx(ctx, metadataReadOptions(f.dialect))
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := context.WithValue(ctx, workspaceReadKey{}, workspaceRead{database: f.db, workspace: workspace, reader: tx})
+		for i, input := range []projectInstallation{
+			{tx, lookup, []byte(raw)},
+			{tx, lookup + "-other", []byte("{")},
+			{&sqlTx{}, lookup, []byte("{")},
+		} {
+			reads := 0
+			observed := WithSQLStatementObserver(snapshot, func(q string) {
+				if strings.Contains(q, "FROM application_installations") {
+					reads++
+				}
+			})
+			got := domain.User{ID: lookup}
+			err = view.decorateAppUser(context.WithValue(observed, projectInstallationKey{}, input), &got)
+			if err != nil || !reflect.DeepEqual(got, want.User()) || reads != min(i, 1) || len(closes) != 3 {
+				_ = tx.Rollback()
+				t.Fatalf("project installation %d: reads=%d owners=%d error=%v", i, reads, len(closes), err)
+			}
+			closes[2]()
+			closes = closes[:2]
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
 		items, err := view.ListApplications(ctx, workspace)
 		prior, priorErr := f.ListApplications(scaleResourceOutputContext(t), workspace)
 		if err != nil || priorErr != nil || !reflect.DeepEqual(items, prior) || len(closes) != 3 {

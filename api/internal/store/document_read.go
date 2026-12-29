@@ -779,30 +779,63 @@ func (r *DocumentRead) documentRosterWork(ctx context.Context, userID string, ac
 	return r.documentDirectoryProjectionWork(ctx, userID, role, actorIDs...)
 }
 
-// A full projection decorates every joined application, even suspended ones.
-// Decide before reserving any viewer-only rows. SQLite can also return a blob
-// as a string even when a text predicate would leave that row out.
-func (r *DocumentRead) projectViewerWork(ctx context.Context, userID string) (bool, error) {
-	workspace := r.Data.Workspace.ID
+// Read application members in directory order, including suspended accounts.
+// Close the cursor before resolving policy or reading larger installations.
+func (r *DocumentRead) projectViewerWork(ctx context.Context, tx *sqlTx, userID string) (bool, error) {
+	workspace, s := r.Data.Workspace.ID, r.owner.store
 	selection, args := taskMemberSelection(workspace, []string{userID})
 	size := r.documentProjectionQuery([]string{"team_id", "user_id", "role", "joined_at", "origin"},
 		"FROM team_memberships m WHERE workspace_id=?"+selection)
-	guard := `EXISTS (SELECT 1 FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
-		WHERE m.workspace_id=? AND SUBSTR(u.id,1,4)='app_')`
-	bindings := []any{workspace}
-	if r.owner.store.dialect == "sqlite" {
-		guard += ` OR EXISTS (SELECT 1 FROM workspace_memberships m LEFT JOIN auth_users u ON u.id=m.user_id
-			WHERE m.workspace_id=? AND (typeof(m.user_id)<>'text' OR typeof(u.id)<>'text'))
-			OR EXISTS (SELECT 1 FROM team_memberships WHERE workspace_id=? AND typeof(user_id)<>'text')`
-		bindings = append(bindings, workspace, workspace)
+	guard := "0"
+	var bindings []any
+	if s.dialect == "sqlite" {
+		// Dynamic storage types can change ID equality or fail numeric scans.
+		guard = `CASE WHEN EXISTS (SELECT 1 FROM workspace_memberships m LEFT JOIN auth_users u ON u.id=m.user_id
+			WHERE m.workspace_id=? AND (typeof(m.user_id)<>'text' OR typeof(u.id)<>'text' OR typeof(u.active)<>'integer'))
+			OR EXISTS (SELECT 1 FROM team_memberships WHERE workspace_id=? AND typeof(user_id)<>'text')
+			OR EXISTS (SELECT 1 FROM team_default_favorites WHERE workspace_key=? AND typeof(position) NOT IN ('integer','real'))
+			THEN 1 ELSE 0 END`
+		bindings = []any{workspace, workspace, r.Data.Workspace.URLKey}
 	}
-	query := "SELECT row_count,byte_count,CASE WHEN " + guard + " THEN 1 ELSE 0 END FROM (" + size + ") projection_work"
-	var count, bytes int64
-	var full int
-	if err := r.owner.store.db.QueryRowContext(ctx, query, append(bindings, args...)...).Scan(&count, &bytes, &full); err != nil || full != 0 {
+	length := r.owner.byteLength("a.data")
+	query := "SELECT row_count,byte_count," + guard + ",apps.id,COALESCE(" + length + ",0),CASE WHEN " + length + "<=? THEN a.data END FROM (" + size + `) projection_work
+		LEFT JOIN (SELECT u.id,u.display_name FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id
+			WHERE m.workspace_id=? AND SUBSTR(u.id,1,4)='app_') apps ON 1=1
+		LEFT JOIN application_installations a ON a.user_id=apps.id ORDER BY lower(apps.display_name),apps.id`
+	bindings = append(append(bindings, metadataRecordChunkBytes), args...)
+	rows, err := s.db.QueryContext(ctx, query, append(bindings, workspace)...)
+	if err != nil {
 		return false, err
 	}
-	return true, r.reserveDocumentProjection(ctx, count, bytes)
+	defer rows.Close()
+	var apps []projectInstallation
+	var count, sizeBytes int64
+	for rows.Next() {
+		var full, n int64
+		var id, raw sql.RawBytes
+		if err := rows.Scan(&count, &sizeBytes, &full, &id, &n, &raw); err != nil || full != 0 {
+			return false, err
+		}
+		if bytes.HasPrefix(id, []byte("app_")) {
+			if int64(len(raw)) != n {
+				raw = nil // The ordinary reader checks the length and streams large records.
+			}
+			if err := r.owner.reserve(ctx, 4096+uint64(len(id))+uint64(len(raw))); err != nil {
+				return false, err
+			}
+			apps = append(apps, projectInstallation{tx, string(id), bytes.Clone(raw)})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	for _, app := range apps {
+		owned := context.WithValue(ctx, projectInstallationKey{}, app)
+		if err := s.decorateAppUser(owned, &domain.User{ID: app.id}); err != nil {
+			return false, err
+		}
+	}
+	return true, r.reserveDocumentProjection(ctx, count, sizeBytes)
 }
 
 func (r *DocumentRead) documentDirectoryProjectionWork(ctx context.Context, userID, role string, actorIDs ...string) error {
