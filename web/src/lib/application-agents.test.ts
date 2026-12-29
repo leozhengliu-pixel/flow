@@ -1,3 +1,4 @@
+import { clearSessionCaches } from './session-cache-registry'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, request } from './api-client'
 import { replyApplicationTask, type ApplicationTask } from './application-agents'
@@ -12,6 +13,14 @@ describe('replying during application streaming', () => {
     await expect(replyApplicationTask('workspace', task, 'prompt', 'Follow up')).resolves.toMatchObject({ version: 8 })
     expect(request).toHaveBeenNthCalledWith(2, '/api/agent-tasks/task?after=00000000000000000005', expect.anything())
     expect(JSON.parse(vi.mocked(request).mock.calls[2][1]!.body as string)).toMatchObject({ expectedVersion: 7, body: 'Follow up' })
+  })
+  it('stops a reply retry after sign-out during the version check', async () => {
+    vi.mocked(request).mockRejectedValueOnce(new ApiError('Changed', 409)).mockImplementationOnce(async () => {
+      clearSessionCaches()
+      return { session: { ...task, version: 7 }, activities: [{ type: 'output' }] }
+    })
+    await expect(replyApplicationTask('workspace', task, 'prompt', 'Follow up')).rejects.toMatchObject({ status: 401 })
+    expect(request).toHaveBeenCalledTimes(2)
   })
   it('does not resend across another person\'s input', async () => {
     vi.mocked(request).mockRejectedValueOnce(new ApiError('Changed', 409)).mockResolvedValueOnce({ session: { ...task, version: 6 }, activities: [{ type: 'prompt' }] })

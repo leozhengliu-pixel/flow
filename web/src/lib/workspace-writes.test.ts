@@ -1,3 +1,4 @@
+import { clearSessionCaches } from './session-cache-registry'
 import apiSource from './api.ts?raw'
 import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -71,6 +72,15 @@ it.each(['rename', 'remove'])('keeps a pending team pin %s in its workspace', as
   visit('other')
   await Promise.all([pin, edit])
   expect(workspaces()).toEqual(['first', 'first'])
+})
+
+it('stops integration authorization after sign-out during configuration', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({})).mockResolvedValueOnce(Response.json({}, { status: 400 }))
+  const saving = authorizeIntegration('example', {})
+  expect(fetch).toHaveBeenCalledOnce()
+  clearSessionCaches()
+  await expect(saving).rejects.toMatchObject({ status: 401 })
+  expect(fetch).toHaveBeenCalledOnce()
 })
 
 it('starts integration authorization in the configured workspace', async () => {
