@@ -484,11 +484,7 @@ func (s *server) searchIssueRecordIDs(w http.ResponseWriter, r *http.Request) {
 		issueRecordsErrorFor(w, r, err)
 		return
 	}
-	limit := query.Limit
-	if limit < 1 {
-		limit = maxPageSize
-	}
-	limit = listPageSize(r, limit)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	ids, truncated, err := s.store.SearchIssueIDs(r.Context(), query, r.URL.Query().Get("q"), limit)
 	if err != nil {
 		issueRecordsErrorFor(w, r, err)

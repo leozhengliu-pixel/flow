@@ -1,4 +1,3 @@
-import { readHistory } from "./history-page";
 import { localDay } from '@/lib/calendar-day'
 import { endIssueDraftSession, issueDraftPrefix } from './composer-drafts'
 import { keepTitleRecovery } from './issue-title-recovery'
@@ -663,7 +662,7 @@ export function fetchIssueHistory(id: string, signal?: AbortSignal, cursors?: { 
   })
 }
 export function fetchIssueRelated(id: string, signal?: AbortSignal): Promise<Issue[]> {
-  return readArrayPages<Issue>(`/api/issue-records/${encodeURIComponent(id)}/related`, currentWorkspaceKey(), signal)
+  return request(`/api/issue-records/${encodeURIComponent(id)}/related`,{signal})
 }
 export type SimilarIssueMatch = { issue: Issue; score: number; possibleDuplicate: boolean; matchedTerms: string[] }
 /** Server-ranked similar issues (TF-IDF over title and description, synonym-aware, workspace-wide). */
@@ -1571,25 +1570,18 @@ export function disconnectIntegrationConnection(
   return request(`/api/integrations/${provider}/${id}`, { method: "DELETE" });
 }
 export async function listReviews(workspaceKey = currentWorkspaceKey()): Promise<CodeReview[]> {
-  return readArrayPages<CodeReview>("/api/reviews", workspaceKey);
-}
-
-async function readArrayPages<T>(url: string, workspaceKey: string, signal?: AbortSignal): Promise<T[]> {
-  const items: T[] = [];
-  const seen = new Set<string>();
+  const reviews: CodeReview[] = [];
   const headers = workspaceKey ? { "X-Workspace-Key": workspaceKey } : undefined;
   let cursor: string | null = null;
   do {
-    const path: string = cursor ? `${url}?cursor=${encodeURIComponent(cursor)}` : url;
-    const page = await request<T[]>(path, {
-      headers, signal,
-      onResponse: response => { cursor = response.headers?.get("X-Next-Cursor") ?? null; },
+    const path: string = cursor ? `/api/reviews?cursor=${encodeURIComponent(cursor)}` : "/api/reviews";
+    const page = await request<CodeReview[]>(path, {
+      headers,
+      onResponse: (response) => { cursor = response.headers.get("X-Next-Cursor"); },
     });
-    if (cursor && seen.has(cursor)) throw new Error("Repeated page cursor");
-    if (cursor) seen.add(cursor);
-    items.push(...page);
+    reviews.push(...page);
   } while (cursor);
-  return items;
+  return reviews;
 }
 export function getReview(id: string): Promise<CodeReview> {
   return request(`/api/reviews/${id}`);
@@ -2110,7 +2102,7 @@ export function deleteDocument(id: string, workspace?: string): Promise<void> {
 }
 /** A document's versions with their bodies (newest first; documents keep at most 100). */
 export function fetchDocumentRevisions(id: string, signal?: AbortSignal): Promise<DocumentRevision[]> {
-  return readHistory<DocumentRevision>(`/api/documents/${encodeURIComponent(id)}/history?limit=200`, signal).then(page => page.nodes ?? []);
+  return request<{ nodes: DocumentRevision[] }>(`/api/documents/${encodeURIComponent(id)}/history?limit=200`, { signal }).then(page => page.nodes ?? []);
 }
 export function restoreDocumentRevision(
   id: string,
@@ -2660,7 +2652,7 @@ export function listProjectRelations(
 export function listProjectHistory(
   id: string,
 ): Promise<PageResult<import("@/types/flow").AuditLogEntry>> {
-  return readHistory<import("@/types/flow").AuditLogEntry>(`/api/projects/${encodeURIComponent(id)}/history?limit=200`);
+  return request(`/api/projects/${encodeURIComponent(id)}/history?limit=200`);
 }
 export function createProjectRelation(
   id: string,
@@ -2679,7 +2671,7 @@ export function deleteProjectRelation(
 export function listInitiativeHistory(
   id: string,
 ): Promise<PageResult<import("@/types/flow").AuditLogEntry>> {
-  return readHistory<import("@/types/flow").AuditLogEntry>(`/api/initiatives/${encodeURIComponent(id)}/history?limit=200`);
+  return request(`/api/initiatives/${encodeURIComponent(id)}/history?limit=200`);
 }
 export function listInitiativeRelations(
   id: string,
@@ -3421,21 +3413,8 @@ export function replyToLoopRun(
   return request(`/api/loops/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/replies`, jsonRequest("POST", payload));
 }
 /** The workspace audit log (admins), for refreshing the audit log page without a bootstrap reload. */
-export async function listAuditLog(): Promise<import("@/types/flow").AuditLogEntry[]> {
-  const entries: import("@/types/flow").AuditLogEntry[] = [];
-  const headers = { "X-Workspace-Key": currentWorkspaceKey() };
-  const query = new URLSearchParams({ first: "100" });
-  const seen = new Set<string>();
-  do {
-    const { nodes, pageInfo } = await request<{ nodes: typeof entries; pageInfo: { hasNextPage: boolean; endCursor?: string } }>(`/api/workspace/audit-log?${query}`, { headers });
-    entries.push(...nodes);
-    if (!pageInfo.hasNextPage) break;
-    const cursor = pageInfo.endCursor;
-    if (!cursor || seen.has(cursor)) throw new Error("Invalid audit cursor");
-    seen.add(cursor);
-    query.set("after", cursor);
-  } while (entries.length < 1000);
-  return entries;
+export function listAuditLog(): Promise<import("@/types/flow").AuditLogEntry[]> {
+  return request("/api/workspace/audit-log");
 }
 /** Uploads a file for the "Ask Flow to build the loop" prompt (sent as `attachmentIds` on create). */
 export function uploadLoopAttachment(file: File): Promise<LoopAttachment> {

@@ -1,4 +1,3 @@
-import { readHistory } from './history-page'
 import { fetchBootstrap, getDocument } from '@/lib/api'
 import { ApiError, request, withReadCancellation } from '@/lib/api-client'
 import { findTrashedDocument } from '@/components/documents/document-trash'
@@ -314,7 +313,7 @@ export async function loadResourceMembers(data: BootstrapData, signal: AbortSign
 }
 
 export function loadResourceRevisions(workspaceKey: string, documentId: string, signal: AbortSignal): Promise<DocumentRevision[]> {
-  return readHistory<DocumentRevision>(`/api/documents/${encodeURIComponent(documentId)}/history?projection=summary&limit=200`, signal, workspaceKey).then(page => page.nodes ?? [])
+  return request<{ nodes: DocumentRevision[] }>(`/api/documents/${encodeURIComponent(documentId)}/history?projection=summary&limit=200`, { signal, headers: { 'X-Workspace-Key': workspaceKey } }).then(page => page.nodes ?? [])
 }
 
 export function loadResourceRevision(workspaceKey: string, documentId: string, revisionId: string, signal: AbortSignal): Promise<DocumentRevision> {

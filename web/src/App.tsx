@@ -362,8 +362,7 @@ async function fetchAllInboxNotifications(): Promise<BootstrapData['notification
   const items: BootstrapData['notifications'] = []
   const seen = new Set<string>()
   let cursor: string | undefined
-  const cursors = new Set<string>()
-  while (items.length < 10_000) {
+  for (let page = 0; page < 20; page += 1) {
     const result = await fetchInboxNotifications(`?limit=500&includeSnoozed=true${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`)
     for (const notification of result.notifications ?? []) {
       if (seen.has(notification.id)) continue
@@ -371,8 +370,6 @@ async function fetchAllInboxNotifications(): Promise<BootstrapData['notification
       items.push(notification)
     }
     if (!result.hasMore || !result.nextCursor) break
-    if (cursors.has(result.nextCursor)) throw new Error("Repeated inbox cursor")
-    cursors.add(result.nextCursor)
     cursor = result.nextCursor
   }
   return items

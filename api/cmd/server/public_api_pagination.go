@@ -31,19 +31,23 @@ const (
 
 // listPageSize bounds the result before choosing the continuation cursor.
 // Some older routes reset out-of-range sizes to a smaller default.
-// Internal tools pass nil. Only the two routes below allow larger pages.
+// Internal tools pass nil. Browser windows use the authenticated session.
 func listPageSize(r *http.Request, requested int, fallback ...int) int {
 	if len(fallback) != 0 && (requested < 1 || requested > maxPageSize) {
 		return min(fallback[0], maxPageSize)
 	}
 	if r != nil && requested > maxPageSize {
-		switch r.URL.Path {
-		case "/api/events":
+		if r.URL.Path == "/api/events" {
 			return min(requested, 500)
-		case "/api/issue-records":
-			credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
-			if credential.sessionToken != "" && credential.apiKey == nil && r.Context().Value(apiKeyContextKey{}) == nil && !connectionRequested(r) {
+		}
+		credential, _ := r.Context().Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		if credential.sessionToken != "" && credential.apiKey == nil && r.Context().Value(apiKeyContextKey{}) == nil {
+			if r.URL.Path == "/api/notifications" || r.URL.Path == "/api/issue-records" && !connectionRequested(r) {
 				return min(requested, 500)
+			}
+			switch r.Pattern {
+			case "GET /api/projects/{id}/history", "GET /api/initiatives/{id}/history", "GET /api/documents/{id}/history":
+				return min(requested, 200)
 			}
 		}
 	}
