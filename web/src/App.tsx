@@ -1,6 +1,6 @@
 import { syncWorkerWorkspaces } from "@/lib/service-worker";
 import { overlayUserSettings, USER_SETTINGS_OVERRIDES_EVENT } from "@/lib/user-settings-overrides";
-import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, type CommentActionResolution } from '@/lib/comment-actions';
+import { COMMENT_ACTION_RESOLVED, COMMENT_ACTIONS_CHANGED, refreshCommentActionsOnReconnect, type CommentActionResolution } from '@/lib/comment-actions';
 import { DESKTOP_LAYOUT_QUERY } from '@/lib/layout-breakpoints';
 import {
   Suspense,
@@ -2518,6 +2518,7 @@ function App({ prepared }: { prepared?: { current?: LocalStartup } }) {
   useEffect(() => {
     let lastForce: string | undefined;
     const invalidateIssues = (event: Event) => {
+      refreshCommentActionsOnReconnect(event);
       const detail = (event as CustomEvent<IssueQueryInvalidation>).detail;
       const current = dataRef.current;
       if (detail?.force && current?.workspace.urlKey === detail.workspaceKey && (!detail.eventId || lastForce !== detail.eventId)) {

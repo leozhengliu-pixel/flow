@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router-dom'
@@ -182,6 +182,20 @@ describe('context-aware command menu', () => {
     expect(options.map(option => option.textContent)).toEqual(expect.arrayContaining([
       expect.stringContaining('Assign to…'), expect.stringContaining('Copy git branch name'), expect.stringContaining('Mark as duplicate…'), expect.stringContaining('Create new issue'),
     ]))
+  })
+
+  it('uses the shared status names in issue commands', async () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const states = [...data.states, { ...data.states[1], id: 'custom', name: 'Review' }]
+    const { user } = setup({ kind: 'issues', source: 'detail', issues: [first], onUpdate: vi.fn() }, {}, { ...data, states })
+    await user.click(screen.getByRole('option', { name: /更改状态/ }))
+    expect(screen.queryByRole('option', { name: /Review/ })).toBeInTheDocument()
+    for (const query of ['Backlog', '待规划']) {
+      await user.clear(input())
+      await user.type(input(), query)
+      expect(screen.queryByRole('option', { name: /待规划/ })).toBeInTheDocument()
+    }
   })
 
   it('opens a nested status page and applies the picked state through the surface handler', async () => {
@@ -437,6 +451,16 @@ describe('context-aware command menu', () => {
     await user.click(row)
     expect(onAskAgent).toHaveBeenCalledTimes(1)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+
+  it('keeps Tab in the command query during composition', async () => {
+    const { user, onAskAgentQuery, onOpenChange } = setup()
+    await user.type(input(), '進捗')
+    fireEvent.keyDown(input(), { key: 'Tab', keyCode: 229, isComposing: true })
+    expect(onAskAgentQuery).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+    await user.keyboard('{Tab}')
+    expect(onAskAgentQuery).toHaveBeenCalledExactlyOnceWith('進捗')
   })
 
   it('Tab with a typed question hands it to the chat once and closes the menu', async () => {

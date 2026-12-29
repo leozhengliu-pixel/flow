@@ -1,3 +1,5 @@
+import { StatusName } from '@/components/property/status-name'
+import { workflowStateName } from '@/lib/team-workflow'
 import { useSubscriberPreview } from '@/lib/issue-label-choices'
 import { sameJsonValue } from '@/lib/same-json-value'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
@@ -10,7 +12,7 @@ import { toast } from '@/lib/toast'
 import { useRequestEntityUpdates } from '@/lib/entity-updates'
 import { ProjectGlyph } from '@/components/views/project-glyph'
 
-import type { ActivityEvent, Attachment, BootstrapData, CodeReview, Initiative, InitiativeUpdate, Issue, IssueRelationType, IssueUpdateInput, Notification, Presence, Project, ProjectUpdate, User } from '@/types/flow'
+import type { ActivityEvent, Attachment, BootstrapData, CodeReview, Initiative, InitiativeUpdate, Issue, IssueRelationType, IssueUpdateInput, Notification, Presence, Project, ProjectUpdate } from '@/types/flow'
 import { DetailPane } from '@/components/detail/detail-pane'
 import { NoProjectIcon, PriorityIcon, TeamIcon, WorkflowStatusGlyph } from '@/components/issue/issue-icons'
 import type { SubIssueInput } from '@/components/issue/sub-issue-editor'
@@ -851,7 +853,7 @@ function projectInbox(data: BootstrapData, t: (source: string) => string, change
           ? `${notification.actor.displayName} set a reminder`
           : /initiativeUpdate/i.test(notification.type)
             ? `${notification.actor.displayName} shared an initiative update`
-            : withOccurrence(genericNotificationBody(notification), notification.occurrenceCount),
+            : withOccurrence(genericNotificationBody(notification), notification.occurrenceCount, t),
         timeLabel: relativeTime(notification.updatedAt),
         timestamp: notification.updatedAt,
         read: Boolean(notification.readAt),
@@ -888,7 +890,9 @@ function projectInbox(data: BootstrapData, t: (source: string) => string, change
       kind: agentReply && notification.payload?.agentActivity === 'finished' ? 'finished' : agentReply || comment ? 'comment' : event ? activityKind(event) : notificationKind(notification),
       identifier: issue.identifier,
       title: issue.title,
-      body: agentReply ?? withOccurrence(comment ? `${notification.actor.displayName} commented: ${markdownPlainText(comment.body)}` : event ? describeActivity(event, issue, data.viewer) : describeNotification(notification, issue), notification.occurrenceCount),
+      body: agentReply ?? withOccurrence(comment
+        ? `${notification.actor.displayName} ${t('commented: {comment}').replace('{comment}', () => markdownPlainText(comment.body))}`
+        : event ? describeActivity(event, issue, data, t) : describeNotification(notification, issue, t), notification.occurrenceCount, t),
       timeLabel: relativeTime(notification.updatedAt),
       timestamp: notification.updatedAt,
       read: Boolean(notification.readAt),
@@ -935,7 +939,9 @@ function localizePulseText(text: string, t: (source: string) => string) {
   return t(text)
 }
 
-function withOccurrence(body: string, count: number) { return count > 1 ? `${body} · ${count} updates` : body }
+function withOccurrence(body: string, count: number, t: (source: string) => string) {
+  return count > 1 ? `${body} · ${t('{count} updates').replace('{count}', () => String(count))}` : body
+}
 
 function activityKind(event: ActivityEvent): InboxNotificationKind {
   if (event.type.startsWith('comment.')) return 'comment'
@@ -952,11 +958,11 @@ function notificationKind(notification: Notification): InboxNotificationKind {
   return 'status'
 }
 
-function describeNotification(notification: Notification, issue: Issue) {
-  if (notification.type === 'assignment') return `${notification.actor.displayName} assigned the issue to you`
-  if (notification.type === 'mention') return `${notification.actor.displayName} mentioned you in ${issue.identifier}`
+function describeNotification(notification: Notification, issue: Issue, t: (source: string) => string) {
+  if (notification.type === 'assignment') return `${notification.actor.displayName} ${t('assigned the issue to you')}`
+  if (notification.type === 'mention') return `${notification.actor.displayName} ${t('mentioned you in {identifier}').replace('{identifier}', () => issue.identifier)}`
   if (notification.type === 'triage') return `New issue in triage from ${notification.actor.displayName}`
-  return `${notification.actor.displayName} updated the issue`
+  return `${notification.actor.displayName} ${t('updated the issue')}`
 }
 
 function genericNotificationTitle(notification: Notification) {
@@ -970,19 +976,24 @@ function genericNotificationBody(notification: Notification) {
   return category ? `${actor} sent a ${category} notification` : `${actor} sent a notification`
 }
 
-function describeActivity(event: ActivityEvent, issue: Issue, viewer: User) {
+function describeActivity(event: ActivityEvent, issue: Issue, data: BootstrapData, t: (source: string) => string) {
   const actor = event.actor.displayName
-  if (event.type === 'issue.created') return `${actor} created the issue`
-  if (event.type === 'comment.created') return `${actor} commented on the issue`
-  if (event.type === 'comment.updated') return `${actor} edited a comment`
-  if (event.type === 'comment.deleted') return `${actor} deleted a comment`
-  if (event.type === 'attachment.created') return `${actor} attached ${event.metadata.title || 'a file'}`
-  if (event.type === 'attachment.deleted') return `${actor} removed an attachment`
-  if (event.type === 'issue.relation_added') return `${actor} added an issue relation`
-  if (event.type === 'issue.relation_removed') return `${actor} removed an issue relation`
-  if (event.type === 'issue.updated' && event.metadata.assigneeId === viewer.id) return `${actor} assigned the issue to you`
-  if (event.type === 'issue.updated' && event.metadata.stateId) return `${actor} moved the issue to ${issue.state.name}`
-  if (event.type === 'issue.updated') return `${actor} updated the issue`
+  if (event.type === 'issue.created') return `${actor} ${t('created the issue')}`
+  if (event.type === 'comment.created') return `${actor} ${t('commented on the issue')}`
+  if (event.type === 'comment.updated') return `${actor} ${t('edited a comment')}`
+  if (event.type === 'comment.deleted') return `${actor} ${t('deleted a comment')}`
+  if (event.type === 'attachment.created') return `${actor} ${t('attached {name}').replace('{name}', () => String(event.metadata.title || t('a file')))}`
+  if (event.type === 'attachment.deleted') return `${actor} ${t('removed an attachment')}`
+  if (event.type === 'issue.relation_added') return `${actor} ${t('added an issue relation')}`
+  if (event.type === 'issue.relation_removed') return `${actor} ${t('removed an issue relation')}`
+  if (event.type === 'issue.updated' && event.metadata.assigneeId === data.viewer.id) return `${actor} ${t('assigned the issue to you')}`
+  if (event.type === 'issue.updated' && (event.metadata.state || event.metadata.stateId)) {
+    const { state, stateId, stateType } = event.metadata
+    const recorded = state && stateType ? undefined : data.states.find(item => item.id === stateId)
+    const target = state ? { id: stateId, name: state, type: stateType || recorded?.type || '' } : recorded ?? issue.state
+    return `${actor} ${t('moved the issue to {state}').replace('{state}', () => workflowStateName(target, t))}`
+  }
+  if (event.type === 'issue.updated') return `${actor} ${t('updated the issue')}`
   return `${actor} ${event.type.replaceAll('.', ' ').replaceAll('_', ' ')}`
 }
 
@@ -992,7 +1003,7 @@ function InboxMissingIssue() {
 
 
 function ProjectReminderDetail({ project, onOpen, overdue }: { project: Project; onOpen: () => void; overdue: boolean }) {
-  return <div className="flow-inbox-project-reminder"><header><span style={{ background: project.color }}/><div><small>Project update reminder</small><h2>{project.name}</h2></div></header><p>{overdue?'This project is missing its scheduled update.':'The next project update is due soon.'} Post an update to reset the cadence and notify subscribers.</p><dl><div><dt>Health</dt><dd>{overdue?'No update':project.health.replace(/([A-Z])/g,' $1')}</dd></div><div><dt>Status</dt><dd>{project.status.name}</dd></div>{project.targetDate&&<div><dt>Target date</dt><dd>{project.targetDate}</dd></div>}</dl><button type="button" onClick={onOpen}>Open project</button></div>
+  return <div className="flow-inbox-project-reminder"><header><span style={{ background: project.color }}/><div><small>Project update reminder</small><h2 data-i18n-ignore>{project.name}</h2></div></header><p>{overdue?'This project is missing its scheduled update.':'The next project update is due soon.'} Post an update to reset the cadence and notify subscribers.</p><dl><div><dt>Health</dt><dd>{overdue?'No update':project.health.replace(/([A-Z])/g,' $1')}</dd></div><div><dt>Status</dt><dd><StatusName projectStatus={project.status}/></dd></div>{project.targetDate&&<div><dt>Target date</dt><dd>{project.targetDate}</dd></div>}</dl><button type="button" onClick={onOpen}>Open project</button></div>
 }
 
 function relativeTime(value: string, now = Date.now()) {

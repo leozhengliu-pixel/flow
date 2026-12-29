@@ -133,6 +133,14 @@ describe('ProjectUpdatesInboxView', () => {
 })
 
 describe('ProjectOverviewInboxView', () => {
+  it('keeps custom names in the project status preview', ({ onTestFinished }) => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const renamed = { ...project, status: { ...project.status, name: 'Review' } }
+    render(shell(<ProjectOverviewInboxView project={renamed} onOpenProject={vi.fn()}/>))
+    expect(screen.queryByText('Review')).toBeInTheDocument()
+  })
+
   it('shows overview properties without honesty banners', () => {
     render(
       <ProjectOverviewInboxView project={project} latestUpdate={update} onOpenProject={vi.fn()} />,

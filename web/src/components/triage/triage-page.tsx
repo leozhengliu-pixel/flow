@@ -345,7 +345,7 @@ const TriageRow = memo(function TriageRow({ id, href, title, identifier, dueDate
       </FlowTooltip>
     </span>
   </a>
-  return <DeferredMenu trigger={row}>{slot => <ContextMenu.Root>
+  return <DeferredMenu contextMenu trigger={row}>{slot => <ContextMenu.Root>
     <ContextMenu.Trigger asChild>{slot}</ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content data-flow-motion="floating" className="flow-triage-menu" collisionPadding={10}>

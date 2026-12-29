@@ -173,6 +173,51 @@ describe('a chat read whole and a refreshed list', () => {
     expect(viewport.scrollTop).toBe(35)
   })
 
+  it.each(['send', 'body', 'tooltip', 'dialog', 'menu', 'history', 'dismissed menu', 'dismissed history'])('respects focus after a reply with %s', async surface => {
+    const saved = chat()
+    const asked = chat({ messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })
+    let finish!: () => void
+    streams.streamAgentSessionMessage.mockImplementation((_id, _message, emit) => new Promise<void>(resolve => {
+      emit({ type: 'session.started', session: asked, messageId: 'a3' })
+      finish = () => { emit({ type: 'session.completed', session: chat({ messages: [...asked.messages, message('a3', 'assistant', 'Done', 5)] }) }); resolve() }
+    }))
+    api.getAgentSession.mockResolvedValue(saved)
+    render(page(makeBootstrap({ agentSessions: [saved] })))
+    const user = userEvent.setup()
+    const editor = await screen.findByRole('textbox', { name: /Send a message/ })
+    await user.type(editor, 'Next')
+    const send = screen.getByRole('button', { name: 'Send message' })
+    await user.click(send)
+    expect(send).toHaveFocus()
+    let expected = editor
+    if (surface === 'body') send.blur()
+    if (surface === 'dialog') {
+      render(<div role="dialog"/>)
+      send.blur()
+      expected = document.body
+    }
+    if (surface === 'tooltip') {
+      await user.hover(screen.getByRole('button', { name: 'Add files and more' }))
+      await screen.findByRole('tooltip', { name: 'Add files and more' })
+    }
+    if (surface.endsWith('menu') || surface.endsWith('history')) {
+      const history = surface.endsWith('history')
+      const trigger = screen.getByRole('button', { name: history ? 'Switch agent chat' : 'Chat options' })
+      await user.click(trigger)
+      expected = history ? await screen.findByRole('textbox', { name: 'Chat history' }) : await screen.findByRole('menu')
+      if (surface.startsWith('dismissed')) {
+        await user.keyboard('{Escape}')
+        expected = trigger
+      }
+      await waitFor(() => expect(expected).toHaveFocus())
+    }
+    const frame = controlAnimationFrames()
+    await act(async () => finish())
+    frame()
+    expect(screen.getByText('Done')).toBeVisible()
+    expect(expected).toHaveFocus()
+  })
+
   it('follows a send and streaming text until the reader scrolls up', async () => {
     const saved = chat()
     const asked = chat({ messages: [...saved.messages, message('q3', 'user', 'Next', 4)] })

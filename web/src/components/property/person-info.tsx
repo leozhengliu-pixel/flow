@@ -107,7 +107,7 @@ export function PersonHover({ children, person, side = 'right', userId }: { chil
       onFocus={event => {
         if ((!press.current || press.current.signal.aborted) && !event.defaultPrevented) activate(event.currentTarget, h => h.onFocus?.(event))
       }}
-      onBlur={event => handlers.current.onBlur?.(event)}
+      onBlur={event => { first.current = undefined; handlers.current.onBlur?.(event) }}
       onClick={event => handlers.current.onClick?.(event)}
     >{children}</Slot>
     {anchor && <Tooltip.Provider delayDuration={350} skipDelayDuration={150}>

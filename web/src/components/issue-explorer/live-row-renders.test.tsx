@@ -1,6 +1,7 @@
 import * as header from '@/components/content-view'
 import * as filter from '@/components/my-issues/my-issues-filter-menu'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { VirtuosoMockContext } from 'react-virtuoso'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -11,7 +12,9 @@ import * as menu from '@/components/property/property-menu'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n/i18n'
 import * as api from '@/lib/api'
+import { createIssueChoices, IssueChoices } from '@/lib/issue-label-choices'
 import { completed, label, makeIssue } from '@/test/fixtures'
+import { visibilitySelectors } from '@/test/visibility-selectors'
 import type { BootstrapData } from '@/types/flow'
 import { IssueExplorerPage } from './issue-explorer-page'
 import { ISSUE_QUERY_INVALIDATED } from './paged-issue-invalidation'
@@ -94,12 +97,22 @@ it.each(pages)('ticks only the visible status time in %s and keeps its picker us
   } finally { vi.useRealTimers() }
 })
 
-function cyclePage(snapshot: BootstrapData, navigate = vi.fn()) {
+function cyclePage(snapshot: BootstrapData, navigate = vi.fn(), update = vi.fn()) {
   return <MemoryRouter><I18nProvider><TooltipProvider>
-    <CycleDetailPage data={snapshot} cycle={snapshot.cycles[0]} team={snapshot.teams[0]} onUpdateIssue={vi.fn()} onBack={vi.fn()}
+    <CycleDetailPage data={snapshot} cycle={snapshot.cycles[0]} team={snapshot.teams[0]} onUpdateIssue={update} onBack={vi.fn()}
       onUpdateCycle={vi.fn()} onStartCycle={vi.fn()} onOpenSidebar={vi.fn()} onCreateIssue={vi.fn()} onReload={vi.fn()} onNavigate={navigate}/>
   </TooltipProvider></I18nProvider></MemoryRouter>
 }
+
+it('matches the phone visibility rule for Chinese cycle insights', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  render(cyclePage(mentionFixture({ teamMembers: [], favorites: [], issues: [], issueSlas: [], teamSettings: {} })))
+  const hidden = visibilitySelectors('cycles/cycles', '.flow-cycle-toolbar>')
+  expect(screen.getByRole('button', { name: /周期洞察/ }).matches(hidden)).toBe(true)
+  expect(screen.getByRole('button', { name: /周期详情/ }).matches(hidden)).toBe(false)
+})
 
 it.each([
   ['Due date', 'Overdue', '2026-11-02T23:59:55', '2026-11-03T00:00:05', false],
@@ -148,14 +161,14 @@ it('keeps cycle controls idle and follows renamed cycles on the first menu selec
   expect(navigate).toHaveBeenCalledWith(expect.stringContaining('/cycle/72'))
 })
 
-function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false) {
+function renderReloadView(data: BootstrapData, display: { layout: string; grouping: string; properties: string[] }, cycle = false, store?: ReturnType<typeof createIssueChoices>) {
   const update = vi.fn()
-  render(<><button>Elsewhere</button>{cycle ? cyclePage(data) : <MemoryRouter><I18nProvider><TooltipProvider>
+  render(<IssueChoices.Provider value={store && { store, directory: data, write: vi.fn() }}><button>Elsewhere</button>{cycle ? <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>{cyclePage(data, undefined, update)}</VirtuosoMockContext.Provider> : <MemoryRouter><I18nProvider><TooltipProvider>
     <VirtuosoMockContext.Provider value={{ viewportHeight: 440, itemHeight: 44 }}>
       <IssueExplorerPage data={data} scope={{ kind: 'workspace' }} savedView={{ ...data.savedViews[0], display }}
         view="all" viewHref={view => '#' + view} onNavigateView={vi.fn()} onOpenIssue={vi.fn()} onUpdateIssue={update} onUpdateIssues={vi.fn()} onDeleteIssues={vi.fn()}/>
     </VirtuosoMockContext.Provider>
-  </TooltipProvider></I18nProvider></MemoryRouter>}</>)
+  </TooltipProvider></I18nProvider></MemoryRouter>}</IssueChoices.Provider>)
   return update
 }
 
@@ -195,14 +208,21 @@ it.each(['list', 'board', 'cycle', 'cycle-board', 'missing', 'blurred', 'moved']
   expect(update).not.toHaveBeenCalled()
 })
 
-it.each(['returned', 'board', 'missing', 'blurred'])('restores priority only in the original label group after a delayed reload (%s)', async mode => {
+it.each(['list', 'board', 'cycle', 'virtual cycle'].flatMap(surface =>
+  ['returned', 'missing', 'blurred'].map(mode => ({ surface, mode }))
+))('restores priority only in the original label group after a delayed reload ($surface, $mode)', async ({ surface, mode }) => {
+  const cycle = surface.endsWith('cycle')
   const labels = [{ ...label, name: 'A' }, { ...label, id: 'label-2', name: 'B' }]
   const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
-  const item = makeIssue({ labels })
-  const result = { items: [item], total: 1, hasMore: false }
+  const item = makeIssue({ labels, cycleId: data.cycles[0].id })
+  const others = surface === 'virtual cycle' ? Array.from({ length: 80 }, (_, i) =>
+    makeIssue({ id: 'other-' + i, cycleId: item.cycleId, priority: 4, labels: [] })) : []
+  const result = { items: [item, ...others], total: 1 + others.length, hasMore: false }
   const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
   vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
-  const update = renderReloadView(data, { layout: mode === 'board' ? 'board' : 'list', grouping: 'label', properties: ['priority'] })
+  const display = { layout: surface === 'board' ? 'board' : 'list', grouping: 'label', properties: ['priority'] }
+  if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const update = renderReloadView(data, display, cycle)
   const triggers = () => screen.getAllByRole('combobox', { name: /high priority/i })
   await waitFor(() => expect(triggers()).toHaveLength(2))
   fireEvent.click(triggers()[1])
@@ -210,29 +230,133 @@ it.each(['returned', 'board', 'missing', 'blurred'])('restores priority only in 
   act(() => search.focus())
   fireEvent.change(search, { target: { value: 'urg' } })
   let finish!: () => void
-  reads.mockClear().mockImplementation(async query => query?.groupValue === labels[1].id
-    ? new Promise<typeof result>(resolve => { finish = () => resolve(mode === 'missing' ? { ...result, items: [makeIssue({ id: 'other' })] } : result) })
+  const missing = cycle ? { ...item, labels: labels.slice(0, 1) } : makeIssue({ id: 'other' })
+  reads.mockClear().mockImplementation(async query => cycle || query?.groupValue === labels[1].id
+    ? new Promise<typeof result>(resolve => { finish = () => resolve(mode === 'missing' ? { ...result, items: [missing, ...others] } : result) })
     : result)
   act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
   await waitFor(() => expect(finish).toBeDefined())
-  expect(triggers()).toHaveLength(1)
-  expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
+  if (cycle) expect(search).not.toBeInTheDocument()
+  else {
+    expect(triggers()).toHaveLength(1)
+    expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
+  }
   expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
   if (mode === 'blurred') {
     screen.getByText('Elsewhere').focus()
     screen.getByText('Elsewhere').blur()
   }
   await act(async () => finish())
-  await waitFor(() => expect(triggers()).toHaveLength(2))
+  await waitFor(() => expect(triggers()).toHaveLength(cycle && mode === 'missing' ? 1 : 2))
   expect(triggers()[0]).toHaveAttribute('aria-expanded', 'false')
-  if (mode === 'returned' || mode === 'board') {
+  if (mode === 'returned') {
     expect(triggers()[1]).toHaveAttribute('aria-expanded', 'true')
     const restored = screen.getByPlaceholderText('Change priority to...')
     expect(restored).toHaveValue('urg')
     await waitFor(() => expect(restored).toHaveFocus())
   } else expect(screen.queryByPlaceholderText('Change priority to...')).toBeNull()
-  expect(reads).toHaveBeenCalledTimes(2)
+  expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
   expect(update).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['paged', 'chip'], ['paged', 'second chip'], ['paged', 'removed'], ['cycle', 'chip'], ['cycle', 'removed'], ['cycle', 'overflow'],
+])('restores only the original Labels trigger on the %s board (%s)', async (surface, mode) => {
+  const cycle = surface === 'cycle'
+  const labels = (mode === 'overflow' ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B']).map(name => ({ ...label, name, id: 'label-' + name }))
+  const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ labels, cycleId: data.cycles[0].id })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
+  const display = { layout: 'board', grouping: 'label', properties: ['labels'] }
+  if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const update = renderReloadView(data, display, cycle)
+  const chips = () => Array.from(screen.queryByRole('listitem', { name: 'B' })?.querySelectorAll<HTMLElement>('[data-property="labels"]') ?? [])
+  const original = () => mode === 'overflow' ? chips().at(-1)! : chips()[mode === 'second chip' ? 1 : 0]
+  await waitFor(() => expect(chips()).toHaveLength(labels.length))
+  expect(original()).toHaveTextContent(mode === 'overflow' ? '+1 labels' : mode === 'second chip' ? 'B' : 'A')
+  fireEvent.click(original())
+  const placeholder = 'Change or add labels...'
+  const search = await screen.findByPlaceholderText(placeholder)
+  act(() => search.focus())
+  fireEvent.change(search, { target: { value: 'B' } })
+  let finish!: () => void
+  const next = mode === 'removed' ? { ...item, labels: labels.slice(1) } : item
+  reads.mockClear().mockImplementation(async query => cycle || query?.groupValue === labels[1].id
+    ? new Promise<typeof result>(resolve => { finish = () => resolve({ ...result, items: [next] }) }) : result)
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await waitFor(() => expect(finish).toBeDefined())
+  expect(chips()).toHaveLength(0)
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  await act(async () => finish())
+  await waitFor(() => expect(chips()).toHaveLength(next.labels.length))
+  const expanded = () => document.querySelectorAll('[data-property="labels"][aria-expanded="true"]')
+  expect(expanded()).toHaveLength(mode === 'removed' ? 0 : 1)
+  if (mode !== 'removed') {
+    expect(expanded()[0]).toBe(original())
+    const restored = screen.getByPlaceholderText(placeholder)
+    expect(restored).toHaveValue('B')
+    await waitFor(() => expect(restored).toHaveFocus())
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(original()).toHaveFocus())
+  }
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
+  expect(update).not.toHaveBeenCalled()
+})
+
+it.each(['paged chip', 'cycle last label', 'cycle overflow', 'cycle click'])('keeps the restored Labels search open after removing its trigger (%s)', async mode => {
+  const cycle = mode !== 'paged chip'
+  const names = mode === 'cycle overflow' ? ['A', 'B', 'C', 'D', 'Bug'] : cycle ? ['Bug'] : ['Bug', 'B']
+  const labels = names.map(name => ({ ...label, groupId: undefined, name, id: 'label-' + name }))
+  const data = mentionFixture({ labels, teamMembers: [], favorites: [], issueCollectionPaged: true, issues: [], issueSlas: [], teamSettings: {} })
+  const item = makeIssue({ labels, cycleId: data.cycles[0].id })
+  const result = { items: [item], total: 1, hasMore: false }
+  const reads = vi.spyOn(api, 'listIssueRecords').mockResolvedValue(result)
+  const groups = vi.spyOn(api, 'listIssueRecordGroups').mockResolvedValue({ groups: labels.map(({ id }) => ({ value: id, count: 1 })) })
+  const display = { layout: 'board', grouping: cycle ? 'status' : 'label', properties: ['labels'] }
+  if (cycle) localStorage.setItem('workspace:cycle-view:team-1:display', JSON.stringify(display))
+  const store = createIssueChoices()
+  const update = renderReloadView(data, display, cycle, store)
+  update.mockImplementation(async (_, input) => { store.begin([item.id], input); return item })
+  const trigger = () => within(cycle ? document.querySelector<HTMLElement>('[data-board-card]')! : screen.getByRole('listitem', { name: 'B' }))
+    .getByText(mode === 'cycle overflow' ? '+1 labels' : 'Bug')
+  const user = userEvent.setup()
+  await user.click(await waitFor(trigger))
+  const placeholder = 'Change or add labels...'
+  await user.type(await screen.findByPlaceholderText(placeholder), 'Bug')
+  let finish!: () => void
+  reads.mockClear().mockImplementation(async query => cycle || query?.groupValue === 'label-B'
+    ? new Promise<typeof result>(resolve => { finish = () => resolve(result) }) : result)
+  groups.mockClear()
+  act(() => { window.dispatchEvent(new CustomEvent(ISSUE_QUERY_INVALIDATED, { detail: { workspaceKey: data.workspace.urlKey, force: true } })) })
+  await waitFor(() => expect(finish).toBeDefined())
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  await act(async () => finish())
+  const restored = await screen.findByPlaceholderText(placeholder)
+  await waitFor(() => expect(restored).toHaveFocus())
+  expect(groups.mock.calls.map(([query]) => query?.groupBy)).toEqual(cycle ? [] : ['labels', 'none'])
+  groups.mockClear()
+  const option = () => screen.getByRole('option', { name: /Bug/ })
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  const target = cycle ? expect.objectContaining({ id: item.id }) : item.id
+  if (mode === 'cycle click') await user.click(option())
+  else await user.keyboard('{Enter}')
+  expect(update).toHaveBeenCalledExactlyOnceWith(target, { removedLabelIds: ['label-Bug'] })
+  expect(restored).toBeInTheDocument()
+  expect(mode === 'cycle click' ? option() : restored).toHaveFocus()
+  expect(restored).toHaveValue('Bug')
+  expect(option()).toHaveAttribute('aria-checked', 'false')
+  await user.click(option())
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(update).toHaveBeenLastCalledWith(target, { addedLabelIds: ['label-Bug'] })
+  expect(option()).toHaveAttribute('aria-checked', 'true')
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger().closest('button')).toHaveFocus())
+  expect(screen.queryByPlaceholderText(placeholder)).toBeNull()
+  expect(reads).toHaveBeenCalledTimes(cycle ? 1 : 2)
+  expect(groups).not.toHaveBeenCalled()
 })
 
 it.each(['second', 'moved chip', 'more', 'missing'])('restores only the open board label chip after a reload (%s)', async mode => {

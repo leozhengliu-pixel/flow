@@ -73,6 +73,18 @@ describe('NewProjectDialog', () => {
     }))
   })
 
+  it('uses the shared status names when creating a project', async () => {
+    localStorage.setItem('flow:locale', 'zh-CN')
+    onTestFinished(() => localStorage.removeItem('flow:locale'))
+    const statuses = [{ id: 'Backlog', label: 'Backlog', statusType: 'backlog' }, { id: 'Review', label: 'Review', statusType: 'started' }]
+    render(<I18nProvider><NewProjectDialog open onClose={vi.fn()} onCreate={vi.fn()} statuses={statuses} teams={[]}/></I18nProvider>)
+    const trigger = screen.getByRole('combobox', { name: '更改项目状态' })
+    expect.soft(trigger).toHaveTextContent('待规划')
+    await userEvent.click(trigger)
+    expect.soft(screen.queryByRole('option', { name: '待规划' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Review' })).toBeInTheDocument()
+  })
+
   it('uses the provided project status dictionary without English fallback states', async () => {
     const user = userEvent.setup()
     const onCreate = vi.fn()
@@ -321,7 +333,7 @@ describe('NewProjectDialog', () => {
       for (const pill of pills) expect(pill).toHaveClass('create-pill')
       // Status and priority show set values; Lead, Members, Start, Target, Labels and Dependencies are placeholders.
       expect(pills.filter(pill => !pill.classList.contains('is-placeholder')).map(pill => pill.getAttribute('aria-label'))).toEqual(['更改项目状态', '更改项目优先级'])
-      // Priority is a fixed choice, so it is translated (statuses are workspace data).
+      // Priority is a fixed choice.
       expect(screen.getByRole('combobox', { name: '更改项目优先级' })).toHaveTextContent('无优先级')
     } finally {
       if (previousLocale === null) localStorage.removeItem('flow:locale')

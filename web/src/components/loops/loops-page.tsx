@@ -37,7 +37,7 @@ export function LoopsPage({ data, draftId, pendingCreateId, loopId, runId, mode,
     }
     return <LoopEditor data={data} draftId={draftId} pendingCreateId={pendingCreateId} loopId={draftId ? undefined : loopId} teamKey={draftId || pendingCreateId ? teamKey : undefined} onOpenSidebar={onOpenSidebar} onNavigate={onNavigate} onReload={onReload} />;
   }
-  if (view === "detail" && loopId) return <LoopDetail data={data} loopId={loopId} onOpenSidebar={onOpenSidebar} onNavigate={onNavigate} onReload={onReload} />;
+  if (view === "detail" && loopId) return <LoopDetail key={loopId} data={data} loopId={loopId} onOpenSidebar={onOpenSidebar} onNavigate={onNavigate} onReload={onReload} />;
   if (view === "runs" && loopId) return <LoopRunPage data={data} loopId={loopId} runId={runId} onOpenSidebar={onOpenSidebar} onNavigate={onNavigate} />;
   return <LoopList data={data} embedded={false} view={loopsView} onOpenSidebar={onOpenSidebar} onNavigate={onNavigate} onReload={onReload} />;
 }

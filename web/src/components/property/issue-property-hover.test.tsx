@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
-import { AssigneeHoverPreview } from './issue-property-hover'
+import { AssigneeHoverPreview, StatusHoverPreview } from './issue-property-hover'
 import { I18nProvider } from '@/i18n/i18n'
 
 const user = {
@@ -46,4 +46,12 @@ describe('AssigneeHoverPreview presence status', () => {
     expect(screen.getByText('Suspended')).toBeVisible()
     expect(screen.queryByText('Online')).not.toBeInTheDocument()
   })
+})
+
+it('localizes built-in status hover names', ({ onTestFinished }) => {
+  localStorage.setItem('flow:locale', 'zh-CN')
+  onTestFinished(() => localStorage.removeItem('flow:locale'))
+  const state = { id: 'todo', name: 'Todo', type: 'unstarted', color: '#888' } as const
+  const { container } = render(<I18nProvider><StatusHoverPreview state={state} activities={[]} issueCreatedAt="2026-01-01"/></I18nProvider>)
+  expect(container).toHaveTextContent('待办')
 })

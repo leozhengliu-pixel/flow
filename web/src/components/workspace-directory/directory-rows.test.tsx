@@ -2,12 +2,15 @@ import userEvent from '@testing-library/user-event'
 import * as ContextMenu from '@radix-ui/react-context-menu'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Fragment, useState, type Key, type ReactNode } from 'react'
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import * as rowMenu from '@/components/ui/row-context-menu'
 import * as logos from '@/components/customer/customer-logo'
 import * as tooltips from '@/components/ui/tooltip'
 import * as glyphs from '@/components/views/view-icon-picker'
 import { ViewsPage } from '@/components/views-page/views-page'
+import viewStyles from '@/components/views-page/views-page.module.css'
+import { loadStyleRules } from '@/test/localized-styles'
 import type { SavedView } from '@/types/flow'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, teammate, viewer } from '@/test/fixtures'
@@ -41,6 +44,19 @@ function customerPage() {
   const page = (next: Partial<typeof props> = {}) => <I18nProvider><tooltips.TooltipProvider><CustomersDirectory {...props} {...next}/></tooltips.TooltipProvider></I18nProvider>
   return { ...render(page()), page, props }
 }
+
+it.each(['click', 'mouse'])('includes eligible people on the first customer owner render from %s', async input => {
+  const options = vi.spyOn(rowMenu, 'FlowMenuOptions')
+  customerPage()
+  vi.mocked(DropdownMenu.Root).mockClear()
+  const button = screen.getAllByRole('button', { name: 'Owner: Viewer' })[0]
+  if (input === 'mouse') await userEvent.click(button)
+  else fireEvent.click(button)
+  expect(vi.mocked(DropdownMenu.Root).mock.calls[0][0].open).toBe(false)
+  expect(vi.mocked(DropdownMenu.Root).mock.calls.at(-1)?.[0].open).toBe(true)
+  expect(options.mock.calls[0][0].options.map(option => option.id)).toEqual(expect.arrayContaining([viewer.id, teammate.id]))
+  expect(screen.getByRole('menu')).toHaveTextContent(teammate.displayName)
+})
 
 it('draws only the incoming customer when the window advances', () => {
   const draws = vi.spyOn(logos, 'CustomerLogo')
@@ -147,6 +163,95 @@ it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the
   expect(props.onOpen).not.toHaveBeenCalled()
 })
 
+it.each(['Enter', 'Space'])('opens Edit with %s after releasing a View actions press outside the row', async key => {
+  const user = userEvent.setup()
+  const { props } = viewsPage()
+  const button = screen.getAllByRole('button', { name: 'View actions' })[0]
+  await user.pointer([{ target: button, keys: '[MouseLeft>]' }, { target: document.body, keys: '[/MouseLeft]' }])
+  expect(button).toHaveFocus()
+  expect(screen.queryByRole('menu')).toBeNull()
+  await user.keyboard(key === 'Space' ? ' ' : '{Enter}')
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(props.onEdit).toHaveBeenCalledWith(views[0])
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it('keeps focus on the menu for a mouse click on View actions', async () => {
+  viewsPage()
+  await userEvent.click(screen.getAllByRole('button', { name: 'View actions' })[0])
+  expect(await screen.findByRole('menu')).toHaveFocus()
+})
+
+it.each(['unmount', 'window blur'])('removes both row press listeners on %s', end => {
+  const { unmount } = viewsPage()
+  const row = screen.getAllByTestId('views-row')[0]
+  const added = vi.spyOn(document, 'addEventListener')
+  fireEvent.pointerDown(row, { pointerType: 'mouse', button: 0 })
+  const signals = added.mock.calls.flatMap(([type, , options]) =>
+    (type === 'pointerup' || type === 'pointercancel') && typeof options === 'object' && options.signal ? [options.signal] : [])
+  expect(signals.map(signal => signal.aborted)).toEqual([false, false])
+  if (end === 'unmount') unmount()
+  else fireEvent.blur(window)
+  expect(signals.map(signal => signal.aborted)).toEqual([true, true])
+})
+
+it('keeps View actions focusable through Escape without a pointer over the row', async () => {
+  const user = userEvent.setup()
+  viewsPage()
+  const row = screen.getAllByTestId('views-row')[0]
+  const button = within(row).getByRole('button', { name: 'View actions' })
+  act(() => row.focus())
+  await user.tab()
+  await user.tab()
+  expect(button).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  loadStyleRules('components/views-page/views-page.module', '.more', viewStyles)
+  expect(button).toHaveStyle({ display: 'grid', opacity: '0', pointerEvents: 'none' })
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+})
+
+it.each(['{Enter}', 'Space'])('focuses Edit after reverse Tab to View actions and %s', async key => {
+  const user = userEvent.setup()
+  viewsPage()
+  const [row, next] = screen.getAllByTestId('views-row')
+  const button = within(row).getByRole('button', { name: 'View actions' })
+  await user.hover(row)
+  act(() => next.focus())
+  await user.tab({ shift: true })
+  expect(button).toHaveFocus()
+  await user.keyboard(key === 'Space' ? ' ' : key)
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(button).toHaveFocus())
+})
+
+it('focuses Edit on the first Shift+F10 after clicking a customer', async () => {
+  const user = userEvent.setup()
+  customerPage()
+  const row = screen.getByText(customers[0].name).closest('a')!
+  await user.click(row)
+  expect(row).toHaveFocus()
+  fireEvent.keyDown(row, { key: 'F10', shiftKey: true })
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(row).toHaveFocus())
+})
+
+it('binds the customer menu on keyboard focus after releasing the mouse outside', () => {
+  customerPage()
+  const row = screen.getByText(customers[0].name).closest('a')!
+  vi.mocked(ContextMenu.Root).mockClear()
+  fireEvent.pointerDown(row, { pointerType: 'mouse', button: 0 })
+  fireEvent.pointerUp(document.body, { pointerType: 'mouse', button: 0 })
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  act(() => row.focus())
+  expect(ContextMenu.Root).toHaveBeenCalled()
+})
+
 it('opens view actions with the keyboard without following the row link', async () => {
   const { props } = viewsPage()
   const button = screen.getAllByRole('button', { name: 'View actions' })[0]
@@ -200,4 +305,77 @@ it('shows the current customer name on the first hover', async () => {
   rerender(page({ data: { ...props.data, customers: [edited, ...customers.slice(1)] } }))
   await userEvent.hover(screen.getByText(edited.name))
   expect(await screen.findByRole('tooltip')).toHaveTextContent(edited.name)
+})
+
+const pickers = [
+  ['customer status', customerPage, 'Change customer status'],
+  ['customer owner', customerPage, 'Owner: Viewer'],
+  ['view owner', viewsPage, 'Owner: ' + teammate.displayName],
+] as const
+
+it.each(pickers)('announces the closed %s menu before focus', (_, setup, name) => {
+  setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  expect(button).toHaveAttribute('aria-haspopup', 'menu')
+  expect(button).toHaveAttribute('aria-expanded', 'false')
+})
+
+it.each(pickers)('opens %s from a click without a preceding pointer or key event', (_, setup, name) => {
+  const { props } = setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  fireEvent.click(button, { detail: 0 })
+  expect(props.onOpen).not.toHaveBeenCalled()
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('menu')).toBeVisible()
+})
+
+it.each(pickers)('opens %s on the first ArrowDown and returns focus on Escape', async (_, setup, name) => {
+  const { props } = setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  fireEvent.keyDown(button, { key: 'ArrowDown' })
+  expect(screen.getByRole('menu')).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  await vi.waitFor(() => expect(button).toHaveFocus())
+  expect(button).toHaveAttribute('aria-expanded', 'false')
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it.each([['customers', customerPage], ['views', viewsPage]] as const)('opens the first %s row menu with the Menu key and restores the link', async (kind, setup) => {
+  const { props } = setup()
+  const link = screen.getByText(kind === 'customers' ? customers[0].name : views[0].name).closest('a')!
+  link.focus()
+  // Supply the browser default only when the row does not synthesize the menu itself.
+  if (fireEvent.keyDown(link, { key: 'ContextMenu' })) fireEvent.contextMenu(link)
+  expect(screen.getByRole('menu')).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  await vi.waitFor(() => expect(link).toHaveFocus())
+  expect(props.onOpen).not.toHaveBeenCalled()
+})
+
+it.each(pickers)('keeps %s open through the click following a pointer press', (_, setup, name) => {
+  const { props } = setup()
+  const button = screen.getAllByRole('button', { name })[0]
+  fireEvent.pointerDown(button, { pointerType: 'mouse', button: 0 })
+  const menu = screen.getByRole('menu')
+  fireEvent.pointerUp(button, { pointerType: 'mouse', button: 0 })
+  fireEvent.click(button, { detail: 1 })
+  expect(props.onOpen).not.toHaveBeenCalled()
+  expect(screen.getByRole('menu')).toBe(menu)
+})
+
+it.each(['Change customer status', 'Owner: Viewer'])('opens %s without binding the row context menu', async name => {
+  customerPage()
+  vi.mocked(ContextMenu.Root).mockClear()
+  await userEvent.click(screen.getAllByRole('button', { name })[0])
+  expect(screen.getByRole('menu')).toBeVisible()
+  expect(ContextMenu.Root).not.toHaveBeenCalled()
+})
+
+it('focuses the first action when opening a customer menu from the keyboard', async () => {
+  customerPage()
+  const row = screen.getByText(customers[0].name).closest('a')!
+  fireEvent.keyDown(document.body, { key: 'Tab' })
+  row.focus()
+  await userEvent.keyboard('{Shift>}{F10}{/Shift}')
+  expect(await screen.findByRole('menuitem', { name: 'Edit…' })).toHaveFocus()
 })

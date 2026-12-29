@@ -51,7 +51,7 @@
 .value>svg{width:14px;height:14px;flex:0 0 14px}
 
 @media (max-width: 767px) {
-  .compact .commands button[aria-label="Clear all filters"] { opacity: .6; }
+  .compact .commands button[data-clear-filters] { opacity: .6; }
   .options [data-user-avatar] { width:18px;height:18px;font-weight:400; }
 }
 /* The reference app's date operator menu (on / before / after): 6px above and below, full-width square rows, icon then label. */

@@ -72,6 +72,8 @@
   .rootSearch{gap:14px}
   /* The reference sizes a content-sized menu to whole pixels. Rounding up keeps the widest label from losing its last fraction of a pixel to the ellipsis. */
   .valueMenu{width:max-content;width:calc-size(max-content,round(up,size,1px))}
+  /* Reserve the workflow name's width when its translation is shorter. */
+  .valueLabel[data-status-name]::after{content:attr(data-status-name);display:block;height:0;visibility:hidden}
   .countLine{vertical-align:-.25px}
   .rootSearch kbd{padding-inline:2px}
   .rootItem[data-selected=true],.rootItem[aria-selected=true],.valueItem[aria-selected=true],.valueItem:hover{color:var(--bright)}

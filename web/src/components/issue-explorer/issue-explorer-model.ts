@@ -1,3 +1,4 @@
+import { pullRequestSummary } from '@/components/issues-split-view/issue-widget-adornments.model'
 import { sameJsonValue } from '@/lib/same-json-value'
 import { configuredIssueBranch, issueWorkPrompt } from '@/lib/issue-work-actions'
 import { issueIndex } from './issue-index'
@@ -165,7 +166,7 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     hasLinks: (issue.attachments?.length??0) > 0,
     linkCount: issue.attachments?.length ?? 0,
     pullRequestCount: issuePullRequests.length,
-    pullRequestLifecycle: resolveExplorerPullRequestLifecycle(issuePullRequests),
+    ...pullRequestSummary(issuePullRequests),
     blockedByCount: (issue.relations ?? []).filter(relation => relation.type === 'blocked_by').length,
     blockingCount: (issue.relations ?? []).filter(relation => relation.type === 'blocks').length,
     blockedByIds: (issue.relations ?? []).filter(relation => relation.type === 'blocked_by').map(relation => relation.relatedIssueId),
@@ -188,20 +189,6 @@ export function issueToExplorerRow(issue: Issue, workspaceSlug: string, issues: 
     ...issueHierarchyFields(issue, issues, issuesById, data),
     sortOrder: issue.sortOrder,
   }
-}
-
-
-function resolveExplorerPullRequestLifecycle(
-  reviews: Array<{ status: string; draft?: boolean }>,
-): MyIssuesRowData['pullRequestLifecycle'] {
-  if (!reviews.length) return undefined
-  const statuses = reviews.map(review =>
-    review.draft && review.status === 'open' ? 'draft' : review.status,
-  ) as NonNullable<MyIssuesRowData['pullRequestLifecycle']>[]
-  for (const status of ['merged', 'closed', 'approved', 'inReview', 'open', 'draft'] as const) {
-    if (statuses.includes(status)) return status
-  }
-  return statuses[0]
 }
 
 /** Everything `issueToExplorerRow` reads from the bootstrap other than the issue collection itself. */
@@ -882,7 +869,7 @@ export function customerFilterOptions(data: Pick<BootstrapData, 'viewer' | 'user
     { id: 'customer-important-count', label: 'Important customer count', kind: 'customerImportantCountCategory', numberInput: { prefix: CUSTOMER_NUMBER_PREFIXES.importantCount, placeholder: 'Enter important customer count…' } },
     { id: 'customer-owner', label: 'Customer owner', kind: 'customerOwnerCategory', children: [
       { id: 'customer-owner:', label: 'No owner', kind: 'customerOwner', filterLabel: 'Customer owner', ...hidden },
-      { id: `customer-owner:${data.viewer.id}`, label: 'Current user', kind: 'customerOwner', filterLabel: 'Customer owner', avatarUrl: data.viewer.avatarUrl, ...hidden },
+      { id: `customer-owner:${data.viewer.id}`, label: 'Current user', currentUser: true, kind: 'customerOwner', filterLabel: 'Customer owner', avatarUrl: data.viewer.avatarUrl, ...hidden },
       ...data.users.filter(user => user.active && user.id !== data.viewer.id && !user.app).map(user => ({ id: `customer-owner:${user.id}`, label: user.displayName, kind: 'customerOwner' as const, filterLabel: 'Customer owner', avatarUrl: user.avatarUrl, ...hidden })),
     ]},
     { id: 'customer-status', label: 'Customer status', kind: 'customerStatusCategory', children: statusCatalog.map(status => ({ id: `customer-status:${status.id}`, label: status.name, color: status.color, kind: 'customerStatus' as const, filterLabel: 'Customer status', ...hidden })) },
@@ -906,7 +893,7 @@ function projectPropertyFilterOptions(data:BootstrapData,issues:Issue[]):MyIssue
   {id:'project-status-type',label:'Project status type',kind:'projectStatusTypeCategory',children:uniqueStrings(projects.map(project=>project.status.type)).map(type=>({id:`project-status-type:${type}`,label:projectStatusTypeLabel(type),projectType:type,kind:'projectStatusType',filterLabel:'Project status type',count:statusTypeCounts.get(type)??0}))},
   {id:'project-priority',label:'Project priority',kind:'projectPriorityCategory',children:['0','1','2','3','4'].map(value=>{const priority=Number(value) as 0|1|2|3|4;return{id:`project-priority:${value}`,label:['No priority','Urgent','High','Medium','Low'][priority],priority,kind:'projectPriority',filterLabel:'Project priority',count:priorityCounts.get(value)??0}})},
   {id:'project-labels',label:'Project labels',kind:'projectLabels',children:labelsForResource(data.labels,'project',data.labelGroups).map(label=>({id:`project-label:${label.id}`,label:label.name,color:label.color,kind:'projectLabels',filterLabel:'Project labels',count:labelCounts.get(label.id)??0}))},
-  {id:'project-lead',label:'Project lead',kind:'projectLeadCategory',children:[{id:'project-lead:',label:'No lead',kind:'projectLead',filterLabel:'Project lead',count:noLead},{id:`project-lead:${data.viewer.id}`,label:'Current user',kind:'projectLead',filterLabel:'Project lead',avatarUrl:data.viewer.avatarUrl,count:leadCounts.get(data.viewer.id)??0},...data.users.filter(user=>user.active&&user.id!==data.viewer.id).map(user=>({id:`project-lead:${user.id}`,label:user.displayName,kind:'projectLead',filterLabel:'Project lead',avatarUrl:user.avatarUrl,count:leadCounts.get(user.id)??0}))]},
+  {id:'project-lead',label:'Project lead',kind:'projectLeadCategory',children:[{id:'project-lead:',label:'No lead',kind:'projectLead',filterLabel:'Project lead',count:noLead},{id:`project-lead:${data.viewer.id}`,label:'Current user',currentUser:true,kind:'projectLead',filterLabel:'Project lead',avatarUrl:data.viewer.avatarUrl,count:leadCounts.get(data.viewer.id)??0},...data.users.filter(user=>user.active&&user.id!==data.viewer.id).map(user=>({id:`project-lead:${user.id}`,label:user.displayName,kind:'projectLead',filterLabel:'Project lead',avatarUrl:user.avatarUrl,count:leadCounts.get(user.id)??0}))]},
   {id:'project-milestone',label:'Project milestone name',kind:'projectMilestoneCategory',children:[{id:'project-milestone-name-contains',label:'Milestone name contains…',kind:'textCondition',filterLabel:'Project milestone name',operatorLabel:'contains',negativeOperatorLabel:'does not contain',textConditionPrefix:'project-milestone-name-contains:'}]},
 ]}
 function addToSetMap(values:Map<string,Set<string>>,key:string|undefined,value:string){if(!key)return;const current=values.get(key)??new Set<string>();current.add(value);values.set(key,current)}

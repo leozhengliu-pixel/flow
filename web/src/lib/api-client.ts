@@ -260,12 +260,14 @@ async function parseResponse<T>(response: Response): Promise<T> {
 /** `quiet` keeps a failed speculative call from raising the authentication-policy event. */
 export type ApiRequestInit = RequestInit & {
   quiet?: boolean
+  /** Called when the request goes out, after any wait for the workspace to be confirmed. */
+  onDispatch?: () => void
   onResponse?: (response: Response) => void
   /** The share of the request body sent so far (0 to 1); an upload that reports it goes out as an XMLHttpRequest. */
   onUploadProgress?: (fraction: number) => void
 }
 
-export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...init }: ApiRequestInit = {}, admitted = false) {
+export function apiFetch(url: string, { quiet, onDispatch, onResponse, onUploadProgress, ...init }: ApiRequestInit = {}, admitted = false) {
   url = url.replace(/^\/api\/issues(?=\/|\?|$)/, '/api/issue-records')
   const workspaceKey = currentWorkspaceKey()
   const headers = new Headers(init.headers)
@@ -286,6 +288,7 @@ export function apiFetch(url: string, { quiet, onResponse, onUploadProgress, ...
   const fetchResponse = async (renewed = false): Promise<Response> => {
     const viewer = localViewer
     const confirmation = viewerConfirmation
+    onDispatch?.()
     const response = await send(url, init, headers, quiet, workspaceKey, onUploadProgress)
     if (session) init.signal?.throwIfAborted()
     onResponse?.(response)

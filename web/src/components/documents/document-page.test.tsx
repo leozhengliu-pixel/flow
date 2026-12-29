@@ -733,6 +733,61 @@ describe('DocumentPage header', () => {
     expect(menuRows()).not.toContain('Delete')
   })
 
+  it('keeps phone document history closed while confirming Chinese composition', async () => {
+    layout.phone = true
+    localStorage.setItem('flow:locale', 'zh-CN')
+    const user = userEvent.setup()
+    renderPage()
+    const trigger = screen.getByRole('button', { name: '文档选项' })
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    const input = screen.getByRole('textbox', { name: '命令菜单' })
+    fireEvent.change(input, { target: { value: '历史' } })
+    expect(menuRows()).toEqual(['Show document history'])
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
+    expect(screen.queryByRole('dialog', { name: 'History dialog' })).toBeNull()
+    fireEvent.keyDown(input, { key: 'ArrowUp', isComposing: true })
+    expect(input).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(await screen.findByRole('dialog', { name: 'History dialog' })).toBeVisible()
+  })
+
+  it('opens Move to with ordinary phone Enter in the document filter', async () => {
+    layout.phone = true
+    const user = userEvent.setup()
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    const input = screen.getByRole('textbox', { name: 'Command menu' })
+    await user.type(input, 'Mov')
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    expect(await screen.findByPlaceholderText('Move to…')).toBeVisible()
+  })
+
+  it('moves focus with ordinary phone ArrowDown in the Move to filter', async () => {
+    layout.phone = true
+    const user = userEvent.setup()
+    renderPage({ dataOverrides: { teamMembers: [{ teamId: 'team-1', userId: viewer.id, role: 'member', joinedAt: flowDocument.createdAt }] } })
+    await user.click(screen.getByRole('button', { name: 'Document options' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Move to' }))
+    const input = await screen.findByPlaceholderText('Move to…')
+    await user.type(input, 'Test team')
+    const team = screen.getByRole('menuitem', { name: 'Test team' })
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229 })
+    expect(team).toHaveFocus()
+  })
+
+  it('focuses the phone document command filter on keyboard open', async () => {
+    layout.phone = true
+    const user = userEvent.setup()
+    renderPage()
+    const trigger = screen.getByRole('button', { name: 'Document options' })
+    act(() => trigger.focus())
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('textbox', { name: 'Command menu' })).toHaveFocus()
+    await user.keyboard('history')
+    expect(menuRows()).toEqual(['Show document history'])
+  })
+
   it('filters phone commands and resets the filter when the menu closes', async () => {
     layout.phone = true
     const user = userEvent.setup()

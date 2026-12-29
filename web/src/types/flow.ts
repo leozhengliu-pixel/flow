@@ -2365,6 +2365,7 @@ export interface ImportJob {
   status: "mapping" | "running" | "completed" | "failed" | "cancelled";
   headers: string[];
   rows?: Record<string, string>[];
+  rowsTotal?: number;
   mapping?: Record<string, string>;
   imported: number;
   errors: string[];

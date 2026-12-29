@@ -8,9 +8,11 @@ import { usePhoneLayout } from "@/hooks/use-phone-layout";
 import {
   fetchAgentStatus,
   getAgentSession,
+  stopAgentSession,
   updateAgentSession,
 } from "@/lib/api";
 import { streamAgentSessionMessage, streamAgentSessionMessageEdit, streamNewAgentSession, type AgentStreamEvent } from "@/lib/agent-stream";
+import { stopAgentStream } from '@/lib/agent-stream-stop'
 import { createAgentStreamEventCoalescer } from "@/lib/agent-stream-coalescer";
 import { agentPath, integrationSettingsPath, newAgentSkillPath } from "@/lib/app-routes";
 import type { AgentMessage, AgentMessageAttachment, AgentMessagePart, AgentSession, AgentStatus, AgentToolCall, BootstrapData, PersonalAgentSkill, Project } from "@/types/flow";
@@ -123,6 +125,7 @@ export function AgentPage({
   const [filesUploading, setFilesUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const streamAbortRef = useRef<AbortController | undefined>(undefined);
+  const streamReplyRef = useRef<{ id: string; messageId: string } | undefined>(undefined);
   // Chats already re-read from the server since this page opened.
   const [hydratedIds, setHydratedIds] = useState<ReadonlySet<string>>(() => new Set());
   const mountedRef = useRef(true);
@@ -261,6 +264,7 @@ export function AgentPage({
     writeInputToEditor(editorRef, value);
   };
   const latestChat = useLatestRef(current);
+  const latestEditingId = useLatestRef(editingId);
   const streamFeedback = useRef<((session: AgentSession, id: string) => void) | null>(null);
   const mergeSessionChange = (next: AgentSession, ratedMessageId?: string) => {
     if (ratedMessageId && (!mountedRef.current || latestChat.current?.id !== next.id)) return;
@@ -350,6 +354,8 @@ export function AgentPage({
           setSessions((list) => [next, ...list.filter((item) => item.id !== next.id)]);
           if (event.type === "session.started") {
             started = true;
+            if (editingId && !retrying) setEditingId((id) => (id === editingId ? undefined : id));
+            if (event.messageId) streamReplyRef.current = { id: next.id, messageId: event.messageId };
             // The stream carries the whole chat: no read is needed when it ends.
             setHydratedIds((ids) => (ids.has(next.id) ? ids : new Set(ids).add(next.id)));
             setActiveStreamId(next.id);
@@ -391,10 +397,7 @@ export function AgentPage({
       else if (current) await streamAgentSessionMessage(current.id, message, onEvent, controller.signal, mentioned);
       else await streamNewAgentSession({ message, ...mentioned, location: "page" }, onEvent, controller.signal);
       coalescer.flush();
-      if (!retrying) {
-        if (!current) clearAgentDraft(agentDraftKey);
-        setEditingId(undefined);
-      }
+      if (!current) clearAgentDraft(agentDraftKey);
     } catch (reason) {
       setPending(undefined);
       // When the server reported the failure it had already saved the question and its error row (shown with Retry),
@@ -402,7 +405,7 @@ export function AgentPage({
       // A stopped reply leaves the message in the chat and the composer empty; only a send that never
       // reached the server (nothing to show yet) puts the text back.
       const stopped = reason instanceof DOMException && reason.name === "AbortError";
-      if (!retrying && !answer && !failedInChat && !started) writeInput(message);
+      if (!retrying && !answer && !failedInChat && !started && latestEditingId.current === editingId) writeInput(message);
       if (stopped) {
         // Keep the stopped chat (the server already saved the message) in the workspace data too.
         if (started && streamed) saveSession(markAgentSessionStopped(streamed));
@@ -426,8 +429,13 @@ export function AgentPage({
       if (streamFeedback.current === recordFeedback) streamFeedback.current = null;
       clearLiveAgentSession(streamed?.id);
 	  streamAbortRef.current = undefined;
+      streamReplyRef.current = undefined;
       setBusy(false);
-      requestAnimationFrame(() => editorRef.current?.focus());
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active && active !== document.body && !active.matches('[data-agent-send]')) return;
+        if (!document.querySelector(openOverlaySelector)) editorRef.current?.focus();
+      });
     }
   };
   // ⌘K "Ask Flow" (Tab) on this page sends the typed question in the chat shown here.
@@ -844,8 +852,8 @@ export function AgentPage({
               onChange={(value, next, chips) => { setInput(value); setMentions(next); setSkills(chips); }}
               onSubmit={() => void send()}
               onUploadFile={file => uploadAgentFile(file)}
-              insertFilesRef={insertFilesRef}
-              insertSkillRef={insertSkillRef}
+              insertFilesRef={editingId && busy ? undefined : insertFilesRef}
+              insertSkillRef={editingId && busy ? undefined : insertSkillRef}
               onBusyChange={setFilesUploading}
             />
           </div>
@@ -868,9 +876,11 @@ export function AgentPage({
               className={styles.sendButton}
               data-state="working"
               onClick={() => {
-                // The reply runs on the server even without this page, so stop it there too.
-                void follow.stop();
-                streamAbortRef.current?.abort();
+                const reply = streamReplyRef.current;
+                // The reply can still stream after another chat was opened.
+                stopAgentStream(streamAbortRef.current, reply && reply.id !== current?.id
+                  ? () => stopAgentSession(reply.id, reply.messageId).catch(() => undefined)
+                  : follow.stop);
               }}
               type="button"
             ><AgentStopIcon /></button></FlowTooltip> : <FlowTooltip label={t("Send message")} shortcut="Enter" sideOffset={8}><button
@@ -1282,7 +1292,7 @@ function markdown(session: AgentSession) {
 /** Controls inside the composer that keep their own press behaviour. */
 const composerControlSelector = 'button, a, input, select, textarea, label, [role="button"], [role="menuitem"], [contenteditable="true"]';
 /** Overlays that own the keyboard while open (same notion as the global shortcut guard). */
-const openOverlaySelector = '[role="dialog"], [role="menu"][data-state="open"], [data-radix-popper-content-wrapper]';
+const openOverlaySelector = '[role="dialog"], [role="alertdialog"], [role="menu"][data-state="open"], [data-radix-popper-content-wrapper] > :not([data-flow-motion="tooltip"])';
 
 function typingElsewhere(editor: HTMLElement) {
   const active = document.activeElement;

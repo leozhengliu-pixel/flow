@@ -7,6 +7,7 @@ import { GridLoader } from '@/components/ui/grid-loader'
 import { useI18n } from '@/i18n/i18n'
 import { integrationSettingsPath, membersPath, newSigningKeyPath, settingsPath } from '@/lib/app-routes'
 import { toast } from '@/lib/toast'
+import { endsSession, registerSessionCacheClearer } from '@/lib/session-cache-registry'
 import type { BootstrapData } from '@/types/flow'
 import type { CodingSession } from '@/types/coding-sessions'
 import { codingErrorInfo, isCodingErrorCode } from './coding-session-model'
@@ -50,11 +51,20 @@ function InlineCode({ text }: { text: string }) {
 
 const plainText = (text: string) => text.replace(/`/g, '')
 
-/** Disclosure state kept per activity / group id for the page's lifetime (re-renders and refetches keep it). */
+// Mounted rows keep their own state. Remember recent toggles for rows that remount.
+const MAX_REMEMBERED_DISCLOSURES = 512
 const openState = new Map<string, boolean>()
+registerSessionCacheClearer((_viewer, workspace) => {
+  if (endsSession(workspace)) openState.clear()
+})
 function useRememberedOpen(id: string, initial = false): [boolean, (open: boolean) => void] {
   const [stored, setStored] = useState(() => openState.get(id))
-  return [stored ?? initial, value => { openState.set(id, value); setStored(value) }]
+  return [stored ?? initial, value => {
+    openState.delete(id)
+    openState.set(id, value)
+    if (openState.size > MAX_REMEMBERED_DISCLOSURES) openState.delete(openState.keys().next().value!)
+    setStored(value)
+  }]
 }
 
 /** The 16px disclosure triangle (right when closed, rotated down when open). */

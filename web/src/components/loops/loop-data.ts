@@ -102,6 +102,17 @@ export function useLoopConfig() {
   return config;
 }
 
+function useLoopRetry(failures: number) {
+  const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
+  const retry = useCallback(() => {
+    setRetrying(true);
+    setAttempt((count) => count + 1);
+  }, []);
+  useBackoffRetry(retrying ? 0 : failures, retry);
+  return { attempt, setRetrying, notice: failures > 1 ? { retry, retrying } : undefined };
+}
+
 /**
  * Loads a loop from bootstrap, then keeps it fresh from the API.
  * A transient failure (an API restart answers 502) retries with backoff instead of reporting the loop missing.
@@ -111,9 +122,7 @@ export function useLoopRecord(data: BootstrapData, loopId: string) {
   const [loop, setLoop] = useState<Loop | undefined>(cached);
   const [missing, setMissing] = useState(false);
   const [failures, setFailures] = useState(0);
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  useBackoffRetry(failures, retry);
+  const { attempt, setRetrying, notice } = useLoopRetry(failures);
   useEffect(() => {
     let active = true;
     getLoop(loopId)
@@ -126,25 +135,25 @@ export function useLoopRecord(data: BootstrapData, loopId: string) {
       .catch((reason) => {
         if (!active) return;
         if (isPermanentLoadError(reason)) {
+          setFailures(0);
           if (!cached) setMissing(true);
           return;
         }
         setFailures((count) => count + 1);
-      });
+      })
+      .finally(() => active && setRetrying(false));
     return () => {
       active = false;
     };
-  }, [attempt, cached, loopId]);
-  return { loop, setLoop, missing };
+  }, [attempt, cached, loopId, setRetrying]);
+  return { loop, setLoop, missing, notice };
 }
 
 /** Loops from bootstrap, refreshed from the API (the list carries drafts and run counts); a failed refresh retries with backoff. */
 export function useLoops(data: Pick<BootstrapData, "loops">) {
   const [fetched, setFetched] = useState<Loop[]>();
   const [failures, setFailures] = useState(0);
-  const [attempt, setAttempt] = useState(0);
-  const retry = useCallback(() => setAttempt((count) => count + 1), []);
-  useBackoffRetry(failures, retry);
+  const { attempt, setRetrying, notice } = useLoopRetry(failures);
   useEffect(() => {
     let active = true;
     listLoops()
@@ -154,13 +163,14 @@ export function useLoops(data: Pick<BootstrapData, "loops">) {
         setFailures(0);
       })
       .catch((reason) => {
-        if (active && !isPermanentLoadError(reason)) setFailures((count) => count + 1);
-      });
+        if (active) setFailures((count) => isPermanentLoadError(reason) ? 0 : count + 1);
+      })
+      .finally(() => active && setRetrying(false));
     return () => {
       active = false;
     };
-  }, [attempt, data.loops]);
-  return [fetched ?? data.loops ?? [], setFetched] as const;
+  }, [attempt, data.loops, setRetrying]);
+  return [fetched ?? data.loops ?? [], setFetched, notice] as const;
 }
 
 export function loopOwner(data: Pick<BootstrapData, "users">, loop: Loop) {

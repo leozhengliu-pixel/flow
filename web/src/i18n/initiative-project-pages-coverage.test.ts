@@ -19,6 +19,13 @@ const PATTERNS = [
 ]
 
 describe('initiative and project page translations', () => {
+  it('announces both project sort directions in Chinese', () => {
+    for (const [column, label] of Object.entries({ Health: '健康度', Priority: '优先级', Status: '状态', 'Target date': '目标日期' })) {
+      expect(translateToChinese(`A–Z ${column}`)).toBe(`按${label}升序排列`)
+      expect(translateToChinese(`Z–A ${column}`)).toBe(`按${label}降序排列`)
+    }
+  })
+
   it('has a Chinese translation for every t() string', () => {
     const missing: string[] = []
     for (const [path, source] of Object.entries(sources)) {

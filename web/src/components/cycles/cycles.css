@@ -40,18 +40,18 @@
   .flow-cycle-issues [data-my-issues-group-header] > span:nth-of-type(1){display:grid;width:14px;height:18px;margin:0}
   .flow-cycle-issues [data-my-issues-group-header] > span:nth-of-type(3){display:none}
   .flow-cycle-issues .titleProperties{gap:8px}
-  .flow-cycle-issues [data-row-title] + button[aria-label*="sub-issues"]{box-sizing:border-box;height:24px;padding:0 8px;border:.5px solid var(--relation-chip-border);border-radius:48px;background:var(--bg-panel);color:var(--bright);font-size:16px !important;font-weight:400 !important;line-height:24px !important;z-index:0}
-  .flow-cycle-issues [data-row-title] + button[aria-label*="sub-issues"] > span{color:var(--cycle-muted);font-size:12px !important;font-weight:450 !important;line-height:normal !important}
+  .flow-cycle-issues [data-row-title] + button[data-sub-issue-progress]{box-sizing:border-box;height:24px;padding:0 8px;border:.5px solid var(--relation-chip-border);border-radius:48px;background:var(--bg-panel);color:var(--bright);font-size:16px !important;font-weight:400 !important;line-height:24px !important;z-index:0}
+  .flow-cycle-issues [data-row-title] + button[data-sub-issue-progress] > span{color:var(--cycle-muted);font-size:12px !important;font-weight:450 !important;line-height:normal !important}
   .flow-cycle-issues [data-row-title]:is(:first-child){margin-right:0}
-  .flow-cycle-issues [data-row-title] + button[aria-label*="sub-issues"]{margin-left:4px}
+  .flow-cycle-issues [data-row-title] + button[data-sub-issue-progress]{margin-left:4px}
   .flow-cycle-count{padding-left:10px}
-  .flow-cycle-issues [aria-label*="sub-issues"] > span{margin:0 3px 0 1px}
+  .flow-cycle-issues [data-sub-issue-progress] > span{margin:0 3px 0 1px}
 }
 .cycle-display-filter{height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border:0;border-radius:8px;background:var(--pk-control);box-shadow:var(--pk-control-ring);color:var(--pk-text);font:500 12px/normal inherit;text-align:left}
 .cycle-display-filter svg{width:14px;height:14px}
 .cycle-display-insights{height:32px;display:flex;align-items:center;gap:8px;padding:0 8px;border:0;border-radius:8px;background:var(--pk-control);box-shadow:var(--pk-control-ring);color:var(--pk-text);font:500 12px/normal inherit;text-align:left}
 .cycle-display-insights svg{width:14px;height:14px}
-@media(max-width:767px){.flow-cycle-toolbar>button[aria-label*="insights"]{display:none}}
+@media(max-width:767px){.flow-cycle-toolbar>button[data-cycle-insights]{display:none}}
 .cycle-education .cycle-empty-mark{width:91.11px}
 .flow-cycle-panel.insights:before{border-radius:10px}
 .cycles-mobile-menu{display:none;width:28px;height:28px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--theme-text-secondary)}

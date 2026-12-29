@@ -1,3 +1,4 @@
+import { StatusName } from '@/components/property/status-name'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { FileText, Redo2, Trash2, Undo2 } from 'lucide-react'
 import { NoAssigneeIcon, PriorityIcon, ProjectIcon, StatusIcon, TeamIcon } from '@/components/issue/issue-icons'
@@ -311,13 +312,13 @@ function EntityMeta({ data, entity }: { data: BootstrapData; entity: AgentEntity
     const { issue } = entity
     return (
       <div className={styles.pills}>
-        <span className={styles.pill}><StatusIcon size={14} state={issue.state}/>{t(issue.state.name)}</span>
+        <span className={styles.pill}><StatusIcon size={14} state={issue.state}/><StatusName state={issue.state}/></span>
         <span className={styles.pill}><PriorityIcon priority={issue.priority} size={14}/>{t(issue.priorityLabel || 'No priority')}</span>
       </div>
     )
   }
   if (entity.kind === 'project' && entity.project.status?.name) {
-    return <div className={styles.pills}><span className={styles.pill}>{t(entity.project.status.name)}</span></div>
+    return <div className={styles.pills}><span className={styles.pill}><StatusName projectStatus={entity.project.status}/></span></div>
   }
   if (entity.kind === 'initiative' && entity.initiative.status) {
     return <div className={styles.pills}><span className={styles.pill}>{t(entity.initiative.status.charAt(0).toUpperCase() + entity.initiative.status.slice(1))}</span></div>

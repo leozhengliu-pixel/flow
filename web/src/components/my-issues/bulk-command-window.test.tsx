@@ -121,7 +121,7 @@ for (const action of ['labels', 'assign', 'project'] as const) {
     await user.keyboard('{ArrowDown}')
     expect(marked()).toContainElement(screen.getByText('Choice 0'))
     fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
-    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+    fireEvent.keyDown(input, { key: 'Enter', keyCode: 229, isComposing: true })
     expect(edit).not.toHaveBeenCalled()
     await user.keyboard('{ArrowDown}')
     expect(marked()).toContainElement(screen.getByText('Choice 1'))

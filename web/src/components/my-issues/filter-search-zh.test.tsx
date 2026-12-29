@@ -26,6 +26,21 @@ describe('issue filter menu search in Chinese', () => {
   beforeAll(async () => { await loadChineseDictionary() })
   beforeEach(() => localStorage.setItem('flow:locale', 'zh-CN'))
 
+  it('localizes only built-in status results for both search names', async () => {
+    const { user } = renderMenu()
+    for (const query of ['Todo', '待办']) {
+      await user.clear(rootInput())
+      await user.type(rootInput(), query)
+      expect.soft(rootRows().filter(row => !row?.startsWith('AI')).join(' ')).toContain('待办')
+    }
+  })
+
+  it('keeps a real Current user label', async () => {
+    const { user } = renderMenu({ options: field => field === 'labels' ? [{ id: 'real', label: 'Current user', kind: 'labels' }] : undefined })
+    await user.type(rootInput(), 'Current user')
+    expect(rootRows().filter(row => !row?.startsWith('AI')).join(' ')).toContain('Current user')
+  })
+
   it('finds root fields by their displayed Chinese label and still by the English one', async () => {
     const { user } = renderMenu()
     expect(rootRows()).toContain('状态')

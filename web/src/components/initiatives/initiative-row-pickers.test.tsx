@@ -82,3 +82,13 @@ it('keeps the owner trigger in sync with its open picker after a directory renam
   expect(button).toHaveTextContent('New lead')
   expect(button.querySelector('img')).toHaveAttribute('src', '/new.png')
 })
+
+it('mounts the compact target calendar already open on first activation', async () => {
+  render(<I18nProvider><InitiativeProperties compact only="target" initiative={initiative} users={[]} onUpdate={vi.fn()}/></I18nProvider>)
+  vi.mocked(Popover.Root).mockClear()
+  const button = screen.getByRole('button', { name: 'Change initiative target date' })
+  await userEvent.click(button)
+  expect(screen.getByRole('dialog')).toBeVisible()
+  expect(vi.mocked(Popover.Root).mock.calls[0][0].open).toBe(true)
+  expect(button).toHaveAttribute('aria-expanded', 'true')
+})

@@ -6,5 +6,5 @@ export type DeferredTooltipTrigger = ComponentProps<typeof DeferredMenu>['trigge
 type Props = Omit<FlowTooltipProps, 'children'> & { children: DeferredTooltipTrigger }
 
 export function DeferredTooltip({ children, ...props }: Props) {
-  return <DeferredMenu trigger={children}>{slot => <FlowTooltip {...props}>{slot}</FlowTooltip>}</DeferredMenu>
+  return <DeferredMenu hintOnly trigger={children}>{slot => <FlowTooltip {...props}>{slot}</FlowTooltip>}</DeferredMenu>
 }

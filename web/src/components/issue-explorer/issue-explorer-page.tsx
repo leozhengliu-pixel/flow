@@ -610,24 +610,27 @@ export function IssueExplorerPage({ boardRoute = false, preferenceScope, resourc
   const saveViewEditor = async (name: string, description: string, target: SavedViewTarget | undefined, visual: ViewVisual) => {
     if (viewSaving || refreshing) return
     const generation = refreshGeneration.current
+    const visit = editVisit.current
     setViewSaving(true)
     try {
       if (viewEditor === 'edit' && savedView && onUpdateSavedView) {
         // Only what the card edits: the owner and resource stay; scope moves only through "Save to".
         const opened = { filters: savableFilters(openedSettings.filters), display: displaySnapshot(openedSettings.display) }
         const draft = { ...savedViewSnapshot(), name, description, ...visual }
-        const patch = savedViewEdits(savedView, opened, draft, target === initialSaveTarget ? undefined : target)
-        const visit = editVisit.current
+        const shared = { ...savedView, display: { ...savedView.display, properties: [...viewDefault.properties] } }
+        const patch = savedViewEdits(shared, opened, draft, target === initialSaveTarget ? undefined : target)
         const { lastDisplayWrite } = visit
-        await onUpdateSavedView(savedView.id, patch)
-        if (patch.display && personalViewKey && personalDisplayUnchanged(personalViewKey, lastDisplayWrite)) {
-          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!)
+        if (Object.keys(patch).length) await onUpdateSavedView(savedView.id, patch)
+
+        // Reconcile this save even after leaving, but keep any newer personal display.
+        if (personalViewKey && !issueDisplayEqual(openedSettings.display, display)
+          && personalDisplayUnchanged(personalViewKey, lastDisplayWrite)) {
+          const personal = remainingIssueDisplay(displaySnapshot(openedSettings.viewDefault), opened.display, draft.display!, patch.display ?? shared.display)
           if (Object.keys(personal).length) writeValue(personalViewKey, JSON.stringify(personal))
           else removeValue(personalViewKey)
         }
         if (visit !== editVisit.current) return
       } else if (onCreateSavedView) {
-        const visit = editVisit.current
         const destination = target ?? initialSaveTarget
         const origin = window.location.pathname
         setPendingView({ name, ...visual })

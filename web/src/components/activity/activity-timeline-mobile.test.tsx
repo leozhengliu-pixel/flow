@@ -1,6 +1,7 @@
-import { render } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { I18nProvider } from '@/i18n/i18n'
 import { makeBootstrap, makeIssue, viewer } from '@/test/fixtures'
 import type { ActivityEvent } from '@/types/flow'
@@ -23,4 +24,38 @@ describe('phone issue activity', () => {
     expect(container.querySelector('[data-action-glyph=blocking] path')).toHaveAttribute('d', expect.stringContaining('M10.7461 1'))
     expect(container.querySelector('[data-action-glyph=related] path')).toHaveAttribute('d', expect.stringContaining('m8.88 7'))
   })
+})
+
+function renderPhoneComment() {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
+  onTestFinished(() => { vi.unstubAllGlobals() })
+  const comment = { id: 'one', version: 1, body: 'Hello', user: viewer, createdAt: '2026-09-02T00:00:00Z', reactions: {} }
+  render(<I18nProvider><ActivityTimeline events={[]} comments={[comment]} viewerId={viewer.id}
+    onReply={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} onReaction={vi.fn()}/></I18nProvider>)
+}
+
+it.each(['click', 'contextMenu'] as const)('returns focus to Comment options after a phone %s and Escape', async action => {
+  const user = userEvent.setup()
+  renderPhoneComment()
+  const timestamp = screen.getByRole('link')
+  const trigger = screen.getByLabelText('Comment options')
+  act(() => timestamp.focus())
+  expect(timestamp).toHaveFocus()
+  fireEvent[action](trigger)
+  expect(screen.getByRole('dialog')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(trigger).toHaveFocus())
+})
+
+it.for(['Comment options', 'Add reaction'])('opens %s on the first phone tap', async label => {
+  const user = userEvent.setup()
+  renderPhoneComment()
+  const trigger = screen.getByLabelText(label)
+  expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await user.pointer({ keys: '[TouchA]', target: trigger })
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('dialog')).toBeVisible()
+  if (label === 'Add reaction') expect(screen.getByLabelText('Search emoji…')).toHaveFocus()
+  else expect(screen.getByText('Edit comment')).toBeVisible()
 })

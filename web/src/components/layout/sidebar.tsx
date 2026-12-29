@@ -557,12 +557,14 @@ const SidebarNavigation = memo(function SidebarNavigation({
   };
   const dismissTry = (id: string) =>
     setDismissedTry((current) => [...new Set([...current, id])]);
+  const draftCount = badgeCount("drafts");
   const personalNavigation: Record<SidebarEntry, ReactNode> = {
     inbox: (
       <Nav
         entry="inbox"
         badgeStyle={itemBadge("inbox")}
         badge={inboxUnread}
+        badgeLabel={translate("{count} unread").replace("{count}", () => String(inboxUnread))}
         icon={<FlowIcon name="Inbox" />}
         label="Inbox"
         to={inboxPath(workspaceSlug)}
@@ -574,6 +576,7 @@ const SidebarNavigation = memo(function SidebarNavigation({
         entry="reviews"
         badgeStyle={itemBadge("reviews")}
         badge={reviewCount}
+        badgeLabel={translate(`${reviewCount} ${reviewCount === 1 ? "review" : "reviews"}`)}
         active={page === "reviews"}
         icon={<ReviewsIcon />}
         label="Reviews"
@@ -609,7 +612,8 @@ const SidebarNavigation = memo(function SidebarNavigation({
       <Nav
         entry="drafts"
         badgeStyle={itemBadge("drafts")}
-        badge={badgeCount("drafts")}
+        badge={draftCount}
+        badgeLabel={translate(`${draftCount} ${draftCount === 1 ? "draft" : "drafts"}`)}
         active={page === "drafts"}
         icon={<DraftIcon />}
         label="Drafts"
@@ -1696,7 +1700,7 @@ function TeamNavigation({
           onClick={() => setExpanded((value) => !value)}
         >
           <ViewGlyph color={team.color} icon={team.icon || "Team"} />
-          <strong>{team.name}</strong>
+          <strong data-i18n-ignore>{team.name}</strong>
           <span className={`team-disclosure ${expanded ? "expanded" : ""}`}>
             <TeamDisclosureIcon />
           </span>
@@ -2019,7 +2023,7 @@ function Nav({
       <span className="nav-label">{label}</span>
       {accessory}
       {badge && badgeStyle !== "none" ? (
-        <span className="nav-unread" data-badge-style={badgeStyle ?? "count"} aria-label={badgeLabel ?? `${badge} unread`}>
+        <span className="nav-unread" data-badge-style={badgeStyle ?? "count"} aria-label={badgeLabel}>
           {badge > 99 ? "99+" : badge}
         </span>
       ) : count ? (
@@ -2045,6 +2049,7 @@ function Nav({
         `nav-item ${(contextPath ? contextPath.toLowerCase() === activePath : active || isActive) ? "active" : ""}`
       }
       to={to}
+      data-i18n-ignore-attributes={tip ? true : undefined}
       title={issuesTooltip ? undefined : title}
       data-tooltip-side="right"
       onClick={onClick}
@@ -2443,7 +2448,7 @@ export function HelpMenu({
 }) {
   const phone = usePhoneLayout();
   const [open, setOpen] = useState(false);
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   useEffect(() => {
     const openHelp = () => setOpen(true);
     window.addEventListener('flow:open-help-menu', openHelp);
@@ -2529,7 +2534,7 @@ export function HelpMenu({
             }
           >
             <Users />
-            Community
+            {locale === "zh-CN" ? "社区" : "Community"}
           </DropdownMenu.Item>
           <DropdownMenu.Label className="sidebar-help-label">
             What’s new
