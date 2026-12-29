@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"flow/api/internal/domain"
@@ -30,11 +29,28 @@ func refreshProjectPageIssueCounts(ctx context.Context, tx *sqlTx, query IssueRe
 	return readProjectPageIssueCounts(ctx, tx, tx.dialect, query, projects)
 }
 
+const projectCountBatch = 500
+
 func readProjectPageIssueCounts(ctx context.Context, reader metadataReader, dialect string, query IssueRecordQuery, projects []domain.Project) error {
 	counts := make(map[string]int, len(projects))
 	for _, project := range projects {
 		if project.ID != "" {
 			counts[project.ID] = 0
+		}
+	}
+	if db, standalone := reader.(*sqlDatabase); standalone {
+		// One statement supplies the snapshot on SQLite and PostgreSQL.
+		// MySQL sets isolation and arms read interruption at transaction start.
+		if (dialect == "sqlite" || dialect == "postgres") && len(counts) <= projectCountBatch &&
+			!workspaceReadPinned(ctx) && db.criticalPool(ctx) == nil {
+			ctx = db.withSQLiteSearchReads(ctx)
+		} else {
+			tx, err := db.BeginTx(ctx, metadataReadOptions(dialect))
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			reader = tx
 		}
 	}
 	if err := loadProjectIssueCounts(ctx, reader, dialect, query, counts); err != nil {
@@ -54,39 +70,21 @@ func (s *SQLiteStore) RefreshProjectPageIssueCounts(ctx context.Context, query I
 	if len(projects) == 0 {
 		return nil
 	}
-	if err := readProjectPageIssueCounts(s.db.withSQLiteSearchReads(ctx), s.db, s.dialect, query, projects); err != errProjectCountSnapshot {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	return refreshProjectPageIssueCounts(ctx, tx, query, projects)
+	return readProjectPageIssueCounts(ctx, s.db, s.dialect, query, projects)
 }
 
-var errProjectCountSnapshot = errors.New("project counts require a read transaction")
-
 func loadProjectIssueCounts(ctx context.Context, reader metadataReader, dialect string, query IssueRecordQuery, counts map[string]int) error {
-	const batch = 500
-	var guard string
-	if db, standalone := reader.(*sqlDatabase); standalone {
-		if len(counts) > batch || workspaceReadPinned(ctx) || db.criticalPool(ctx) != nil {
-			return errProjectCountSnapshot
-		}
-		if dialect == "mysql" {
-			// Check this connection even for empty results. An empty ID is never requested.
-			guard = " UNION ALL SELECT '',0 WHERE @@session.transaction_isolation='READ-UNCOMMITTED' OR @@session.autocommit=0"
-		}
-	}
 	identity := recordJournalIdentitySQL(dialect, "i.project_id")
-	for query.ProjectIDs = range slices.Chunk(sortedKeys(counts), batch) {
+	for query.ProjectIDs = range slices.Chunk(sortedKeys(counts), projectCountBatch) {
 		prefix, scopeArgs := projectIssueCountAccessCTE(dialect, query)
 		where, args, err := issueRecordWhere(dialect, query)
 		if err != nil {
 			return err
 		}
-		rows, err := reader.QueryContext(ctx, prefix+`SELECT `+identity+`,COUNT(*) FROM issue_records i WHERE `+where+` GROUP BY `+identity+guard, append(scopeArgs, args...)...)
+		rows, err := reader.QueryContext(ctx, prefix+`SELECT `+identity+`,COUNT(*) FROM issue_records i WHERE `+where+` GROUP BY `+identity, append(scopeArgs, args...)...)
 		if err != nil {
 			return err
 		}
@@ -96,10 +94,6 @@ func loadProjectIssueCounts(ctx context.Context, reader metadataReader, dialect 
 			if err := rows.Scan(&id, &count); err != nil {
 				rows.Close()
 				return err
-			}
-			if guard != "" && id == "" {
-				rows.Close()
-				return errProjectCountSnapshot
 			}
 			if _, selected := counts[id]; selected {
 				counts[id] = count
