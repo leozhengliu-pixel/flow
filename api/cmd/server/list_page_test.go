@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,59 @@ import (
 )
 
 func TestListPageBoundaries(t *testing.T) {
+	// Verify each remaining limit family for a browser, both kinds of key,
+	// and a request with no credential. Only two routes have larger pages.
+	for _, path := range strings.Fields("events issue-records issue-records/search-ids issue-records/i/related issues notifications projects projects/p/progress-history reviews webhooks/h/deliveries pulse/feed realtime/changes sync/changes loops/l/runs/r/events coding/repositories coding/environments/e/snapshots search") {
+		t.Run(path, func(t *testing.T) {
+			for _, subject := range []string{"session", "apiKey", "oauth", "anonymous"} {
+				cap := 100
+				if path == "events" || path == "issue-records" && subject == "session" {
+					cap = 500
+				}
+				for _, n := range []int{1, 99, 100, 101, 250, 256, 500, 501, 20000} {
+					r := httptest.NewRequest("GET", fmt.Sprintf("/api/%s?limit=%d", path, n), nil)
+					switch subject {
+					case "session":
+						r = r.WithContext(context.WithValue(r.Context(), authenticatedCredentialKey{}, authenticatedCredential{sessionToken: "test"}))
+					case "apiKey", "oauth":
+						key := domain.APIKey{}
+						if subject == "oauth" {
+							key.OAuthClientID = "client"
+						}
+						r = r.WithContext(context.WithValue(r.Context(), apiKeyContextKey{}, key))
+					}
+					if path == "search" || path == "webhooks/h/deliveries" || path == "coding/environments/e/snapshots" {
+						fallback := 50
+						if path == "search" {
+							fallback = 30
+						}
+						want := n
+						if n > 100 {
+							want = fallback
+						}
+						if got := listPageSize(r, n, fallback); got != want {
+							t.Errorf("%s limit=%d got %d want %d", subject, n, got, want)
+						}
+						continue
+					}
+					if got := listPageSize(r, n); got != min(n, cap) {
+						t.Errorf("%s limit=%d got %d", subject, n, got)
+					}
+				}
+			}
+		})
+	}
+	for _, path := range strings.Fields("sync/records sync/records?surface=local-store sync/records?window=1 sync/changes?surface=local-store resource-windows/members resource-windows/trash projects/p/updates initiatives/i/updates") {
+		t.Run(path, func(t *testing.T) {
+			for _, n := range []int{0, 1, 100, 101} {
+				value, err := syncPageNumber(strconv.Itoa(n), 50, 1, maxPageSize)
+				if invalid := n < 1 || n > 100; invalid != (err != nil) || !invalid && value != n {
+					t.Errorf("limit=%d got %d err=%v", n, value, err)
+				}
+			}
+		})
+	}
+
 	for _, path := range strings.Fields("teams users workflow-states issue-labels cycles project-milestones initiatives comments attachments customers customer-requests projects documents releases webhooks workspace/audit-log issue-records") {
 		t.Run(path, func(t *testing.T) {
 			for _, name := range []string{"first", "last", "limit"} {
@@ -88,6 +142,9 @@ func TestListPageConnectionContinuation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if cost := apiRequestComplexity(httptest.NewRequest("GET", "/api/teams?"+query.Encode(), nil)); cost != 251 {
+				t.Fatalf("requested page cost %d", cost)
+			}
 			page := paginateConnection(items, func(id string) pageKey { return pageKey{ID: id} }, args)
 			if len(page.Nodes) != want {
 				t.Fatalf("backward=%t got %d want %d", backward, len(page.Nodes), want)
@@ -120,6 +177,11 @@ func TestListPageIssueCredentials(t *testing.T) {
 		issue.Title = "Pagination sample"
 		issues[i] = issue
 	}
+	issues[0].ParentID, issues[0].SubIssueIDs = nil, nil
+	for i := 1; i < len(issues); i++ {
+		issues[0].SubIssueIDs = append(issues[0].SubIssueIDs, issues[i].ID)
+		issues[i].ParentID = &issues[0].ID
+	}
 	if err := f.repository.ImportIssues(t.Context(), f.data.Workspace.URLKey, issues); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +189,41 @@ func TestListPageIssueCredentials(t *testing.T) {
 	session := authRequest[store.IssueRecordPage](t, f.admin, http.MethodGet, path, nil, f.data.Workspace.URLKey, http.StatusOK)
 	if len(session.Items) != len(issues) {
 		t.Fatalf("session rows=%d", len(session.Items))
+	}
+	seen := map[string]bool{}
+	related := f.host.URL + "/api/issue-records/" + issues[0].ID + "/related"
+	next := ""
+	for range 2 {
+		r := httptest.NewRequest(http.MethodGet, related+"?cursor="+url.QueryEscape(next), nil)
+		r.Header.Set("X-Workspace-Key", f.data.Workspace.URLKey)
+		for _, cookie := range f.admin.Jar.Cookies(r.URL) {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		f.host.Config.Handler.ServeHTTP(w, r)
+		rows := decodeRecorder[[]domain.Issue](t, w, http.StatusOK)
+		if len(rows) != 100 {
+			t.Fatalf("related rows=%d", len(rows))
+		}
+		for _, row := range rows {
+			seen[row.ID] = true
+		}
+		next = w.Header().Get("X-Next-Cursor")
+	}
+	if next != "" || len(seen) != 200 || seen[issues[0].ID] {
+		t.Fatalf("related rows=%d more=%t", len(seen), next != "")
+	}
+	for _, tc := range []struct {
+		limit string
+		want  int
+	}{{"", 100}, {"99", 99}, {"100", 100}, {"101", 100}, {"20000", 100}} {
+		ids := authRequest[struct {
+			IDs       []string
+			Truncated bool
+		}](t, f.admin, http.MethodGet, f.host.URL+"/api/issue-records/search-ids?q=Pagination%20sample&limit="+tc.limit, nil, f.data.Workspace.URLKey, http.StatusOK)
+		if len(ids.IDs) != tc.want || !ids.Truncated {
+			t.Fatalf("search limit=%s: got %d ids truncated=%t", tc.limit, len(ids.IDs), ids.Truncated)
+		}
 	}
 	token := f.apiKey(t, []string{"read"}, nil)
 	cursor := ""

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { fetchDocumentRevisions, listAuditLog, listInitiativeHistory, listIssueRecords, listProjectHistory } from './api'
+import { fetchDocumentRevisions, fetchIssueRelated, listAuditLog, listInitiativeHistory, listIssueRecords, listProjectHistory } from './api'
 import { loadResourceRevisions } from './resource-window-adapters'
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -39,4 +39,12 @@ it('fills a 250 issue picker across shorter pages', async () => {
   expect(result.nextCursor).toBe('third')
   expect(String(send.mock.calls[2][0])).toContain('limit=50')
   expect(String(send.mock.calls[2][0])).toContain('cursor=second')
+})
+
+it('reads related issues through the response cursor', async () => {
+  const send = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(rows(0, 100), { headers: { 'X-Next-Cursor': 'a+b' } }))
+    .mockResolvedValueOnce(Response.json(rows(100, 2)))
+  expect(await fetchIssueRelated('i')).toEqual(rows(0, 102))
+  expect(String(send.mock.calls[1][0])).toContain('/api/issue-records/i/related?cursor=a%2Bb')
 })
