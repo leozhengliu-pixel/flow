@@ -251,6 +251,28 @@ it.each(['Stop', 'failure'])('restores an unaccepted edit only in its chat after
   expect(streams[1].url).toBe('/api/agent/sessions/q/messages/q-question/stream')
 })
 
+it.each(['revision', 'reply'])('keeps a newer %s when a canceled edit finishes uploading', async next => {
+  const { container } = show('page', true)
+  await userEvent.click(button('Edit message'))
+  let finish!: (response: Response) => void
+  const upload = new Promise<Response>(resolve => { finish = resolve })
+  const request = vi.fn(fetch).mockResolvedValueOnce(upload)
+  vi.stubGlobal('fetch', request)
+  const file = new File(['pdf'], 'notes.pdf', { type: 'application/pdf' })
+  await userEvent.upload(container.querySelector<HTMLInputElement>('input[type=file]')!, file)
+  expect(request).toHaveBeenCalledWith('/api/agent/uploads', expect.anything())
+  await userEvent.click(button('Cancel editing'))
+  if (next === 'revision') {
+    await userEvent.click(button('Edit message'))
+    await userEvent.clear(editor())
+  }
+  await userEvent.type(editor(), 'Revised question')
+  await act(async () => finish(Response.json({ name: file.name, contentType: file.type, size: file.size, url: '/uploads/notes.pdf' })))
+  expect(text()).toBe('Revised question')
+  expect(Boolean(screen.queryByText('Editing message'))).toBe(next === 'revision')
+  expect(button('Send message')).toBeEnabled()
+})
+
 it('ends the detached reader on sign-out', async () => {
   show('panel')
   const stream = await send('Alpha')
