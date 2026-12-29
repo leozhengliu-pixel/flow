@@ -21,7 +21,9 @@ export function readRefused(error: unknown) {
 }
 
 export function retryAfter(error: unknown) {
-  return error instanceof ApiError ? Math.min(error.listLimited ? 86_400_000 : 300_000, error.retryAfterMs ?? 0) : 0
+  if (!(error instanceof ApiError)) return 0
+  const delay = error.retryAfterMs ?? 0
+  return error.listLimited ? delay : Math.min(300_000, delay)
 }
 
 export async function pausePaging(signal = currentReadSession(), scroller?: string, error?: unknown) {

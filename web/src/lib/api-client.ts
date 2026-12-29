@@ -212,6 +212,11 @@ export function abortableDelay(ms: number, signal?: AbortSignal | null) {
   })
 }
 
+function readDelay(response: Response, ms: number) {
+  return response.status === 429 && response.headers?.get('X-RateLimit-List-Remaining') === '0'
+    ? Math.min(ms, 86_400_000) + Math.floor(Math.random() * 5000) : ms
+}
+
 /**
  * Retries busy reads with jitter for 503 and the full server delay for 429. POSTs use
  * the same key and rate-limit rules as request(). Aborting stops the wait.
@@ -230,7 +235,7 @@ export async function requestRetryingBusy<T>(url: string, init: ApiRequestInit =
     const retryAfter = Number(response.headers?.get('Retry-After'))
     if (!Number.isFinite(retryAfter) || retryAfter <= 0 || retryAfter > 2_147_483) return parseResponse<T>(response)
     await response.body?.cancel().catch(() => undefined)
-    await abortableDelay(limited ? retryAfter * 1000 : Math.min(retryAfter, 30) * 1000 * (0.75 + Math.random() * 0.5), signal)
+    await abortableDelay(limited ? readDelay(response, retryAfter * 1000) : Math.min(retryAfter, 30) * 1000 * (0.75 + Math.random() * 0.5), signal)
     if (limited && currentWorkspaceKey() !== workspace) throw new DOMException('Workspace changed', 'AbortError')
   }
 }
@@ -244,7 +249,7 @@ async function parseResponse<T>(response: Response): Promise<T> {
 		if (response.status === 429 && response.headers?.get('X-RateLimit-List-Remaining') === '0') error.listLimited = true
 		const header = response.headers?.get('Retry-After')
 		const delay = header && !Number.isFinite(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
-		if (Number.isFinite(delay) && delay > 0) error.retryAfterMs = delay
+		if (Number.isFinite(delay) && delay > 0) error.retryAfterMs = readDelay(response, delay)
 		throw error
 	}
 	if (response.status === 204) return undefined as T
