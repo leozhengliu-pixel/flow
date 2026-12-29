@@ -64,6 +64,7 @@ type candidateTrace struct {
 	candidate, other     time.Duration
 	statements, captures int
 	statement            candidateStatement
+	project              *projectRosterRows
 }
 
 type candidateConnector struct{ driver.Connector }
@@ -189,6 +190,9 @@ func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Tim
 	match := candidateProjection(q)
 	m.mu.Lock()
 	m.statements++
+	if m.project != nil {
+		rows = m.project.observe(q, rows)
+	}
 	if match {
 		m.captures++
 		m.statement.query = q

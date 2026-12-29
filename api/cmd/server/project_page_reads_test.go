@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,53 +31,139 @@ func projectPageCount(q string) bool {
 	return strings.Contains(q, "COUNT(*) FROM issue_records i") && strings.Contains(q, "GROUP BY")
 }
 
+type projectRosterRows struct {
+	members, teams atomic.Int64
+}
+
+type projectCountingRows struct {
+	driver.Rows
+	count *atomic.Int64
+}
+
+func (r projectCountingRows) Next(dest []driver.Value) error {
+	err := r.Rows.Next(dest)
+	if err == nil {
+		r.count.Add(1)
+	}
+	return err
+}
+
+func (r *projectRosterRows) observe(q string, rows driver.Rows) driver.Rows {
+	switch {
+	case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
+		return projectCountingRows{rows, &r.members}
+	case strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "scim_team_memberships"):
+		return projectCountingRows{rows, &r.teams}
+	}
+	return rows
+}
+
+func projectViewerSize(q string) bool {
+	return strings.Contains(q, "projection_work") && strings.Contains(q, "CASE WHEN EXISTS") && !strings.Contains(q, "team_default_favorites")
+}
+
+// Keep authentication, cached policy, final credential check and page encoder.
+// Dispatch the control as a non-GET only after collection authorization.
+func projectPageControl(s *server) http.Handler {
+	return s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Method = http.MethodHead
+		s.listProjectsConnection(w, r)
+	}))
+}
+
 func TestProjectPageSnapshotReads(t *testing.T) {
 	useProductionAggregateLookups(t)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, config)
-	candidatePools(repo, config.Driver)
+	db, _, _ := candidatePools(repo, config.Driver)
 	f := scaleSmallReadFixture(t, repo, 0)
-	f.admin, _ = resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", f.data.Teams[0].ID)
+	client, user := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", f.data.Teams[0].ID)
+	f.admin = client
+	ws := f.data.Workspace
+	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, 798)
+	var teamRows int64
+	if err := db.QueryRow("SELECT COUNT(*) FROM team_memberships WHERE workspace_id=?", ws.ID).Scan(&teamRows); err != nil {
+		t.Fatal(err)
+	}
 	if err := repo.RefreshInstalledMetadataSource(t.Context(), f.data.Workspace.URLKey); err != nil {
 		t.Fatal(err)
 	}
-	var tx, stamps, principals, counts atomic.Int64
-	trace := &candidateTrace{}
-	ctx := context.WithValue(t.Context(), candidateTraceKey{}, trace)
-	ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
-	ctx = store.WithSQLStatementObserver(ctx, func(q string) {
-		switch {
-		case projectPageStamp(q):
-			stamps.Add(1)
-		case projectPagePrincipal(q):
-			// Both projection principals still run under the directory's one stamp.
-			if n := principals.Add(1); stamps.Load() != min(n, 2) || tx.Load() != min(n, 2) {
-				t.Errorf("principal %d at stamp %d, transaction %d", n, stamps.Load(), tx.Load())
+	for _, control := range []bool{true, false} {
+		t.Run(fmt.Sprintf("general=%t", control), func(t *testing.T) {
+			var tx, stamps, principals, counts atomic.Int64
+			var sizes, grants, full, preflight int
+			roster := &projectRosterRows{}
+			trace := &candidateTrace{project: roster}
+			ctx := context.WithValue(t.Context(), candidateTraceKey{}, trace)
+			ctx = store.WithSQLTransactionCountForTesting(ctx, &tx)
+			ctx = store.WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				if stamps.Load() == 2 {
+					switch {
+					case projectViewerSize(q):
+						sizes++
+						if !strings.Contains(q, "m.user_id=?") || !slices.Equal(args, []any{ws.ID, ws.ID, user.ID}) {
+							t.Error("viewer preflight bindings")
+						}
+					case strings.Contains(q, "AS row_count") && strings.Contains(q, "LEFT JOIN team_memberships"):
+						preflight++
+					case strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "FROM team_memberships m"):
+						grants++
+						if !control && (!strings.Contains(q, "m.user_id=?") || !slices.Equal(args, []any{ws.ID, user.ID})) {
+							t.Error("viewer grant bindings")
+						}
+					case strings.Contains(q, "team_default_favorite"), strings.Contains(q, "FROM auth_users WHERE id="), strings.Contains(q, "role,status FROM workspace_memberships"), strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
+						full++
+					}
+				}
+				switch {
+				case projectPageStamp(q):
+					stamps.Add(1)
+				case projectPagePrincipal(q):
+					// Both projection principals still run under the directory's one stamp.
+					if n := principals.Add(1); stamps.Load() != min(n, 2) || tx.Load() != min(n, 2) {
+						t.Errorf("principal %d at stamp %d, transaction %d", n, stamps.Load(), tx.Load())
+					}
+				case projectPageCount(q):
+					counts.Add(1)
+					if stamps.Load() != 3 {
+						t.Errorf("expected admission, projection and post-rollback checks before counts, got %d", stamps.Load())
+					}
+				}
+			})
+			w := httptest.NewRecorder()
+			handler := f.host.Config.Handler
+			if control {
+				handler = projectPageControl(f.service)
 			}
-		case projectPageCount(q):
-			counts.Add(1)
-			if stamps.Load() != 3 {
-				t.Errorf("expected admission, projection and post-rollback checks before counts, got %d", stamps.Load())
+			handler.ServeHTTP(w, scaleSmallReadRequest(f, "/api/projects?first=5").WithContext(ctx))
+			var page connection[domain.Project]
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Nodes) != 5 {
+				t.Fatalf("status %d, projects %d", w.Code, len(page.Nodes))
 			}
-		}
-	})
-	w := httptest.NewRecorder()
-	f.host.Config.Handler.ServeHTTP(w, scaleSmallReadRequest(f, "/api/projects?first=5").WithContext(ctx))
-	var page connection[domain.Project]
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil || len(page.Nodes) != 5 {
-		t.Fatalf("status %d, projects %d", w.Code, len(page.Nodes))
-	}
-	want, wantTx := 28, int64(2)
-	switch config.Driver {
-	case "mysql":
-		wantTx++ // The issue count owns a read transaction.
-	case "sqlite":
-		want++ // The session profile uses a separate statement.
-	}
-	trace.mu.Lock()
-	defer trace.mu.Unlock()
-	if trace.statements != want || tx.Load() != wantTx || stamps.Load() != 9 || principals.Load() != 3 || counts.Load() != 1 {
-		t.Fatalf("SELECTs=%d want=%d transactions=%d want=%d stamps=%d principals=%d counts=%d", trace.statements, want, tx.Load(), wantTx, stamps.Load(), principals.Load(), counts.Load())
+			want, wantTx := 22, int64(2)
+			if control {
+				want = 28
+				if sizes != 0 || roster.members.Load() != 800 || roster.teams.Load() != teamRows {
+					t.Errorf("general sizes=%d members=%d teams=%d want %d", sizes, roster.members.Load(), roster.teams.Load(), teamRows)
+				}
+			} else if sizes != 1 || full != 0 || roster.members.Load() != 0 || roster.teams.Load() != 1 {
+				t.Errorf("viewer sizes=%d general queries=%d members=%d teams=%d", sizes, full, roster.members.Load(), roster.teams.Load())
+			}
+			if preflight != 1 || grants != 1 {
+				t.Errorf("principal sizes=%d grant queries=%d", preflight, grants)
+			}
+			switch config.Driver {
+			case "mysql":
+				wantTx++ // The issue count owns a read transaction.
+			case "sqlite":
+				want++ // The session profile uses a separate statement.
+			}
+			trace.mu.Lock()
+			defer trace.mu.Unlock()
+			if trace.statements != want || tx.Load() != wantTx || stamps.Load() != 9 || principals.Load() != 3 || counts.Load() != 1 {
+				t.Fatalf("SELECTs=%d want=%d transactions=%d want=%d stamps=%d principals=%d counts=%d", trace.statements, want, tx.Load(), wantTx, stamps.Load(), principals.Load(), counts.Load())
+			}
+		})
 	}
 }
 
@@ -372,4 +460,76 @@ func TestProjectPageCountReadContract(t *testing.T) {
 			t.Fatalf("count did not release the transaction: %v", err)
 		}
 	})
+}
+
+func TestProjectPageViewerWork(t *testing.T) {
+	useProductionAggregateLookups(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	db, _, _ := candidatePools(repo, config.Driver)
+	f := scaleSmallReadFixture(t, repo, 0)
+	ws := f.data.Workspace
+	client, user := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", f.data.Teams[0].ID)
+	f.admin = client
+	measure := func(grants int64, exhaust bool) int {
+		t.Helper()
+		if err := repo.RefreshInstalledMetadataSource(t.Context(), ws.URLKey); err != nil {
+			t.Fatal(err)
+		}
+		roster := &projectRosterRows{}
+		ctx := context.WithValue(t.Context(), candidateTraceKey{}, &candidateTrace{project: roster})
+		var start, held, sizes int
+		var attempt error
+		h := f.service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var restore func()
+			defer func() {
+				if restore != nil {
+					restore()
+				}
+			}()
+			observed := store.WithSQLStatementObserver(r.Context(), func(q string) {
+				switch {
+				case strings.Contains(q, "AS row_count") && strings.Contains(q, "LEFT JOIN team_memberships"):
+					// Native policy is already owned. Count only the additional work
+					// still held at the first check after rollback.
+					start = repo.MetadataWorkUsedForTesting()
+				case projectViewerSize(q):
+					sizes++
+					if exhaust {
+						restore = repo.SetMetadataWorkLimitForTesting(1)
+					}
+				case projectPageStamp(q) && start > 0 && held == 0:
+					held = repo.MetadataWorkUsedForTesting() - start
+				}
+			})
+			attempt = f.service.tryBoundedResourceConnection(w, r.WithContext(observed), ws.URLKey, "projects")
+		}))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, scaleSmallReadRequest(f, "/api/projects?first=5").WithContext(ctx))
+		if used := repo.MetadataWorkUsedForTesting(); used != 0 || sizes != 1 || roster.members.Load() != 0 {
+			t.Errorf("work left=%d sizes=%d member rows=%d", used, sizes, roster.members.Load())
+		}
+		if exhaust {
+			if !errors.Is(attempt, store.ErrMetadataWorkBudget) || w.Body.Len() != 0 || roster.teams.Load() != 0 {
+				t.Fatalf("exhausted: %v, bytes=%d rows=%d", attempt, w.Body.Len(), roster.teams.Load())
+			}
+		} else if attempt != nil || w.Code != 200 || held <= 0 || roster.teams.Load() != grants {
+			t.Errorf("attempt=%v status=%d held=%d grants=%d want=%d", attempt, w.Code, held, roster.teams.Load(), grants)
+		}
+		return held
+	}
+	base := measure(1, false)
+	repo.SeedAgentBudgetMembersForTesting(t, ws.URLKey, ws.ID, 256)
+	if more := measure(1, false); more != base {
+		t.Errorf("unrelated members changed retained work from %d to %d", base, more)
+	}
+	for i := range 12 {
+		if _, err := db.Exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,?,?,'member','2026-01-01')", ws.ID, fmt.Sprintf("other-%02d", i), user.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if more := measure(13, false); more-base < 12*(2*4096+32*(len(user.ID)+len(user.Email))) {
+		t.Errorf("principal and team work grew by only %d", more-base)
+	}
+	measure(13, true)
 }
