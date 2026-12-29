@@ -119,7 +119,11 @@ func TestIssueFreshInboxConcurrentEdits(t *testing.T) {
 	var wg sync.WaitGroup
 	for _, id := range ids[1:] {
 		wg.Go(func() {
-			if w := p.patch(t, p.peer, p.admin, id, body, nil); w.Code != http.StatusOK {
+			edit := body
+			if id == ids[2] {
+				edit = fmt.Sprintf(`{"assigneeId":%q}`, want[0])
+			}
+			if w := p.patch(t, p.peer, p.admin, id, edit, nil); w.Code != http.StatusOK {
 				t.Errorf("%s status=%d", id, w.Code)
 			}
 		})

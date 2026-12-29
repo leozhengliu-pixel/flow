@@ -162,4 +162,50 @@ func checkIssueFreshInbox(t *testing.T) {
 			t.Fatalf("%s: rows=%t versions=%t journal=%t signals=%t bytes=%d/%d work=%d/%d", mode, reflect.DeepEqual(got.content, want.content), reflect.DeepEqual(got.versions, want.versions), reflect.DeepEqual(got.change, want.change), slices.Equal(got.signals, want.signals), got.bytes, want.bytes, f.edit.MetadataWorkUsedForTesting(), used)
 		}
 	}
+
+	// Fill the second key after the page probe. SQLite already holds the
+	// writer reservation, so stage that delivery on the same connection.
+	tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.lockSQLiteOAuthWriter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	first := domain.NotificationDelivery{ID: f.delivery(1, "email"), NotificationID: f.notice(1), RecipientID: f.viewer.ID, Channel: "email", Status: "pending", CreatedAt: at, UpdatedAt: at}
+	second := first
+	second.ID, second.NotificationID = f.delivery(2, "email"), f.notice(2)
+	filled := false
+	writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+		if filled || !strings.HasPrefix(q, contentRecordUpsertPrefix) || args[1] != "delivery" {
+			return
+		}
+		filled = true
+		peer := tx
+		if tx.dialect != "sqlite" {
+			peer = beginFenceTx(t, f.other)
+			defer peer.Rollback()
+		}
+		claim := second
+		claim.Status, claim.Attempts = "delivering", 3
+		if err := writeContentRecord(t.Context(), peer, f.workspace, "delivery", "", claim); err != nil {
+			t.Fatal(err)
+		}
+		if peer != tx {
+			if err := peer.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	err = (&issueInbox{}).writeChanged(writeCtx, tx, f.workspace, nil, []domain.NotificationDelivery{first, second})
+	if !filled || !errors.Is(err, ErrConcurrentWrite) {
+		t.Fatalf("filled=%t conflict=%v", filled, err)
+	}
+	if err := tx.Rollback(); err != nil || f.status(t, 1, "email") != "" {
+		t.Fatal("partial delivery page", err)
+	}
+	if tx.dialect != "sqlite" && f.status(t, 2, "email") != "delivering" {
+		t.Fatal("expected the peer's claim")
+	}
 }
