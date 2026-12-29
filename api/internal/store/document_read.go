@@ -595,7 +595,7 @@ func (s *SQLiteStore) BeginDocumentRead(ctx context.Context, workspace, userID s
 		err = read.documentProjectionWork(snapshot, stamp.workspaceID, userID)
 		if err == nil {
 			var access AccessContext
-			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data)
+			read.Data, access, err = s.projectDocumentRecordMetadataWithAccess(snapshot, workspace, userID, key, read.Data, nil, nil)
 			if err == nil && wide {
 				read.windowPolicy = access.policy
 				err = read.documentTrash(snapshot, request)

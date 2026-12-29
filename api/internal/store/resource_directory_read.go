@@ -365,8 +365,14 @@ func (s *SQLiteStore) beginResourceDirectoryRead(ctx context.Context, workspace,
 			err = document.documentProjectionWork(snapshot, r.stamp.workspaceID, userID)
 			if err == nil {
 				memoContext, closeMemo := withResourcePolicyMemo(snapshot, r.owner)
+				var projection *ResourceDirectoryRead
+				generation, epoch, _ := strings.Cut(r.epoch, ":")
+				if kind == "projects" && !borrowed && !relationSource && (tx.repeatableRead || tx.dialect == "sqlite") &&
+					generation != "" && epoch != "" && r.stamp.workspaceID != "" && r.Data.Workspace.ID == r.stamp.workspaceID {
+					projection = r
+				}
 				var access AccessContext
-				r.Data, access, err = s.projectDocumentRecordMetadataWithAccess(memoContext, r.workspace, userID, key, r.Data)
+				r.Data, access, err = s.projectDocumentRecordMetadataWithAccess(memoContext, r.workspace, userID, key, r.Data, projection, tx)
 				if mode == resourceDirectoryProjectPage && !borrowed && r.epoch != "" {
 					// The read owns the memo's policy reservation until Close.
 					r.projectAccess = access

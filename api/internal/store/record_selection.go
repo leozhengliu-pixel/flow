@@ -228,12 +228,12 @@ func (s *SQLiteStore) projectSelectedMetadataAt(ctx context.Context, workspace, 
 }
 
 func (s *SQLiteStore) projectDocumentRecordMetadata(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap) (domain.Bootstrap, error) {
-	projected, _, err := s.projectDocumentRecordMetadataWithAccess(ctx, workspace, userID, key, data)
+	projected, _, err := s.projectDocumentRecordMetadataWithAccess(ctx, workspace, userID, key, data, nil, nil)
 	return projected, err
 }
 
-func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap) (domain.Bootstrap, AccessContext, error) {
-	before, err := s.ResolveAccess(ctx, workspace, userID, key)
+func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Context, workspace, userID string, key *domain.APIKey, data domain.Bootstrap, projection *ResourceDirectoryRead, reader *sqlTx) (domain.Bootstrap, AccessContext, error) {
+	before, err := s.resolveAccess(ctx, workspace, userID, key, false, nil, projection, reader)
 	if err != nil {
 		return domain.Bootstrap{}, AccessContext{}, err
 	}
@@ -244,7 +244,7 @@ func (s *SQLiteStore) projectDocumentRecordMetadataWithAccess(ctx context.Contex
 	if !ok {
 		return domain.Bootstrap{}, AccessContext{}, ErrAuthForbidden
 	}
-	after, err := s.ResolveAccess(ctx, workspace, userID, key)
+	after, err := s.resolveAccess(ctx, workspace, userID, key, false, nil, projection, reader)
 	if err != nil {
 		return domain.Bootstrap{}, AccessContext{}, err
 	}
