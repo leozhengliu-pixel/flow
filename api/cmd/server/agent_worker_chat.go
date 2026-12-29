@@ -877,6 +877,13 @@ func (d *workerChatDraft) applyStored(ctx context.Context, final bool) (waiting 
 			if err := json.Unmarshal(row.Data, &activity); err != nil {
 				log.Printf("worker chat run %s: activity %d unreadable: %v", run, row.Seq, err)
 			}
+			// Recheck a card resolved by an earlier server before advancing the reply.
+			if ref := activity.Change; ref != nil && ref.RunID != run && activity.ChangeData != nil {
+				activity.ChangeData, err = d.c.s.workerChatChange(ctx, d.c.run, ref)
+				if err != nil {
+					return false, err
+				}
+			}
 			if cursor := d.message.WorkerCursor; cursor != nil && cursor.Run == run && cursor.Attempt < attempt && cursor.Seq != math.MaxInt64 {
 				d.c.reset(d)
 			}
@@ -1768,8 +1775,22 @@ func (s *server) workerChatChange(ctx context.Context, run store.AgentRun, ref *
 		if errors.Is(err, store.ErrAgentRunNotFound) {
 			return nil, nil
 		}
-		if err != nil || other.WorkspaceKey != run.WorkspaceKey || other.SessionID != run.SessionID {
+		if err != nil || other.ID != ref.RunID || other.WorkspaceKey != run.WorkspaceKey || other.SessionID != run.SessionID {
 			return nil, err
+		}
+		// Only a continuation of the same person's reply inherits a change.
+		reply, ok := workerChatInfo(run)
+		origin, found := workerChatInfo(other)
+		if !ok || reply.Resume == nil || !found || origin.MessageID != reply.MessageID {
+			return nil, nil
+		}
+		owner, err := decodeAgentRunPrincipal(run)
+		if err != nil || owner.Mode != agentRunModeUser {
+			return nil, nil
+		}
+		writer, err := decodeAgentRunPrincipal(other)
+		if err != nil || writer.Mode != agentRunModeUser || writer.UserID != owner.UserID {
+			return nil, nil
 		}
 	}
 	changes, err := s.store.AgentRunChanges(ctx, ref.RunID, ref.Seq)
