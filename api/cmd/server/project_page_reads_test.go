@@ -159,7 +159,7 @@ func TestProjectPageCountBatches(t *testing.T) {
 	scaleOptions(t)
 	config := platformDatabaseFixtureScaleDatabaseConfig(t)
 	repo := openScaleServerTestStore(t, config)
-	candidatePools(repo, config.Driver)
+	db, _, _ := candidatePools(repo, config.Driver)
 	f := apiKeyScopeFixture(t, repo)
 	workspace := f.data.Workspace.URLKey
 	access, err := repo.ResolveAccess(t.Context(), workspace, f.data.Viewer.ID, nil)
@@ -176,6 +176,7 @@ func TestProjectPageCountBatches(t *testing.T) {
 		{500, false, false, false, 1, 0},
 		{500, true, false, false, 1, 0},
 		{501, false, false, false, 2, 1},
+		{1, false, true, false, 1, 0},
 		{501, false, true, false, 2, 0},
 		{1, false, false, true, 1, 0},
 	} {
@@ -226,6 +227,29 @@ func TestProjectPageCountBatches(t *testing.T) {
 				if p.IssueCount != want {
 					t.Errorf("%s count=%d want=%d", p.ID, p.IssueCount, want)
 				}
+			}
+		})
+	}
+	if config.Driver == "mysql" {
+		t.Run("session isolation", func(t *testing.T) {
+			// Use this fixture's only connection for the session change and the count.
+			db.SetMaxOpenConns(1)
+			defer db.SetMaxOpenConns(config.MaxOpenConns)
+			if _, err := db.Exec("SET SESSION TRANSACTION ISOLATION LEVEL READ UNCOMMITTED"); err != nil {
+				t.Fatal(err)
+			}
+			defer db.SetMaxIdleConns(0)
+			var tx, queries atomic.Int64
+			ctx := store.WithSQLTransactionCountForTesting(t.Context(), &tx)
+			ctx = store.WithSQLStatementObserver(ctx, func(q string) {
+				if projectPageCount(q) {
+					queries.Add(1)
+				}
+			})
+			projects := []domain.Project{{ID: "scope-project"}}
+			err := repo.CountProjectPage(ctx, access, projects)
+			if err != nil || projects[0].IssueCount != 2 || tx.Load() != 1 || queries.Load() != 2 {
+				t.Fatalf("error=%v count=%d starts=%d queries=%d", err, projects[0].IssueCount, tx.Load(), queries.Load())
 			}
 		})
 	}
