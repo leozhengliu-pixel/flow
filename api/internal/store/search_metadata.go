@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -304,17 +305,15 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 	read, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
 	const keyLimit = 4096
 	fetchSize, room := pageSize, 0
-	if useCatalog && q.hits == nil && read.database == s.db && read.reader != nil &&
+	var release func()
+	// Keep the exact page cap when MySQL already filters project teams.
+	if pageSize == 64 && useCatalog && q.hits == nil && read.database == s.db && read.reader != nil &&
 		(read.reader.repeatableRead || read.reader.dialect == "sqlite") {
-		pageSize = 64
-		fetchSize = (limit + 63) / 64 * 64
-		// Ordinary shells and 4096 key pairs fit well inside this allowance.
-		// Pages beyond 64 count their bytes and larger ones take the old walk.
-		room = 4 << 20
-		if _, release, err := s.tryMetadataWork(ctx, room, true); err == nil {
+		const allowance = 4 << 20
+		if _, free, err := s.tryMetadataWork(ctx, allowance, true); err == nil {
+			fetchSize, room = (limit+63)/64*64, allowance
+			release = sync.OnceFunc(free)
 			defer release()
-		} else {
-			fetchSize, room = pageSize, 0
 		}
 	}
 	var pending []searchMetadataPageRow
@@ -349,6 +348,7 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 			if err != nil || len(pending) == 0 {
 				pageDone()
 				if room > 0 && err == ErrMetadataWorkBudget {
+					release()
 					fetchSize, room = pageSize, 0
 					continue
 				}
@@ -996,6 +996,12 @@ func (s *SQLiteStore) readSearchMetadataPage(ctx context.Context, statement stri
 		if err != nil {
 			// Keep cancellation active through the end of the result.
 			for rows.Next() {
+			}
+			if drain := rows.Err(); drain != nil {
+				if err == ErrMetadataWorkBudget {
+					return nil, drain
+				}
+				return nil, errors.Join(err, drain)
 			}
 			return nil, err
 		}
