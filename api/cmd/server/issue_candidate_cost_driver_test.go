@@ -64,6 +64,12 @@ type candidateTrace struct {
 	candidate, other     time.Duration
 	statements, captures int
 	statement            candidateStatement
+	// Optional scalar reference for ordering comparisons on the same pools.
+	rewrite func(string) string
+	// Only retain binds for the requested page, including a timed-out execution.
+	capture func(query string) bool
+	// Optional request breakdown. Keep bound values out of the observer.
+	observe func(query string, elapsed time.Duration, statements, rows int)
 }
 
 type candidateConnector struct{ driver.Connector }
@@ -77,6 +83,8 @@ type candidateRows struct {
 	trace   *candidateTrace
 	elapsed time.Duration
 	match   bool
+	query   string
+	count   int
 }
 
 func (c candidateConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -116,7 +124,33 @@ func (c *candidateConn) Ping(ctx context.Context) error {
 }
 
 func (c *candidateConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
-	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	start := time.Now()
+	tx, err := c.Conn.(driver.ConnBeginTx).BeginTx(ctx, opts)
+	if err != nil || trace == nil || trace.observe == nil {
+		return tx, err
+	}
+	trace.observe("BEGIN", time.Since(start), 0, 0)
+	return &candidateTx{tx, trace}, nil
+}
+
+type candidateTx struct {
+	driver.Tx
+	trace *candidateTrace
+}
+
+func (tx *candidateTx) Rollback() error {
+	start := time.Now()
+	err := tx.Tx.Rollback()
+	tx.trace.observe("ROLLBACK", time.Since(start), 0, 0)
+	return err
+}
+
+func (tx *candidateTx) Commit() error {
+	start := time.Now()
+	err := tx.Tx.Commit()
+	tx.trace.observe("COMMIT", time.Since(start), 0, 0)
+	return err
 }
 
 func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
@@ -124,7 +158,16 @@ func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver
 	if !ok {
 		return nil, driver.ErrSkip
 	}
-	return exec.ExecContext(ctx, q, args)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if trace == nil || trace.observe == nil {
+		return exec.ExecContext(ctx, q, args)
+	}
+	start := time.Now()
+	result, err := exec.ExecContext(ctx, q, args)
+	if err != driver.ErrSkip {
+		trace.observe(q, time.Since(start), 1, 0)
+	}
+	return result, err
 }
 
 func (c *candidateConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
@@ -142,6 +185,9 @@ func (c *candidateConn) QueryContext(ctx context.Context, q string, args []drive
 	if trace == nil {
 		return query.QueryContext(ctx, q, args)
 	}
+	if trace.rewrite != nil {
+		q = trace.rewrite(q)
+	}
 	start := time.Now()
 	rows, err := query.QueryContext(ctx, q, args)
 	return trace.rows(q, args, start, rows, err)
@@ -149,6 +195,10 @@ func (c *candidateConn) QueryContext(ctx context.Context, q string, args []drive
 
 // MySQL can return ErrSkip for bound queries and use a prepared statement.
 func (c *candidateConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if trace != nil && trace.rewrite != nil {
+		q = trace.rewrite(q)
+	}
 	start := time.Now()
 	var stmt driver.Stmt
 	var err error
@@ -157,12 +207,28 @@ func (c *candidateConn) PrepareContext(ctx context.Context, q string) (driver.St
 	} else {
 		stmt, err = c.Conn.Prepare(q)
 	}
-	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
 	if err != nil || trace == nil {
+		if err != nil && trace != nil && trace.observe != nil {
+			trace.observe(q, time.Since(start), 0, 0)
+		}
 		return stmt, err
 	}
-	trace.add(candidateProjection(q), time.Since(start))
+	if trace.observe != nil {
+		trace.observe(q, time.Since(start), 0, 0)
+	} else {
+		trace.add(candidateProjection(q), time.Since(start))
+	}
 	return &candidateStmt{stmt, q}, nil
+}
+
+func (s *candidateStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	start := time.Now()
+	result, err := s.Stmt.(driver.StmtExecContext).ExecContext(ctx, args)
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if trace != nil && trace.observe != nil {
+		trace.observe(s.query, time.Since(start), 1, 0)
+	}
+	return result, err
 }
 
 func (s *candidateStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
@@ -178,21 +244,32 @@ func candidateProjection(q string) bool {
 
 func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Time, rows driver.Rows, err error) (driver.Rows, error) {
 	elapsed := time.Since(start)
-	if err != nil || m == nil {
+	if m == nil || err == driver.ErrSkip {
 		return rows, err
 	}
-	match := candidateProjection(q)
+	match := m.observe == nil && err == nil && candidateProjection(q)
+	if match || m.capture != nil && m.capture(q) {
+		m.mu.Lock()
+		m.captures++
+		m.statement = candidateStatement{query: q, args: make([]any, len(args))}
+		for i, arg := range args {
+			m.statement.args[i] = arg.Value
+		}
+		m.mu.Unlock()
+	}
+	if err != nil {
+		if m.observe != nil {
+			m.observe(q, elapsed, 1, 0)
+		}
+		return rows, err
+	}
+	if m.observe != nil {
+		return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, query: q}, nil
+	}
 	m.mu.Lock()
 	m.statements++
-	if match {
-		m.captures++
-		m.statement.query = q
-		for _, arg := range args {
-			m.statement.args = append(m.statement.args, arg.Value)
-		}
-	}
 	m.mu.Unlock()
-	return &candidateRows{rows, m, elapsed, match}, nil
+	return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, match: match}, nil
 }
 
 func (m *candidateTrace) add(match bool, elapsed time.Duration) {
@@ -209,12 +286,20 @@ func (r *candidateRows) Next(dest []driver.Value) error {
 	start := time.Now()
 	err := r.Rows.Next(dest)
 	r.elapsed += time.Since(start)
+	if err == nil {
+		r.count++
+	}
 	return err
 }
 
 func (r *candidateRows) Close() error {
 	start := time.Now()
 	err := r.Rows.Close()
-	r.trace.add(r.match, r.elapsed+time.Since(start))
+	r.elapsed += time.Since(start)
+	if r.trace.observe != nil {
+		r.trace.observe(r.query, r.elapsed, 1, r.count)
+	} else {
+		r.trace.add(r.match, r.elapsed)
+	}
 	return err
 }

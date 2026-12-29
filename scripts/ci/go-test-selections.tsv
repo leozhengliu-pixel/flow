@@ -594,6 +594,7 @@ dialect	./cmd/server	TestCustomerMergeDifferential
 dialect	./cmd/server	TestCustomerMergeIdentityLimits
 dialect	./cmd/server	TestCustomerMergeRestoresTrashedRequestAtTarget
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
+dialect	./cmd/server	TestCustomerOrderGroupedTiming
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCustomerWebhookReadRetry
