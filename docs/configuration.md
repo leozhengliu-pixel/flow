@@ -1771,8 +1771,9 @@ requested rows. Each counter signals once per window while retained.
 An authorized workspace request that crosses the signal threshold can record a
 `signal` action on `list_read` in that workspace. The audit uses the usual
 actor and IP settings and identifies directory sync by connection ID.
-One worker writes up to 32 pending batches, including the current one.
-It logs a count of dropped entries when the queue fills.
+One worker handles up to 32 pending batches, including the current one.
+Each batch has one second for workspace lookup, connection wait and writing.
+Flow logs the number of entries dropped when the queue fills or the worker stops.
 
 Redis coordination shares counters across servers. The list counter has a
 100 ms deadline and no retries. If counting fails, the list guard lets the

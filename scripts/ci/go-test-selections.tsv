@@ -3792,6 +3792,7 @@ dialect	./internal/store	TestLegacyWebhookPredicateDifferential
 dialect	./internal/store	TestLegacyWebhookRetainedGeneration
 dialect	./internal/store	TestLegacyWebhookWarmAndReloaded
 dialect	./internal/store	TestLimitedRowLockOrder
+dialect	./internal/store	TestListAuditPoolCancellation
 dialect	./internal/store	TestLiteralLogicalLifecycleBaseline
 dialect	./internal/store	TestLiveIssueReadsDifferential
 dialect	./internal/store	TestLiveProjectAccessBinding

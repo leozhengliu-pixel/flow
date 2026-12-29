@@ -585,7 +585,9 @@ func (s *server) allowList(w http.ResponseWriter, r *http.Request, workspace str
 		details, _ := store.AuditRequestFrom(r.Context())
 		entries := result.entries
 		result.entries = nil
-		s.queueListAudit(len(entries), func(ctx context.Context) { s.recordAudit(store.WithAuditRequest(ctx, details), workspace, entries...) })
+		s.queueListAudit(len(entries), func(ctx context.Context) {
+			s.recordAuditWith(store.WithAuditRequest(ctx, details), workspace, s.store.AppendListAuditEntries, entries)
+		})
 	}
 	if result.reset == 0 {
 		return true

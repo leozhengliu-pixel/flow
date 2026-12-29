@@ -99,12 +99,16 @@ func (s *server) withAuditRequest(r *http.Request, user domain.User, apiKey *dom
 // outside a workspace mutation. A failure is logged: what the entries
 // describe already happened.
 func (s *server) recordAudit(ctx context.Context, workspaceKey string, entries ...domain.AuditLogEntry) {
+	s.recordAuditWith(ctx, workspaceKey, s.store.AppendAuditEntries, entries)
+}
+
+func (s *server) recordAuditWith(ctx context.Context, workspaceKey string, write func(context.Context, string, ...domain.AuditLogEntry) error, entries []domain.AuditLogEntry) {
 	if len(entries) == 0 || workspaceKey == "" {
 		return
 	}
 	workspaceID, err := s.store.WorkspaceIDForKey(ctx, workspaceKey)
 	if err == nil {
-		err = s.store.AppendAuditEntries(ctx, workspaceID, entries...)
+		err = write(ctx, workspaceID, entries...)
 	}
 	if err != nil {
 		log.Printf("audit log workspace=%s: %v", workspaceKey, err)
