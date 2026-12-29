@@ -45,16 +45,16 @@ type resourceAccessPolicy struct {
 // ResolveAccess reads policy and a ready journal's authoritative epoch in one
 // small snapshot. Credential scope stays bound separately from the epoch.
 func (s *SQLiteStore) ResolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey) (AccessContext, error) {
-	return s.resolveAccess(ctx, workspace, principal, key, false, nil)
+	return s.resolveAccess(ctx, workspace, principal, key, false, nil, nil, nil)
 }
 
 // ResolveProjectDirectoryAccess uses the installed team headers when they
 // match the directory's policy snapshot.
 func (s *SQLiteStore) ResolveProjectDirectoryAccess(ctx context.Context, workspace, principal string, key *domain.APIKey) (AccessContext, error) {
-	return s.resolveAccess(ctx, workspace, principal, key, true, nil)
+	return s.resolveAccess(ctx, workspace, principal, key, true, nil, nil, nil)
 }
 
-func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey, installedPolicy bool, live *EventPolicySource) (AccessContext, error) {
+func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal string, key *domain.APIKey, installedPolicy bool, live *EventPolicySource, directory *ResourceDirectoryRead, reader *sqlTx) (AccessContext, error) {
 	if s.metadataResidency != nil {
 		ctx = trackMetadataWorkDemand(ctx)
 		var release func()
@@ -91,7 +91,17 @@ func (s *SQLiteStore) resolveAccess(ctx context.Context, workspace, principal st
 	if proof != nil {
 		gaps = &proof.gaps
 	}
-	stamp, epoch, err := s.snapshotAccessStamp(ctx, nil, workspace, gaps)
+	stamp, epoch, err := copyStamp{}, "", ctx.Err()
+	// Only the two synchronous resolutions in this directory's own snapshot.
+	if directory != nil && gaps == nil {
+		memo := resourcePolicyMemoFor(ctx, s, workspace)
+		if memo != nil && memo.owner == directory.owner && memo.tx == reader && directory.owner.source.Stamp() == directory.stamp {
+			stamp, epoch = directory.stamp, directory.epoch
+		}
+	}
+	if epoch == "" {
+		stamp, epoch, err = s.snapshotAccessStamp(ctx, nil, workspace, gaps)
+	}
 	if err != nil {
 		return AccessContext{}, err
 	}

@@ -1019,7 +1019,14 @@ func (s *server) tryBoundedResourceConnection(w http.ResponseWriter, r *http.Req
 		read, err = s.store.BeginIssueLabelDirectoryRead(ctx, workspace, userID, key, handed)
 	} else {
 		projection := telemetry.Begin(ctx, telemetry.DirectoryProjection)
-		if kind == "projects" && userID != "" && handed == nil && ctx.Value(projectDirectoryAccessKey{}) == nil {
+		credential, _ := ctx.Value(authenticatedCredentialKey{}).(authenticatedCredential)
+		cached, ok := ctx.Value(projectDirectoryAccessKey{}).(projectDirectoryRequestAccess)
+		if kind == "projects" && userID != "" && handed == nil && key == nil && ctx.Value(issueReadSnapshotKey{}) == nil &&
+			r.Method == http.MethodGet && r.URL.Path == "/api/projects" && connectionRequested(r) &&
+			credential.sessionToken != "" && credential.apiKey == nil && credential.userID == userID &&
+			ok && cached.workspace == workspace && workspaceKey(r) == workspace && cached.access.PrincipalID == userID && cached.access.MatchesCredential(nil) {
+			read, err = s.store.BeginAuthorizedProjectConnectionRead(ctx, workspace, userID, cached.access)
+		} else if kind == "projects" && userID != "" && handed == nil && ctx.Value(projectDirectoryAccessKey{}) == nil {
 			read, err = s.store.BeginProjectConnectionRead(ctx, workspace, userID, key)
 		} else {
 			read, err = s.store.BeginResourceDirectoryRead(ctx, workspace, userID, key, kind, handed)
@@ -1470,6 +1477,9 @@ func (s *server) writeResourceConnection(w http.ResponseWriter, r *http.Request,
 	if pinned {
 		s.writePinnedDocumentSpool(w, r, spool, read.Close, release)
 		return nil
+	}
+	if read.ProjectViewerOnly {
+		markLoadRigProjectViewer(w)
 	}
 	spool.send(w, r)
 	return nil

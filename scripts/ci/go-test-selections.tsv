@@ -1563,9 +1563,17 @@ dialect	./cmd/server	TestProjectListFreshnessDuringPeerLag
 dialect	./cmd/server	TestProjectListSlowLogAccountsForItsTime
 dialect	./cmd/server	TestProjectMemberOpensNewProjectBySlug
 dialect	./cmd/server	TestProjectOrderWindows
+dialect	./cmd/server	TestProjectPageCountBatches
+dialect	./cmd/server	TestProjectPageCountReadContract
 dialect	./cmd/server	TestProjectPageIssueCountBudget
 dialect	./cmd/server	TestProjectPageIssueCountPolicy
 dialect	./cmd/server	TestProjectPageIssueCounts
+dialect	./cmd/server	TestProjectPagePeerInstallation
+dialect	./cmd/server	TestProjectPageSnapshotApplications
+dialect	./cmd/server	TestProjectPageSnapshotAuthority
+dialect	./cmd/server	TestProjectPageSnapshotReads
+dialect	./cmd/server	TestProjectPageViewerParity
+dialect	./cmd/server	TestProjectPageViewerWork
 dialect	./cmd/server	TestProjectPeopleAuthorizationAttempts
 dialect	./cmd/server	TestProjectPeopleFormerDirectoryPerAttempt
 dialect	./cmd/server	TestProjectPeopleWriteDifferential
@@ -4342,6 +4350,7 @@ dialect	./internal/store	TestProjectEventSmallRow
 dialect	./internal/store	TestProjectIssueRootParity
 dialect	./internal/store	TestProjectIssueRootStatements
 dialect	./internal/store	TestProjectLinkedDocumentPointWriteDifferential
+dialect	./internal/store	TestProjectPageViewerBoundaries
 dialect	./internal/store	TestProjectProgressActivityExactResource
 dialect	./internal/store	TestProjectProgressAfterEarlierRetention
 dialect	./internal/store	TestProjectProgressBodyWorkBound

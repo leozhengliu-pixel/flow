@@ -73,6 +73,7 @@ type candidateTrace struct {
 	capture func(query string) bool
 	// Optional request breakdown. Keep bound values out of the observer.
 	observe func(query string, elapsed time.Duration, statements, rows int)
+	project *projectRosterRows
 }
 
 type candidateConnector struct{ driver.Connector }
@@ -174,6 +175,11 @@ func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver
 }
 
 func (c *candidateConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	if check, ok := ctx.Value(projectCountCheckKey{}).(func(string) error); ok && projectPageCount(q) {
+		if err := check(q); err != nil {
+			return nil, err
+		}
+	}
 	query, ok := c.Conn.(driver.QueryerContext)
 	if !ok {
 		return nil, driver.ErrSkip
@@ -274,6 +280,9 @@ func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Tim
 	}
 	m.mu.Lock()
 	m.statements++
+	if m.project != nil {
+		rows = m.project.observe(q, rows)
+	}
 	m.mu.Unlock()
 	return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, match: match}, nil
 }

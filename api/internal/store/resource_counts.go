@@ -17,7 +17,7 @@ func scopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, 
 			counts[issue.Project.ID] = 0
 		}
 	}
-	if err := loadProjectIssueCounts(ctx, tx, IssueRecordQuery{Workspace: workspace}, counts); err != nil {
+	if err := loadProjectIssueCounts(ctx, tx, tx.dialect, IssueRecordQuery{Workspace: workspace}, counts); err != nil {
 		return nil, err
 	}
 	return counts, nil
@@ -26,13 +26,34 @@ func scopedIssueProjectCounts(ctx context.Context, tx *sqlTx, workspace string, 
 // Project directory sources can omit the issues used to derive counts.
 // Count the viewer's issues for this page in the same snapshot as its rows.
 func refreshProjectPageIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQuery, projects []domain.Project) error {
+	return readProjectPageIssueCounts(ctx, tx, tx.dialect, query, projects)
+}
+
+const projectCountBatch = 500
+
+func readProjectPageIssueCounts(ctx context.Context, reader metadataReader, dialect string, query IssueRecordQuery, projects []domain.Project) error {
 	counts := make(map[string]int, len(projects))
 	for _, project := range projects {
 		if project.ID != "" {
 			counts[project.ID] = 0
 		}
 	}
-	if err := loadProjectIssueCounts(ctx, tx, query, counts); err != nil {
+	if db, standalone := reader.(*sqlDatabase); standalone {
+		// One statement supplies the snapshot on SQLite and PostgreSQL.
+		// MySQL sets isolation and arms read interruption at transaction start.
+		if (dialect == "sqlite" || dialect == "postgres") && len(counts) <= projectCountBatch &&
+			!workspaceReadPinned(ctx) && db.criticalPool(ctx) == nil {
+			ctx = db.withSQLiteSearchReads(ctx)
+		} else {
+			tx, err := db.BeginTx(ctx, metadataReadOptions(dialect))
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			reader = tx
+		}
+	}
+	if err := loadProjectIssueCounts(ctx, reader, dialect, query, counts); err != nil {
 		return err
 	}
 	for i := range projects {
@@ -49,29 +70,21 @@ func (s *SQLiteStore) RefreshProjectPageIssueCounts(ctx context.Context, query I
 	if len(projects) == 0 {
 		return nil
 	}
-	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	return refreshProjectPageIssueCounts(ctx, tx, query, projects)
+	return readProjectPageIssueCounts(ctx, s.db, s.dialect, query, projects)
 }
 
-func loadProjectIssueCounts(ctx context.Context, tx *sqlTx, query IssueRecordQuery, counts map[string]int) error {
-	ids := sortedKeys(counts)
-	identity := "i.project_id"
-	if tx.dialect == "mysql" {
-		// Retain the indexed predicate and group exact IDs as Go does.
-		identity = "CAST(i.project_id AS BINARY)"
-	}
-	for start := 0; start < len(ids); start += 500 {
-		query.ProjectIDs = ids[start:min(start+500, len(ids))]
-		prefix, scopeArgs := projectIssueCountAccessCTE(tx.dialect, query)
-		where, args, err := issueRecordWhere(tx.dialect, query)
+func loadProjectIssueCounts(ctx context.Context, reader metadataReader, dialect string, query IssueRecordQuery, counts map[string]int) error {
+	identity := recordJournalIdentitySQL(dialect, "i.project_id")
+	for query.ProjectIDs = range slices.Chunk(sortedKeys(counts), projectCountBatch) {
+		prefix, scopeArgs := projectIssueCountAccessCTE(dialect, query)
+		where, args, err := issueRecordWhere(dialect, query)
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, prefix+`SELECT `+identity+`,COUNT(*) FROM issue_records i WHERE `+where+` GROUP BY `+identity, append(scopeArgs, args...)...)
+		rows, err := reader.QueryContext(ctx, prefix+`SELECT `+identity+`,COUNT(*) FROM issue_records i WHERE `+where+` GROUP BY `+identity, append(scopeArgs, args...)...)
 		if err != nil {
 			return err
 		}

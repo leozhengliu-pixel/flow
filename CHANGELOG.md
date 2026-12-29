@@ -34,6 +34,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - If the database reply is lost, Flow can publish an issue comment event after verifying its exact saved ID. The request can still return an error.
 - When you delete a status, Flow checks which teams inherit it, even during team moves. It stops if it can’t verify the settings. If an affected issue uses the status, choose a replacement. The `workflow_state.deleted` event reports the number of issues moved in `affectedIssueCount`. A successful delete returns an empty `204` response.
 - Batch edits can save 1,000 issues that already have hundreds of different creators and subscribers.
+- Project connection pages can read just the signed-in member’s team memberships when the workspace copy is current.
+- Project pages read the workspace revision and permission version fewer times. SQLite and PostgreSQL can count visible issues for up to 500 projects without opening a separate transaction.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
 - Bulk status changes can check sub-issues together after locking their parents. Template checklists and automatic sub-issue closures can save issues and activity in batches. On MySQL, issue batches estimated at 128 KiB or less can proceed without reading the session packet limit. Larger batches check that limit.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
