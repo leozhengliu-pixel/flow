@@ -279,7 +279,7 @@ export function ImportExportSettings({
                   />
                 </label>
               ))}
-              {!job.rows && <small className="advanced-import-warnings">{t("Row checks are unavailable for saved imports.")}</small>}
+              {!job.rows && <small className="advanced-import-warnings">{t("Row checks are unavailable in this preview because the response omitted the rows.")}</small>}
               {warnings.length > 0 && (
                 <div className="advanced-import-warnings" role="status">
                   <strong>{t(warnings.length === 1 ? "{count} unmatched value" : "{count} unmatched values").replace("{count}", () => String(warnings.length))}</strong>
@@ -302,7 +302,7 @@ export function ImportExportSettings({
                     },
                   ).catch(error => toast.error(t(error.message)))
                 }
-              >{t(rowCount == null ? "Import issues" : `Import ${rowCount} ${rowCount === 1 ? "issue" : "issues"}`)}</button>
+              >{t(rowCount == null ? "Import issues" : `Import from ${rowCount} ${rowCount === 1 ? "row" : "rows"}`)}</button>
             </div>
           )}
           {importJobs.slice(0, 5).map((item) => (
@@ -326,7 +326,7 @@ export function ImportExportSettings({
                       : t(`${item.imported} imported${item.errors.length ? ` · ${item.errors.length} ${item.errors.length === 1 ? "warning" : "warnings"}` : ""}`)}
                 </small>
                 {item.status === "failed" && item.error && importSizeMessages.has(item.error) && (
-                  <small>{t(item.error === singleRowError && (item.rows?.length ?? item.rowsTotal) !== 1
+                  <small>{t(singleRowErrors.has(item.error) && (item.rows?.length ?? item.rowsTotal) !== 1
                     ? "This import exceeds the transaction limit. No issues were imported."
                     : item.error)}</small>
                 )}
@@ -451,12 +451,16 @@ export function ImportExportSettings({
   );
 }
 
-const singleRowError = "This row exceeds the transaction limit. Shorten the row and upload it again.";
+const singleRowErrors = new Set([
+  "This one-row import exceeds the transaction limit. Shorten the row or simplify the mapping and try again.",
+  "This row exceeds the transaction limit. Shorten the row and upload it again.",
+]);
 const importSizeMessages = new Set([
   "This import exceeds the transaction limit. No issues were imported.",
   "This import exceeds the transaction limit. No issues were imported. Upload a smaller file.",
   "This import exceeds the transaction limit. Remove duplicates or correct skipped rows. Shorten long fields or split the file.",
-  singleRowError,
+  ...singleRowErrors,
+  "This import exceeds the transaction limit. Upload a smaller file and keep related issues together.",
   "These linked issues exceed the transaction limit. Upload a smaller, self-contained file.",
 ]);
 
