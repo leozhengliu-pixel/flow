@@ -275,7 +275,10 @@ func TestWorkerReplyGolden(t *testing.T) {
 					info := workerChatRunInfo{MessageID: mid, MaxCalls: 10, MaxTurns: 5}
 					switch spec.operation {
 					case "read":
-						result.Message, result.Streaming, _ = service.workerChatStoredReply(ownedCtx, key, id, userID, mid)
+						result.Message, result.Streaming, err = service.workerChatStoredReply(ownedCtx, key, id, userID, mid)
+						if spec.name == "canceled" && !errors.Is(err, context.Canceled) {
+							t.Fatal("expected canceled reply read", err)
+						}
 					case "of":
 						if spec.name == "of-invalid-principal" {
 							run.Principal = json.RawMessage(`{"mode":"invalid"}`)
@@ -433,6 +436,11 @@ func TestWorkerReplyGolden(t *testing.T) {
 							if want.Content != "fresh contextless reply" {
 								t.Fatal("fixture did not replace the pinned reply")
 							}
+						case "canceled", "of-canceled":
+							if len(closes) != 0 || probe.MetadataWorkUsedForTesting() != baseline {
+								t.Fatal("canceled reply retained output")
+							}
+							want = domain.AgentMessage{}
 						case "missing-message", "missing-session", "missing-workspace", "foreign-owner", "of-invalid-principal", "unowned", "closed-owner", "budget-refused":
 							want = domain.AgentMessage{}
 						}
@@ -495,6 +503,44 @@ func TestWorkerReplyGolden(t *testing.T) {
 		}
 		if probe.MetadataWorkUsedForTesting() != 0 {
 			t.Fatal("worker reply table retained operation owners")
+		}
+	}
+}
+
+func TestWorkerReplyReadCancellation(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s := &server{store: &store.SQLiteStore{}}
+		if _, open, err := s.workerChatStoredReply(ctx, "workspace", "session", "owner", "message"); open || !errors.Is(err, context.Canceled) {
+			t.Fatal("expected canceled legacy read", err)
+		}
+	})
+	t.Run("legacy after admission", func(t *testing.T) {
+		done := make(chan struct{})
+		ctx := &observedContext{Context: &failingDatabase{Context: t.Context(), done: done}, checked: done}
+		s := &server{store: &store.SQLiteStore{}}
+		_, open, err := s.workerChatStoredReply(ctx, "workspace", "session", "owner", "message")
+		if ctx.Context.Err() == nil || open || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("expected deadline after admission", err)
+		}
+	})
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		for _, method := range []string{".BeginAgentSessionRead", ".FirstMessage"} {
+			t.Run(method, func(t *testing.T) {
+				before := s.store.MetadataWorkUsedForTesting()
+				fault := failInstalledRead(t.Context(), method)
+				fault.cause = context.Canceled
+				reply, err := s.workerChatReplyForResult(fault, run, info, &store.AgentRunResult{Status: store.AgentRunDone})
+				if !fault.fired.Load() || !errors.Is(err, context.Canceled) || reply != nil || s.store.MetadataWorkUsedForTesting() != before {
+					t.Fatalf("read canceled=%v reply=%v err=%v", fault.fired.Load(), reply != nil, err)
+				}
+				if _, err := s.workerChatReplyFor(t.Context(), run, info); err != nil {
+					t.Fatal("worker read after cancellation", err)
+				}
+			})
 		}
 	}
 }

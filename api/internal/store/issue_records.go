@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"flow/api/internal/domain"
 )
@@ -40,6 +41,27 @@ func (s *SQLiteStore) migrateIssueCollections(ctx context.Context) error {
 		s.setWorkspaceLocked(key, data)
 	}
 	return nil
+}
+
+// If the current row differs from the load, an untouched issue is kept
+// unconditionally. If it still matches, equalOwned resolves both images
+// through the same directory. Require every refreshed reference to resolve
+// again and leave indexed state changes and attachment attribution to it.
+func (r issueReferences) stableIssueReferences(issue domain.Issue) bool {
+	valid := func(id string) bool { return id != "" && utf8.ValidString(id) && !strings.ContainsRune(id, 0) }
+	if issue.Assignee != nil || issue.Delegate != nil || len(issue.Labels) != 0 || len(issue.Attachments) != 0 ||
+		!valid(issue.State.Type) || !valid(issue.Team.ID) || !valid(issue.State.ID) || !valid(issue.Creator.ID) {
+		return false
+	}
+	if p := issue.Project; p != nil {
+		if _, ok := r.projects[p.ID]; !ok || !valid(p.ID) {
+			return false
+		}
+	}
+	_, team := r.teams[issue.Team.ID]
+	_, state := r.states[issue.State.ID]
+	_, user := r.users[issue.Creator.ID]
+	return team && state && user
 }
 
 // With base (the records a full mutation loaded, see recordBase) rows other
@@ -87,12 +109,33 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 	}
 	rows.Close()
 	order := issueCollectionOrder(issues, positions)
+	checkedCycles := map[string]bool{}
 	deltas := map[issueStatsKey]int64{}
 	for start := 0; start < len(issues); start += 64 {
 		batch := issues[start:min(start+64, len(issues))]
-		ids := make([]string, len(batch))
+		ids := make([]string, 0, len(batch))
+		var kept [64]bool
 		for i, issue := range batch {
-			ids[i] = issue.ID
+			if fingerprint, loaded := base[issue.ID]; loaded && snapshot.resolvedIssues && previous[issue.ID] &&
+				positions[issue.ID] == order[issue.ID] && (fingerprint.stored == fingerprint.loaded || refs.stableIssueReferences(issue)) {
+				values, err := s.issueRecordColumns(workspace, issue)
+				if err == nil {
+					digest := sha256.Sum256(values[len(values)-1].([]byte))
+					if fingerprint.loaded == digest {
+						kept[i] = true
+						delete(previous, issue.ID)
+						continue
+					}
+				}
+			}
+			ids = append(ids, issue.ID)
+		}
+		if len(ids) == 0 {
+			// Keep the empty batch's authority check.
+			if err := s.importIssueRecordBatch(ctx, tx, workspace, nil, order); err != nil {
+				return err
+			}
+			continue
 		}
 		clause, args := bindList("id", ids)
 		rows, err := tx.QueryContext(ctx, `SELECT id,data FROM issue_records WHERE workspace_key=? AND `+clause, append([]any{workspace}, args...)...)
@@ -115,7 +158,10 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 			return err
 		}
 		changed := []domain.Issue{}
-		for _, issue := range batch {
+		for i, issue := range batch {
+			if kept[i] {
+				continue
+			}
 			position := order[issue.ID]
 			values, err := s.issueRecordColumns(workspace, issue)
 			if err != nil {
@@ -135,12 +181,17 @@ func (s *SQLiteStore) replaceIssueRecords(ctx context.Context, tx *sqlTx, worksp
 				}
 			}
 			if !equalIssueRecordData(payloads[issue.ID], raw) && !refs.equalOwned(payloads[issue.ID], issue) {
+				var previousIssue domain.Issue
 				if old := payloads[issue.ID]; len(old) > 0 {
-					var previousIssue domain.Issue
 					if err := json.Unmarshal(old, &previousIssue); err != nil {
 						return err
 					}
 					addIssueStats(deltas, issueStatsOf(previousIssue), -1)
+				}
+				if snapshot != nil && snapshot.checkCycles {
+					if err := lockReplacedIssueCycle(ctx, tx, workspace, previousIssue.CycleID, issue.CycleID, checkedCycles, nil); err != nil {
+						return err
+					}
 				}
 				addIssueStats(deltas, issueStatsOf(issue), 1)
 				changed = append(changed, issue)
@@ -604,7 +655,7 @@ func normalizeIssueRecord(issue *domain.Issue) {
 	}
 }
 
-// ImportIssues writes bounded batches without building a workspace-sized value.
+// ImportIssues is an offline seeding tool. It writes bounded batches without building a workspace-sized value.
 // Existing IDs are updated atomically with their label index entries.
 func (s *SQLiteStore) ImportIssues(ctx context.Context, workspace string, issues []domain.Issue) error {
 	if len(issues) > 1000 {
@@ -819,7 +870,7 @@ func (s *SQLiteStore) insertIssueRecordBatch(ctx context.Context, tx *sqlTx, wor
 				return err
 			}
 			raw := values[len(values)-1].([]byte)
-			if end > start && size+len(raw) > 4<<20 {
+			if end > start && size+len(raw) > issueRecordBatchBytes {
 				release()
 				break
 			}

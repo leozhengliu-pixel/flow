@@ -106,7 +106,7 @@ jobs:
     needs: [change-scope]
     if: ${{ needs.change-scope.outputs.web == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: web
@@ -310,9 +310,9 @@ jobs:
           path: ${{ runner.temp }}/browser-build.tar.gz
           retention-days: 1
 
-  # 4 browser + 15 API test (api-test max-parallel) + 1 API static job = 20, the
-  # hosted-runner limit. The remaining API shards, the web coverage gates and
-  # the short jobs take runners as they free up.
+  # Hosted runners stop at 20 at once. The browser groups run longest but become
+  # ready after the Go matrices. On pull requests with browser tests, api-test
+  # and scale-dialects limit max-parallel so the browser groups start earlier.
   e2e-shard:
     name: Browser E2E (${{ matrix.shard }}/4)
     needs: [change-scope, e2e-build]
@@ -753,7 +753,7 @@ jobs:
               echo "::endgroup::"
             done
             for dialect in postgres mysql; do
-              total=$(jq -r --arg package "$package" '.dialect[$package]' "$shards")
+              total=$(jq -r --arg package "$package" --arg db "$dialect" '.[$db][$package] // .dialect[$package]' "$shards")
               echo "::group::$package scale tests, $dialect, $total shards"
               GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE=$dialect ../scripts/ci/go-test-shard.sh check "$package" "$total"
               GO_TEST_SHARD_SELECTION=dialect GO_TEST_TIMINGS=../scripts/ci/go-test-timings-dialect.json SHARD_SCOPE=$dialect ../scripts/ci/go-test-shard.sh plan "$package" "$total"
@@ -778,7 +778,7 @@ jobs:
         working-directory: api
     strategy:
       fail-fast: false
-      max-parallel: 15
+      max-parallel: ${{ github.event_name == 'pull_request' && needs.change-scope.outputs.e2e == 'true' && 6 || 15 }}
       matrix: ${{ fromJSON(needs.api-plan.outputs.api) }}
     env:
       MODE: ${{ needs.api-plan.outputs.mode }}
@@ -1191,6 +1191,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: ${{ github.event_name == 'pull_request' && needs.change-scope.outputs.e2e == 'true' && 15 || 256 }}
       matrix: ${{ fromJSON(needs.api-plan.outputs.dialect) }}
     services:
       postgres:

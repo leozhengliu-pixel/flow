@@ -518,7 +518,21 @@ func (r *issueRowInputs) assemble(ctx context.Context) (domain.Bootstrap, *metad
 			if shape != "array" && shape != "map" {
 				return ErrIssueWriteShape
 			}
-			if err := appendResidentMetadataRow(data, row, shape); err != nil {
+			// Moves use only links. Keep the stored revision markers in
+			// r.rows for the scope patch and out of the callback image.
+			if row.Field == "documents" && shape == "array" {
+				var links struct {
+					ID string `json:"id"`
+					documentScopeLinks
+				}
+				if err := json.Unmarshal(row.Data, &links); err != nil {
+					return err
+				}
+				data.Documents = append(data.Documents, domain.Document{
+					ID: links.ID, IssueID: links.IssueID, ProjectIDs: links.ProjectIDs,
+					IssueTeamID: links.IssueTeamID, InheritedTeamIDs: links.InheritedTeamIDs,
+				})
+			} else if err := appendResidentMetadataRow(data, row, shape); err != nil {
 				return err
 			}
 			if index, _, _ := metadataLogicalField(row.Field); shape == "array" {
@@ -575,14 +589,14 @@ func (r *issueRowInputs) recipientsConfigured(ctx context.Context) (bool, error)
 	needed := false
 	for rows.Next() && !needed {
 		var field string
-		var enabled, url, status, trigger, provider sql.NullString
-		if err := rows.Scan(&field, &enabled, &url, &status, &trigger, &provider); err != nil {
+		var enabled, webhookURL, status, trigger, provider sql.NullString
+		if err := rows.Scan(&field, &enabled, &webhookURL, &status, &trigger, &provider); err != nil {
 			return false, err
 		}
 		on := enabled.String == "true" || enabled.String == "1"
 		switch field {
 		case "webhooks":
-			needed = on && strings.TrimSpace(url.String) != ""
+			needed = on && strings.TrimSpace(webhookURL.String) != ""
 		case "loops":
 			needed = on && status.String != "draft" && trigger.String != "" && trigger.String != "schedule"
 		case "integrationConnections":

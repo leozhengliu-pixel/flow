@@ -25420,6 +25420,10 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "413": {
+            "$ref": "#/components/responses/InvalidInput",
+            "description": "Deletion exceeds the transaction limit. Move some issues out of the project first."
+          },
           "429": {
             "$ref": "#/components/responses/RateLimited"
           },

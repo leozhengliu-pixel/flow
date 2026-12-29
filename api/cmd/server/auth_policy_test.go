@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"flow/api/internal/domain"
+	"flow/api/internal/store"
 )
 
 func TestAuthenticationPolicyDifferential(t *testing.T) {
@@ -73,6 +74,62 @@ func TestAuthenticationPolicyDifferential(t *testing.T) {
 			r = r.WithContext(withChatIdentityAuthentication(r.Context(), domain.ChatIdentity{UserID: f.data.Viewer.ID, AuthProvider: "password"}))
 			if s.authorizeAuthenticationPolicy(w, r, domain.Bootstrap{}, "member") || w.Code != http.StatusForbidden {
 				t.Fatalf("missing workspace policy: %d %s", w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
+func TestJoinedSignInDifferential(t *testing.T) {
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	f := resourceAccessScaleFixture(t, repo)
+	_, token := (documentSaves{host: f.host}).session(f.admin)
+	db := (&scaleDatabase{config: config}).sqlDB(t)
+	defer db.Close()
+	ctx := t.Context()
+	wantRole, wantStatus, err := repo.WorkspaceRole(ctx, f.data.Workspace.ID, f.data.Viewer.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, evidence := range []string{"password", "mfa", "missing"} {
+		if evidence == "missing" {
+			if _, err := db.ExecContext(ctx, pinnedRequestRebind(config.Driver, "DELETE FROM auth_session_security WHERE token_hash=?"), store.SessionHash(token)); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := repo.SetSessionAuthentication(ctx, token, "password", "", evidence == "mfa"); err != nil {
+			t.Fatal(err)
+		}
+		want, err := repo.SessionAuthentication(ctx, token)
+		if err != nil || evidence == "missing" && want.Provider != "legacy" {
+			t.Fatalf("reference evidence %s: %v", evidence, err)
+		}
+		for _, document := range []bool{false, true} {
+			calls := 0
+			traced := store.WithSQLStatementObserver(ctx, func(string) { calls++ })
+			auth, role, status, err := repo.EnforceReadSession(traced, token, 30, f.data.Workspace.ID, f.data.Viewer.ID, document)
+			wantCalls := 1
+			if config.Driver == "sqlite" {
+				wantCalls = 2
+				if document {
+					wantCalls++
+				}
+			}
+			if err != nil || calls != wantCalls || !reflect.DeepEqual(auth, want) || document && (role != wantRole || status != wantStatus) {
+				t.Fatalf("document=%t evidence=%s reads=%d role=%q status=%q err=%v", document, evidence, calls, role, status, err)
+			}
+			for _, role := range []string{"owner", "admin", "member", "guest", "app"} {
+				for _, settings := range []domain.WorkspaceSettings{
+					{EmailAuthEnabled: true, GoogleAuthEnabled: true}, {EmailAuthEnabled: true},
+					{EmailAuthEnabled: true, GoogleAuthEnabled: true, RequireTwoFactor: true}, {DisableAdminBypass: true},
+				} {
+					data := domain.Bootstrap{Workspace: f.data.Workspace, WorkspaceSettings: settings}
+					r := scaleSmallReadRequest(f, "/api/issue-records")
+					old, joined := httptest.NewRecorder(), httptest.NewRecorder()
+					allowed := f.service.authorizeAuthenticationPolicy(old, r, data, role)
+					if got := f.service.authorizeSignIn(joined, r, data, role, &auth); got != allowed || joined.Code != old.Code || joined.Body.String() != old.Body.String() {
+						t.Fatalf("policy answer changed for %s/%s, settings %+v", role, evidence, settings)
+					}
+				}
 			}
 		}
 	}

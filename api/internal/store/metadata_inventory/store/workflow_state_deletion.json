@@ -2,6 +2,12 @@
   "source": "store/workflow_state_deletion.go",
   "unmigrated": 1,
   "consumers": {
+    "DeletionTooLarge": {
+      "owner": "P21",
+      "status": "reviewed",
+      "reason": "Status deletion reads only states and team settings in the same snapshot as the issue size check. TestDeletionTooLargeRefusedEarly covers inherited teams and release before the writer.",
+      "accessors": ["BeginWorkspaceRead"]
+    },
     "DeleteWorkflowStateRecords": {
       "owner": "P21",
       "status": "unmigrated",

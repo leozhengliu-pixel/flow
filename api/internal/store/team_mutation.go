@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"flow/api/internal/domain"
@@ -65,6 +66,7 @@ type teamMutationSnapshot struct {
 	oldStates     map[int]domain.WorkflowState
 	oldTemplates  map[int]domain.IssueTemplate
 	oldCycles     map[int]domain.Cycle
+	removedCycles map[string]string // Non-nil defers issue selection until reconciliation identifies each removed cycle's team.
 	cycleBacking  []domain.Cycle
 
 	oldTeams          []domain.Team
@@ -265,7 +267,14 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			if moving && s.dialect != "sqlite" {
 				snap.moveSettings = append(teamChain(next.TeamSettings, parent), snap.hintID)
 			}
-			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, resolve(&next), &snap)
+			if scopedSettings && settingsInput.InheritCycles != nil && *settingsInput.InheritCycles && !moving && settingsInput.DefaultStateID == nil && settingsInput.Access == nil {
+				// Inline cycles can have empty or repeated IDs. Let the callback
+				// resolve those by team before it changes the cycle list.
+				if s.dialect != "sqlite" || len(next.Cycles) == 0 || splitDeltaField(reflect.ValueOf(next.Cycles)) {
+					snap.removedCycles = map[string]string{}
+				}
+			}
+			cascade, issues, err = s.loadTeamIssueCascade(ctx, tx, workspaceKey, &next, "team_id", resolve(&next), &snap, nil)
 			if err != nil {
 				next.ViewerRole, next.Viewer = originalViewerRole, originalViewer
 				rollbackTeamMutation(&next, &snap, snap.hintID)
@@ -299,6 +308,9 @@ func (s *SQLiteStore) mutateTeamMetadata(ctx context.Context, workspaceKey, even
 			return err
 		}
 		upserts, err := collectDirtyTeamRecords(eventType, aggregateID, &snap, next)
+		if err == nil && cascade != nil && len(snap.removedCycles) != 0 {
+			cascade, next.Issues, err = s.loadTeamIssueCascade(ctx, cascade.tx, workspaceKey, &next, "cycle_id", sortedKeys(snap.removedCycles), nil, snap.removedCycles)
+		}
 		if err != nil {
 			rollbackTeamMutation(&next, &snap, aggregateID)
 			if snap.deletion != nil {
@@ -1339,12 +1351,13 @@ func (s *SQLiteStore) persistTeamMetadata(ctx context.Context, tx *sqlTx, worksp
 }
 
 type metadataRecordChange struct {
-	field  string
-	key    string
-	insert bool
-	drop   bool
-	order  int
-	raw    json.RawMessage
+	field      string
+	key        string
+	insert     bool
+	drop       bool
+	orderKnown bool // An issue move already read this row under its write lock.
+	order      int
+	raw        json.RawMessage
 	// base is the record the writer loaded and changed into raw (nil: it saw
 	// none). writeMetadataRecordChanges merges raw's change onto the row when
 	// another write changed it since (rebaseMetadataRecordWrite).
@@ -1445,6 +1458,9 @@ func writeMetadataRecordChanges(ctx context.Context, tx *sqlTx, workspace string
 	return nil
 }
 
+// A group changes the policy of each moved document in the same workspace.
+type movedDocumentGroupKey struct{}
+
 func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string, upserts []metadataRecordChange) error {
 	// A settings PATCH can change both rows for one team. Their rebases have
 	// already locked them, and neither has a search or release projection.
@@ -1456,15 +1472,68 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 	const insert = `INSERT INTO workspace_metadata_records(workspace_key,field,record_key,collection_order,data) VALUES(?,?,?,?,?)`
 	const conflict = ` ON CONFLICT(workspace_key,field,record_key) DO UPDATE SET data=excluded.data`
 	var batchArgs []any
+
+	// Only issue moves supply locked orders. Keep large and offloaded bodies
+	// on the original path. Search follows the canonical write in input order.
+	const documentRows, documentLimit = 32, 64 << 10
+	var documents []any
+	documentBytes := 0
+	flushDocuments := func() error {
+		n := len(documents) / 5
+		if n == 0 {
+			return nil
+		}
+		query := insert + strings.Repeat(",(?,?,?,?,?)", n-1) + conflict
+		writeCtx := ctx
+		if n > 1 {
+			// Keep the transaction byte charge identical to n individual upserts.
+			if err := tx.admitStatementWriteBytes(n*len(insert+conflict) - len(query)); err != nil {
+				return err
+			}
+			if tx.captureApplication() {
+				writeCtx = context.WithValue(ctx, movedDocumentGroupKey{}, true)
+			}
+		}
+		if _, err := tx.ExecContext(writeCtx, query, documents...); err != nil {
+			return err
+		}
+		for row := range slices.Chunk(documents, 5) {
+			if err := syncMetadataSearchDocument(ctx, tx, workspace, "documents", row[2].(string), row[4].([]byte)); err != nil {
+				return err
+			}
+		}
+		clear(documents)
+		documents = documents[:0]
+		documentBytes = 0
+		return nil
+	}
 	bases := map[string]int{}
 	orderQuery := `SELECT collection_order FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND record_key=?`
 	if tx.journalCatalogInputs != nil {
 		orderQuery += ` FOR UPDATE`
 	}
 	for i, change := range upserts {
+		// Limit both placeholders and total input, including keys and framing.
+		size := len(workspace) + len(change.key) + len(change.raw) + 128
+		group := change.orderKnown && change.field == "documents" && tx.dialect != "sqlite" &&
+			tx.journalCatalogInputs == nil && len(upserts) > 1 && size <= documentLimit && issueKeyUsable(RecordKey{change.field, change.key})
+		// The same target must never occur twice in one conflict update.
+		for j := 2; j < len(documents); j += 5 {
+			if documents[j] == change.key {
+				group = false
+				break
+			}
+		}
+		if !group || len(documents) == documentRows*5 || documentBytes+size > documentLimit {
+			if err := flushDocuments(); err != nil {
+				return err
+			}
+		}
 		var existing sql.NullInt64
 		var err error
-		if order, known := tx.recordJournalOrder(workspace, change.field, change.key); known {
+		if change.orderKnown {
+			existing = sql.NullInt64{Int64: int64(change.order), Valid: true}
+		} else if order, known := tx.recordJournalOrder(workspace, change.field, change.key); known {
 			existing = sql.NullInt64{Int64: order, Valid: true}
 		} else {
 			err = tx.QueryRowContext(ctx, orderQuery, workspace, change.field, change.key).Scan(&existing)
@@ -1501,6 +1570,23 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 			return err
 		}
 		upserts[i].raw = stored
+		if group && bytes.Equal(stored, change.raw) {
+			// Only a second row needs the packet check. Leave room for
+			// encoding and application capture statements as in full writes.
+			if len(documents) > 0 && tx.dialect == "mysql" {
+				if err := tx.readImportPacket(ctx); err != nil {
+					return err
+				}
+			}
+			if tx.dialect != "mysql" || len(documents) == 0 || tx.importPacket >= 4<<20 {
+				documents = append(documents, workspace, change.field, change.key, order, stored)
+				documentBytes += size
+				continue
+			}
+		}
+		if err := flushDocuments(); err != nil {
+			return err
+		}
 		if batchTeamSettings {
 			batchArgs = append(batchArgs, workspace, change.field, change.key, order, stored)
 		} else {
@@ -1536,7 +1622,7 @@ func writeMetadataRecordUpserts(ctx context.Context, tx *sqlTx, workspace string
 		_, err := tx.ExecContext(ctx, insert+`,(?,?,?,?,?)`+conflict, batchArgs...)
 		return err
 	}
-	return nil
+	return flushDocuments()
 }
 
 func writeRootCollectionArray(ctx context.Context, tx *sqlTx, workspace, field string, raw json.RawMessage) error {

@@ -3923,7 +3923,7 @@ func (s *server) updateProject(w http.ResponseWriter, r *http.Request) {
 func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	ctx, postCommit := store.WithPostCommitPlan(projectRecordScope(projectIssueScope(r.Context(), id), "project", "delete", id, nil), "project.deleted")
-	err := s.store.MutateWorkspace(ctx, workspaceKey(r), "project.deleted", id, map[string]string{"id": id}, func(data *domain.Bootstrap) error {
+	mutate := func(data *domain.Bootstrap) error {
 		postCommit.Reset()
 		index := slices.IndexFunc(data.Projects, func(project domain.Project) bool { return project.ID == id })
 		if index < 0 {
@@ -3961,12 +3961,13 @@ func (s *server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		}
 		delete(data.ProjectUpdates, id)
 		return nil
-	})
-	if err != nil {
-		respondMutation(w, err, http.StatusOK, nil)
-		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	workspace := s.store.ResolveWorkspaceKey(workspaceKey(r))
+	err := store.ErrTransactionWriteBudget
+	if !s.store.DeletionTooLarge(r.Context(), workspace, id, "", nil) {
+		err = s.store.MutateWorkspace(ctx, workspace, "project.deleted", id, map[string]string{"id": id}, mutate)
+	}
+	respondBudgetedMutation(w, err, http.StatusNoContent, nil, deletionAdvice)
 }
 
 func (s *server) createInitiative(w http.ResponseWriter, r *http.Request) {
@@ -5600,6 +5601,14 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 	var err error
 	defer func() { releaseResults() }()
 	if bounded {
+		// The record alias has finished authorization. The batch reads
+		// its own locked rows and keeps the installed generation pinned.
+		if cached, _ := ctx.Value(issueRecordAuthorizationKey{}).(*issueRecordAuthorization); cached != nil {
+			cached.data = domain.Bootstrap{}
+			cached.taken.Store(true)
+		}
+		read, _ := ctx.Value(boundedIssueWriteAuthorizationContext{}).(*store.IssueWriteAuthorizationRead)
+		read.ReleaseHeaders()
 		// The callback's result owner admits work under the same lock as the batch.
 		var report func(string, string, error)
 		ctx, report = store.StartMutationTrace(ctx, requestArrival(r))

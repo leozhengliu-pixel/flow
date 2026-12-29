@@ -883,6 +883,9 @@ func (s *SQLiteStore) rebaseMetadata(ctx context.Context, tx *sqlTx, workspace s
 			// Only the resident image omits the series. A bounded writer
 			// (owner set) patches its projected fields onto the stored record.
 			if name == "projects" && exists && owner == nil {
+				if locked, _ := ctx.Value(fullProjectRowsKey{}).(map[string][32]byte); locked != nil {
+					locked[key] = sha256.Sum256(row)
+				}
 				grafted, err := graftStoredProjectProgress(row, &old, &mine)
 				if err != nil {
 					return nil, false, err

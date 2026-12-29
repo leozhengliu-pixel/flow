@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -739,4 +740,65 @@ func sharedLookupSeries(ctx context.Context, t *testing.T, db *sql.DB, label, qu
 		previous = generic
 	}
 	return want
+}
+
+// Replay just the recursive part of the captured lookup. The final result
+// has two rows regardless of how many unrelated grants the walk visits.
+func TestTextIssueAncestorRows(t *testing.T) {
+	f := journalScaleDatabase(t)
+	w := lookupWorkspace{data: f.data, size: 512}
+	w.seed(t, f.SQLiteStore, 256)
+	access, _ := w.grant(t.Context(), t, f.SQLiteStore, 256)
+	q := IssueRecordQuery{Workspace: w.data.Workspace.URLKey, Access: access}
+	for _, identifiers := range []bool{true, false} {
+		keys, column := []string{w.id(511), w.id(510)}, "i.id"
+		if identifiers {
+			keys, column = []string{"PVT-512", "PVT-511"}, "i.identifier"
+		}
+		var walk string
+		var params []any
+		statements := 0
+		ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, args []any) {
+			if !strings.Contains(query, "FROM issue_records ") {
+				return
+			}
+			statements++
+			if prefix, _, ok := strings.Cut(query, "SELECT "+column+",i.data FROM issue_records "); ok {
+				walk = prefix
+				params = slices.Clone(args[:strings.Count(prefix, "?")])
+			}
+		})
+		got := f.TextIssueRecords(ctx, q, keys, identifiers)
+		if statements != 1 || walk == "" || len(got) != 2 {
+			t.Fatalf("%s: statements=%d matches=%d", column, statements, len(got))
+		}
+		table := "shared_issues"
+		if strings.Contains(walk, "issue_ancestors") {
+			table = "issue_ancestors"
+		}
+		var visited int
+		if err := f.db.QueryRowContext(t.Context(), walk+"SELECT COUNT(*) FROM "+table, params...).Scan(&visited); err != nil {
+			t.Fatal(err)
+		}
+		if visited != 4 {
+			t.Errorf("%s: walked %d rows, want two children and their parents", column, visited)
+		}
+		for _, scope := range []IssueRecordQuery{
+			q,
+			{Workspace: q.Workspace, Access: access, AllowedTeamIDs: access.VisibleTeamIDs},
+			{Workspace: q.Workspace, Access: &IssueRecordAccess{UserID: "guest"}},
+			{Workspace: q.Workspace, Access: &IssueRecordAccess{UserID: "app", VisibleTeamIDs: []string{"private"}}, AllowedTeamIDs: []string{"private"}},
+		} {
+			matches := f.TextIssueRecords(t.Context(), scope, keys, identifiers)
+			for _, key := range keys {
+				want, err := f.AuthorizedIssueRecord(t.Context(), scope, key)
+				if err == sql.ErrNoRows && matches[key] == nil {
+					continue
+				}
+				if err != nil || !reflect.DeepEqual(matches[key], &want) {
+					t.Fatalf("%s %s: differs from point read: %v", scope.Access.UserID, key, err)
+				}
+			}
+		}
+	}
 }

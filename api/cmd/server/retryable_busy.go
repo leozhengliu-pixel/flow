@@ -57,9 +57,15 @@ func setStoreRetryAfter(w http.ResponseWriter, err error, delay time.Duration) {
 	}
 }
 
-// writeStoreBusy writes the shared 503 for a known transient store failure.
-// Connection loss can also happen after a write was sent.
+// writeStoreBusy handles canceled HTTP writes and transient store failures.
+// Check the original request because a store operation can cancel independently.
 func writeStoreBusy(w http.ResponseWriter, err error) bool {
+	if errors.Is(err, context.Canceled) && !store.MayHaveCommitted(err) {
+		r := apiErrorRequest(w)
+		if r != nil && interactiveWriteRequest(r) && r.Context().Err() == context.Canceled && !writeMayHaveCommitted(w) {
+			return writeRequestCanceled(w, err)
+		}
+	}
 	return answerStoreBusy(w, err, true)
 }
 

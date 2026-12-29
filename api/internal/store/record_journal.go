@@ -453,8 +453,16 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	// A hook can change the next version while this page is being read.
 	// Repair can also rewrite keys. Keep both paths on per-key reads.
 	joinVersions := hook == nil && !tx.journalRepair
+	var checkpoint *catalogCollectionKey
+	if joinVersions && ctx.Value(pointCascadeKey{}) == nil {
+		checkpoint = new(catalogCollectionKey)
+	}
 	defer func() { tx.journalPageStable = false }()
 	batchVersions := tx.batchIssueJournal && joinVersions
+	batchFullPages := joinVersions && (tx.batchIssueJournal || tx.batchImportJournal)
+	// Keep the gap after a full page open for later MySQL journal tokens.
+	ordinary := joinVersions && !batchFullPages && (tx.dialect != "mysql" || tx.readCommitted) &&
+		ctx.Value(retryableEpochReadKey{}) != true && ctx.Value(sqlitePromotionRetryKey{}) == nil
 	pageLimit := 128
 	if batchVersions {
 		pageLimit = 256
@@ -498,7 +506,12 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 		}
 		shortPage := joinVersions && len(batch) < pageLimit
 		skippedDelete := false
-		tx.journalPageStable = shortPage
+		// Only the writer owns this token. Its marks are visible even at
+		// repeatable read. Projection writes can invalidate the page.
+		// Keep point ordering for missing versions and budget failures.
+		tx.journalPageStable = shortPage || ordinary && !slices.ContainsFunc(batch, func(e recordJournalEntry) bool {
+			return e.field != "@authz" && (!e.version.Valid || !e.deleted.Valid)
+		})
 		var authz []string
 		for i := 0; i < len(batch); i++ {
 			entry := batch[i]
@@ -541,14 +554,14 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 						if err := openCollection(dirty); err != nil {
 							return err
 						}
-						if err := tx.flushIssueSuggestionJournal(ctx, dirty.workspace, suggestions, p); err != nil {
+						if err := tx.flushIssueSuggestionJournal(ctx, dirty.workspace, suggestions, p, checkpoint); err != nil {
 							return err
 						}
 						i = end - 1
 						continue
 					}
 				}
-				if batchVersions && !shortPage && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
+				if !shortPage && (batchFullPages || tx.journalPageStable) && (dirty.source == "issue_records" || dirty.source == "workspace_content_records") {
 					end, err := tx.flushIssueJournalBatch(ctx, batch, i, p)
 					if err != nil {
 						return err
@@ -570,7 +583,7 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 					if err := openCollection(dirty); err != nil {
 						return err
 					}
-					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted)
+					retired, err := tx.maintainRecordSummary(ctx, dirty, delta.Deleted, checkpoint)
 					if err != nil {
 						return fmt.Errorf("journal summary %s/%s/%s: %w", dirty.workspace, dirty.field, dirty.id, err)
 					}
@@ -724,8 +737,10 @@ func (tx *sqlTx) flushRecordJournalRows() error {
 	return err
 }
 
+const deleteJournalDirtySQL = `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`
+
 func (tx *sqlTx) deleteJournalDirty(ctx context.Context, dirty recordJournalDirty) error {
-	_, err := tx.ExecContext(ctx, `DELETE FROM record_journal_dirty WHERE tx_id=? AND workspace_key=? AND field=? AND record_key=?`, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
+	_, err := tx.ExecContext(ctx, deleteJournalDirtySQL, tx.journalToken, dirty.workspace, dirty.field, dirty.id)
 	return err
 }
 
@@ -772,18 +787,31 @@ func (tx *sqlTx) flushIssueJournalBatch(ctx context.Context, batch []recordJourn
 		// only this transaction's primary-key range under concurrent writes.
 		query = `DELETE d FROM record_journal_dirty d FORCE INDEX (PRIMARY)`
 	}
-	_, err := tx.ExecContext(ctx, query+` WHERE tx_id=? AND workspace_key=? AND field=? AND record_key>=? AND record_key<=?`,
-		tx.journalToken, first.workspace, first.field, first.id, batch[end-1].id)
+	query += ` WHERE tx_id=? AND workspace_key=? AND field=? AND record_key>=? AND record_key<=?`
+	if tx.batchImportJournal || !tx.batchIssueJournal {
+		// Preserve the original 128-key pages and the journal repair threshold.
+		if end == start+1 {
+			return end, tx.deleteJournalDirty(ctx, first.recordJournalDirty)
+		}
+		common := len(tx.journalToken) + len(first.workspace) + len(first.field)
+		extra := (end-start)*(len(deleteJournalDirtySQL)+common) - len(query) - common
+		for _, entry := range batch[start+1 : end-1] {
+			extra += len(entry.id)
+		}
+		if err := tx.admitStatementWriteBytes(extra); err != nil {
+			return 0, err
+		}
+	}
+	_, err := tx.ExecContext(ctx, query, tx.journalToken, first.workspace, first.field, first.id, batch[end-1].id)
 	return end, err
 }
 
 // flushIssueSuggestionJournal reads versions and small canonical payloads
 // together, then maintains their catalog and drains their dirty keys in groups.
 // Oversized or non-object payloads keep the streaming per-record projector.
-func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace string, batch []recordJournalDirty, pending *pendingRecordJournal) error {
+func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace string, batch []recordJournalDirty, pending *pendingRecordJournal, checkpoint *catalogCollectionKey) error {
 	field := batch[0].field
-	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`,
-		tx.journalToken, workspace, field); err != nil {
+	if err := tx.advanceCatalogRevision(ctx, workspace, field, checkpoint); err != nil {
 		return err
 	}
 	keys := make([]string, 0, len(batch))
@@ -886,7 +914,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 		}
 	}
 	for _, dirty := range streamed {
-		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted)
+		retired, err := tx.maintainRecordSummary(ctx, dirty, missing[dirty.id].Deleted, checkpoint)
 		if err != nil {
 			return fmt.Errorf("journal summary %s/%s/%s: %w", workspace, field, dirty.id, err)
 		}
@@ -908,6 +936,24 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 	return err
 }
 
+// Dirty rows are ordered by workspace and field across page boundaries.
+// Only a matched checkpoint stays locked. Retry a miss on the next key
+// and keep the original byte charge for the journal savepoint.
+func (tx *sqlTx) advanceCatalogRevision(ctx context.Context, workspace, field string, checkpoint *catalogCollectionKey) error {
+	const q = `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`
+	key := catalogCollectionKey{workspace, field}
+	if checkpoint != nil && *checkpoint == key && field != "" {
+		return tx.admitStatementWriteBytes(len(q) + len(tx.journalToken) + len(workspace) + len(field))
+	}
+	result, err := tx.ExecContext(ctx, q, tx.journalToken, workspace, field)
+	if err == nil && checkpoint != nil {
+		if n, e := result.RowsAffected(); e == nil && n == 1 {
+			*checkpoint = key
+		}
+	}
+	return err
+}
+
 // maintainRecordSummary keeps one record's catalog row, relations and
 // collection omission count in step with its canonical row. When the
 // canonical row of a key this transaction did not write is gone although its
@@ -917,7 +963,7 @@ func (tx *sqlTx) flushIssueSuggestionJournal(ctx context.Context, workspace stri
 // repair whose key's version is a tombstone while its canonical row exists,
 // such a writer re-created the record: it is revived (reviveCanonicalRecord)
 // and the returned live delta replaces the tombstone.
-func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool) (retired *RecordDelta, err error) {
+func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalDirty, deleted bool, checkpoint *catalogCollectionKey) (retired *RecordDelta, err error) {
 	input, written := tx.journalCatalogInputs[dirty]
 	// The scoped patch owns this canonical row. Its projection, including
 	// the hash of the complete stored bytes, cannot change while another
@@ -932,7 +978,7 @@ func (tx *sqlTx) maintainRecordSummary(ctx context.Context, dirty recordJournalD
 	}
 	// Backfill locks the checkpoint before catalog rows. Use the same order
 	// so a dual write cannot deadlock a backfill installing this record.
-	if _, err := tx.ExecContext(ctx, `UPDATE metadata_catalog_collections SET revision=? WHERE workspace_key=? AND field=?`, tx.journalToken, dirty.workspace, dirty.field); err != nil {
+	if err := tx.advanceCatalogRevision(ctx, dirty.workspace, dirty.field, checkpoint); err != nil {
 		return nil, err
 	}
 	var size, order int64
@@ -1244,16 +1290,86 @@ func (s *SQLiteStore) RecordVersion(ctx context.Context, workspace string, key R
 	if !s.db.journalReady.Load() {
 		return "", false, ErrRecordJournalUnavailable
 	}
-	var number int64
-	var tombstone int
 	if err = checkRecordJournalCoverage(ctx, s.db, workspace); err != nil {
 		return "", false, err
 	}
-	err = s.db.QueryRowContext(ctx, `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.Kind, key.ID).Scan(&number, &tombstone)
+	return s.coveredRecordVersion(ctx, workspace, key)
+}
+
+func (s *SQLiteStore) coveredRecordVersion(ctx context.Context, workspace string, key RecordKey) (string, bool, error) {
+	var number int64
+	var tombstone int
+	err := s.db.QueryRowContext(ctx, `SELECT version,deleted FROM record_versions WHERE workspace_key=? AND field=? AND record_key=?`, workspace, key.Kind, key.ID).Scan(&number, &tombstone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
 	return strconv.FormatInt(number, 10), tombstone != 0, err
+}
+
+// IssuePageVersions reads committed versions for one already authorized
+// issue page. Absent keys predate the journal. Keep tombstones so callers
+// can check them in page order.
+func (s *SQLiteStore) IssuePageVersions(ctx context.Context, workspace string, ids []string) (map[string]RecordDelta, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	if len(ids) == 1 {
+		key := RecordKey{Kind: "issues", ID: ids[0]}
+		version, deleted, err := s.RecordVersion(ctx, workspace, key)
+		if err != nil || version == "" {
+			return nil, err
+		}
+		return map[string]RecordDelta{key.ID: {Key: key, Version: version, Deleted: deleted}}, nil
+	}
+	if !s.RecordJournalReady() {
+		return nil, ErrRecordJournalUnavailable
+	}
+	if err := checkRecordJournalCoverage(ctx, s.db, workspace); err != nil {
+		return nil, err
+	}
+	versions := make(map[string]RecordDelta, len(ids))
+	for len(ids) > 0 {
+		n, remaining := 0, 16<<10
+		for n < len(ids) && n < 100 && len(ids[n]) <= remaining {
+			remaining -= len(ids[n])
+			n++
+		}
+		if n == 0 {
+			// A single key larger than the group budget still gets a point read.
+			key := RecordKey{Kind: "issues", ID: ids[0]}
+			version, deleted, err := s.coveredRecordVersion(ctx, workspace, key)
+			if err != nil {
+				return nil, err
+			}
+			if version != "" {
+				versions[key.ID] = RecordDelta{Key: key, Version: version, Deleted: deleted}
+			}
+			n = 1
+		} else if err := s.readIssueVersionSet(ctx, workspace, ids[:n], versions); err != nil {
+			return nil, err
+		}
+		ids = ids[n:]
+	}
+	return versions, nil
+}
+
+func (s *SQLiteStore) readIssueVersionSet(ctx context.Context, workspace string, ids []string, versions map[string]RecordDelta) error {
+	clause, args := bindList("record_key", ids)
+	rows, err := s.db.QueryContext(ctx, "SELECT record_key,version,deleted FROM record_versions WHERE workspace_key=? AND field='issues' AND "+clause, append([]any{workspace}, args...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var number int64
+		var deleted int
+		if err := rows.Scan(&id, &number, &deleted); err != nil {
+			return err
+		}
+		versions[id] = RecordDelta{Key: RecordKey{Kind: "issues", ID: id}, Version: strconv.FormatInt(number, 10), Deleted: deleted != 0}
+	}
+	return rows.Err()
 }
 
 func checkRecordJournalCoverage(ctx context.Context, reader metadataRowReader, workspace string) error {

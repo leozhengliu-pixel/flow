@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"flow/api/internal/domain"
 )
@@ -117,6 +118,56 @@ func lockCascadeRecords(ctx context.Context, tx *sqlTx, workspace string, source
 	return err
 }
 
+// The selection and page reads already locked these keys. Only group a
+// complete page of plain deletes without a revision guard or side writes.
+// All other changes keep the usual sorted writer and its rebase checks.
+func writeCascadePage(ctx context.Context, tx *sqlTx, workspace, field string, keys []string, refs issueReferences, changes []metadataRecordChange) error {
+	point := func() error { return scaleWriteChanges(ctx, tx, workspace, refs, changes) }
+	if len(keys) < 2 || len(changes) != len(keys) || ctx.Value(pointCascadeKey{}) != nil || metadataSearchFieldSet[field] {
+		return point()
+	}
+	switch field {
+	case "drafts":
+		if revisions, _ := ctx.Value(draftRevisionsKey{}).(map[string]string); revisions != nil {
+			return point()
+		}
+	case "favorites", "subscriptions", "projectRelations", "initiativeRelations":
+	default:
+		return point()
+	}
+	// scaleRecordChanges emits distinct keys. Require the same set even
+	// when the stored ID differs from the key in the selection.
+	for _, change := range changes {
+		if !change.drop || change.field != field || !slices.Contains(keys, change.key) {
+			return point()
+		}
+	}
+	slices.Sort(keys)
+	const prefix = `DELETE FROM workspace_metadata_records WHERE workspace_key=? AND field=? AND `
+	clause, args := bindList("record_key", keys)
+	common := len(workspace) + len(field)
+	bill := len(keys) * (len(prefix+"record_key=?") + common)
+	if tx.maxTransactionBytes > 0 {
+		needed := bill
+		for _, key := range keys {
+			needed += len(key)
+		}
+		if needed > tx.maxTransactionBytes-tx.writtenBytes {
+			return point()
+		}
+	}
+	tx.metadataWritten = true
+	result, err := tx.ExecContext(ctx, prefix+clause, append([]any{workspace, field}, args...)...)
+	if err != nil {
+		return err
+	}
+	if rowsAffected(result) != int64(len(keys)) {
+		return ErrConcurrentWrite
+	}
+	// Keep the single-row bill, after ExecContext classifies the first write.
+	return tx.admitStatementWriteBytes(bill - len(prefix+clause) - common)
+}
+
 func (s *SQLiteStore) scaleRunCascade(ctx context.Context, tx *sqlTx, workspace string, source *domain.Bootstrap, plan ProjectRecordCascade) error {
 	if plan.Field == "issues" {
 		return s.scaleCascadeIssues(ctx, tx, workspace, source, plan)
@@ -148,7 +199,7 @@ func (s *SQLiteStore) scaleRunCascade(ctx context.Context, tx *sqlTx, workspace 
 		if len(root) != 0 {
 			return ErrMetadataRecordQuery
 		}
-		if err := scaleWriteChanges(ctx, tx, workspace, newIssueReferences(domain.Bootstrap{Users: source.Users}), changes); err != nil {
+		if err := writeCascadePage(ctx, tx, workspace, plan.Field, keys, newIssueReferences(domain.Bootstrap{Users: source.Users}), changes); err != nil {
 			return err
 		}
 		if visit, ok := ctx.Value(projectRecordPageObserverKey{}).(func(string, int) error); ok {
@@ -177,14 +228,16 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 			where += " AND (collection_order>? OR (collection_order=? AND id>?))"
 			args = append(args, cursorOrder, cursorOrder, cursorID)
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT id,collection_order,data FROM issue_records WHERE `+where+` ORDER BY collection_order,id LIMIT 32`+lock, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT id,collection_order,data,`+s.deletionTextIDSQL()+` FROM issue_records WHERE `+where+` ORDER BY collection_order,id LIMIT 32`+lock, args...)
 		if err != nil {
 			return err
 		}
 		page := domain.Bootstrap{Activities: map[string][]domain.ActivityEvent{}}
+		var locked deletionIssuePage
 		for rows.Next() {
 			var raw []byte
-			if err := rows.Scan(&cursorID, &cursorOrder, &raw); err != nil {
+			var textID bool
+			if err := rows.Scan(&cursorID, &cursorOrder, &raw, &textID); err != nil {
 				rows.Close()
 				return err
 			}
@@ -193,6 +246,7 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 				rows.Close()
 				return err
 			}
+			locked.add(cursorID, raw, textID)
 			page.Issues = append(page.Issues, issue)
 		}
 		err = rows.Err()
@@ -203,10 +257,8 @@ func (s *SQLiteStore) scaleCascadeIssues(ctx context.Context, tx *sqlTx, workspa
 		if err := plan.Apply(source, &page); err != nil {
 			return err
 		}
-		for _, issue := range page.Issues {
-			if err := s.writeIssueRecord(ctx, tx, workspace, issue); err != nil {
-				return err
-			}
+		if err := s.writeDeletionIssuePage(ctx, tx, workspace, page.Issues, locked); err != nil {
+			return err
 		}
 		var content []contentRecordRow
 		for resource, activities := range page.Activities {

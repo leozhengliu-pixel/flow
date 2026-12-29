@@ -162,27 +162,11 @@ func (s *SQLiteStore) BeginRecordsAuthorizationRead(ctx context.Context, access 
 			read.Close()
 		}
 	}()
-	if err := read.owner.reserve(ctx, 2<<20); err != nil {
-		return nil, err
-	}
 	p := access.policy
-	s.mu.RLock()
-	_, found := s.workspaces[p.workspace]
-	s.metadataResidency.mu.Lock()
-	source := s.metadataResidency.logical[p.workspace]
-	if !found {
-		source = nil
-	}
-	current := found && source != nil && source.Stamp() == p.stamp
-	if source != nil {
-		err = source.Retain()
-	}
-	s.metadataResidency.mu.Unlock()
-	s.mu.RUnlock()
+	current, err := read.owner.retainAuthorizationSource(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	read.owner.source = source
 	field := kind
 	if spec.field != "" {
 		field = spec.field
@@ -291,30 +275,14 @@ func (s *SQLiteStore) BeginSettingAuthorizationRead(ctx context.Context, access 
 			read.Close()
 		}
 	}()
-	if err := read.owner.reserve(ctx, 2<<20); err != nil {
-		return nil, err
-	}
 	p := access.policy
-	s.mu.RLock()
-	_, found := s.workspaces[p.workspace]
-	s.metadataResidency.mu.Lock()
-	source := s.metadataResidency.logical[p.workspace]
-	if !found {
-		source = nil
-	}
-	current := found && source != nil && source.Stamp() == p.stamp
-	if source != nil {
-		err = source.Retain()
-	}
-	s.metadataResidency.mu.Unlock()
-	s.mu.RUnlock()
+	current, err := read.owner.retainAuthorizationSource(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	read.owner.source = source
 	if current {
 		field, _, _ := metadataLogicalField("settings")
-		err = source.fields[field].Children(ctx, func(name reflect.Value, node metadataLogicalNode) error {
+		err = read.owner.source.fields[field].Children(ctx, func(name reflect.Value, node metadataLogicalNode) error {
 			if name.Kind() != reflect.String || name.String() != key {
 				return nil
 			}

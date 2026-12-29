@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,9 +33,10 @@ func authenticationCookieHash(r *http.Request) string {
 	hash := sha256.Sum256([]byte(cookie.Value))
 	return hex.EncodeToString(hash[:])
 }
-func (s *server) mfaWebAuthnUser(user domain.User) accountWebAuthnUser {
+func (s *server) mfaWebAuthnUser(ctx context.Context, user domain.User) (accountWebAuthnUser, error) {
 	result := accountWebAuthnUser{user: user}
-	for _, entry := range s.accountPasskeys(user.ID) {
+	passkeys, err := s.accountPasskeys(ctx, user.ID)
+	for _, entry := range passkeys {
 		key := entry.key
 		if key.UserID == user.ID {
 			var credential webauthn.Credential
@@ -42,7 +45,7 @@ func (s *server) mfaWebAuthnUser(user domain.User) accountWebAuthnUser {
 			}
 		}
 	}
-	return result
+	return result, err
 }
 
 type accountPasskey struct {
@@ -50,29 +53,58 @@ type accountPasskey struct {
 	key       domain.Passkey
 }
 
-func (s *server) accountPasskeys(userID string) []accountPasskey {
+// accountPasskeys reads the account's passkeys from every workspace. With an
+// error the list holds those that could be read: a caller must not take it for
+// an account without passkeys.
+func (s *server) accountPasskeys(ctx context.Context, userID string) ([]accountPasskey, error) {
+	ctx, closeOutput := beginMetadataOutputReads(ctx)
+	defer closeOutput()
 	result := []accountPasskey{}
+	var failed error
 	seen := map[string]bool{}
 	for _, workspace := range s.store.WorkspaceKeys() {
-		passkeys, _, ok := s.accountCollections(context.Background(), workspace, userID, true)
+		scan, release := beginIndependentMetadataOutputReads(ctx)
+		passkeys, _, ok, err := s.readAccountCollections(scan, workspace, userID, true)
+		if err != nil {
+			slog.WarnContext(ctx, "read account passkeys", "workspace", workspace, "error", err)
+			failed = errors.Join(failed, err)
+		}
 		if !ok {
+			release()
 			continue
 		}
 		for _, key := range passkeys {
 			if !seen[key.ID] {
+				// The decoded key outlives this workspace's source.
+				if s.store.BoundedMetadataEnabled() {
+					if err := s.store.AdmitMetadataOutputValue(ctx, key); err != nil {
+						failed = errors.Join(failed, err)
+						continue
+					}
+				}
 				seen[key.ID] = true
 				result = append(result, accountPasskey{workspace: workspace, key: key})
 			}
 		}
+		release()
 	}
-	return result
+	return result, failed
+}
+
+func writePasskeysUnavailable(w http.ResponseWriter, err error) {
+	setStoreRetryAfter(w, err, storeReadRetryAfter(err))
+	writeError(w, http.StatusServiceUnavailable, "could not read your passkeys, try again")
 }
 
 // With no workspace the client carries the public WebAuthn state. The
 // account token binds those exact bytes to this browser session.
 func (s *server) beginMFA(w http.ResponseWriter, r *http.Request) {
 	actor := requestActor(s, r)
-	user := s.mfaWebAuthnUser(actor)
+	user, err := s.mfaWebAuthnUser(r.Context(), actor)
+	if err != nil && len(user.credentials) == 0 {
+		writePasskeysUnavailable(w, err)
+		return
+	}
 	if len(user.credentials) == 0 {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Register a passkey to enable two-factor authentication", "code": "mfa_enrollment_required"})
 		return
@@ -177,7 +209,12 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "invalid authentication response")
 		return
 	}
-	credential, err := instance.ValidateLogin(s.mfaWebAuthnUser(actor), challenge.Session, response)
+	user, readErr := s.mfaWebAuthnUser(r.Context(), actor)
+	credential, err := instance.ValidateLogin(user, challenge.Session, response)
+	if err != nil && readErr != nil {
+		writePasskeysUnavailable(w, readErr) // The passkey may be among those not read.
+		return
+	}
 	if err != nil {
 		s.recordAccountAudit(r, actor, "", "mfa_verification", store.AuditResultFailure, map[string]any{"method": "passkey"})
 		writeError(w, 403, "second factor verification failed")
@@ -186,12 +223,17 @@ func (s *server) finishMFA(w http.ResponseWriter, r *http.Request) {
 	encoded, _ := json.Marshal(credential)
 	now := time.Now().UTC()
 	keyWorkspace, signingPasskey := "", ""
-	for _, entry := range s.accountPasskeys(actor.ID) {
+	passkeys, readErr := s.accountPasskeys(r.Context(), actor.ID)
+	for _, entry := range passkeys {
 		var stored webauthn.Credential
 		if entry.key.UserID == actor.ID && json.Unmarshal([]byte(entry.key.CredentialJSON), &stored) == nil && bytes.Equal(stored.ID, credential.ID) {
 			keyWorkspace, signingPasskey = entry.workspace, entry.key.ID
 			break
 		}
+	}
+	if keyWorkspace == "" && readErr != nil {
+		writePasskeysUnavailable(w, readErr)
+		return
 	}
 	if keyWorkspace == "" {
 		writeError(w, 403, "passkey is no longer registered")

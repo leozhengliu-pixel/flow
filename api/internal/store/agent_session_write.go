@@ -38,6 +38,19 @@ type agentSessionLifecycleInputs struct {
 	nodes    []metadataLogicalNode
 	messages [][]int
 }
+type terminalChatRunKey struct{}
+
+func WithTerminalChatRun(ctx context.Context, run AgentRun) context.Context {
+	return context.WithValue(ctx, terminalChatRunKey{}, run)
+}
+
+func (s *SQLiteStore) lockTerminalChatRun(ctx context.Context, tx *sqlTx) error {
+	if run, ok := ctx.Value(terminalChatRunKey{}).(AgentRun); ok && run.Status != "" {
+		return tx.QueryRowContext(ctx, `SELECT id FROM agent_runs WHERE id=? AND attempts=? AND (cancel_requested=1 OR status='canceled')=?`+s.lockClause(),
+			run.ID, run.Attempts, run.CancelRequested || run.Status == AgentRunCanceled).Scan(&run.ID)
+	}
+	return nil
+}
 
 func (r *agentSessionLifecycleInputs) Close() {
 	if r != nil {
@@ -496,6 +509,9 @@ func (s *SQLiteStore) MutateAgentSessionLifecycle(ctx context.Context, workspace
 			return err
 		}
 		defer tx.Rollback()
+		if err := s.lockTerminalChatRun(ctx, tx); err != nil {
+			return err
+		}
 		if s.metadataResidency.requireCoverage {
 			if err := checkRecordJournalCoverage(ctx, tx, workspace); err != nil {
 				return err

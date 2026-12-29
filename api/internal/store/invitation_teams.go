@@ -90,7 +90,16 @@ func openInvitationTeams(data domain.Bootstrap) map[string]bool {
 	return open
 }
 
-func addExistingTeamParents(ctx context.Context, tx *sqlTx, data domain.Bootstrap, user, role string) ([]domain.TeamMemberChange, error) {
+// One person and one transaction attempt. Only remember memberships
+// found under the invitation locks or inserted by this attempt.
+func newConfirmedParents(ctx context.Context) map[string]bool {
+	if ctx.Value(individualMembershipSQLKey{}) != nil {
+		return nil
+	}
+	return map[string]bool{}
+}
+
+func addExistingTeamParents(ctx context.Context, tx *sqlTx, data domain.Bootstrap, user, role string, confirmed map[string]bool) ([]domain.TeamMemberChange, error) {
 	open := openInvitationTeams(data)
 	var changes []domain.TeamMemberChange
 	for _, m := range data.TeamMembers {
@@ -98,7 +107,7 @@ func addExistingTeamParents(ctx context.Context, tx *sqlTx, data domain.Bootstra
 		if len(chain) < 2 || slices.ContainsFunc(chain, func(id string) bool { return !open[id] }) {
 			continue
 		}
-		added, err := addTeamAncestorMemberships(ctx, tx, data, chain, user, role, m.Origin, false)
+		added, err := addTeamAncestorMemberships(ctx, tx, data, chain, user, role, m.Origin, false, confirmed)
 		if err != nil {
 			return nil, err
 		}
@@ -142,7 +151,7 @@ func (s *SQLiteStore) prepareMemberReturn(ctx context.Context, tx *sqlTx, ws, us
 	if err != nil {
 		return err
 	}
-	_, err = addExistingTeamParents(ctx, tx, data, user, role)
+	_, err = addExistingTeamParents(ctx, tx, data, user, role, newConfirmedParents(ctx))
 	return err
 }
 

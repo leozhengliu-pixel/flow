@@ -895,7 +895,8 @@ client host).
 The first change to a team's shared statuses also updates issues in that team
 and in sub-teams that inherit its statuses. If the transaction exceeds the
 limit, Flow returns HTTP 413 and rolls back the whole change.
-To retry that change, temporarily raise `server.database.maxTransactionBytes` (Helm `config.file.server.database.maxTransactionBytes`, or `FLOW_DATABASE_MAX_TRANSACTION_BYTES` if set), restart the API replicas, retry once, then restore the previous limit and restart the replicas again.
+Deleting a project or workflow status can also return HTTP 413 without changing anything. Move some linked issues first, including archived ones, to another project or status as appropriate.
+An administrator can temporarily raise `server.database.maxTransactionBytes` (Helm `config.file.server.database.maxTransactionBytes`, or `FLOW_DATABASE_MAX_TRANSACTION_BYTES` if set), restart the API replicas, retry once, then restore the previous limit and restart the replicas again.
 
 On MySQL and PostgreSQL, allow for each server's main pool, eight extra
 connections for session and account reads and one startup lock connection.

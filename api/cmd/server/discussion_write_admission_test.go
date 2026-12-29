@@ -41,6 +41,22 @@ type discussionLagFixture struct {
 	lock                          refusedWorkspaceLock
 }
 
+// Keep SQL write admission enabled without a background peer polling the fixture.
+func newDiscussionServer(t *testing.T, config store.DatabaseConfig) *server {
+	t.Helper()
+	redis := miniredis.RunT(t)
+	coordinator, err := coordination.Open(t.Context(), coordination.Config{
+		Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: idgen.New("discussion-lag"), ConnectTimeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = coordinator.Close() })
+	peer := &server{store: openScaleServerTestStore(t, config), coordinator: coordinator, uploadPath: t.TempDir()}
+	peer.coordinationStarted.Store(true)
+	return peer
+}
+
 func newDiscussionLagFixture(t *testing.T) *discussionLagFixture {
 	t.Helper()
 	t.Setenv("FLOW_RECORD_PEER_SYNC", "off")
@@ -52,22 +68,12 @@ func newDiscussionLagFixture(t *testing.T) *discussionLagFixture {
 	_, f.other = resourceAccessScaleJoin(t, f.scalePlatformFixture, "Other", idgen.New("other-")+"@example.test", "member", "scope-public")
 	f.issue = authRequest[domain.Issue](t, f.admin, http.MethodPost, f.host.URL+"/api/issue-records",
 		map[string]string{"title": "Discussed issue", "teamId": "scope-public"}, f.workspace, http.StatusCreated).ID
-	redis := miniredis.RunT(t)
-	coordinator, err := coordination.Open(t.Context(), coordination.Config{
-		Mode: "standalone", Addrs: []string{redis.Addr()}, Prefix: idgen.New("discussion-lag"), ConnectTimeout: time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
+	peer := newDiscussionServer(t, config)
+	f.reader = peer.store
+	peer.reloadWorkspaceFn = func(context.Context, string) error {
+		f.reloads.Add(1)
+		return errors.New("the write waited for a workspace reload")
 	}
-	t.Cleanup(func() { _ = coordinator.Close() })
-	f.reader = openScaleServerTestStore(t, config)
-	peer := &server{store: f.reader, coordinator: coordinator, uploadPath: t.TempDir(),
-		reloadWorkspaceFn: func(context.Context, string) error {
-			f.reloads.Add(1)
-			return errors.New("the write waited for a workspace reload")
-		},
-	}
-	peer.coordinationStarted.Store(true)
 	f.peer, f.handler = peer, newTestHandler(t, peer)
 	if err := peer.stopDeliveryScheduler(t.Context()); err != nil {
 		t.Fatal(err)
@@ -75,7 +81,7 @@ func newDiscussionLagFixture(t *testing.T) *discussionLagFixture {
 	f.reader.SetWorkspaceCoordinator(&f.lock)
 	authRequest[domain.Project](t, f.admin, http.MethodPatch, f.host.URL+"/api/projects/scope-allowed-project",
 		map[string]string{"name": "Peer title"}, f.workspace, http.StatusOK)
-	if _, err := coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(f.workspace)); err != nil {
+	if _, err := peer.coordinator.CacheIncr(t.Context(), peer.workspaceVersionKey(f.workspace)); err != nil {
 		t.Fatal(err)
 	}
 	f.checkBehind(t)

@@ -141,18 +141,18 @@ func syncIssueSuggestionTargets(data *domain.Bootstrap, issue *domain.Issue) boo
 // pruneIssueSuggestionTargets drops suggestions whose target was deleted,
 // archived or deactivated, and rewrites only the affected issues (found from
 // the in-memory suggestion records) through the scoped issue-record path.
-func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace string, stale func(domain.IssueSuggestion) bool) error {
+func (s *server) pruneIssueSuggestionTargets(ctx context.Context, job store.PostCommitJob, stale func(domain.IssueSuggestion) bool) error {
 	var ids []string
 	if s.store.BoundedMetadataEnabled() {
 		var err error
-		if ids, err = s.staleIssueSuggestionIssues(ctx, workspace, stale); err != nil {
+		if ids, err = s.staleIssueSuggestionIssues(ctx, job.Workspace, stale); err != nil {
 			return err
 		}
 		owned, closeOwned := beginIndependentMetadataOutputReads(ctx)
 		defer closeOwned()
-		ctx = store.ContextWithIssueSuggestionWrite(owned, store.IssueSuggestionWrite{})
+		ctx = owned
 	} else {
-		metadata, ok := s.store.WorkspaceMetadata(workspace)
+		metadata, ok := s.store.WorkspaceMetadata(job.Workspace)
 		if !ok {
 			return nil
 		}
@@ -163,16 +163,29 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace stri
 			}
 		}
 	}
+	input := store.IssueSuggestionWrite{PruneProjects: job.Subject == "project"}
+	var present map[string]bool
+	if job.Subject == "issue" {
+		input.PruneIssueIDs, input.PresentTargets = job.IDs, &present
+	}
+	ctx = store.ContextWithIssueSuggestionWrite(ctx, input)
 	for start := 0; start < len(ids); start += 500 {
 		batch := ids[start:min(start+500, len(ids))]
 		selected := make(map[string]bool, len(batch))
 		for _, id := range batch {
 			selected[id] = true
 		}
-		err := s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, batch...), workspace, "issue.suggestions_pruned", batch[0], nil, func(data *domain.Bootstrap) error {
+		err := s.store.MutateWorkspace(store.WithIssueRecordMutations(ctx, batch...), job.Workspace, "issue.suggestions_pruned", batch[0], nil, func(data *domain.Bootstrap) error {
 			before := len(data.IssueSuggestions)
 			data.IssueSuggestions = slices.DeleteFunc(data.IssueSuggestions, func(item domain.IssueSuggestion) bool {
-				return selected[item.IssueID] && stale(item)
+				if !selected[item.IssueID] || present[item.SuggestedIssueID] || !stale(item) {
+					return false
+				}
+				if job.Subject == "project" {
+					project, err := fullProjectByID(data, item.SuggestedProjectID)
+					return err != nil || project.ArchivedAt != nil
+				}
+				return true
 			})
 			if len(data.IssueSuggestions) == before {
 				return store.ErrNoMutation
@@ -187,7 +200,7 @@ func (s *server) pruneIssueSuggestionTargets(ctx context.Context, workspace stri
 			return nil
 		})
 		if err != nil && !errors.Is(err, store.ErrNoMutation) {
-			log.Printf("prune issue suggestions workspace=%s: %v", workspace, err)
+			log.Printf("prune issue suggestions workspace=%s: %v", job.Workspace, err)
 			return err
 		}
 	}

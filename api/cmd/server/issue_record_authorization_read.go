@@ -48,6 +48,8 @@ func (s *server) retryAuthorizationRead(next http.Handler) http.Handler {
 	})
 }
 
+var patchRetryUntil = time.Until
+
 func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && !s.authDisabled && s.store != nil && s.store.BoundedMetadataEnabled() && canRetryComment(r) {
@@ -90,6 +92,8 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), installedReadKey{}, &installed))
 		}
 		var createWorkspaceID string
+		var patchDeadline time.Time
+	attemptsLoop:
 		for attempt := range attempts {
 			retry := authorizationRetry{createWorkspaceID: createWorkspaceID}
 			if window && attempt+1 == attempts {
@@ -117,13 +121,34 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 				defer cancel()
 				r = r.WithContext(ctx)
 			}
+			// Only retry waits share this deadline, including after a new
+			// admission. A successful attempt writes on the request context.
+			if patch && patchDeadline.IsZero() {
+				patchDeadline = time.Now().Add(2 * time.Second)
+				if restart := writeRestartFrom(r); restart != nil {
+					restart.patchDeadline = cmp.Or(restart.patchDeadline, patchDeadline)
+					patchDeadline = restart.patchDeadline
+				}
+			}
+			refreshed := false
 			switch {
 			case retry.read.workspaceID != "":
 				r = r.WithContext(context.WithValue(r.Context(), issueReadRetryKey{}, retry.read))
 			case patch && retry.workspace != "":
 				// Credential activity can advance SQL metadata without a Redis
 				// version bump. Refresh after the failed attempt releases its reads.
-				if err := s.store.RefreshInstalledMetadataSource(r.Context(), retry.workspace); err != nil {
+				ctx, cancel := context.WithDeadline(r.Context(), patchDeadline)
+				err := s.store.RefreshInstalledMetadataSource(ctx, retry.workspace)
+				cancel()
+				if r.Context().Err() != nil {
+					writeAuthorizationReadFailure(w, r, r.Context().Err())
+					return
+				}
+				if !time.Now().Before(patchDeadline) {
+					break attemptsLoop
+				}
+				refreshed = err == nil
+				if err != nil && !store.IsStaleMetadataRefresh(err) {
 					if errors.Is(err, sql.ErrNoRows) {
 						writeError(w, http.StatusNotFound, "workspace not found")
 					} else if !writeAuthorizationReadFailure(w, r, err) {
@@ -140,8 +165,19 @@ func (s *server) retryInstalledAuthorization(next http.Handler) http.Handler {
 			if patch || create {
 				// Consecutive metadata commits can invalidate back-to-back
 				// preflights. Give the next attempt a fresh read window.
+				delay := 25 * time.Millisecond << attempt
+				if patch {
+					remaining := patchRetryUntil(patchDeadline)
+					if refreshed && remaining > 0 && remaining <= delay && r.Context().Err() == nil {
+						continue
+					}
+					delay = min(delay, remaining)
+				}
 				select {
-				case <-time.After(25 * time.Millisecond << attempt):
+				case <-time.After(delay):
+					if patch && patchRetryUntil(patchDeadline) <= 0 {
+						break attemptsLoop
+					}
 				case <-r.Context().Done():
 					writeAuthorizationReadFailure(w, r, r.Context().Err())
 					return

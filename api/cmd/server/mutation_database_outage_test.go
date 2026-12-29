@@ -247,6 +247,19 @@ func TestDatabaseOutageAfterCommittedStep(t *testing.T) {
 			t.Error("connection loss after a stored step must report an unconfirmed change without inviting a retry")
 		}
 		checkUnconfirmedToolWrite(t, ctx, lost)
+		// A later cancellation cannot describe the entire request as canceled.
+		disconnected, cancel := context.WithCancel(ctx)
+		cancel()
+		r := httptest.NewRequestWithContext(disconnected, http.MethodPatch, "/api/application-policies", nil)
+		after := httptest.NewRecorder()
+		logs := captureServerLogs(t)
+		apiErrorEnvelope(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writer := &writeAdmissionWriter{ResponseWriter: w, ctx: r.Context(), admission: admission}
+			respondMutation(writer, r.Context().Err(), http.StatusOK, nil)
+		})).ServeHTTP(after, r)
+		if after.Code != http.StatusInternalServerError || !strings.Contains(logs.String(), "internal error response") {
+			t.Errorf("cancellation after a stored step returned %d, want logged 500", after.Code)
+		}
 		for _, cause := range []error{context.Canceled, context.DeadlineExceeded, sql.ErrTxDone, store.ErrResourceAccessChanged} {
 			got := publicToolError(ctx, "save_comment", cause)
 			if got.Error() != unconfirmedChangeMessage {

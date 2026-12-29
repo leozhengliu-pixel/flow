@@ -68,6 +68,9 @@ type TeamMembershipChangeRequest struct {
 	// RequireOrigins limits a removal to memberships with one of these
 	// origins; others fail with TeamMemberOriginMismatchError.
 	RequireOrigins []string
+	// MembershipCountHint is the sync roster count for this user. It only
+	// selects a query plan. Zero means unknown.
+	MembershipCountHint int
 	// KeepOwners makes a removal fail with ErrTeamOwnerProtected for an owner.
 	KeepOwners bool
 	// SelfLeave allows the last owner to remove their own membership.
@@ -96,6 +99,17 @@ type TeamMembershipChangeRequest struct {
 type TeamMembershipChangeResult struct {
 	Changes []domain.TeamMemberChange
 	Kept    *domain.TeamMemberKept
+}
+
+type individualMembershipSQLKey struct{}
+
+// WithIndividualMembershipSQLForTesting selects the original statement order
+// for comparisons through the same request and transaction boundaries.
+func WithIndividualMembershipSQLForTesting(ctx context.Context) context.Context {
+	if !testing.Testing() {
+		return ctx
+	}
+	return context.WithValue(ctx, individualMembershipSQLKey{}, true)
 }
 
 type teamMembershipWriteHookKey struct{}
@@ -281,17 +295,37 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		if request.KeepOwners && currentRole == "owner" {
 			return keep(domain.TeamMemberKeptOwner, ErrTeamOwnerProtected)
 		}
-		for _, descendant := range domain.TeamSubtreeIDs(&data, []string{teamID}) {
-			if !domain.InheritsParentTeams(workspaceRole) || descendant == teamID {
-				continue
-			}
-			var descendantRole string
-			err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, descendant, userID).Scan(&descendantRole)
-			if err == nil {
-				return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
-			}
-			if !errors.Is(err, sql.ErrNoRows) {
-				return result, err
+		if domain.InheritsParentTeams(workspaceRole) {
+			// Bound both the number of bindings and their ID bytes. A lone
+			// ID always uses the point lookup, even if it exceeds the budget.
+			for remaining := descendantTeamIDs(&data, teamID); len(remaining) > 0; {
+				end, used := 1, len(remaining[0])
+				for end < len(remaining) && end < 100 && len(remaining[end]) <= (16<<10)-used {
+					used += len(remaining[end])
+					end++
+				}
+				ids := remaining[:end]
+				remaining = remaining[end:]
+				var err error
+				if len(ids) == 1 {
+					var role string
+					err = tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, workspaceID, ids[0], userID).Scan(&role)
+				} else {
+					clause, args := bindList("team_id", ids)
+					// Keep IN as a residual on the viewer index prefix for small
+					// rosters. Keep range lookups for large or unknown rosters.
+					if tx.dialect == "mysql" && len(ids) > 16 && request.MembershipCountHint > 0 && request.MembershipCountHint <= 16 {
+						clause = "CASE WHEN " + clause + " THEN 1 ELSE 0 END=1"
+					}
+					var found int
+					err = tx.QueryRowContext(ctx, `SELECT 1 FROM team_memberships WHERE workspace_id=? AND user_id=? AND `+clause+` LIMIT 1`, append([]any{workspaceID, userID}, args...)...).Scan(&found)
+				}
+				if err == nil {
+					return keep(domain.TeamMemberKeptSubTeamMember, ErrTeamHasSubteamMembership)
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return result, err
+				}
 			}
 		}
 		if currentRole == "owner" && !request.SelfLeave {
@@ -327,7 +361,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		// Re-adding an existing member also restores parent-team memberships
 		// it is missing (as the former upsert did), where the caller may add
 		// people.
-		if missing, err = addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, "", true); err != nil {
+		if missing, err = addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, "", true, nil); err != nil {
 			return result, err
 		}
 	}
@@ -398,7 +432,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 	if inTeam {
 		if len(missing) > 0 {
 			restored := slices.DeleteFunc(slices.Clone(chain), func(id string) bool { return refused[id] != nil })
-			inherited, err := addTeamAncestorMemberships(ctx, tx, data, restored, userID, workspaceRole, nextOrigin, request.DryRun)
+			inherited, err := addTeamAncestorMemberships(ctx, tx, data, restored, userID, workspaceRole, nextOrigin, request.DryRun, nil)
 			if err != nil {
 				return result, err
 			}
@@ -409,7 +443,7 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 		}
 		return result, tx.Commit()
 	}
-	inherited, err := addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, origin, request.DryRun)
+	inherited, err := addTeamAncestorMemberships(ctx, tx, data, chain, userID, workspaceRole, origin, request.DryRun, nil)
 	if err != nil {
 		return result, err
 	}
@@ -431,16 +465,22 @@ func (s *SQLiteStore) changeTeamMembership(ctx context.Context, request TeamMemb
 // just joined the first team of chain: they become an ordinary member of every
 // other one (its parent teams) they are not on yet, with the same origin.
 // Guests and applications have direct memberships only.
-func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, chain []string, userID, workspaceRole, origin string, dryRun bool) ([]domain.TeamMemberChange, error) {
+func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Bootstrap, chain []string, userID, workspaceRole, origin string, dryRun bool, confirmed map[string]bool) ([]domain.TeamMemberChange, error) {
 	if !domain.InheritsParentTeams(workspaceRole) {
 		return nil, nil
 	}
 	changes := []domain.TeamMemberChange{}
 	stamp := formatStoredTime(time.Now())
 	for _, parent := range chain[1:] {
+		if confirmed[parent] {
+			continue
+		}
 		var role string
 		err := tx.QueryRowContext(ctx, `SELECT role FROM team_memberships WHERE workspace_id=? AND team_id=? AND user_id=?`, data.Workspace.ID, parent, userID).Scan(&role)
 		if err == nil {
+			if confirmed != nil {
+				confirmed[parent] = true
+			}
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -455,6 +495,9 @@ func addTeamAncestorMemberships(ctx context.Context, tx *sqlTx, data domain.Boot
 				return nil, err
 			} else if count == 0 {
 				continue
+			}
+			if confirmed != nil {
+				confirmed[parent] = true
 			}
 		}
 		teamKey := ""

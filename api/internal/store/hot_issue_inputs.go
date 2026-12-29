@@ -19,6 +19,8 @@ type issueHotInputs struct {
 	source  *metadataLogicalSource
 	release []func()
 
+	batchRecipients map[string]bool
+
 	// move is the label closure of an update that moves the target into
 	// moveTeam (issueTeamMove: labels named like the target's), selected
 	// with the referenced labels in one pass.
@@ -28,6 +30,7 @@ type issueHotInputs struct {
 
 func (r *issueHotInputs) close() {
 	r.data = domain.Bootstrap{}
+	r.batchRecipients = nil
 	if r.source != nil {
 		r.source.Release()
 		r.source = nil
@@ -191,6 +194,21 @@ func (r *issueHotInputs) appendSelected(ctx context.Context, index int, selected
 	return ctx.Err()
 }
 
+// After copying a directory entry, replace its decode allowance only if
+// the backing allocations and growing entry slots fit beside it.
+func (r *issueHotInputs) compactSelected(ctx context.Context, field string, value reflect.Value, cost uint64, slot int) {
+	if r.batchRecipients == nil || field != "users" && field != "members" && field != "notificationPreferences" {
+		return
+	}
+	heap, err := bootstrapNativeBytes(ctx, value, 0)
+	if kept := heap + 4*uint64(value.Type().Size()) + 512; err == nil && kept < cost {
+		if _, release, err := r.store.tryMetadataWork(ctx, int(kept), true); err == nil {
+			r.release[slot]()
+			r.release[slot] = release
+		}
+	}
+}
+
 func (r *issueHotInputs) selectSlice(ctx context.Context, field string, match func(metadataLogicalNode) (bool, error), names ...string) error {
 	index, _, _ := metadataLogicalField(field)
 	target := reflect.ValueOf(&r.data).Elem().Field(index)
@@ -203,12 +221,14 @@ func (r *issueHotInputs) selectSlice(ctx context.Context, field string, match fu
 		if err != nil {
 			return err
 		}
+		slot := len(r.release)
 		if err := r.reserve(ctx, cost); err != nil {
 			return err
 		}
 		value, err := issueHotProjection(ctx, record, names, cost)
 		if err == nil {
 			target.Set(reflect.Append(target, value))
+			r.compactSelected(ctx, field, value, cost, slot)
 		}
 		return err
 	})
@@ -230,6 +250,7 @@ func (r *issueHotInputs) selectMap(ctx context.Context, field string, keys map[s
 			if err != nil {
 				return err
 			}
+			slot := len(r.release)
 			if err := r.reserve(ctx, cost); err != nil {
 				return err
 			}
@@ -241,6 +262,7 @@ func (r *issueHotInputs) selectMap(ctx context.Context, field string, keys map[s
 				target.Set(reflect.MakeMap(target.Type()))
 			}
 			target.SetMapIndex(reflect.ValueOf(id), value)
+			r.compactSelected(ctx, field, value, cost, slot)
 			return nil
 		}
 		return nil
@@ -325,8 +347,11 @@ func (s *SQLiteStore) loadIssueSelectedInputsFrom(ctx context.Context, workspace
 // (one issue update, or every issue of a batch), with data.Issues their
 // loaded family.
 func (read *issueHotInputs) selectIssueInputs(ctx context.Context, data *domain.Bootstrap, targets []domain.Issue, input domain.IssueUpdateInput) (err error) {
-	users, err := read.keys(ctx, data.Viewer.ID)
-	if err != nil {
+	users := read.batchRecipients
+	if users == nil {
+		users = map[string]bool{}
+	}
+	if err := read.addKey(ctx, users, data.Viewer.ID); err != nil {
 		return err
 	}
 	teams, err := read.keys(ctx)
@@ -449,6 +474,19 @@ func (read *issueHotInputs) selectIssueInputs(ctx context.Context, data *domain.
 	for _, user := range read.data.Users {
 		if err := read.addKey(ctx, users, user.ID); err != nil {
 			return err
+		}
+	}
+	// Keep display identities, but select delivery inputs for subscribers of
+	// the whole locked family, including automatic status changes.
+	if read.batchRecipients != nil && !changedDescription && input.TeamID == nil && input.SubscriberIDs == nil && !input.EditsSubscribers() {
+		clear(users)
+		for _, issue := range data.Issues {
+			for _, id := range issue.SubscriberIDs {
+				users[id] = true
+			}
+		}
+		if input.AssigneeID != nil {
+			users[*input.AssigneeID] = true
 		}
 	}
 	if err := read.selectMap(ctx, "notificationPreferences", users); err != nil {

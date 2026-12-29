@@ -15,6 +15,7 @@ type Start = {
   payloadMs?: number
   leaseMs?: number
   cancel?: boolean
+  sessionError?: Error
   stall?: boolean
   finishLoop?: boolean
   responseErrors?: number[]
@@ -133,6 +134,7 @@ async function queue(t: TestContext, answers: Answer[], options: {
     stop: () => { stoppedAt ??= elapsed - claimMs; finish('canceled') },
     close: async () => {},
   }))
+  if (start?.sessionError) session.mock.mockImplementationOnce(() => { throw start.sessionError })
   let ended = false
   const running = import(`../src/queue-worker.ts?case=${encodeURIComponent(t.name)}`).then(() => { ended = true })
   await Promise.race([ready, running])
@@ -182,6 +184,31 @@ test('queue logs token failure once', async t => {
 test('queue logs payload failure once', async t => {
   const result = await startup(t, { kind: 'thread', tokenErrors: [503], payloadErrors: [502, new RuntimeApiError(403, 'refused')] })
   assert.deepEqual(failures(result.logs), ['run payload failed: refused'])
+})
+
+test('queue reports session startup failure without sending a prompt', async t => {
+  const result = await startup(t, { kind: 'chat', details: chatDetails, sessionError: new Error('private detail') })
+  assert.deepEqual(result.prompts, [])
+  assert.deepEqual(result.completions, ['failed'])
+  assert.match(result.errors[0], /start/i)
+  assert.doesNotMatch(result.errors[0], /private detail/)
+})
+
+for (const status of [403, 409]) {
+  test(`queue stops requesting a token after ${status}`, async t => {
+    const result = await startup(t, { kind: 'chat', tokenErrors: [status] })
+    assert.deepEqual(result.tokens, [0])
+    assert.deepEqual(result.completions, status === 409 ? [] : ['failed'])
+    assert.equal(result.sessions, 0)
+  })
+}
+
+test('a thread activity conflict stops the session and never reports failure', async t => {
+  const details = { thread: { maxTurns: 3 }, context: { messages: [{ role: 'user', content: 'hello' }] } }
+  const result = await startup(t, { kind: 'thread', details, responseErrors: [409] })
+  assert.equal(result.activities.length, 1)
+  assert.deepEqual(result.completions, ['canceled'])
+  assert.deepEqual(result.errors, [])
 })
 
 test('queue reports token failure', async t => {

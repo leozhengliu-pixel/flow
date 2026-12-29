@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -238,11 +239,19 @@ func TestPagedRealtimeDocumentEventsFollowDocumentAccess(t *testing.T) {
 func TestAgentStreamSendsKeepAlivesWhileQuiet(t *testing.T) {
 	previous := agentStreamKeepAlive
 	agentStreamKeepAlive = 20 * time.Millisecond
+	heartbeat := make(chan struct{})
 	t.Cleanup(func() { agentStreamKeepAlive = previous })
 	handler, _ := newAgentChatTestServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-heartbeat:
+		case <-r.Context().Done():
+			return
+		case <-time.After(10 * time.Second):
+			t.Error("no heartbeat while waiting for the provider")
+			return
+		}
 		chatChunk(w, map[string]any{"content": "Done."}, "stop")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	})
@@ -252,9 +261,23 @@ func TestAgentStreamSendsKeepAlivesWhileQuiet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stream, _ := io.ReadAll(response.Body)
-	response.Body.Close()
-	if !strings.Contains(string(stream), ": keep-alive\n\n") || !strings.Contains(string(stream), "session.completed") {
-		t.Fatalf("stream without keep-alives or completion:\n%s", stream)
+	defer response.Body.Close()
+	var stream strings.Builder
+	reader := bufio.NewReader(io.TeeReader(response.Body, &stream))
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("waiting for heartbeat: %v\n%s", err, stream.String())
+		}
+		if line == ": keep-alive\n" {
+			close(heartbeat)
+			break
+		}
+	}
+	if _, err := io.Copy(io.Discard, reader); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stream.String(), ": keep-alive\n\n") || !strings.Contains(stream.String(), "session.completed") {
+		t.Fatalf("stream without keep-alives or completion:\n%s", stream.String())
 	}
 }

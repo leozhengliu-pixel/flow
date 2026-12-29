@@ -326,8 +326,20 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 	if isChat {
 		var err error
 		reply, err = s.workerChatReplyForResult(r.Context(), run, chat, &result)
-		if err != nil && writeWorkerChatUnavailable(w, err) {
-			return
+		result.ChatReplyOpen = reply != nil
+		if err != nil && !errors.Is(err, errAgentLiveSkip) {
+			if writeWorkerChatUnavailable(w, err) {
+				return
+			}
+			if retryAgentRead(err, run.Attempts) {
+				writeProjectionBusy(w, busyDeadlineRetryAfter)
+				return
+			}
+			// A permanently unreadable reply can still end in failure or cancellation.
+			if result.Status != store.AgentRunFailed && result.Status != store.AgentRunCanceled {
+				writeError(w, http.StatusInternalServerError, "The chat reply could not be read")
+				return
+			}
 		}
 	}
 	run, err := s.store.FinishAgentRun(r.Context(), run.ID, caller.worker, result, time.Now())
@@ -335,7 +347,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		_ = s.store.DeleteCanceledChatState(r.Context(), run)
 		if reply != nil {
 			reply.run = run
-			reply.settle(r.Context(), run.Status, input.Error)
+			reply.settle(r.Context(), run.Status, result.Error)
 		}
 	}
 	if info, loop := workerLoopInfo(run); err == nil && loop && run.Status != store.AgentRunAwaiting {
@@ -346,7 +358,7 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 		agentRunElicitationLogs.Delete(run.ID)
 		if isChat && run.Status == store.AgentRunAwaiting {
 			// Decisions given before the run suspended resume it now.
-			s.checkAwaitingChat(r.Context(), &run, chat)
+			s.checkAwaitingChat(r.Context(), &run, chat, false)
 		}
 	}
 	if err == nil && (run.Status == "done" || run.Status == "failed") {
@@ -368,8 +380,14 @@ func (s *server) completeAgentRun(w http.ResponseWriter, r *http.Request, caller
 func (s *server) createAgentRunToken(w http.ResponseWriter, r *http.Request, _ agentRuntimeCaller, run store.AgentRun) {
 	token, expires, err := s.mintAgentRunToken(r.Context(), run)
 	if err != nil {
-		if !writeReceiverConflict(w, err) {
+		// The worker treats a conflict as a lost claim.
+		switch {
+		case errors.Is(err, store.ErrAgentRunLeaseLost):
 			writeError(w, http.StatusConflict, "a token cannot be issued for this run")
+		case errors.Is(err, store.ErrAuthForbidden):
+			writeError(w, http.StatusForbidden, "the run has no valid principal")
+		default:
+			writeStoreFailure(w, err, "the run token could not be saved")
 		}
 		return
 	}
@@ -744,7 +762,9 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 	}
 	// The session's version moves with every activity (a person may reply meanwhile): retry on a fresh read.
 	for attempt := 0; ; attempt++ {
-		updated, err := s.store.AppendAgentActivity(r.Context(), task.WorkspaceKey, task.ID, task.Version, activity)
+		body, err := s.store.AppendWorkerActivity(r.Context(), run, task, activity, key, func(updated domain.AgentTask) ([]byte, error) {
+			return json.Marshal(map[string]any{"activityId": fmt.Sprintf("%020d", updated.Version), "session": updated})
+		})
 		if errors.Is(err, store.ErrIssueVersion) && attempt < 3 {
 			current, readErr := s.store.AgentTask(r.Context(), task.WorkspaceKey, task.ID)
 			if accessReadFailed(readErr) {
@@ -759,15 +779,13 @@ func (s *server) postAgentRunActivity(w http.ResponseWriter, r *http.Request, _ 
 		switch {
 		case errors.Is(err, store.ErrIssueQuery):
 			writeError(w, http.StatusBadRequest, "Invalid activity")
-		case errors.Is(err, store.ErrIssueVersion):
-			writeError(w, http.StatusConflict, "The session no longer accepts this activity (it was stopped or is waiting for the person)")
+		case errors.Is(err, store.ErrAgentRunLeaseLost):
+			writeError(w, http.StatusConflict, "This worker does not hold the run")
+		case errors.Is(err, store.ErrIssueVersion), errors.Is(err, store.ErrAgentTaskArchived):
+			writeError(w, http.StatusConflict, "The session no longer accepts this activity (it was stopped, archived or is waiting for the person)")
 		case err != nil:
 			writeReceiverFailure(w, err, "the activity could not be saved")
 		default:
-			body, _ := json.Marshal(map[string]any{"activityId": fmt.Sprintf("%020d", updated.Version), "session": updated})
-			if key != "" {
-				_ = s.store.SaveAgentRunKey(r.Context(), run, key, body)
-			}
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(body)

@@ -160,14 +160,43 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 	users, reviews, issues, unreadIssues := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
 	if selection.ScheduleMail {
 		// Keep the 2 MiB update allowance plus small row costs free after projection.
-		_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, 3<<20)
+		_, release, err := s.tryAdmitAdditionalMetadataWork(ctx, mailDisplayScratch)
 		if err != nil {
 			return nil, err
 		}
 		defer release()
 	}
+	fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId", "projectId", "payload.updates", "createdAt", "archivedAt", "deletedAt"}
+	issueFields := []string{"id", "identifier", "title", "team.id"}
+	var notices, linked map[string]mailDisplay
 	// Compact in due order before any immediate or digest claim.
-	for _, delivery := range r.due.Deliveries {
+	end := 0
+	for i, delivery := range r.due.Deliveries {
+		if selection.ScheduleMail && i == end && len(r.due.Deliveries) > 3 {
+			notices, linked = nil, nil
+			var ids, refs []string
+			for bytes := 0; end < len(r.due.Deliveries) && end-i < 100; end++ {
+				id := r.due.Deliveries[end].NotificationID
+				if bytes += len(id); bytes > 16<<10 {
+					break
+				}
+				ids = append(ids, id)
+			}
+			end = max(end, i+1)
+			room := int64(mailDisplayScratch)
+			notices = s.mailDisplayPage(ctx, workspace, "workspace_content_records", "workspace_key=? AND kind='notification'", ids, fields, &room)
+			refBytes := 0
+			for _, key := range ids {
+				if row := notices[key]; row.values != nil {
+					id := row.values[2]
+					if id != "" && !issues[id] && refBytes+len(id) <= 16<<10 && !slices.Contains(refs, id) {
+						refBytes += len(id)
+						refs = append(refs, id)
+					}
+				}
+			}
+			linked = s.mailDisplayPage(ctx, workspace, "issue_records", "workspace_key=?", refs, issueFields, &room)
+		}
 		held, nUsers, nReviews := len(r.owner.release), len(r.Data.Users), len(r.Data.Reviews)
 		deferRow := func(err error) bool {
 			if !selection.ScheduleMail || !errors.Is(err, ErrMetadataWorkBudget) {
@@ -192,8 +221,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 				r.Data.Users = append(r.Data.Users, header.Interface().(domain.User))
 			}
 		}
-		fields := []string{"id", "type", "issueId", "reviewId", "title", "text", "actor.id", "actor.name", "actor.displayName", "actor.email", "actor.avatarUrl", "actor.app", "actor.builtinAgent", "sourceType", "sourceId", "projectId", "payload.updates", "createdAt", "archivedAt", "deletedAt"}
-		values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", []any{workspace, delivery.NotificationID}, fields)
+		values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "workspace_content_records", "workspace_key=? AND kind='notification' AND id=?", delivery.NotificationID, fields, notices)
 		// A missing notification is left out. One that could not be read is
 		// named, so that its delivery waits.
 		if queryErr != nil {
@@ -242,8 +270,7 @@ func (s *SQLiteStore) BeginNotificationDeliveryContextRead(ctx context.Context, 
 			}
 		}
 		if notification.IssueID != "" && !issues[notification.IssueID] {
-			fields := []string{"id", "identifier", "title", "team.id"}
-			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "issue_records", "workspace_key=? AND id=?", []any{workspace, notification.IssueID}, fields)
+			values, queryErr := s.deliveryDisplayColumns(ctx, r.owner, workspace, "issue_records", "workspace_key=? AND id=?", notification.IssueID, issueFields, linked)
 			if deferRow(queryErr) {
 				continue
 			}
@@ -301,13 +328,90 @@ func (r *NotificationDeliveryContextRead) header(ctx context.Context, kind, ref 
 	return result, result.IsValid(), err
 }
 
-func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *ResourceRead, workspace, table, where string, args []any, fields []string) ([]string, error) {
-	filter, args := s.deliveryOwnerFilter(ctx, workspace, args)
-	where += filter
-	var reader metadataRowReader
-	if snapshot, ok := ctx.Value(workspaceReadKey{}).(workspaceRead); ok && snapshot.database == s.db && snapshot.reader != nil {
-		reader = snapshot.reader
-	} else {
+// Stage pages in the scheduler's update allowance. Charge retained rows in
+// due order, using point reads for large pages, ambiguous keys and errors.
+const mailDisplayScratch = 3 << 20
+
+type mailDisplay struct {
+	values []string
+	cost   uint64
+}
+
+func (s *SQLiteStore) mailDisplayPage(ctx context.Context, workspace, table, where string, ids, fields []string, room *int64) map[string]mailDisplay {
+	if len(ids) < 2 || ctx.Value(workspaceReadKey{}) != nil {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
+	if err != nil {
+		return nil
+	}
+	defer tx.Rollback()
+	columns := s.mailDisplayColumns(fields)
+	page := map[string]mailDisplay{}
+	costs := map[string]int64{}
+	for pass, selects := range []string{s.visibilityLength(columns...), strings.Join(columns, ",")} {
+		keys, args := bindList("id", ids)
+		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
+		from := " FROM " + table + " WHERE " + where + " AND " + keys + filter + " LIMIT 101"
+		rows, err := tx.QueryContext(ctx, "SELECT id,"+selects+from, args...)
+		if err != nil {
+			return nil
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if pass == 0 {
+				var size int64
+				if rows.Scan(&id, &size) != nil || len(costs) == 100 || costs[id] != 0 || size < 0 {
+					return nil
+				}
+				costs[id] = 8192 + 32*min(size, mailDisplayScratch)
+				continue
+			}
+			values, scans := make([]string, len(fields)), []any{&id}
+			for i := range values {
+				scans = append(scans, &values[i])
+			}
+			if rows.Scan(scans...) != nil || page[id].cost == 0 {
+				return nil
+			}
+			page[id] = mailDisplay{values, page[id].cost}
+		}
+		if pass == 0 {
+			for _, id := range ids {
+				if cost := costs[id]; cost != 0 && page[id].cost == 0 {
+					if cost > min(int64(metadataWorkBytes()), *room) {
+						break
+					}
+					page[id], *room = mailDisplay{cost: uint64(cost)}, *room-cost
+				}
+			}
+			ids = sortedKeys(page)
+		}
+		if rows.Err() != nil || len(page) == 0 {
+			return nil
+		}
+	}
+	return page
+}
+
+func (s *SQLiteStore) mailDisplayColumns(fields []string) []string {
+	columns := make([]string, len(fields))
+	for index, field := range fields {
+		columns[index] = "COALESCE(" + s.jsonText("data", field) + ",'')"
+	}
+	return columns
+}
+
+func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *ResourceRead, workspace, table, where, id string, fields []string, page map[string]mailDisplay) ([]string, error) {
+	if row := page[id]; row.values != nil {
+		return row.values, owner.reserve(ctx, row.cost)
+	}
+	filter, args := s.deliveryOwnerFilter(ctx, workspace, []any{workspace, id})
+	from := " FROM " + table + " WHERE " + where + filter
+	snapshot, _ := ctx.Value(workspaceReadKey{}).(workspaceRead)
+	reader := snapshot.reader
+	if snapshot.database != s.db || reader == nil {
 		tx, err := s.db.BeginTx(ctx, metadataReadOptions(s.dialect))
 		if err != nil {
 			return nil, err
@@ -315,12 +419,9 @@ func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *Resourc
 		defer tx.Rollback()
 		reader = tx
 	}
-	columns := make([]string, len(fields))
-	for index, field := range fields {
-		columns[index] = "COALESCE(" + s.jsonText("data", field) + ",'')"
-	}
+	columns := s.mailDisplayColumns(fields)
 	var size int64
-	if err := reader.QueryRowContext(ctx, "SELECT "+s.visibilityLength(columns...)+" FROM "+table+" WHERE "+where, args...).Scan(&size); err != nil {
+	if err := reader.QueryRowContext(ctx, "SELECT "+s.visibilityLength(columns...)+from, args...).Scan(&size); err != nil {
 		return nil, err
 	}
 	if size < 0 || size > (int64(metadataWorkBytes())-8192)/32 {
@@ -333,7 +434,7 @@ func (s *SQLiteStore) deliveryDisplayColumns(ctx context.Context, owner *Resourc
 	for index := range result {
 		scans[index] = &result[index]
 	}
-	err := reader.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+table+" WHERE "+where, args...).Scan(scans...)
+	err := reader.QueryRowContext(ctx, "SELECT "+strings.Join(columns, ",")+from, args...).Scan(scans...)
 	return result, err
 }
 

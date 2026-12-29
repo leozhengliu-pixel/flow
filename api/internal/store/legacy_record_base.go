@@ -25,6 +25,7 @@ type legacyRecordBase struct {
 	issueStamp      copyStamp
 	lastNumber      int
 	checkNumber     bool
+	checkedCycles   map[string]bool
 	lockedTx        *sqlTx
 	lockedWorkspace string
 	lockedTarget    *metadataLogicalSource
@@ -45,7 +46,7 @@ func (s *SQLiteStore) newLegacyRecordBase(ctx context.Context, installed *metada
 		return nil, ErrBoundedMetadataCoverage
 	}
 	ctx = metadataLogicalSourceScratchContext(metadataLogicalUnpinnedContext(ctx), installed)
-	base := &legacyRecordBase{store: s, owner: &ResourceRead{store: s}, loaded: map[string]bool{}}
+	base := &legacyRecordBase{store: s, owner: &ResourceRead{store: s}, loaded: map[string]bool{}, checkedCycles: map[string]bool{}}
 	defer func() {
 		if err != nil {
 			base.Close()
@@ -96,7 +97,7 @@ func (b *legacyRecordBase) Close() {
 		b.owner.Close()
 		b.owner = nil
 	}
-	b.loaded = nil
+	b.loaded, b.checkedCycles = nil, nil
 	b.lockedTx, b.lockedTarget, b.lockedWorkspace = nil, nil, ""
 }
 

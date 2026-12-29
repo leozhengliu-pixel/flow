@@ -120,9 +120,10 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   // Older servers put the prompt directly in the claim, without a run descriptor.
   const inline = !payload.chat && !payload.thread && !payload.loop && typeof payload.prompt === 'string' && payload.prompt.trim()
   const ready = flowRun ? flowRun.resume || details?.context?.messages?.length : inline && (details || refusal === 404)
+  const startError = 'The agent could not start the run. Please try again.'
   if (details?.failure || !token || !ready || performance.now() >= deadline) {
     if (requestError) log(`${run.id} ${token ? 'payload' : 'token'} failed${errorDetail(requestError).replace(/[\r\n]+/g, ' ')}`)
-    const fallback = token ? 'The agent could not read the run instructions. Please try again.' : 'The agent could not start the run. Please try again.'
+    const fallback = token ? 'The agent could not read the run instructions. Please try again.' : startError
     const error = token && refusal === 403
       ? 'The agent no longer has access to this session.'
       : details?.failure?.slice(0, 2000) || fallback
@@ -182,7 +183,7 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
   }
   let finishRound = 0
   let unconfirmedRound: number | undefined
-  session = worker.session({
+  const startSession = () => worker.session({
     sessionId: run.sessionId,
     flowToken: token,
     chat: Boolean(chat),
@@ -215,6 +216,11 @@ async function execute(run: AgentRun, lastBeat: number, leaseMs = 60_000) {
     ...(loop ? { allTools: true, serialCalls: true, stopAtTools: ['finish_run'], elicitations: undefined, inspectLoopAttachments: true } : {}),
     hostedWebSearch: Boolean(chat?.hostedWebSearch ?? thread?.hostedWebSearch),
   })
+  try {
+    session = startSession()
+  } catch {
+    return complete('failed', { error: startError })
+  }
   sessions.set(run.id, { stop })
   cancels.started()
   const loseLease = () => { lost = true; abandon() }

@@ -178,6 +178,9 @@ type sqlTx struct {
 	revocations         []domain.WebhookDelivery
 	issueInbox          *recordBase
 	deletedParents      map[string]bool
+	rolloverAdded       []domain.Cycle
+	rolloverWorkspace   string
+	rolloverField       []string // Sorted keys from the full field lock before an epoch check.
 	inboxReads          map[contentRecordKey]inboxRead
 	// issueCounts: the issue counter deltas and revisions this transaction
 	// applies when it commits (issue_stats.go).
@@ -230,6 +233,12 @@ type sqlTx struct {
 	audit                  *auditCollector
 	journalToken           string
 	batchIssueJournal      bool
+	batchImportJournal     bool
+	indexRollover          func()
+	releaseRollover        func()
+	rolloverActivities     map[string]string
+	rolloverStored         map[contentRecordKey]bool
+	importPacket           int
 	journalRepair          bool
 	journalBudget          *recordJournalBudgetState
 	journalFinal           bool

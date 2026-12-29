@@ -103,27 +103,38 @@ func TestSCIMDirectoryWritePages(t *testing.T) {
 			if _, err := f.PatchSCIMGroupMembers(ctx, ws, group, []string{users[0], "missing"}, nil); !errors.Is(err, ErrSCIMMemberNotFound) {
 				t.Fatalf("unknown addition: %v", err)
 			}
-			// Add, remove, then add in key order, regardless of request order.
-			var writes []string
+			// After locking, the lowest changed ID selects the first operation.
+			// Each operation writes one page in key order for this edit.
+			type membershipPage struct {
+				operation string
+				ids       []string
+			}
+			var writes []membershipPage
 			mixed := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
+				var page membershipPage
 				switch {
 				case strings.HasPrefix(q, "INSERT INTO scim_group_memberships"):
+					page.operation = "add"
 					args = args[3:]
 				case strings.HasPrefix(q, "DELETE FROM scim_group_memberships"):
+					page.operation = "remove"
 					args = args[2:]
 				default:
 					return
 				}
 				for _, arg := range args {
-					writes = append(writes, arg.(string))
+					page.ids = append(page.ids, arg.(string))
 				}
+				writes = append(writes, page)
 			})
 			_, diff, err := f.EditSCIMGroup(mixed, ws, group, SCIMGroupMemberEdit{
 				Add:    []string{users[5], users[4], users[1], users[0], users[0]},
 				Remove: []string{"missing", users[3], users[2], users[3]},
 			})
-			if err != nil || !slices.Equal(writes, users[:6]) || !slices.Equal(diff.Removed, users[2:4]) || !slices.Equal(diff.Added, []string{users[0], users[1], users[4], users[5]}) {
-				t.Fatalf("mixed writes %v: %+v %v", writes, diff, err)
+			added, removed := []string{users[0], users[1], users[4], users[5]}, users[2:4]
+			want := []membershipPage{{"add", added}, {"remove", removed}}
+			if err != nil || !reflect.DeepEqual(writes, want) || !slices.Equal(diff.Removed, removed) || !slices.Equal(diff.Added, added) {
+				t.Fatalf("mixed writes %v, want %v: %+v %v", writes, want, diff, err)
 			}
 		})
 	}

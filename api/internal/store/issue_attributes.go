@@ -534,6 +534,46 @@ func (s *SQLiteStore) MarkAgentSessionsMerged(ctx context.Context, workspace str
 			return err
 		}
 	}
+	return s.markMergedTasks(ctx, workspace, sessions, at)
+}
+
+// Store the original session IDs privately with the delivery, including
+// its creation time so a reused delivery ID has a distinct receipt.
+const reviewMergeNamespace = "review-merge"
+
+func (p *PostCommitPlan) StageReviewMerge(data *domain.Bootstrap, review domain.CodeReview, delivery domain.ReviewEvent, replay bool) {
+	if !replay {
+		linked := make(map[string]bool, len(review.IssueIDs))
+		for _, id := range review.IssueIDs {
+			linked[id] = true
+		}
+		for _, issue := range data.Issues {
+			if issue.AgentSessionID != "" && linked[issue.ID] {
+				p.reviewMergeIDs = append(p.reviewMergeIDs, issue.AgentSessionID)
+			}
+		}
+	}
+	if replay || len(p.reviewMergeIDs) != 0 {
+		p.reviewMergeAt = delivery.CreatedAt
+		p.reviewMergeKey = unitDigest(data.Workspace.ID, review.ID, delivery.ID, formatStoredTime(delivery.CreatedAt))
+	}
+}
+
+func (s *SQLiteStore) ApplyReviewMerge(ctx context.Context, workspace string, plan *PostCommitPlan) error {
+	ids := plan.reviewMergeIDs
+	if plan.reviewMergeKey != "" && len(ids) == 0 {
+		raw, found, err := s.AgentRunKey(ctx, reviewMergeNamespace, plan.reviewMergeKey)
+		if err != nil || !found {
+			return err
+		}
+		if err := json.Unmarshal(raw, &ids); err != nil {
+			return err
+		}
+	}
+	return s.markMergedTasks(ctx, workspace, ids, plan.reviewMergeAt)
+}
+
+func (s *SQLiteStore) markMergedTasks(ctx context.Context, workspace string, sessions []string, at time.Time) error {
 	stamp := formatStoredTime(at)
 	for _, id := range sessions {
 		if _, err := s.db.ExecContext(ctx, `UPDATE application_agent_tasks SET merged_at=? WHERE workspace_key=? AND id=? AND merged_at=''`, stamp, workspace, id); err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,45 @@ func selectionFixture(t *testing.T) parentRelationFixture {
 	repo := openScaleServerTestStore(t, platformDatabaseFixtureScaleDatabaseConfig(t))
 	f := resourceAccessScaleFixture(t, repo)
 	return parentRelationFixture{initiativeLinkFixture: initiativeLinkFixture{scalePlatformFixture: f, key: f.data.Workspace.URLKey, public: f.data.Teams[0].ID}}
+}
+
+func TestIssueDeleteCanceledBeforeCommit(t *testing.T) {
+	f := selectionFixture(t)
+	parent := f.issue(t, f.admin, "Parent", nil)
+	child := f.issue(t, f.admin, "Child", map[string]any{"parentId": parent})
+	read := func(id string) domain.Issue {
+		t.Helper()
+		issue, err := f.repository.IssueRecord(t.Context(), f.key, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issue
+	}
+	before := []domain.Issue{read(parent), read(child)}
+	head := issueGoldenHead(t, f.repository, f.key)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f.repository.SetWriteCommitForTesting(t, true, func() error {
+		cancel()
+		return fmt.Errorf("scoped image metadata: %w", ctx.Err())
+	}, nil, false)
+	r := scaleSmallReadRequest(f.scalePlatformFixture, "/api/issue-records/"+parent).WithContext(ctx)
+	r.Method = http.MethodDelete
+	w := httptest.NewRecorder()
+	logs := captureServerLogs(t)
+	f.host.Config.Handler.ServeHTTP(w, r)
+	if ctx.Err() != context.Canceled {
+		t.Fatal("delete did not reach the pre-commit hook")
+	}
+	if !reflect.DeepEqual(before, []domain.Issue{read(parent), read(child)}) || issueGoldenHead(t, f.repository, f.key) != head {
+		t.Error("canceled delete changed the family or event stream")
+	}
+	if w.Code != http.StatusRequestTimeout || decodeErrorBody(t, w)["error"] != "Request canceled" {
+		t.Errorf("delete returned %d: %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(logs.String(), "internal error response") {
+		t.Error("canceled delete logged an internal error")
+	}
 }
 
 func TestIssueDeleteSelectionAtomic(t *testing.T) {

@@ -406,10 +406,15 @@ func issueGrantPredicate(query IssueRecordQuery) (string, []any) {
 // A point read can walk up from its candidates and probe grants by issue ID.
 // Collection reads walk down from grants to avoid visiting every candidate.
 func issuePointAccessCTE(query IssueRecordQuery, ids []string) (string, []any) {
+	point, args := bindList("i.id", ids)
+	return issueSelectedAccessCTE(query, point, args)
+}
+
+func issueSelectedAccessCTE(query IssueRecordQuery, point string, pointArgs []any) (string, []any) {
 	if query.Access == nil || query.Access.Admin {
 		return "", nil
 	}
-	prefix, args := issueAncestorsCTE(query.Workspace, ids)
+	prefix, args := issueSelectedAncestorsCTE(query.Workspace, point, pointArgs)
 	grant, grantArgs := issueGrantPredicate(query)
 	return prefix + `, shared_issues(id) AS (
 	 SELECT DISTINCT a.target_id FROM issue_ancestors a CROSS JOIN issue_permission_records p
@@ -419,6 +424,10 @@ func issuePointAccessCTE(query IssueRecordQuery, ids []string) (string, []any) {
 
 func issueAncestorsCTE(workspace string, ids []string) (string, []any) {
 	point, pointArgs := bindList("i.id", ids)
+	return issueSelectedAncestorsCTE(workspace, point, pointArgs)
+}
+
+func issueSelectedAncestorsCTE(workspace, point string, pointArgs []any) (string, []any) {
 	prefix := `WITH RECURSIVE issue_ancestors(target_id,id) AS (
 	 SELECT i.id,i.id FROM issue_records i WHERE i.workspace_key=? AND ` + point + `
 	 UNION SELECT a.target_id,i.parent_id FROM issue_ancestors a CROSS JOIN issue_records i

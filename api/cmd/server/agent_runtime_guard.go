@@ -417,7 +417,7 @@ func (s *server) workerRunFinish(r *http.Request, run store.AgentRun, state *wor
 	transfer := func(reason, text string) (string, bool) {
 		appendActivity := func(activity domain.AgentActivity) error {
 			activity.ActorID = task.AppUserID
-			next, err := appendBuiltinActivity(ctx, s.store, task, activity)
+			next, err := appendBuiltinActivityForRun(ctx, s.store, task, activity, &run)
 			if err == nil {
 				task = next
 			}

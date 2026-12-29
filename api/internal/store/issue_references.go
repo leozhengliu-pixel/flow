@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -231,9 +233,19 @@ func refreshDisplayReferences(data *domain.Bootstrap) {
 }
 
 func refreshIssueReferences(data *domain.Bootstrap) {
+	refreshIssueReferencesWithBase(data, nil)
+}
+
+func refreshIssueReferencesWithBase(data *domain.Bootstrap, base *recordBase) {
 	refs := newIssueReferences(*data)
 	for i, issue := range data.Issues {
 		data.Issues[i] = refs.resolve(issue)
+		if base != nil && issue.State.Type != data.Issues[i].State.Type {
+			base.checkReferences = false
+		}
+	}
+	if base != nil {
+		base.resolvedIssues = base.checkReferences
 	}
 }
 
@@ -247,6 +259,10 @@ func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
 type issueMilestoneNamesKey struct{}
 
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
+	return s.resolveIssueReferencesWithin(ctx, workspace, issues, 0)
+}
+
+func (s *SQLiteStore) resolveIssueReferencesWithin(ctx context.Context, workspace string, issues []domain.Issue, maxBytes int) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -273,7 +289,7 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 			ids = append(ids, label.ID)
 		}
 	}
-	refs, err := s.readIssueReferences(ctx, workspace, ids)
+	refs, err := s.readIssueReferencesWithin(ctx, workspace, ids, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -286,40 +302,164 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 	return nil
 }
 
+// Drop large, unused values without rebuilding the object from JSON paths.
+// The original spelling, order and types of display fields matter to Unmarshal,
+// including repeated keys and nulls. Keep malformed input for the same decoder.
+func issueReferenceProjection(dialect string, milestones bool) string {
+	fields := "'users','projects'"
+	if milestones {
+		fields = "'users'"
+	}
+	size := metadataByteLength(dialect, "data")
+	guard := "CASE WHEN field IN (" + fields + ") AND " + size + " BETWEEN 4097 AND " + strconv.Itoa(MetadataRecordPageMaxBytes-metadataPageOverhead) + " THEN "
+	switch dialect {
+	case "mysql":
+		// JSON_REMOVE normalizes duplicate keys. Splice out a string only
+		// up to a plain closing quote, leaving escaped descriptions intact.
+		const key = `IF(field='projects','"description":"','"profile":"')`
+		start := "(LOCATE(" + key + ",data)+LENGTH(" + key + "))"
+		end := `LOCATE('"',data,` + start + ")"
+		return guard + `CASE WHEN LOCATE(` + key + `,data)>0 AND LOCATE(X'00',data)=0
+			AND CAST(CONVERT(data USING utf8mb4) AS BINARY)=data AND JSON_VALID(CONVERT(data USING utf8mb4))
+			THEN CASE WHEN SUBSTR(data,` + end + `-1,1)<>X'5C'
+				THEN INSERT(data,` + start + "," + end + "-" + start + ",'') END END END"
+	default:
+		// Keep duplicate members in document order. For non-string display
+		// values let Go report the original type (including booleans).
+		return guard + `CASE WHEN instr(CAST(data AS BLOB),x'00')=0 AND instr(CAST(data AS BLOB),x'5C75')=0
+			AND substr(CAST(data AS BLOB),1,3)<>x'EFBBBF' AND json_valid(CAST(data AS TEXT)) THEN
+			CASE WHEN field='users' THEN ` + recordWithoutFieldsSQL(dialect, []string{"profile", "bio"}) + `
+			WHEN json_type(CAST(data AS TEXT))='object' THEN (
+				SELECT CAST(json_group_object(j.key,j.value ORDER BY j.id) AS BLOB)
+				FROM json_each(CAST(data AS TEXT)) j WHERE lower(j.key) IN ('id','name','icon','color')
+				HAVING count(*)=count(CASE WHEN j.type IN ('text','null') THEN 1 END)
+			) END END END`
+	}
+}
+
+// Keep the first occurrence of each reference in request order. A nil
+// set preserves repeated labels, with a separate charge for each occurrence.
+func referencePages(ids []string, seen map[string]bool, limit int, separateNUL bool) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		var page []string
+		size := 0
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			if seen != nil {
+				seen[id] = true
+			}
+			// Detail reads need the requested spelling even when PostgreSQL
+			// strips NUL on binding. Oversized keys also stay point reads.
+			point := len(id) > 16<<10 || separateNUL && strings.IndexByte(id, 0) >= 0
+			if len(page) > 0 && (point || len(page) == limit || size+len(id) > 16<<10 || seen == nil && slices.Contains(page, id)) {
+				if !yield(page) {
+					return
+				}
+				page, size = nil, 0
+			}
+			if point {
+				if !yield([]string{id}) {
+					return
+				}
+				continue
+			}
+			page = append(page, id)
+			size += len(id)
+		}
+		if len(page) > 0 {
+			yield(page)
+		}
+	}
+}
+
+func (s *SQLiteStore) visitReferenceRows(ctx context.Context, query string, args []any, visit func(*sql.Rows) error) error {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// Build the window around the shared metadata selection for the current allowance.
+func issueReferenceWindow(dialect string, milestones bool, pageBytes int) (prefix, suffix string) {
+	length := metadataByteLength(dialect, "data")
+	limit := strconv.Itoa(pageBytes)
+	if dialect == "postgres" {
+		// Sorting keys and lengths and fetching the rows that fit costs less
+		// than scanning wide project descriptions with a regular expression.
+		prefix = `SELECT p.field,p.record_key,p.size_bytes,m.data FROM (
+			SELECT workspace_key,field,record_key,` + length + ` AS size_bytes,
+			SUM(` + length + `) OVER (ORDER BY ` + length + `,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			`
+		suffix = `
+		) p LEFT JOIN workspace_metadata_records m ON p.page_bytes<=` + limit + `
+			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`
+		return prefix, suffix
+	}
+	projection := issueReferenceProjection(dialect, milestones)
+	projected := metadataByteLength(dialect, "projected")
+	barrier := ""
+	if dialect == "sqlite" {
+		barrier = " LIMIT -1 OFFSET 0"
+	}
+	// Order by original size and charge projected bytes. Rebuild wide
+	// projections only on the accepted side of the join, in this snapshot.
+	prefix = `SELECT p.kind,p.record_key,p.size_bytes,
+			CASE WHEN p.page_bytes<=` + limit + ` THEN
+				CASE WHEN p.projected_bytes IS NULL THEN m.data ELSE COALESCE(p.small,` + projection + `) END END FROM (
+			SELECT /*+ NO_MERGE(r) */ r.*,SUM(COALESCE(projected_bytes,size_bytes)) OVER
+				(ORDER BY size_bytes,kind,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
+			FROM (SELECT /*+ NO_MERGE(v) */ workspace_key,field AS kind,record_key,size_bytes,` + projected + ` AS projected_bytes,
+				CASE WHEN ` + projected + `<=` + strconv.Itoa(metadataSummaryMaxBytes) + ` THEN projected END AS small
+				FROM (SELECT workspace_key,field,record_key,` + length + ` AS size_bytes,` + projection + ` AS projected
+					`
+	suffix = barrier + `
+				) v` + barrier + `
+			) r
+		) p LEFT JOIN workspace_metadata_records m ON p.small IS NULL AND p.page_bytes<=` + limit + `
+			AND m.workspace_key=p.workspace_key AND m.field=p.kind AND m.record_key=p.record_key`
+	return prefix, suffix
+}
+
 // Validators may call queries while holding the workspace mutation lock.
 // Resolve references through bounded SQL reads rather than reacquiring that lock.
 func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
+	return s.readIssueReferencesWithin(ctx, workspace, ids, 0)
+}
+
+func (s *SQLiteStore) readIssueReferencesWithin(ctx context.Context, workspace string, ids []string, maxBytes int) (issueReferences, error) {
 	refs := newIssueReferences(domain.Bootstrap{})
-	seen := map[string]bool{}
-	unique := []string{}
-	for _, id := range ids {
-		if id != "" && !seen[id] {
-			unique = append(unique, id)
-			seen[id] = true
-		}
-	}
+	used := 0
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
-	length := metadataByteLength(s.dialect, "data")
+	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0, budget)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
-		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
-		// Sort only keys and lengths. Join the smallest rows that fit, even
-		// when a key belongs to more than one collection.
-		rows, err := s.db.QueryContext(ctx, `SELECT p.field,p.record_key,p.size_bytes,m.data FROM (
-			SELECT workspace_key,field,record_key,`+length+` AS size_bytes,
-			SUM(`+length+`) OVER (ORDER BY `+length+`,field,record_key ROWS UNBOUNDED PRECEDING) AS page_bytes
-			FROM workspace_metadata_records WHERE workspace_key=? AND (`+where+`)`+filter+`
-		) p LEFT JOIN workspace_metadata_records m ON p.page_bytes<=`+strconv.Itoa(budget)+`
-			AND m.workspace_key=p.workspace_key AND m.field=p.field AND m.record_key=p.record_key`, args...)
-		if err != nil {
-			return err
+		if maxBytes > 0 && maxBytes-used < budget {
+			prefix, suffix = issueReferenceWindow(s.dialect, len(names) > 0, maxBytes-used)
 		}
-		defer rows.Close()
-		for rows.Next() {
+		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
+		query := prefix + "FROM workspace_metadata_records WHERE workspace_key=? AND (" + where + ")" + filter + suffix
+		return s.visitReferenceRows(ctx, query, args, func(rows *sql.Rows) error {
 			var row issueCandidateReferenceRow
 			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
 				return err
+			}
+			// A limited group shares one allowance across all pages. An
+			// omitted row already exceeded the SQL window for this page.
+			if maxBytes > 0 {
+				if row.raw == nil || len(row.raw) > maxBytes-used {
+					return ErrMetadataPageBudget
+				}
+				used += len(row.raw)
 			}
 			if row.raw == nil {
 				pending = append(pending, row)
@@ -328,10 +468,10 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			}); err != nil {
 				return err
 			}
-		}
-		return rows.Err()
+			return nil
+		})
 	}
-	for ids := range slices.Chunk(unique, MetadataRecordBatchMaxKeys) {
+	for ids := range referencePages(ids, map[string]bool{"": true}, MetadataRecordBatchMaxKeys, false) {
 		where, args := bindList("record_key", ids)
 		if err := read("field IN ('teams','states','users','labels','projects') AND "+where, args); err != nil {
 			return refs, err

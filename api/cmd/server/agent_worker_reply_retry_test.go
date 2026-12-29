@@ -1,12 +1,17 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -66,6 +71,385 @@ func TestWorkerChatReadRefusals(t *testing.T) {
 	for _, err := range []error{errAgentLiveSkip, store.ErrAuthForbidden} {
 		if writeWorkerChatUnavailable(httptest.NewRecorder(), err) {
 			t.Errorf("retrying %v", err)
+		}
+	}
+}
+
+func TestWorkerChatCardWithoutFinalText(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		run := claimedWorkerChat(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		change := domain.AgentChange{Action: "created", EntityType: "issue", EntityID: "saved", Undoable: true}
+		seq, err := repo.AppendAgentRunChange(ctx, run, "save_issue", nil, change)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.call(t, run, "/activities", map[string]any{"seq": 1, "type": "action.result", "callId": "save",
+			"content": map[string]string{"action": "save_issue", "result": "saved"}, "change": newAgentRunChangeRef(run.ID, seq, change)}, http.StatusOK)
+		result := h.call(t, run, "/complete", map[string]string{"status": "done"}, http.StatusOK)
+		if result["status"] != store.AgentRunDone {
+			t.Errorf("card-only run status=%v", result["status"])
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Content != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCompleted || msg.Outcome.Reason != agentReasonNoReplyText || len(agentChangeParts(msg)) != 1 {
+			t.Fatalf("card-only reply outcome=%+v changes=%d", msg.Outcome, len(agentChangeParts(msg)))
+		}
+	}
+}
+
+func TestWorkerChatAnsweredElicitationWithoutText(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		reply, err := s.workerChatReplyFor(ctx, run, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ended, err := reply.update(ctx, false, func(d *workerChatDraft) {
+			d.foldNarration()
+			d.changed = true
+		}); err != nil || ended {
+			t.Fatal("prepare reply", err)
+		}
+		part := domain.AgentMessagePart{ID: "question", Type: "elicitation", Status: "completed", Elicitation: &domain.AgentElicitation{ID: "question", Action: "accept"}}
+		s.workerChatElicitationPart(ctx, run, part, "elicitation.resolved")
+		postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunDone {
+			t.Errorf("run status=%s err=%v", current.Status, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCompleted || len(msg.Parts) != 2 || msg.Parts[1].Elicitation == nil {
+			t.Fatalf("answered question outcome=%+v parts=%d", msg.Outcome, len(msg.Parts))
+		}
+	}
+}
+
+func TestWorkerChatMissingFinalResponse(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		// The text before the call is narration. The reply still needs its answer.
+		reply, err := s.workerChatReplyFor(ctx, run, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ended, err := reply.update(ctx, false, func(d *workerChatDraft) {
+			d.foldNarration()
+			d.changed = true
+		}); err != nil || ended {
+			t.Fatal("prepare reply", err)
+		}
+		restore := s.store.SetMetadataWorkLimitForTesting(1)
+		defer restore()
+		for range 4 {
+			postWorkerAnswer(t, s, run, info, false, http.StatusServiceUnavailable)
+		}
+		restore()
+		postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+		current, err := repo.AgentRun(ctx, run.ID)
+		if err != nil || current.Status != store.AgentRunFailed {
+			t.Errorf("run status=%s err=%v", current.Status, err)
+		}
+		read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer read.Close()
+		msg := lastAgentMessage(read.Session)
+		if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeFailed || len(msg.Parts) != 2 ||
+			msg.Parts[0].Text != "Hello" || msg.Parts[1].Type != "error" || msg.Parts[1].Text == "" {
+			t.Fatalf("reply status=%s outcome=%+v parts=%+v", msg.Status, msg.Outcome, msg.Parts)
+		}
+	}
+}
+
+func TestWorkerChatStopDuringResponseResolution(t *testing.T) {
+	db, h, data := workerReadDatabase(t)
+	ctx, owner := t.Context(), data.Viewer.ID
+	for _, repeated := range []bool{false, true} {
+		s, run, info := boundedWorkerReply(t, h, db.key, owner)
+		if repeated {
+			// Replay the answer already stored for this sequence.
+			raw := []byte(`{"type":"response","end":"complete","answer":"Ready."}`)
+			if fresh, err := db.repo.SaveAgentRunActivity(ctx, run, run.Attempts, 1, raw); err != nil || !fresh {
+				t.Fatal("save response", fresh, err)
+			}
+		}
+		// Admission read the active attempt. Stop commits before resolve reads it again.
+		if stopped, err := db.repo.CancelAgentRun(ctx, run.ID); err != nil || !stopped.CancelRequested || run.CancelRequested {
+			t.Fatal("stop", err)
+		}
+		events, unsubscribe := workerChatSubscribe(info.MessageID)
+		defer unsubscribe()
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.postWorkerChatActivity(w, r, run, info)
+		})
+		post := runtimeCall{method: http.MethodPost, path: "/activities", body: workerChatActivity{Seq: 1, Type: "response", Body: "Ready."}}
+		for range 2 {
+			if result := runtimeJSON[map[string]any](t, handler, post, http.StatusOK); result["settled"] != true {
+				t.Fatalf("repeated=%t: expected the final post to settle the reply", repeated)
+			}
+		}
+		read, err := db.repo.ReadAgentConversation(ctx, db.key, owner, run.SessionID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := lastAgentMessage(read.Session)
+		read.Close()
+		if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || msg.Content != "Hello" {
+			t.Fatalf("repeated=%t: status=%q outcome=%+v text=%q", repeated, msg.Status, msg.Outcome, msg.Content)
+		}
+		if len(events) != 1 || (<-events).Type != workerChatSettledEvent {
+			t.Fatal("expected one settlement notification")
+		}
+		var completed int
+		query := pinnedRequestRebind(db.config.Driver, "SELECT COUNT(*) FROM domain_events WHERE aggregate_id=? AND event_type='agent.message_completed'")
+		if err := db.reader.QueryRowContext(ctx, query, run.SessionID).Scan(&completed); err != nil || completed != 1 {
+			t.Fatalf("completion events=%d err=%v", completed, err)
+		}
+	}
+}
+
+func TestWorkerChatStopDuringCompletion(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, kind := range []string{"response", "error", "no post"} {
+			s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			if kind != "no post" {
+				raw, err := json.Marshal(workerChatStoredActivity{workerChatActivity: workerChatActivity{Seq: 2, Type: kind, Body: "Late."}, Answer: "Late."})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fresh, err := repo.SaveAgentRunActivity(ctx, run, run.Attempts, 2, raw); err != nil || !fresh {
+					t.Fatal("save activity", fresh, err)
+				}
+			}
+			// Completion has already read the claim, but the reply is still open.
+			if stopped, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !stopped.CancelRequested {
+				t.Fatal("stop", err)
+			}
+			postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+			current, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || current.Status != store.AgentRunCanceled || current.Error != "" {
+				t.Errorf("%s: run status=%s error=%q err=%v", kind, current.Status, current.Error, err)
+			}
+			read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := lastAgentMessage(read.Session)
+			read.Close()
+			if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || msg.Content != "Hello" {
+				t.Errorf("%s: status=%s outcome=%+v text=%q", kind, msg.Status, msg.Outcome, msg.Content)
+			}
+		}
+	}
+}
+
+func TestWorkerChatGapAfterRunCommit(t *testing.T) {
+	for _, bounded := range []bool{false, true} {
+		for _, outcome := range []string{"done", "stop", "stop with lost reply commit"} {
+			t.Run(fmt.Sprintf("bounded=%t/%s", bounded, outcome), func(t *testing.T) {
+				db, h, data := workerReadDatabase(t)
+				ctx, owner := t.Context(), data.Viewer.ID
+				s, run, info := boundedWorkerReply(t, h, db.key, owner)
+				// Run the timer callback explicitly after the run commits.
+				<-s.backgroundWork().stop()
+				delayed, err := s.workerChatReplyFor(ctx, run, info)
+				if err != nil {
+					t.Fatal(err)
+				}
+				save := func(seq int64, raw string) {
+					t.Helper()
+					if fresh, err := db.repo.SaveAgentRunActivity(ctx, run, run.Attempts, seq, []byte(raw)); err != nil || !fresh {
+						t.Fatalf("post %d: fresh=%t err=%v", seq, fresh, err)
+					}
+				}
+				save(1, `{"type":"action.result","callId":"lookup","content":{"action":"get_issue","result":"found"}}`)
+				save(2, `{"type":"text.delta","body":"In progress."}`)
+				save(4, `{"type":"response","end":"complete","answer":"Ready."}`)
+				var statements, runReads atomic.Int64
+				counted := store.WithSQLStatementObserver(ctx, func(q string) {
+					statements.Add(1)
+					if strings.Contains(q, "FROM agent_runs ") {
+						runReads.Add(1)
+					}
+				})
+				update := func(event string) (finished bool, err error) {
+					if bounded {
+						return delayed.update(counted, false, nil)
+					}
+					// Exercise the same save on the legacy session writer.
+					err = s.store.WithColdMetadataMutation(counted, "server/agent_stream.go:resolveAgentApproval", db.key, event, nil, func(ctx context.Context, facade *store.SQLiteStore) error {
+						local := *delayed
+						local.s = &server{store: facade}
+						<-local.s.backgroundWork().stop()
+						var saveErr error
+						finished, saveErr = local.update(ctx, false, nil)
+						return saveErr
+					})
+					return finished, err
+				}
+				if finished, err := update("agent.message_updated"); err != nil || finished {
+					t.Fatalf("streaming save: finished=%t err=%v", finished, err)
+				}
+				t.Logf("streaming save: %d statements, %d run reads", statements.Load(), runReads.Load())
+				if statements.Load() == 0 || runReads.Load() != 0 {
+					t.Fatal("expected a streaming save without a run lookup")
+				}
+				result := store.AgentRunResult{Attempt: run.Attempts, Status: store.AgentRunDone}
+				reply, err := s.workerChatReplyForResult(ctx, run, info, &result)
+				if err != nil || reply == nil || result.Status != store.AgentRunDone {
+					t.Fatalf("completion preview: %s %v", result.Status, err)
+				}
+				result.ChatReplyOpen = true
+				wantRun, wantReply, wantText := store.AgentRunDone, agentOutcomeCompleted, "Ready."
+				if outcome != "done" {
+					wantRun, wantReply, wantText = store.AgentRunCanceled, agentOutcomeCanceled, "In progress."
+					if stopped, err := db.repo.CancelAgentRun(ctx, run.ID); err != nil || !stopped.CancelRequested {
+						t.Fatal("stop", err)
+					}
+				}
+				metadataReloadSourceExec(t, db, "UPDATE agent_run_activities SET created_at=1 WHERE run_id=? AND seq=4", run.ID)
+				var fired atomic.Bool
+				db.repo.PauseAfterCommitForTesting(t, func(tx *sql.Tx) (bool, error) {
+					var status string
+					err := tx.QueryRowContext(ctx, pinnedRequestRebind(db.config.Driver, "SELECT status FROM agent_runs WHERE id=?"), run.ID).Scan(&status)
+					return status == wantRun, err
+				}, func() {
+					fired.Store(true)
+					finished, err := update("agent.message_completed")
+					if outcome == "done" && (!finished || err != nil) {
+						t.Errorf("delayed save: finished=%t err=%v", finished, err)
+					}
+					if outcome != "done" && (finished || !errors.Is(err, sql.ErrNoRows)) {
+						t.Errorf("expected settlement to own the canceled reply: finished=%t err=%v", finished, err)
+					}
+				})
+				current, err := db.repo.FinishAgentRun(ctx, run.ID, run.LeaseOwner, result, time.Now())
+				if err != nil || current.Status != wantRun || !fired.Load() {
+					t.Fatalf("run=%s callback=%t err=%v", current.Status, fired.Load(), err)
+				}
+				reply.run = current
+				if outcome == "stop with lost reply commit" {
+					t.Run("commit", func(t *testing.T) {
+						var lost atomic.Bool
+						db.repo.SetWriteCommitForTesting(t, true, nil, func(tx *sql.Tx) error {
+							lost.Store(true)
+							return loseUploadReply(tx)
+						}, false)
+						if reply.settle(ctx, current.Status, "") || !lost.Load() {
+							t.Fatal("expected an unconfirmed reply commit")
+						}
+					})
+				} else {
+					reply.settle(ctx, current.Status, "")
+				}
+				readReply := func() domain.AgentMessage {
+					t.Helper()
+					read, err := db.repo.ReadAgentConversation(ctx, db.key, owner, run.SessionID, true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer read.Close()
+					return lastAgentMessage(read.Session)
+				}
+				msg := readReply()
+				if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != wantReply || msg.Content != wantText {
+					t.Fatalf("reply status=%q outcome=%+v text=%q", msg.Status, msg.Outcome, msg.Content)
+				}
+				if len(msg.Parts) < 2 || msg.Parts[1].ToolCall == nil || msg.Parts[1].ToolCall.Status != "completed" || string(msg.Parts[1].ToolCall.Result) != `"found"` {
+					t.Fatal("missing completed tool result")
+				}
+				if runReads.Load() != 1 {
+					t.Errorf("delayed terminal save read the run %d times", runReads.Load())
+				}
+				postWorkerAnswer(t, s, run, info, true, http.StatusConflict)
+				reply.settle(ctx, current.Status, "")
+				after, err := db.repo.AgentRun(ctx, run.ID)
+				if err != nil || !reflect.DeepEqual(after, current) || !reflect.DeepEqual(msg, readReply()) {
+					t.Fatalf("retry changed the run or reply: %v", err)
+				}
+				var events int
+				query := pinnedRequestRebind(db.config.Driver, "SELECT COUNT(*) FROM domain_events WHERE aggregate_id=? AND event_type='agent.message_completed'")
+				if err := db.reader.QueryRowContext(ctx, query, run.SessionID).Scan(&events); err != nil || events != 1 {
+					t.Fatalf("completion events=%d err=%v", events, err)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkerChatTerminalSaveChecksAttempt(t *testing.T) {
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+		reply, err := s.workerChatReplyFor(t.Context(), run, info)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reclaimWorkerLoop(t, repo, run)
+		_, err = reply.update(t.Context(), true, func(d *workerChatDraft) { d.complete("Ready.", 1) })
+		if !errors.Is(err, sql.ErrNoRows) || !s.workerChatStoredReplyStreaming(t.Context(), run.WorkspaceKey, run.SessionID, data.Viewer.ID, info.MessageID) {
+			t.Fatalf("expected the new attempt to retain the open reply: %v", err)
+		}
+	}
+}
+
+func TestWorkerChatStopBeforeResponseRetry(t *testing.T) {
+	ctx := t.Context()
+	for _, repo := range scaleServerTestStores(t) {
+		h, data := workerRunFixture(t, repo)
+		for _, seq := range []int64{1, 2} {
+			s, run, info := boundedWorkerReply(t, h, data.Workspace.URLKey, data.Viewer.ID)
+			<-s.backgroundWork().stop()
+			// With a missing delta the final post is applied at completion.
+			post := func(want int) {
+				t.Helper()
+				input := workerChatActivity{Seq: seq, ActivityID: "end", Type: "response", Body: "Ready."}
+				status, _, _ := runtimeDo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					s.postWorkerChatActivity(w, r, run, info)
+				}), runtimeCall{method: http.MethodPost, path: "/activities", body: input})
+				if status != want {
+					t.Fatalf("post %d: status=%d want=%d", seq, status, want)
+				}
+			}
+			restore := s.store.SetMetadataWorkLimitForTesting(1)
+			post(http.StatusServiceUnavailable)
+			restore()
+			if current, err := repo.CancelAgentRun(ctx, run.ID); err != nil || !current.CancelRequested {
+				t.Fatal("stop", err)
+			}
+			post(http.StatusOK)
+			postWorkerAnswer(t, s, run, info, true, http.StatusOK)
+			current, err := repo.AgentRun(ctx, run.ID)
+			if err != nil || current.Status != store.AgentRunCanceled {
+				t.Errorf("post %d: run status=%s err=%v", seq, current.Status, err)
+			}
+			read, err := repo.ReadAgentConversation(ctx, run.WorkspaceKey, data.Viewer.ID, run.SessionID, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := lastAgentMessage(read.Session)
+			if msg.Status != "" || msg.Outcome == nil || msg.Outcome.Status != agentOutcomeCanceled || msg.Content != "Hello" {
+				t.Errorf("post %d: reply status=%s outcome=%+v text=%q", seq, msg.Status, msg.Outcome, msg.Content)
+			}
+			read.Close()
 		}
 	}
 }

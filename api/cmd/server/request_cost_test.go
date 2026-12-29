@@ -59,7 +59,8 @@ func scaleSQLStatements(t *testing.T, f scalePlatformFixture, path string) (quer
 		mu.Lock()
 		defer mu.Unlock()
 		queries = append(queries, query)
-		if strings.HasPrefix(query, "SELECT team_id,role FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY team_id") || strings.Contains(query, "LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id") {
+		if strings.Contains(query, joinedViewerTeams) || strings.HasPrefix(query, "SELECT team_id,role FROM team_memberships WHERE workspace_id=? AND user_id=? ORDER BY team_id") ||
+			strings.Contains(query, "LEFT JOIN team_memberships t ON t.workspace_id=m.workspace_id AND t.user_id=m.user_id") {
 			resolves++
 		}
 	}))

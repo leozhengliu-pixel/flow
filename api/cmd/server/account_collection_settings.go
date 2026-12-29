@@ -28,21 +28,28 @@ func (s *server) requestAccountSettings(ctx context.Context, workspace, userID s
 // passkeys in source order. A bounded read that fails reports the workspace
 // as missing.
 func (s *server) accountCollections(ctx context.Context, workspace, userID string, passkeys bool) ([]domain.Passkey, domain.UserSettings, bool) {
+	keys, settings, found, _ := s.readAccountCollections(ctx, workspace, userID, passkeys)
+	return keys, settings, found
+}
+
+// readAccountCollections distinguishes a failed read from a missing workspace.
+func (s *server) readAccountCollections(ctx context.Context, workspace, userID string, passkeys bool) ([]domain.Passkey, domain.UserSettings, bool, error) {
 	if !s.store.BoundedMetadataEnabled() {
 		if !passkeys {
 			settings, found := s.store.AccountSettings(workspace, userID)
-			return nil, settings, found
+			return nil, settings, found, nil
 		}
-		return s.store.AccountCollections(workspace, userID)
+		keys, settings, found := s.store.AccountCollections(workspace, userID)
+		return keys, settings, found, nil
 	}
 	read, found, err := s.store.BeginAccountCollectionRead(ctx, workspace, userID, passkeys)
 	if err != nil || !found {
-		return nil, domain.UserSettings{}, false
+		return nil, domain.UserSettings{}, false, err
 	}
 	if !registerRequestReadClose(ctx, read.Close) {
 		defer read.Close()
 	}
-	return read.Passkeys, read.Settings, true
+	return read.Passkeys, read.Settings, true, nil
 }
 
 func (s *server) accountPanel(w http.ResponseWriter, r *http.Request, userID string, passkeys bool) ([]domain.Passkey, domain.UserSettings, bool) {
@@ -57,8 +64,10 @@ func (s *server) accountPanel(w http.ResponseWriter, r *http.Request, userID str
 		}
 		return read.Passkeys, read.Settings, ok
 	}
-	items, settings, ok := s.accountCollections(r.Context(), workspaceKey(r), userID, passkeys)
-	if !ok {
+	items, settings, ok, err := s.readAccountCollections(r.Context(), workspaceKey(r), userID, passkeys)
+	if err != nil {
+		issueRequestAccessError(w, r, err)
+	} else if !ok {
 		writeError(w, http.StatusNotFound, "workspace not found")
 	}
 	return items, settings, ok

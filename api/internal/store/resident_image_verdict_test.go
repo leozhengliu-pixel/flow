@@ -276,6 +276,8 @@ func TestResidentImageSharedBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	unlock = sync.OnceFunc(unlock)
+	defer unlock()
 	before := ResidentImageStatsForTesting()
 	const readers = 8
 	results := make(chan residentVerdictRead, readers)
@@ -288,10 +290,19 @@ func TestResidentImageSharedBuild(t *testing.T) {
 		}()
 	}
 
+	// One reader starts the build and the rest must join it before the
+	// deadline-bound reader can be expected to report a shared build.
+	deadline := time.Now().Add(10 * time.Second)
+	for residentVerdictDelta(before)["sharedBuilds"] < readers-1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("readers did not join the stalled build: %v", residentVerdictDelta(before))
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 	// While the build is stalled: a deadline-bound reader and a reader
 	// with a wait bound fall back to the projection well before their
 	// deadline; a cancelled reader returns its cancellation.
-	time.Sleep(50 * time.Millisecond)
 	bounded, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	got := residentVerdictBootstrap(bounded, view, workspace, user)
 	cancel()

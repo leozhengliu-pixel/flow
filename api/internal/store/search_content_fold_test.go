@@ -403,6 +403,7 @@ var searchFoldWriterInventory = map[string]string{
 	"internal/store/initiative_project_links.go:writeInitiativeProjectLinkSearch":     "binds Go text; the PostgreSQL fold trigger lowers it (UPDATE/INSERT SELECT branch is MySQL)",
 	"internal/store/issue_search_index.go:migrateIssueSearchIndexBounded":             "SQL expression folded by foldSearchContent (and the trigger)",
 	"internal/store/issue_search_index.go:writeIssueSearchIndex":                      "PostgreSQL goes to writeFoldedIssueSearchRows; syncIssueIndexRows serves SQLite and MySQL",
+	"internal/store/metadata_delta.go:repairImportProjectSearch":                      "MySQL only; other databases use the staged writers",
 	"internal/store/metadata_sql_stage_accounting.go:metadataSQLStageLegacySearchSQL": "binds Go text; the PostgreSQL fold trigger lowers it",
 	"internal/store/metadata_sql_stage_accounting.go:statementQuery":                  "staged Go text; the PostgreSQL fold trigger lowers it",
 	"internal/store/search_content_fold.go:writeFoldedIssueSearchRows":                "binds lower(?) and compares with lower() in SQL",

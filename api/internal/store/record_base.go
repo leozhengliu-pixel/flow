@@ -39,6 +39,9 @@ type recordBase struct {
 	issues      map[string]recordFingerprint
 	lastNumber  int
 	checkNumber bool
+	checkCycles bool
+	// Only the ordinary full loader can certify the reference refresh.
+	checkReferences, resolvedIssues bool
 	// content holds the loaded records by kind; a kind missing from it was
 	// not loaded from records.
 	content map[string]map[contentRecordKey]recordFingerprint
@@ -168,6 +171,13 @@ func (s *SQLiteStore) readIssueRecordsWithBase(ctx context.Context, workspace st
 			return nil, err
 		}
 		normalizeIssueRecord(&issue)
+		// The stored encoder removes NUL. Only use reference IDs that
+		// survive that encoding exactly.
+		if base.checkReferences && (id.String != issue.ID || strings.ContainsRune(issue.Team.ID, 0) ||
+			strings.ContainsRune(issue.State.ID, 0) || strings.ContainsRune(issue.State.Type, 0) ||
+			strings.ContainsRune(issue.Creator.ID, 0) || issue.Project != nil && strings.ContainsRune(issue.Project.ID, 0)) {
+			base.checkReferences = false
+		}
 		issues = append(issues, issue)
 		fingerprints[id.String] = recordFingerprint{stored: sha256.Sum256(raw)}
 	}

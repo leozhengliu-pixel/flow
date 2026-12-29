@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -663,8 +664,9 @@ func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
 				var retry store.AgentRun
 				cancelWrites := 0
 				delayed := observeWorkerTool(h, func(q string) {
-					cancel := strings.HasPrefix(q, "UPDATE agent_runs SET") && strings.Contains(q, "cancel_requested")
-					if cancel {
+					// The write marker also reads cancel_requested in its predicate.
+					cancel := strings.HasPrefix(q, "UPDATE agent_runs SET cancel_requested=1,")
+					if strings.HasPrefix(q, "UPDATE agent_runs SET") && strings.Contains(q, "cancel_requested") {
 						cancelWrites++
 					}
 					if retry.ID == "" && (stage == "before count" && strings.Contains(q, " FROM loop_run_records ") || stage == "before cancel" && cancel) {
@@ -680,6 +682,9 @@ func TestWorkerLoopToolBudgetChecksHeldAttempt(t *testing.T) {
 				}
 				if stage == "before count" && (cancelWrites != 0 || !strings.Contains(runToolText(result), "not executed")) {
 					t.Fatal("refused count continued to cancellation")
+				}
+				if stage == "before cancel" && cancelWrites != 1 {
+					t.Fatalf("expected one attempt cancellation, got %d run updates", cancelWrites)
 				}
 				token = h.call(t, retry, "/token", nil, http.StatusCreated)["token"].(string)
 				callRunTool(t, h.handler, token, "list_issues", map[string]any{}, nil)
@@ -766,6 +771,174 @@ func TestWorkerRunChecksClaimAttempt(t *testing.T) {
 		h.call(t, current, "/heartbeat", nil, 200) // Older workers omit the attempt.
 		call("POST", "/complete", current.Attempts, map[string]string{"status": "done"}, 200)
 	}
+}
+
+func TestWorkerThreadOutputReceipt(t *testing.T) {
+	for _, tc := range []struct{ name, key, pause string }{
+		{"interrupted receipt", "progress", ""},
+		{"concurrent before session read", "progress", "archived_by FROM application_agent_tasks"},
+		{"concurrent after session read", "progress", "lease_until FROM application_agent_tasks"},
+		{"unkeyed", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, handler, run, task := workerRunReadFixture(t)
+			input := map[string]string{"type": "output", "body": "Work in progress"}
+			if tc.key != "" {
+				input["activityId"] = tc.key
+			}
+			call := runtimeCall{method: "POST", path: "/internal/agent-runtime/runs/" + run.ID + "/activities",
+				worker: run.LeaseOwner, bearer: testWorkerSecret, body: input}
+			type reply struct {
+				status int
+				body   []byte
+			}
+			post := func(observe func(string)) reply {
+				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(w, r.WithContext(store.WithSQLStatementObserver(r.Context(), observe)))
+				})
+				status, body, _ := runtimeDo(t, h, call)
+				return reply{status, body}
+			}
+			other, resume := make(chan reply, 1), make(chan struct{})
+			if tc.pause != "" {
+				// Both requests miss the receipt. Pause outside any transaction
+				// so the second can commit even on a single SQLite connection.
+				ready := make(chan struct{})
+				go func() {
+					paused := false
+					other <- post(func(q string) {
+						if !paused && strings.Contains(q, tc.pause) {
+							paused = true
+							close(ready)
+							<-resume
+						}
+					})
+				}()
+				select {
+				case <-ready:
+				case early := <-other:
+					t.Fatalf("session read missing, status=%d", early.status)
+				}
+			} else if tc.key != "" {
+				fault := refuseWorkerRead(t, "INSERT INTO agent_run_keys", "")
+				broken := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					handler.ServeHTTP(w, r.WithContext(fault))
+				})
+				runtimeDo(t, broken, call) // Discard the first response.
+				if fault.Err() == nil {
+					t.Fatal("receipt insert was not interrupted")
+				}
+				if _, found, err := s.store.AgentRunKey(t.Context(), run.ID, "activity:"+tc.key); err != nil || found {
+					t.Fatalf("interrupted receipt found=%v err=%v", found, err)
+				}
+			}
+			var reads, inserts, sessions, claims, updates, activities int
+			got := post(func(q string) {
+				switch {
+				case strings.HasPrefix(q, "SELECT result FROM agent_run_keys"):
+					reads++
+				case strings.HasPrefix(q, "INSERT INTO agent_run_keys"):
+					inserts++
+				case strings.HasPrefix(q, "SELECT data,status,version,archived_at,archived_by"):
+					sessions++
+				case strings.HasPrefix(q, "SELECT 1 FROM agent_runs WHERE id="):
+					claims++
+				case strings.HasPrefix(q, "UPDATE application_agent_tasks"):
+					updates++
+				case strings.HasPrefix(q, "INSERT INTO application_agent_activities"):
+					activities++
+				}
+			})
+			close(resume)
+			if tc.pause != "" {
+				if repeated := <-other; repeated.status != http.StatusOK || !bytes.Equal(repeated.body, got.body) {
+					t.Errorf("concurrent response differs, status=%d", repeated.status)
+				}
+			}
+			wantKeys := 0
+			if tc.key != "" {
+				wantKeys = 1
+				if raw, found, err := s.store.AgentRunKey(t.Context(), run.ID, "activity:"+tc.key); err != nil || !found || !bytes.Equal(raw, got.body) {
+					t.Errorf("saved response differs, found=%v err=%v", found, err)
+				}
+			}
+			if got.status != http.StatusOK || reads != wantKeys || inserts != wantKeys || sessions != 2 || claims != 1 || updates != 1 || activities != 1 {
+				t.Errorf("status=%d receipt reads/inserts=%d/%d task reads=%d claim checks=%d task updates=%d activity inserts=%d", got.status, reads, inserts, sessions, claims, updates, activities)
+			}
+			items, err := s.store.AgentActivities(t.Context(), task.WorkspaceKey, task.ID, "")
+			if err != nil || len(items) != 1 || items[0].Type != "output" || items[0].Body != input["body"] {
+				t.Fatalf("expected one output, got %d activities err=%v", len(items), err)
+			}
+			saved, err := s.store.AgentTask(t.Context(), task.WorkspaceKey, task.ID)
+			var response struct {
+				ActivityID string
+				Session    domain.AgentTask
+			}
+			if err != nil || saved.Version != task.Version+1 || json.Unmarshal(got.body, &response) != nil ||
+				response.ActivityID != items[0].ID || response.Session.ID != task.ID || response.Session.Version != saved.Version {
+				t.Fatalf("expected one version advance and its receipt, version=%d err=%v", saved.Version, err)
+			}
+		})
+	}
+}
+
+func TestWorkerThreadChecksAttemptAtWrite(t *testing.T) {
+	s, handler, first, task := workerRunReadFixture(t)
+	ctx, closeReads := beginMetadataOutputReads(t.Context())
+	defer closeReads()
+	appendProgress := s.agentRunActivityAppender(ctx, first)
+	// Keep the accepted attempt while the same worker claims the retry.
+	current := reclaimWorkerLoop(t, s.store, first)
+	if err := appendProgress(domain.AgentActivity{Type: "action", Body: "Earlier call"}); !errors.Is(err, store.ErrAgentRunLeaseLost) {
+		t.Errorf("late connector progress: %v", err)
+	}
+	path := "/internal/agent-runtime/runs/" + first.ID
+	caller := agentRuntimeCaller{worker: first.LeaseOwner}
+	late := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == path+"/complete" {
+			s.completeAgentRun(w, r, caller, first)
+			return
+		}
+		r, closeReads := beginRequestResourceReads(r)
+		defer closeReads()
+		var checks, writes int
+		ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+			if strings.HasPrefix(q, "SELECT 1 FROM agent_runs WHERE id=") {
+				checks++
+			}
+			if strings.HasPrefix(q, "UPDATE application_agent_tasks") || strings.HasPrefix(q, "UPDATE agent_runs") {
+				writes++
+			}
+		})
+		s.postAgentRunActivity(w, r.WithContext(ctx), caller, first)
+		if checks != 1 || writes != 0 {
+			t.Errorf("late activity: claim checks=%d writes=%d", checks, writes)
+		}
+	})
+	for _, kind := range []string{"output", "response"} {
+		call := runtimeCall{method: "POST", path: path + "/activities", body: map[string]string{"type": kind, "activityId": "1:1:" + kind, "body": "Earlier attempt"}}
+		if status, body, _ := runtimeDo(t, late, call); status != http.StatusConflict || !strings.Contains(string(body), "does not hold the run") {
+			t.Errorf("late %s status=%d", kind, status)
+		}
+	}
+	if status, _, _ := runtimeDo(t, late, runtimeCall{method: "POST", path: path + "/complete", body: map[string]string{"status": "done"}}); status != http.StatusConflict {
+		t.Errorf("late completion status=%d", status)
+	}
+	saved, err := s.store.AgentTask(ctx, task.WorkspaceKey, task.ID)
+	if err != nil || saved.Version != task.Version || saved.Status != task.Status {
+		t.Fatalf("session version=%d status=%s err=%v", saved.Version, saved.Status, err)
+	}
+	runtimeJSON[map[string]any](t, handler, runtimeCall{method: "POST", path: path + "/activities", worker: current.LeaseOwner,
+		headers: map[string]string{"Flow-Run-Attempt": strconv.Itoa(current.Attempts)}, body: map[string]string{"type": "output", "body": "Current attempt"}}, http.StatusOK)
+	saved, err = s.store.AgentTask(ctx, task.WorkspaceKey, task.ID)
+	if err != nil || saved.Version != task.Version+1 {
+		t.Fatalf("current session version=%d err=%v", saved.Version, err)
+	}
+	if _, err := s.store.ArchiveAgentTask(ctx, task.WorkspaceKey, task.ID, task.CreatorID); err != nil {
+		t.Fatal(err)
+	}
+	runtimeJSON[map[string]any](t, handler, runtimeCall{method: "POST", path: path + "/activities", worker: current.LeaseOwner,
+		headers: map[string]string{"Flow-Run-Attempt": strconv.Itoa(current.Attempts)}, body: map[string]string{"type": "output", "body": "After archive"}}, http.StatusConflict)
 }
 
 // Reconcile after the runtime route accepts the request, before the handler finishes it.

@@ -132,9 +132,25 @@ func TestWorkflowDeletionDoesNotTouchAnotherTeamUsingSameStateID(t *testing.T) {
 }
 
 func TestWorkflowDeletionUsesTeamStateIndex(t *testing.T) {
-	repo, old, _ := workflowDeletionFixture(t, 1)
-	for _, query := range []string{`SELECT COUNT(*) FROM issue_records WHERE workspace_key=? AND team_id=? AND state_id=?`, `SELECT data,sort_order,id FROM issue_records WHERE workspace_key=? AND team_id=? AND state_id=? ORDER BY sort_order,id LIMIT 100`} {
-		rows, err := repo.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, "test-workspace", old.TeamID, old.ID)
+	repo, old, next := workflowDeletionFixture(t, 1)
+	args := []any{"test-workspace", old.ID, old.TeamID}
+	var count, firstPage string
+	ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(query string, values []any) {
+		switch {
+		case strings.HasPrefix(query, "SELECT COUNT(*) FROM issue_records ") && slices.Equal(values, args):
+			count = query
+		case strings.HasPrefix(query, "SELECT data,sort_order,id,typeof(id)='text' FROM issue_records ") && slices.Equal(values, args):
+			firstPage = query
+		}
+	})
+	if err := repo.DeleteWorkflowStateRecords(ctx, "test-workspace", old.TeamID, workflowDeletionPlan(old, next)); err != nil {
+		t.Fatal(err)
+	}
+	if count == "" || !strings.HasSuffix(firstPage, " ORDER BY sort_order,id LIMIT 100") {
+		t.Fatalf("expected scoped workflow count and first page, got %q and %q", count, firstPage)
+	}
+	for _, query := range []string{count, firstPage} {
+		rows, err := repo.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+query, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,5 +293,118 @@ func TestWorkflowDeletionRefreshesProjectProgress(t *testing.T) {
 	points := storedProgress(t, view, workspace, issue.Project.ID)
 	if len(points) == 0 || points[len(points)-1].CompletedIssueCount != 1 || points[len(points)-1].StartedIssueCount != 0 {
 		t.Fatalf("want one completed issue after replacement, got %+v", points)
+	}
+}
+
+func TestDeletionIssuePageSQLiteStorageClass(t *testing.T) {
+	for _, route := range []string{"workflow", "project"} {
+		t.Run(route, func(t *testing.T) {
+			repo, old, next := workflowDeletionFixture(t, 0)
+			const workspace = "test-workspace"
+			now := time.Now().UTC()
+			var issues []domain.Issue
+			for i := 1; i <= 2; i++ {
+				id := fmt.Sprintf("mixed-%d", i)
+				issues = append(issues, domain.Issue{
+					ID: id, Identifier: fmt.Sprintf("MIX-%d", i), Title: id, Version: 1, Number: i,
+					Team: domain.Team{ID: old.TeamID, Key: "MIX"}, State: old, SortOrder: float64(i),
+					Project: &domain.ProjectSummary{ID: "mixed"}, CreatedAt: now, UpdatedAt: now,
+				})
+			}
+			if err := repo.ImportIssues(t.Context(), workspace, issues); err != nil {
+				t.Fatal(err)
+			}
+			// Simulate legacy storage directly. Keep the JSON IDs and the
+			// page cursor unchanged, with a TEXT neighbor after the BLOB.
+			for i, issue := range issues {
+				query := "UPDATE issue_records SET collection_order=?"
+				if i == 0 {
+					query += ",id=CAST(id AS BLOB),identifier=CAST(identifier AS BLOB)"
+				}
+				if _, err := repo.db.DB.ExecContext(t.Context(), query+" WHERE workspace_key=? AND id=?", i+1, workspace, issue.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var reads []string
+			ctx := WithSQLStatementArgsObserverForTesting(t.Context(), func(q string, args []any) {
+				if q == "SELECT data FROM issue_records WHERE workspace_key=? AND id=?" {
+					reads = append(reads, args[1].(string))
+				}
+			})
+			if route == "workflow" {
+				if err := repo.DeleteWorkflowStateRecords(ctx, workspace, old.TeamID, workflowDeletionPlan(old, next)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				tx, err := repo.db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				plan := ProjectRecordCascade{Field: "issues", ProjectID: "mixed", Apply: func(_, page *domain.Bootstrap) error {
+					for i := range page.Issues {
+						page.Issues[i].Project = nil
+						page.Issues[i].ArchivedAt = &now
+					}
+					return nil
+				}}
+				if err := repo.scaleCascadeIssues(ctx, tx, workspace, &domain.Bootstrap{}, plan); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The TEXT upsert creates a row alongside the BLOB. Both count.
+			var rows, blobs, total int
+			if err := repo.db.QueryRowContext(t.Context(), `SELECT COUNT(*),SUM(typeof(id)='blob') FROM issue_records WHERE workspace_key=? AND state_id IN (?,?)`, workspace, old.ID, next.ID).Scan(&rows, &blobs); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.db.QueryRowContext(t.Context(), `SELECT SUM(total) FROM issue_scope_counts WHERE workspace_key=? AND scope_type='workspace' AND state_id IN (?,?)`, workspace, old.ID, next.ID).Scan(&total); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 3 || blobs != 1 || total != rows || !slices.Equal(reads, []string{"mixed-1", "mixed-2"}) {
+				t.Fatalf("rows=%d blobs=%d counted=%d point reads=%v", rows, blobs, total, reads)
+			}
+		})
+	}
+}
+
+// Charge just the tuples, excluding statement headers, updates and separators.
+// The one-byte budget stops ExecContext at admission, before any driver call.
+func TestDeletionWriteMinimum(t *testing.T) {
+	bill := func(tuple string, args []any) int {
+		t.Helper()
+		var cost int
+		ctx := withSQLWriteBytesObserver(t.Context(), func(n int) { cost += n })
+		tx := &sqlTx{maxTransactionBytes: 1}
+		if _, err := tx.ExecContext(ctx, tuple, args...); !errors.Is(err, ErrTransactionWriteBudget) {
+			t.Fatalf("expected admission to stop the write, got %v", err)
+		}
+		return cost
+	}
+	for _, key := range []string{"", "tiny", "界"} {
+		// True is the shortest JSON boolean. Zero dates omit fractional seconds.
+		issue := domain.Issue{ID: key, Identifier: key, Title: key, Team: domain.Team{ID: key},
+			Creator: domain.User{ID: key, Active: true, EmailVerified: true}}
+		for _, workflow := range []bool{false, true} {
+			if workflow {
+				issue.ArchivedAt, issue.StatusChangedAt = nil, &time.Time{}
+			} else {
+				issue.ArchivedAt = &time.Time{}
+			}
+			values, err := issueRecordValues(key, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := contentRecordRowFor(key, issueFieldHistoryKind, key, nextIssueFieldHistory(key, time.Time{}, 1, 1, nil))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := bill(issueRecordValuesSQL, values) + bill(contentRecordTuple, row.args())
+			if minimum := deletionIssueMinBytes + (2+3*6)*len(key); got < minimum {
+				t.Errorf("workflow=%t key=%q: tuple charge %d below minimum %d", workflow, key, got, minimum)
+			}
+		}
 	}
 }
