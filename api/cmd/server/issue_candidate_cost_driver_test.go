@@ -67,6 +67,10 @@ type candidateTrace struct {
 	candidate, other     time.Duration
 	statements, captures int
 	statement            candidateStatement
+	// Optional scalar reference for ordering comparisons on the same pools.
+	rewrite func(string) string
+	// Only retain binds for the requested page, including a timed-out execution.
+	capture func(query string) bool
 	// Optional request breakdown. Keep bound values out of the observer.
 	observe func(query string, elapsed time.Duration, statements, rows int)
 }
@@ -163,7 +167,7 @@ func (c *candidateConn) ExecContext(ctx context.Context, q string, args []driver
 	}
 	start := time.Now()
 	result, err := exec.ExecContext(ctx, q, args)
-	if err == nil {
+	if err != driver.ErrSkip {
 		trace.observe(q, time.Since(start), 1, 0)
 	}
 	return result, err
@@ -184,6 +188,9 @@ func (c *candidateConn) QueryContext(ctx context.Context, q string, args []drive
 	if trace == nil {
 		return query.QueryContext(ctx, q, args)
 	}
+	if trace.rewrite != nil {
+		q = trace.rewrite(q)
+	}
 	start := time.Now()
 	rows, err := query.QueryContext(ctx, q, args)
 	return trace.rows(q, args, start, rows, err)
@@ -191,6 +198,10 @@ func (c *candidateConn) QueryContext(ctx context.Context, q string, args []drive
 
 // MySQL can return ErrSkip for bound queries and use a prepared statement.
 func (c *candidateConn) PrepareContext(ctx context.Context, q string) (driver.Stmt, error) {
+	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
+	if trace != nil && trace.rewrite != nil {
+		q = trace.rewrite(q)
+	}
 	start := time.Now()
 	var stmt driver.Stmt
 	var err error
@@ -199,8 +210,10 @@ func (c *candidateConn) PrepareContext(ctx context.Context, q string) (driver.St
 	} else {
 		stmt, err = c.Conn.Prepare(q)
 	}
-	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
 	if err != nil || trace == nil {
+		if err != nil && trace != nil && trace.observe != nil {
+			trace.observe(q, time.Since(start), 0, 0)
+		}
 		return stmt, err
 	}
 	if trace.observe != nil {
@@ -215,7 +228,7 @@ func (s *candidateStmt) ExecContext(ctx context.Context, args []driver.NamedValu
 	start := time.Now()
 	result, err := s.Stmt.(driver.StmtExecContext).ExecContext(ctx, args)
 	trace, _ := ctx.Value(candidateTraceKey{}).(*candidateTrace)
-	if err == nil && trace != nil && trace.observe != nil {
+	if trace != nil && trace.observe != nil {
 		trace.observe(s.query, time.Since(start), 1, 0)
 	}
 	return result, err
@@ -234,25 +247,33 @@ func candidateProjection(q string) bool {
 
 func (m *candidateTrace) rows(q string, args []driver.NamedValue, start time.Time, rows driver.Rows, err error) (driver.Rows, error) {
 	elapsed := time.Since(start)
-	if err != nil || m == nil {
+	if m == nil || err == driver.ErrSkip {
 		return rows, err
 	}
-	if m.orderedKeys != nil && strings.Contains(q, "metadata_catalog) matching_records") && strings.HasSuffix(q, " LIMIT 4096") {
+	if err == nil && m.orderedKeys != nil && strings.Contains(q, "metadata_catalog) matching_records") && strings.HasSuffix(q, " LIMIT 4096") {
 		return m.orderedKeys(rows), nil
+	}
+	match := m.observe == nil && err == nil && candidateProjection(q)
+	if match || m.capture != nil && m.capture(q) {
+		m.mu.Lock()
+		m.captures++
+		m.statement = candidateStatement{query: q, args: make([]any, len(args))}
+		for i, arg := range args {
+			m.statement.args[i] = arg.Value
+		}
+		m.mu.Unlock()
+	}
+	if err != nil {
+		if m.observe != nil {
+			m.observe(q, elapsed, 1, 0)
+		}
+		return rows, err
 	}
 	if m.observe != nil || m.nullDocumentKeyAt > 0 || m.omitSearchCatalog {
 		return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, query: q}, nil
 	}
-	match := candidateProjection(q)
 	m.mu.Lock()
 	m.statements++
-	if match {
-		m.captures++
-		m.statement.query = q
-		for _, arg := range args {
-			m.statement.args = append(m.statement.args, arg.Value)
-		}
-	}
 	m.mu.Unlock()
 	return &candidateRows{Rows: rows, trace: m, elapsed: elapsed, match: match}, nil
 }

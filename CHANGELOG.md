@@ -11,6 +11,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Imported project and initiative updates appear newest first. If you delete the post that set the current health, Flow restores health from the newest remaining post or clears it if none remain. Deleting other posts leaves health alone.
 - On MySQL, Flow searches once per page for rule-based triage suggestions and reuses the matches to load issue details.
 - Document and project searches can reuse ordered catalog matches across batches of visibility checks.
+- On MySQL, issue lists and boards group customer requests once per page when sorting by customer count, important customer count or customer revenue.
 - Loading more Inbox notifications skips the unread count. Refreshing still updates the badge.
 - MySQL can use the label index for the first page of an ungrouped workspace list filtered by one label.
 - Flow explains when an import or migration exceeds the upload limit or is too large to save in one transaction. On retry, Settings shows the saved input count, including skipped rows.

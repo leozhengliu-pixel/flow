@@ -1338,9 +1338,8 @@ func (s *SQLiteStore) queryIssueRecordsSQL(ctx context.Context, query IssueRecor
 	case "title":
 		column = "title"
 	case "customerCount", "customerImportantCount", "customerRevenue":
-		// The reference app's customer orderings: computed per row from the customer request index.
 		column = "customer"
-		expression = customerSortExpression(query.Sort)
+		prefix, from, where, prefixArgs, expression = s.customerOrderSource(query, prefix, from, where, prefixArgs)
 	default:
 		return page, ErrIssueQuery
 	}

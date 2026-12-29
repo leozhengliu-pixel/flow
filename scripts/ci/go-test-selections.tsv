@@ -594,6 +594,7 @@ dialect	./cmd/server	TestCustomerMergeDifferential
 dialect	./cmd/server	TestCustomerMergeIdentityLimits
 dialect	./cmd/server	TestCustomerMergeRestoresTrashedRequestAtTarget
 dialect	./cmd/server	TestCustomerMergeSkipsUnrelatedRows
+dialect	./cmd/server	TestCustomerOrderGroupedTiming
 dialect	./cmd/server	TestCustomerTaxonomyAtomicScopeHold
 dialect	./cmd/server	TestCustomerTaxonomySourceHold
 dialect	./cmd/server	TestCustomerWebhookReadRetry
@@ -3039,6 +3040,8 @@ dialect	./internal/store	TestCredentialTypedDifferential
 dialect	./internal/store	TestCurrentCommentActionSettings
 dialect	./internal/store	TestCurrentNotificationMailClaimsByID
 dialect	./internal/store	TestCustomerMergeProjectSummaryLockOrder
+dialect	./internal/store	TestCustomerOrderLabelPages
+dialect	./internal/store	TestCustomerOrderPages
 dialect	./internal/store	TestCycleCloneNativeOwnership
 dialect	./internal/store	TestCycleCloneRefusal
 dialect	./internal/store	TestCycleCloneSharesImmutableBodies
