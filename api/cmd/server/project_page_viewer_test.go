@@ -193,13 +193,37 @@ func TestProjectPageViewerParity(t *testing.T) {
 		token, _ := apiKeyScopeCredential(t, f, "user", restriction, teams, []string{"read"})
 		compare(nil, token, all, false, false)
 	}
-	if config.Driver == "sqlite" {
-		exec("UPDATE team_memberships SET user_id=CAST(user_id AS BLOB) WHERE workspace_id=? AND user_id=?", ws.ID, user.ID)
-		compare(client, "", all, false, false)
-		exec("UPDATE team_memberships SET user_id=CAST(user_id AS TEXT) WHERE workspace_id=? AND typeof(user_id)='blob'", ws.ID)
+	// Keep the membership foreign key even for noncanonical storage and
+	// collations that distinguish differently cased values.
+	alias := func(id any) {
+		var n int
+		if err := db.QueryRow("SELECT COUNT(*) FROM auth_users WHERE id=?", id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			exec("INSERT INTO auth_users(id,name,display_name,avatar_url,password_hash,active,created_at,updated_at) VALUES(?,'Alias','Alias','','',1,'2026-01-01','2026-01-01')", id)
+			t.Cleanup(func() {
+				if _, err := db.Exec("DELETE FROM auth_users WHERE id=?", id); err != nil {
+					t.Error(err)
+				}
+			})
+		}
 	}
-	grant("members", strings.ToUpper(user.ID), "member")
+	if config.Driver == "sqlite" {
+		blob := []byte(user.ID)
+		alias(blob)
+		exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at) VALUES(?,'members',?,'member','2026-01-01')", ws.ID, blob)
+		compare(client, "", all, false, false)
+		exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, blob)
+		exec("INSERT INTO workspace_memberships(workspace_id,user_id,role,status,joined_at) VALUES(?,?,'member','active','2026-01-01')", ws.ID, blob)
+		compare(client, "", all, false, false)
+		exec("DELETE FROM workspace_memberships WHERE workspace_id=? AND user_id=?", ws.ID, blob)
+	}
+	upper := strings.ToUpper(user.ID)
+	alias(upper)
+	grant("members", upper, "member")
 	member(all)
+	exec("DELETE FROM team_memberships WHERE workspace_id=? AND team_id='members' AND user_id=?", ws.ID, upper)
 	if err := repo.EditInstalledMetadataFixtureForTesting(ctx, ws.URLKey, []string{"projects"}, func(d *domain.Bootstrap) {
 		for i := range d.Projects {
 			if d.Projects[i].ID == "teamless" {

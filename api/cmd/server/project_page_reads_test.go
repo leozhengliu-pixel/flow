@@ -101,7 +101,11 @@ func TestProjectPageSnapshotReads(t *testing.T) {
 					switch {
 					case projectViewerSize(q):
 						sizes++
-						if !strings.Contains(q, "m.user_id=?") || !slices.Equal(args, []any{ws.ID, ws.ID, user.ID}) {
+						want := []any{ws.ID, ws.ID, user.ID}
+						if config.Driver == "sqlite" {
+							want = append([]any{ws.ID, ws.ID}, want...)
+						}
+						if !strings.Contains(q, "m.user_id=?") || !slices.Equal(args, want) {
 							t.Error("viewer preflight bindings")
 						}
 					case strings.Contains(q, "AS row_count") && strings.Contains(q, "LEFT JOIN team_memberships"):
