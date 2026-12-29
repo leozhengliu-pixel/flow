@@ -33,3 +33,12 @@ describe('replying during application streaming', () => {
     expect(request).toHaveBeenCalledTimes(1)
   })
 })
+
+it('ends a reply before the version read when the first response arrives after sign-out', async () => {
+  vi.mocked(request).mockReset().mockImplementationOnce(async () => {
+    clearSessionCaches()
+    throw new ApiError('Changed', 409)
+  }).mockResolvedValueOnce({ session: { ...task, version: 7 }, activities: [{ type: 'output' }] })
+  await expect(replyApplicationTask('workspace', task, 'prompt', 'Follow up')).rejects.toMatchObject({ status: 401 })
+  expect(request).toHaveBeenCalledOnce()
+})

@@ -146,3 +146,12 @@ it('starts a matching issue in another workspace independently of a pending conf
   expect(results.map(result => result.status)).toEqual(['rejected', 'fulfilled'])
   expect(started).toEqual(['first', 'other'])
 })
+
+it('keeps the current page after sign-out during authorization', async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ authorizationURL: '#authorize' }))
+  const pending = authorizeIntegration('example', {}, true)
+  expect(fetch).toHaveBeenCalledOnce()
+  clearSessionCaches()
+  await pending.catch(() => undefined)
+  expect(location.hash).toBe('')
+})

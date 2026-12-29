@@ -49,7 +49,8 @@ export async function replyApplicationTask(workspace: string, task: ApplicationT
   try { return await send(task.version) }
   catch (error) {
     if (!(error instanceof ApiError) || error.status !== 409 || approve !== undefined || task.pendingTool || type === 'retry') throw error
-    const next = await getApplicationTask(workspace, task.id, String(task.version).padStart(20, '0'))
+    session.throwIfAborted()
+    const next = await getApplicationTask(workspace, task.id, String(task.version).padStart(20, '0'), session)
     // Streaming may advance the version while the person presses Send. Never
     // retry across somebody else's prompt, approval, cancellation or result.
     if (!next.activities.length || next.activities.length === 100 || next.activities.some(activity => !['thought', 'output', 'action'].includes(activity.type)) || next.session.pendingTool) throw error

@@ -1471,6 +1471,7 @@ export async function authorizeIntegration(provider: string, input: { name?: str
   if (!configured) await connectIntegration(provider, input);
   session.throwIfAborted();
   const authorization = await startIntegrationOAuth(provider, workspace);
+  session.throwIfAborted();
   window.location.assign(authorization.authorizationURL);
 }
 export function disconnectIntegration(provider: string): Promise<void> {
