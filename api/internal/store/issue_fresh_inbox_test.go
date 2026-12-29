@@ -163,8 +163,13 @@ func checkIssueFreshInbox(t *testing.T) {
 		}
 	}
 
-	// Fill the second key after the page probe. SQLite already holds the
-	// writer reservation, so stage that delivery on the same connection.
+	checkIssueFreshCollision(t, f, 2, false)
+	checkIssueFreshCollision(t, f, 3, true)
+}
+
+func checkIssueFreshCollision(t *testing.T, f issueRowsFixture, key int, mixed bool) {
+	ctx := withIssueRecordWriteAdmission(f.context(t), f.edit)
+	at := time.Now().UTC().Truncate(time.Second)
 	tx, err := f.edit.db.BeginTx(ctx, f.edit.recordTxOptions())
 	if err != nil {
 		t.Fatal(err)
@@ -175,7 +180,7 @@ func checkIssueFreshInbox(t *testing.T) {
 	}
 	first := domain.NotificationDelivery{ID: f.delivery(1, "email"), NotificationID: f.notice(1), RecipientID: f.viewer.ID, Channel: "email", Status: "pending", CreatedAt: at, UpdatedAt: at}
 	second := first
-	second.ID, second.NotificationID = f.delivery(2, "email"), f.notice(2)
+	second.ID, second.NotificationID = f.delivery(key, "email"), f.notice(key)
 	filled := false
 	writeCtx := WithSQLStatementArgsObserverForTesting(ctx, func(q string, args []any) {
 		if filled || !strings.HasPrefix(q, contentRecordUpsertPrefix) || args[1] != "delivery" {
@@ -198,14 +203,20 @@ func checkIssueFreshInbox(t *testing.T) {
 			}
 		}
 	})
-	err = (&issueInbox{}).writeChanged(writeCtx, tx, f.workspace, nil, []domain.NotificationDelivery{first, second})
+	items := []domain.NotificationDelivery{first, second}
+	if mixed {
+		stored := first
+		stored.ID, stored.NotificationID = f.delivery(0, "email"), f.notice(0)
+		items = []domain.NotificationDelivery{second, first, stored}
+	}
+	err = (&issueInbox{}).writeChanged(writeCtx, tx, f.workspace, nil, items)
 	if !filled || !errors.Is(err, ErrConcurrentWrite) {
 		t.Fatalf("filled=%t conflict=%v", filled, err)
 	}
 	if err := tx.Rollback(); err != nil || f.status(t, 1, "email") != "" {
 		t.Fatal("partial delivery page", err)
 	}
-	if tx.dialect != "sqlite" && f.status(t, 2, "email") != "delivering" {
+	if tx.dialect != "sqlite" && f.status(t, key, "email") != "delivering" {
 		t.Fatal("expected the peer's claim")
 	}
 }
