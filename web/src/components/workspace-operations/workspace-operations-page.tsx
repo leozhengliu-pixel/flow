@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { SelectControl } from '@/components/ui/select-control'
 import { ReleasesPage } from '@/components/releases/releases-page'
 import { createAsk, decideAsk, deleteAllDrafts, deleteAsk, deleteDraft, deleteLoop } from '@/lib/api'
-import { ApiError } from '@/lib/api-client'
+import { ApiError, currentWriteSession } from '@/lib/api-client'
 import type { Ask, BootstrapData, Draft, Loop, Release } from '@/types/flow'
 import type { ReleasePipelineTab, ReleaseRouteTab } from '@/lib/app-routes'
 import { customerPath, documentPath, initiativePath, issuePath, newLoopPath, projectPath, releasePath, releasePipelinePath, reviewPath, settingsPath } from '@/lib/app-routes'
@@ -136,7 +136,9 @@ function DraftsPage({ data: workspace, onOpenSidebar, onReload, onNavigate, onRe
     setDeleting(true)
     try {
       if (confirm.kind === 'all') {
+        const session = currentWriteSession()
         await deleteAllDrafts(confirm.revisions)
+        if (session.aborted) return
         confirm.cleanup.forEach(clear => clear())
         const current = new Set(loopDrafts.map(loop => loop.id))
         await Promise.all(confirm.loops.filter(loop => current.has(loop.id)).map(loop => deleteLoop(loop.id, undefined, 'draft')))

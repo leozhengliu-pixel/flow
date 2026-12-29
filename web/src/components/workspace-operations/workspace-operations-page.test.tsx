@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
@@ -152,6 +153,19 @@ it('clears discarded comments before a loop conflict', async () => {
     expect(screen.queryByText(draft.body)).toBeNull()
     expect(screen.getByText(loop.name)).toBeVisible()
   } finally { localStorage.removeItem(key) }
+})
+
+it('stops discarding loop drafts after sign-out during discard all', async () => {
+  const user = userEvent.setup()
+  const { viewer } = makeBootstrap()
+  const loop = { id: 'loop', name: 'Weekly wrap', status: 'draft', creator: viewer, updatedAt: '2026-09-01T00:00:00Z' } as Loop
+  api.deleteLoop.mockClear()
+  api.deleteAllDrafts.mockClear().mockImplementationOnce(async () => { clearSessionCaches(viewer.id) })
+  render(draftsView([], viewer, undefined, [loop]))
+  await user.click(screen.getByRole('button', { name: 'Discard all' }))
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard all' }))
+  expect(api.deleteAllDrafts).toHaveBeenCalledOnce()
+  expect(api.deleteLoop).not.toHaveBeenCalled()
 })
 
 it.each(['one', 'all'])('discards only captured loops still in draft (%s)', async mode => {
