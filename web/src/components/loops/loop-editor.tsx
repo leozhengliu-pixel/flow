@@ -179,16 +179,15 @@ export function LoopEditor({
       level,
       teamId: level === "team" ? loopTeamId(values as Loop) : undefined,
       status: "draft",
-    }, data.workspace.urlKey, `loop-draft:${legacyDraft.id}:${legacyDraft.updatedAt}`)
+    }, data.workspace.urlKey)
       .then(async (created) => {
         if (session.aborted) return;
-        await deleteDraft(legacyDraft.id, data.workspace.urlKey, legacyDraft.updatedAt).catch(() => undefined);
-        if (session.aborted) return;
+        await deleteDraft(legacyDraft.id, data.workspace.urlKey).catch(() => undefined);
         window.history.replaceState(window.history.state, "", `${newLoopPath(data.workspace.urlKey, teamKey)}?draftId=${encodeURIComponent(created.id)}`);
         setId(created.id);
         setLoop(created);
       })
-      .catch((error) => { if (!session.aborted) toast.error(error instanceof Error ? error.message : t("Could not open draft")) });
+      .catch((error) => toast.error(error instanceof Error ? error.message : t("Could not open draft")));
   }, [data.workspace.urlKey, legacyDraft, setLoop, t, teamKey]);
 
   if (missing)
