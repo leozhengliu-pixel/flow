@@ -1,0 +1,227 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"flow/api/internal/domain"
+	"flow/api/internal/idgen"
+	"flow/api/internal/store"
+)
+
+func TestProjectPageViewerParity(t *testing.T) {
+	scaleOptions(t)
+	config := platformDatabaseFixtureScaleDatabaseConfig(t)
+	repo := openScaleServerTestStore(t, config)
+	db, _, _ := candidatePools(repo, config.Driver)
+	f := apiKeyScopeFixture(t, repo)
+	ws := f.data.Workspace
+	ctx := t.Context()
+	join := func(role string) (*http.Client, domain.User) {
+		return resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", role, "scope-public")
+	}
+	client, user := join("member")
+	guest, _ := join("guest")
+	admin, _ := join("admin")
+	_, other := join("member")
+	if err := repo.SuspendMember(ctx, ws.ID, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	leaves := []domain.Team{{ID: "hr:org:node:a"}, {ID: "external", ExternalSource: "hr:org:dc:b"}, {ID: "by-key", Key: "hr:org:node:c"}, {ID: "retired", RetiredAt: &at}, {ID: "archived", ArchivedAt: &at}}
+	if err := repo.MutateWorkspace(workspaceFixtureContext(ctx), ws.URLKey, "test.project_viewer", "", nil, func(d *domain.Bootstrap) error {
+		for _, team := range append(leaves, domain.Team{ID: "boundary"}, domain.Team{ID: "child"}, domain.Team{ID: "private-child"}, domain.Team{ID: "members"}, domain.Team{ID: "owners"}, domain.Team{ID: "cycle-a"}, domain.Team{ID: "cycle-b"}) {
+			d.Teams = append(d.Teams, team)
+			d.TeamSettings[team.ID] = domain.TeamSettings{TeamID: team.ID, Access: "public"}
+			d.Projects = append(d.Projects, domain.Project{ID: "project-" + team.ID, Name: team.ID, TeamIDs: []string{team.ID}})
+		}
+		for id, parent := range map[string]string{"child": "boundary", "private-child": "scope-private", "cycle-a": "cycle-b", "cycle-b": "cycle-a"} {
+			d.TeamSettings[id] = domain.TeamSettings{TeamID: id, ParentTeamID: parent, Access: "public"}
+		}
+		d.TeamSettings["boundary"] = domain.TeamSettings{TeamID: "boundary", Access: "restricted"}
+		for _, id := range []string{"members", "owners"} {
+			d.TeamSettings[id] = domain.TeamSettings{TeamID: id, MembershipRestriction: id}
+		}
+		d.Users = append(d.Users, domain.User{ID: other.ID, Name: "Catalog", AvatarURL: "/uploads/catalog.png"})
+		lead := domain.User{ID: other.ID, Name: "Embedded", DisplayName: "Saved", Email: "saved@example.test", AvatarURL: "/uploads/stored.png"}
+		d.Projects = append(d.Projects,
+			domain.Project{ID: "teamless", Name: "Open", Description: "/uploads/read.png", CreatorID: "missing", Lead: &lead, MemberIDs: []string{"member-only", "member-only"}, BotActor: &domain.ActorBot{ID: "app_past", Name: "Bot", AvatarURL: "/uploads/bot.png"}, CreatedAt: at},
+			domain.Project{ID: "history", TeamIDs: []string{"scope-public"}, Creator: &domain.User{ID: "gone", Deleted: true, Name: "Historical"}, Lead: &domain.User{ID: "app_past", App: true}, ArchivedAt: &at})
+		for i := range d.Projects {
+			p := &d.Projects[i]
+			if p.ID != "scope-project" {
+				continue
+			}
+			p.Lead, p.Creator, p.Progress = &lead, &lead, 0.75
+			for _, subject := range []string{"user", "team", "workspace", "hidden"} {
+				id := "link-" + subject
+				doc := domain.Document{ID: id, Creator: d.Viewer, Restricted: true, TeamIDs: []string{"scope-public"}, InheritedTeamIDs: []string{"scope-public"}}
+				if subject != "hidden" {
+					doc.Permissions = []domain.DocumentPermission{{ID: id, DocumentID: id, SubjectType: subject, SubjectID: map[string]string{"user": user.ID, "team": "scope-public", "workspace": ws.ID}[subject], Role: "viewer"}}
+				}
+				d.Documents = append(d.Documents, doc)
+				p.Resources = append(p.Resources, domain.ProjectResource{ID: id, ProjectID: p.ID, Type: "document"})
+			}
+		}
+		for i := range d.Issues {
+			if issue := &d.Issues[i]; issue.ID == "scope-hidden-issue" {
+				for subject, id := range map[string]string{"user": user.ID, "team": "scope-public", "workspace": ws.ID} {
+					issue.Permissions = append(issue.Permissions, domain.IssuePermission{ID: "share-" + subject, IssueID: issue.ID, SubjectType: subject, SubjectID: id, Role: "viewer", CreatedAt: at, UpdatedAt: at})
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ReplaceTeamDefaultFavorites(ctx, ws.URLKey, "scope-public", []domain.TeamDefaultFavorite{{ResourceType: "project", ResourceID: "scope-project"}, {ResourceType: "initiative", ResourceID: "scope-initiative"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.SetTeamDefaultFavoriteOverride(ctx, ws.URLKey, user.ID, "project", "scope-project", true); err != nil {
+		t.Fatal(err)
+	}
+	const all = "first=100&includeArchived=true"
+	// Compare the encoded page, including signed fields, cursors and totals.
+	compare := func(who *http.Client, token, query string, narrow, refused bool) connection[domain.Project] {
+		t.Helper()
+		if err := repo.RefreshInstalledMetadataSource(ctx, ws.URLKey); err != nil {
+			t.Fatal(err)
+		}
+		var control *httptest.ResponseRecorder
+		var page connection[domain.Project]
+		for i, h := range []http.Handler{projectPageControl(f.service), f.service.authenticate(http.HandlerFunc(f.service.listProjectsConnection))} {
+			viewer, full, grants := 0, 0, 0
+			observed := store.WithSQLStatementObserver(ctx, func(q string) {
+				switch {
+				case projectViewerSize(q):
+					viewer++
+				case strings.Contains(q, "ORDER BY lower(u.display_name),u.id"):
+					full++
+				case strings.Contains(q, "FROM team_memberships m") && strings.Contains(q, "scim_team_memberships") && strings.Contains(q, "m.user_id=?"):
+					grants++
+				}
+			})
+			observed = context.WithValue(observed, hydratedURLSigningKey{}, &hydratedURLSigning{key: []byte("fixture"), base: "https://example.test", expires: at, signer: fileSigner{Subject: user.ID, Workspace: ws.URLKey}})
+			source := f
+			if who != nil {
+				source.admin = who
+			}
+			r := scaleSmallReadRequest(source, "/api/projects?"+query).WithContext(observed)
+			if token != "" {
+				r.Header.Del("Cookie")
+				r.Header.Set("Authorization", "Bearer "+token)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if used := repo.MetadataWorkUsedForTesting(); used != 0 {
+				t.Fatalf("retained %d", used)
+			}
+			if i == 1 && narrow {
+				if viewer != 1 || grants != 1 || full != 0 {
+					t.Errorf("%s viewer=%d grants=%d full=%d", query, viewer, grants, full)
+				}
+			} else if full != 1 || grants != 0 || (i == 0 || token != "" || who != client) && viewer != 0 {
+				t.Errorf("%s control=%t viewer=%d grants=%d full=%d", query, i == 0, viewer, grants, full)
+			}
+			if i == 0 {
+				control = w
+				continue
+			}
+			if w.Code != control.Code || !bytes.Equal(w.Body.Bytes(), control.Body.Bytes()) || (w.Code == 200) == refused {
+				t.Fatalf("%s status %d vs %d, lengths %d vs %d", query, w.Code, control.Code, w.Body.Len(), control.Body.Len())
+			}
+			if !refused {
+				if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return page
+	}
+	member := func(q string) connection[domain.Project] { return compare(client, "", q, true, false) }
+	page := member(all)
+	raw, _ := json.Marshal(page.Nodes)
+	if !bytes.Contains(raw, []byte("/api/files/signed/read.png")) || bytes.Contains(raw, []byte("scope-hidden-project")) {
+		t.Fatal("expected signed public project and hidden private project")
+	}
+	for _, q := range []string{"first=2", "last=2"} {
+		p := member(q)
+		if p.PageInfo.EndCursor == nil || p.PageInfo.StartCursor == nil {
+			t.Fatal("missing cursor")
+		}
+		member("first=2&after=" + url.QueryEscape(*p.PageInfo.EndCursor))
+		member("last=2&before=" + url.QueryEscape(*p.PageInfo.StartCursor))
+		for _, filter := range []string{`{"members":{"some":{"id":{"eq":"member-only"}}}}`, `{"lead":{"name":{"eq":"Catalog"}}}`, `{"lead":{"displayName":{"eq":"Saved"}}}`, `{"lead":{"email":{"eq":"saved@example.test"}}}`, `{"teams":{"name":{"eq":"Public"}}}`, `{"id":{"eq":"absent"}}`} {
+			p := member(q + "&filter=" + url.QueryEscape(filter))
+			if strings.Contains(filter, "member-only") && (len(p.Nodes) != 1 || p.Nodes[0].ID != "teamless" || p.Nodes[0].Creator != nil) {
+				t.Fatal("member-only filter or missing creator")
+			}
+		}
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("DELETE FROM team_memberships WHERE workspace_id=? AND user_id=?", ws.ID, user.ID)
+	member(all)
+	grant := func(team, id, role string) {
+		exec("INSERT INTO team_memberships(workspace_id,team_id,user_id,role,joined_at,origin) VALUES(?,?,?,?,'2026-01-01','scim')", ws.ID, team, id, role)
+	}
+	for _, team := range leaves {
+		grant(team.ID, user.ID, "member")
+	}
+	grant("boundary", user.ID, "")
+	grant("scope-private", user.ID, "owner")
+	member(all)
+	for _, who := range []*http.Client{guest, admin, f.admin} {
+		compare(who, "", all, false, false)
+	}
+	for _, teams := range [][]string{nil, {}, {"scope-public"}} {
+		restriction := "selected"
+		if teams == nil {
+			restriction = "all"
+		}
+		token, _ := apiKeyScopeCredential(t, f, "user", restriction, teams, []string{"read"})
+		compare(nil, token, all, false, false)
+	}
+	if config.Driver == "sqlite" {
+		exec("UPDATE team_memberships SET user_id=CAST(user_id AS BLOB) WHERE workspace_id=? AND user_id=?", ws.ID, user.ID)
+		compare(client, "", all, false, false)
+		exec("UPDATE team_memberships SET user_id=CAST(user_id AS TEXT) WHERE workspace_id=? AND typeof(user_id)='blob'", ws.ID)
+	}
+	grant("members", strings.ToUpper(user.ID), "member")
+	member(all)
+	if err := repo.EditInstalledMetadataFixtureForTesting(ctx, ws.URLKey, []string{"projects"}, func(d *domain.Bootstrap) {
+		for i := range d.Projects {
+			if d.Projects[i].ID == "teamless" {
+				dup := d.Projects[i]
+				dup.Name = "Second occurrence"
+				d.Projects = append(d.Projects, dup)
+				return
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if p := member("first=5&filter=" + url.QueryEscape(`{"id":{"eq":"teamless"}}`)); len(p.Nodes) != 2 {
+		t.Fatalf("duplicate occurrences: %d", len(p.Nodes))
+	}
+	if err := repo.ReloadWorkspaceFromSQLForTesting(ctx, ws.URLKey); err != nil {
+		t.Fatal(err)
+	}
+	token, app := apiKeyScopeCredential(t, f, "app", "selected", []string{"scope-public"}, []string{"read"})
+	compare(nil, token, all, false, false)
+	compare(client, "", all, false, false)
+	exec("UPDATE workspace_memberships SET status='suspended' WHERE workspace_id=? AND user_id=?", ws.ID, app.SubjectID())
+	exec("UPDATE application_installations SET data=? WHERE user_id=?", []byte("{"), app.SubjectID())
+	compare(client, "", all, false, true)
+}

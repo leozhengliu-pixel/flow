@@ -173,9 +173,12 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 		t.Run(fmt.Sprintf("peer=%t", peer), func(t *testing.T) {
 			config := platformDatabaseFixtureScaleDatabaseConfig(t)
 			writer := openScaleServerTestStore(t, config)
+			db, _, _ := candidatePools(writer, config.Driver)
 			f := apiKeyScopeFixture(t, writer)
 			ws := f.data.Workspace
 			client, user := resourceAccessScaleJoin(t, f, "Reader", idgen.New("reader-")+"@example.test", "member", "scope-public", "scope-private")
+			otherClient, other := resourceAccessScaleJoin(t, f, "Other", idgen.New("reader-")+"@example.test", "member", "scope-public")
+			owner := f.admin
 			f.admin = client
 			service := f.service
 			handler := f.host.Config.Handler
@@ -200,14 +203,126 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 			}
 			check(f.host.Config.Handler, http.StatusOK, true)
 			check(handler, http.StatusOK, true)
+			for _, stage := range []string{"after admission", "after rollback", "between loads", "generation", "empty", "overflow", "expired session", "changed key"} {
+				t.Run(stage, func(t *testing.T) {
+					if err := writer.UpdateMemberRole(t.Context(), ws.ID, other.ID, "member"); err != nil {
+						t.Fatal(err)
+					}
+					source := f
+					var key domain.APIKey
+					var token string
+					if stage == "changed key" {
+						token, key = apiKeyScopeCredential(t, f, "user", "selected", []string{"scope-public"}, []string{"read"})
+					}
+					if stage == "expired session" {
+						source.admin = otherClient
+					}
+					if stage == "overflow" {
+						t.Setenv("FLOW_RECORD_SPOOL_MAX_BYTES", "0")
+					}
+					if err := service.store.ReloadWorkspaceFromSQLForTesting(t.Context(), ws.URLKey); err != nil {
+						t.Fatal(err)
+					}
+					next := func() *http.Request {
+						r := scaleSmallReadRequest(source, "/api/projects?first=2")
+						if stage == "empty" {
+							r.URL.RawQuery += "&teamId=absent"
+						}
+						if token != "" {
+							r.Header.Del("Cookie")
+							r.Header.Set("Authorization", "Bearer "+token)
+						}
+						return r
+					}
+					var moved bool
+					var attempt error
+					var stamps, narrow, full int
+					want := store.ErrResourceAccessChanged
+					change := func() {
+						moved = true
+						var err error
+						switch stage {
+						case "generation":
+							var previous string
+							if err := db.QueryRow("SELECT generation FROM record_journal_mode WHERE id=1").Scan(&previous); err != nil {
+								t.Fatal(err)
+							}
+							const rotate = "UPDATE record_journal_mode SET generation=? WHERE id=1"
+							t.Cleanup(func() {
+								if _, err := db.Exec(rotate, previous); err != nil {
+									t.Error(err)
+								}
+							})
+							_, err = db.Exec(rotate, idgen.New("rjg-"))
+						case "expired session":
+							_, err = db.Exec("UPDATE auth_sessions SET expires_at='2000-01-01T00:00:00Z' WHERE user_id=?", other.ID)
+							want = store.ErrAuthForbidden
+						case "changed key":
+							authRequest[struct{}](t, owner, http.MethodDelete, f.host.URL+"/api/api-keys/"+key.ID, nil, ws.URLKey, http.StatusNoContent)
+						default:
+							if stage == "after admission" {
+								want = store.ErrAccessPolicyMoved
+							}
+							err = writer.UpdateMemberRole(t.Context(), ws.ID, other.ID, "admin")
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					h := service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if stage == "after admission" {
+							change()
+						}
+						ctx := store.WithSQLStatementObserver(r.Context(), func(q string) {
+							if projectViewerSize(q) {
+								narrow++
+							}
+							if strings.Contains(q, "ORDER BY lower(u.display_name),u.id") {
+								full++
+							}
+							if projectPageStamp(q) {
+								stamps++
+								if !moved && (stage == "after rollback" && stamps == 2 || stage == "between loads" && stamps == 4 || stage == "changed key" && stamps == 3) {
+									change()
+								}
+							}
+							if !moved && strings.Contains(q, "s.user_id,s.expires_at,u.active") {
+								change()
+							}
+						})
+						attempt = service.tryBoundedResourceConnection(w, r.WithContext(ctx), ws.URLKey, "projects")
+					}))
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, next())
+					general := stage == "after admission" || stage == "changed key"
+					if !moved || !errors.Is(attempt, want) || w.Body.Len() != 0 || service.store.MetadataWorkUsedForTesting() != 0 || general && (narrow != 0 || full != 1) || !general && (narrow != 1 || full != 0) {
+						t.Fatalf("moved=%t error=%v bytes=%d stamps=%d viewer=%d full=%d", moved, attempt, w.Body.Len(), stamps, narrow, full)
+					}
+					w = httptest.NewRecorder()
+					handler.ServeHTTP(w, next())
+					if stage == "expired session" || stage == "changed key" {
+						if w.Code != 401 && w.Code != 403 || strings.Contains(w.Body.String(), "scope-project") {
+							t.Fatalf("credential status %d", w.Code)
+						}
+					} else {
+						var page connection[domain.Project]
+						if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &page) != nil || (len(page.Nodes) == 0) != (stage == "empty") {
+							t.Fatalf("next status %d nodes=%d", w.Code, len(page.Nodes))
+						}
+					}
+				})
+			}
 			for _, change := range []string{"during count", "narrow grants", "remove member"} {
+				if err := service.store.RefreshInstalledMetadataSource(t.Context(), ws.URLKey); err != nil {
+					t.Fatal(err)
+				}
 				duringCount := change == "during count"
 				wantStamps, wantCounts := 2, 0
 				if duringCount {
 					wantStamps, wantCounts = 3, 1
 				}
 				var moved bool
-				var stamps, principals, counts int
+				var stamps, principals, counts, viewer int
 				var attempt error
 				// Observe one attempt before the HTTP retry loop can resolve a new policy.
 				h := service.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,6 +332,11 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 							stamps++
 						case projectPageCount(q):
 							counts++
+						case projectViewerSize(q):
+							viewer++
+							if principals != 1 {
+								t.Fatalf("viewer projection after %d principals", principals)
+							}
 						case projectPagePrincipal(q):
 							principals++
 						}
@@ -241,7 +361,7 @@ func TestProjectPageSnapshotAuthority(t *testing.T) {
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, request())
 				if !moved || !errors.Is(attempt, store.ErrResourceAccessChanged) || w.Body.Len() != 0 ||
-					stamps != wantStamps || principals != 2 || counts != wantCounts {
+					viewer != 1 || stamps != wantStamps || principals != 2 || counts != wantCounts {
 					t.Fatalf("%s moved=%t attempt=%v bytes=%d stamps=%d principals=%d counts=%d", change, moved, attempt, w.Body.Len(), stamps, principals, counts)
 				}
 				if change == "remove member" {
