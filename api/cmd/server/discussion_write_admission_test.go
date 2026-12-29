@@ -216,11 +216,20 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 		for _, test := range []struct {
 			name           string
 			status, events int
-		}{{"unrelated", http.StatusCreated, 1}, {"continuous", http.StatusServiceUnavailable, 0}, {"removed", http.StatusForbidden, 0}, {"logout", 0, 0}} {
+		}{{"unrelated", http.StatusCreated, 1}, {"continuous", http.StatusServiceUnavailable, 0}, {"removed", http.StatusForbidden, 0}, {"edit-removed", http.StatusForbidden, 0}, {"logout", 0, 0}} {
 			t.Run(stage+"/"+test.name, func(t *testing.T) {
 				f := newDiscussionLagFixture(t)
 				if stage == "writer" && f.driver == "sqlite" {
 					t.Skip("the write already holds the only write lock at its first statement; the store tests cover this order")
+				}
+				method, path, event := http.MethodPost, "/api/issue-records/"+f.issue+"/comments", "comment.created"
+				if test.name == "edit-removed" {
+					w := f.send(t.Context(), method, path, `{"body":"Original"}`)
+					var comment domain.Comment
+					if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &comment) != nil || comment.ID == "" {
+						t.Fatal("missing comment for access check")
+					}
+					method, path, event = http.MethodPatch, path+"/"+comment.ID, "comment.updated"
 				}
 				var changes, events int
 				armed, busy := false, false
@@ -236,7 +245,7 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 							role = "member"
 						}
 						err = f.writer.UpdateMemberRole(t.Context(), f.workspaceID, f.other.ID, role)
-					case test.name == "removed" && changes == 1:
+					case (test.name == "removed" || test.name == "edit-removed") && changes == 1:
 						err = f.writer.RemoveMember(t.Context(), f.workspaceID, f.actor.ID)
 					case test.name == "logout" && changes == 1:
 						for _, cookie := range f.member.Jar.Cookies(httptest.NewRequest(http.MethodGet, f.host.URL, nil).URL) {
@@ -253,7 +262,7 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 					if busy {
 						return
 					}
-					if strings.Contains(q, "INSERT INTO domain_events(") && len(args) >= 2 && args[1] == "comment.created" {
+					if strings.Contains(q, "INSERT INTO domain_events(") && len(args) >= 2 && args[1] == event {
 						events++
 					}
 					if armed {
@@ -269,7 +278,7 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 						}
 					}
 				})
-				w := f.send(ctx, http.MethodPost, "/api/issue-records/"+f.issue+"/comments", `{"body":"Raced"}`)
+				w := f.send(ctx, method, path, `{"body":"Raced"}`)
 				if test.name == "continuous" && w.Header().Get("Retry-After") == "" {
 					t.Error("the refusal does not say when to retry")
 				}
@@ -279,5 +288,16 @@ func TestDiscussionHTTPPolicyRace(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDiscussionPlainEditRecipient(t *testing.T) {
+	requested := false
+	data := domain.Bootstrap{HasAudience: &requested}
+	activity := domain.ActivityEvent{Type: "comment.updated", ID: "edit"}
+	comment := domain.Comment{BodyData: map[string]any{"type": "userMention", "userId": "recipient"}}
+	appendIssueNotifications(&data, domain.Issue{}, activity, &comment)
+	if !requested || len(data.Notifications)+len(data.NotificationDeliveries) != 0 {
+		t.Fatal("recipient must request full inputs before looking up users")
 	}
 }

@@ -14,6 +14,28 @@ const issueRecordBatchSize = 200
 
 const issueRecordBatchBytes = 4 << 20
 
+func (s *SQLiteStore) issueGroupsFitPacket(ctx context.Context, tx *sqlTx, workspace string, issues []domain.Issue) bool {
+	if tx.dialect != "mysql" {
+		return true
+	}
+	largest := 0
+	for part := range slices.Chunk(issues, 100) {
+		size := 1024
+		for _, issue := range part {
+			raw, release, err := s.encodeMetadataMutationPayload(ctx, issueRecordStored(issue))
+			if err != nil {
+				return false
+			}
+			// Budget one detail each for data, list and scalar columns, doubled for escaping.
+			size += 512 + 2*(len(workspace)+3*len(raw))
+			release()
+		}
+		largest = max(largest, size)
+	}
+	return tx.importPacket == 0 && largest <= 128<<10 ||
+		tx.readImportPacket(ctx) == nil && largest <= tx.importPacket
+}
+
 // storedIssueRecord is an issue record as loaded for a write: its decoded
 // value, its stored payload (for change detection) and its collection order.
 type storedIssueRecord struct {
@@ -126,6 +148,17 @@ func (s *SQLiteStore) writeIssueRecordBatch(ctx context.Context, tx *sqlTx, work
 	changed := []domain.Issue{}
 	written := []string{}
 	for _, issue := range issues {
+		// Status groups already proved every version changed.
+		if _, family := ctx.Value(issueFamilyWorkKey{}).(*resourceReadAllowance); family {
+			var before domain.Issue
+			if err := json.Unmarshal(previous[issue.ID], &before); err != nil {
+				return nil, err
+			}
+			addIssueStats(deltas, issueStatsOf(before), -1)
+			addIssueStats(deltas, issueStatsOf(issue), 1)
+			changed, written = append(changed, issue), append(written, issue.ID)
+			continue
+		}
 		err := func() error {
 			admission := issueRecordWriteAdmission(ctx)
 			release, err := reserveIssueRecordColumns(ctx, admission, issue)

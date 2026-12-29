@@ -331,12 +331,22 @@ func (n *codingTriggerNotifier) appendAnchorActivity(ctx context.Context, sessio
 		if err != nil {
 			return nil // the anchor is written by the session store; nothing to post on yet
 		}
-		existing, err := n.s.store.AgentActivities(ctx, session.WorkspaceKey, task.ID, "")
-		if err != nil {
-			return err
-		}
-		if slices.ContainsFunc(existing, func(item domain.AgentActivity) bool { return item.Metadata["codingKey"] == key }) {
-			return nil
+		for after := ""; ; {
+			page, err := n.s.store.AgentActivities(ctx, session.WorkspaceKey, task.ID, after)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(page, func(item domain.AgentActivity) bool { return item.Metadata["codingKey"] == key }) {
+				return nil
+			}
+			if len(page) < 100 {
+				break
+			}
+			next := page[len(page)-1].ID
+			if next <= after {
+				return errConflict
+			}
+			after = next
 		}
 		if activity.ActorID == "" {
 			activity.ActorID = task.AppUserID

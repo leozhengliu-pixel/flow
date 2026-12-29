@@ -24,6 +24,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - New REST cursors preserve repeated nodes in both directions. In the SDK, use `fetchPrevious()` to collect earlier pages.
 - Directory provisioning and paged MCP tools return at most 100 results per page. `list_projects` keeps its limit of 50. New label cursors keep their place when a label is archived.
 - Coding runners receive up to 100 inbox items per poll.
+- Replies respect thread mutes saved before the reply locks the issue.
+- Posting a comment retries when the set of unread notifications changes during the write.
+- Status changes release saved family rows when the update needs the memory.
+- Posting a comment uses fewer database queries when many subscribers have unread notifications.
+- Plain text comment edits use fewer database queries on issues with many subscribers or long threads.
+- Repeating an approval decision posts only one notice, even in long coding session threads.
+- Flow sends comment events after confirming the saved event ID when the database reply is lost.
+- Deleting a status checks which teams currently inherit it and requires a replacement if any of their issues use it.
+- Status deletion coordinates with team moves, stops if it cannot verify inheritance, and reports how many issues moved to the replacement.
 - If Flow refuses a new message before the reply starts, its text reappears unless you’re editing another message.
 - Before the reply starts, a failed send or a click on Stop leaves your edit in place. Picking a file or skill while sending won’t replace your edited text. Once the reply starts, stopping it from another chat won’t reopen the edit.
 - Press Stop during startup to type again immediately. Flow cancels an unsent message. If the message has gone out, Flow waits up to 30 seconds for the reply ID. If it arrives, Flow asks to stop that reply in the original workspace, even if you’ve switched chats.
@@ -61,6 +70,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - On phones, Chinese cycle pages keep Insights in the Display menu.
 - Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
 - Moving an issue between teams keeps the latest saved text and revision history of attached documents.
+- Bulk status changes, checklist creation from templates and automatic sub-issue closure use fewer database queries. Checklist creation and automatic closure check the MySQL packet limit before grouping large writes.
 - Opening a project through an old address takes fewer database reads when several projects have used it.
 - Opening several documents together takes fewer database reads.
 - Live updates for multiple issues fetch issue details and shared references together.
@@ -81,11 +91,28 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Moving an issue between teams takes fewer database requests when it has many linked documents.
 - Triage checks for stalled suggestions with fewer database requests in workspaces with many teams.
 - Saving a project or initiative with many linked projects checks their permissions together.
-- Issue edits can wait up to two seconds for recent API key activity to appear.
+- Issue lists load less data when project descriptions or member profiles are long.
+- Larger workspaces can keep paging through Projects and Initiatives within the existing memory limit.
+- You can still see suspended leads and owners on existing work, but you can’t choose them for new assignments.
+- When cycles roll over, open issues move to the next available cycle.
+- When a team starts using its parent’s cycles, issues lose links to removed cycles.
+- Project progress charts update faster when you change the start date.
+- CSV imports finish sooner in large workspaces, hold up other edits for less time and refresh outdated progress charts.
+- Flow loads less data when you save or discard a draft in a large workspace.
+- Triage keeps suggestions for issues and projects restored before cleanup.
+- Moving an issue out of triage to another team is faster in workspaces with many documents.
+- Older status changes show the status type when it’s available from the team or shared workflow.
+- Stop keeps an open chat canceled through startup, approval and late replies. Actions already underway can finish.
+- When a worker takes over a thread, progress updates and replies come from the current run.
+- Agent chat reports a missing answer and still shows completed tool results and answered connector questions.
+- Agent runs retry temporary startup failures and show an error if the session can’t start.
+- During a temporary read failure, affected requests return HTTP 503 and queued work can try again.
+- The API returns HTTP 408 when a client cancels an issue deletion or team membership change before it’s saved.
 - Offline sync checks issue versions in bounded groups, keeping the same page and batch order even for long issue IDs.
 - Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
 - Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
 - Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
+- Similar issues, semantic search, and triage suggestions share visibility checks across full-text phrases on MySQL and longer search terms on PostgreSQL.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
 - Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
@@ -2514,6 +2541,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - Stabilize the bounded JSON string throughput test with paired samples and a check on how cost grows when the input doubles.
 
 ### Fixed
+- The document picker could show “Could not load documents” when the shared index was full.
 - Restoring an issue from trash refreshes the open issue list.
 - Reopening a removed issue checks the current record and history, including after an edit finishes.
 - Switching issue previews keeps the most recently typed title when earlier saves finish.

@@ -362,6 +362,7 @@ dialect	./cmd/server	TestBulkLoopsRetryDecision
 dialect	./cmd/server	TestBulkLoopsSelectedCascade
 dialect	./cmd/server	TestBulkLoopsSkipHistory
 dialect	./cmd/server	TestBulkLoopsTrashed
+dialect	./cmd/server	TestBulkStatusReadDifferential
 dialect	./cmd/server	TestCascadeDeleteCost
 dialect	./cmd/server	TestCascadeDeleteDifferential
 dialect	./cmd/server	TestCascadeDeleteMixedProjectRollback
@@ -481,6 +482,7 @@ dialect	./cmd/server	TestCodingArtifactUploadCommit
 dialect	./cmd/server	TestCodingArtifactWorkspaceDifferential
 dialect	./cmd/server	TestCodingCleanupReadRetry
 dialect	./cmd/server	TestCodingDecisionChecksMembershipAfterAppend
+dialect	./cmd/server	TestCodingDecisionFindsKeyAcrossActivityPages
 dialect	./cmd/server	TestCodingEnvironmentCreateReceipt
 dialect	./cmd/server	TestCodingEnvironmentCreateWithSecretsRollsBack
 dialect	./cmd/server	TestCodingEnvironmentDuringPeerLag
@@ -673,6 +675,8 @@ dialect	./cmd/server	TestDirectoryMembersDifferential
 dialect	./cmd/server	TestDirectoryMembersStatements
 dialect	./cmd/server	TestDirectoryRemovalClearsTheTeamsIssues
 dialect	./cmd/server	TestDirectoryRemovalGoesOnToTheEnd
+dialect	./cmd/server	TestDiscussionCreateRetriesUnreadSelection
+dialect	./cmd/server	TestDiscussionCreateStatements
 dialect	./cmd/server	TestDiscussionFollowsTeamAccessSettingsChange
 dialect	./cmd/server	TestDiscussionFrontierCost
 dialect	./cmd/server	TestDiscussionFrontierStatements
@@ -681,6 +685,10 @@ dialect	./cmd/server	TestDiscussionHTTPPolicyRace
 dialect	./cmd/server	TestDiscussionNoticeCost
 dialect	./cmd/server	TestDiscussionNoticeStatements
 dialect	./cmd/server	TestDiscussionOutsideAClosedTeam
+dialect	./cmd/server	TestDiscussionPlainEditBoundaries
+dialect	./cmd/server	TestDiscussionPlainEditDifferential
+dialect	./cmd/server	TestDiscussionPlainEditStatements
+dialect	./cmd/server	TestDiscussionReplyReadsFirstMute
 dialect	./cmd/server	TestDiscussionRoutesGolden
 dialect	./cmd/server	TestDocumentAdmissionAnswers
 dialect	./cmd/server	TestDocumentAdmissionExpiredSession
@@ -748,6 +756,7 @@ dialect	./cmd/server	TestDocumentListConnectionFilters
 dialect	./cmd/server	TestDocumentListDuringPeerLag
 dialect	./cmd/server	TestDocumentListHeaderFilters
 dialect	./cmd/server	TestDocumentListSnapshotCheckpoint
+dialect	./cmd/server	TestDocumentListWithoutIndex
 dialect	./cmd/server	TestDocumentMetadataFailureBoundary
 dialect	./cmd/server	TestDocumentMetadataLateCheckpoint
 dialect	./cmd/server	TestDocumentMetadataPendingCheckpoint
@@ -864,6 +873,9 @@ dialect	./cmd/server	TestExportRecoveryWriteFailures
 dialect	./cmd/server	TestExternalProviderEnrolment
 dialect	./cmd/server	TestExternalSignInBusyDoesNotAuditRefusal
 dialect	./cmd/server	TestFallbackAuthorizationOutcomes
+dialect	./cmd/server	TestFamilyCloseDifferential
+dialect	./cmd/server	TestFamilyClosePeerScratch
+dialect	./cmd/server	TestFamilyCloseUsesLockedChild
 dialect	./cmd/server	TestFavoriteTabsHTTPRoundTrip
 dialect	./cmd/server	TestFilterSuggestionAuthorizationBoundary
 dialect	./cmd/server	TestFilterSuggestionAuthorizationGolden
@@ -1015,6 +1027,7 @@ dialect	./cmd/server	TestIssueBootstrapSessionBatchSeal
 dialect	./cmd/server	TestIssueBootstrapSessionImage
 dialect	./cmd/server	TestIssueCallbackCycleRefresh
 dialect	./cmd/server	TestIssueCallbackProjectDeletion
+dialect	./cmd/server	TestIssueCandidateCost
 dialect	./cmd/server	TestIssueCheckpointFollowsWorkspaceRename
 dialect	./cmd/server	TestIssueChildAuthorization
 dialect	./cmd/server	TestIssueCommentCreationHTTPAuthority
@@ -1064,6 +1077,7 @@ dialect	./cmd/server	TestIssueDeleteSessionHTTP
 dialect	./cmd/server	TestIssueFrameAdvanceBeforeBuild
 dialect	./cmd/server	TestIssueFrameCacheSharesActualVersion
 dialect	./cmd/server	TestIssueFrameSharesActualRevision
+dialect	./cmd/server	TestIssueGroupSecondPartRollback
 dialect	./cmd/server	TestIssueInboxGroupSelection
 dialect	./cmd/server	TestIssueInboxMergedActivity
 dialect	./cmd/server	TestIssueInboxReadBeforeEditLock
@@ -1346,8 +1360,10 @@ dialect	./cmd/server	TestMissingAccountRedactionAndPasswordChange
 dialect	./cmd/server	TestMovedDocumentsCost
 dialect	./cmd/server	TestMovedDocumentsEditorSave
 dialect	./cmd/server	TestMovedDocumentsStatements
+dialect	./cmd/server	TestMySQLFamilyCloseSmallPacket
 dialect	./cmd/server	TestMySQLIssuePatchConcurrentWorkspaceWrite
 dialect	./cmd/server	TestMySQLMixedCollationWrites
+dialect	./cmd/server	TestMySQLTemplateCreateSmallPacket
 dialect	./cmd/server	TestNULInputIsStoredWithoutNUL
 dialect	./cmd/server	TestNativeCommentJournalStatements
 dialect	./cmd/server	TestNativeDiscussionWriteGolden
@@ -2359,6 +2375,7 @@ dialect	./cmd/server	TestTeamTemplateDifferential
 dialect	./cmd/server	TestTeamTemplateScope
 dialect	./cmd/server	TestTeammateDownloadsFileFromIssueDetail
 dialect	./cmd/server	TestTeammateFindsNewViewBySlug
+dialect	./cmd/server	TestTemplateCreateDifferential
 dialect	./cmd/server	TestThousandIssueBatchDifferential
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoGolden
 dialect	./cmd/server	TestThousandIssueBatchTriageAutoReloadedGolden
@@ -2597,7 +2614,9 @@ dialect	./cmd/server	TestWorkerTokenStorageFailure
 dialect	./cmd/server	TestWorkerWritesCheckLiveLease
 dialect	./cmd/server	TestWorkflowActionClosureGuard
 dialect	./cmd/server	TestWorkflowActionTriggerOutcomes
+dialect	./cmd/server	TestWorkflowDeletionDuringParentMove
 dialect	./cmd/server	TestWorkflowDeletionPagesDifferential
+dialect	./cmd/server	TestWorkflowDeletionPeerInheritance
 dialect	./cmd/server	TestWorkflowDueSchedulerWeekdayAndSunday
 dialect	./cmd/server	TestWorkflowHeadersGolden
 dialect	./cmd/server	TestWorkflowIssueDifferential
@@ -3046,6 +3065,8 @@ dialect	./internal/store	TestDirectorySyncNeedsItsWorkspace
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerCatalogRemoval
 dialect	./internal/store	TestDirectoryTeamSyncAfterPeerRename
 dialect	./internal/store	TestDirectoryWritesRequireCatalogWorkspace
+dialect	./internal/store	TestDiscussionCreateDifferential
+dialect	./internal/store	TestDiscussionCreateStoredVersion
 dialect	./internal/store	TestDiscussionCreationRefreshCoverage
 dialect	./internal/store	TestDiscussionCreationRefreshShared
 dialect	./internal/store	TestDiscussionCreationRefreshTimestamp
@@ -3062,6 +3083,11 @@ dialect	./internal/store	TestDiscussionNoticeDifferential
 dialect	./internal/store	TestDiscussionNoticeLocks
 dialect	./internal/store	TestDiscussionNoticeMySQLPrimaryOrder
 dialect	./internal/store	TestDiscussionOrdinalScopeGolden
+dialect	./internal/store	TestDiscussionPlainEditFallback
+dialect	./internal/store	TestDiscussionPlainEditReferences
+dialect	./internal/store	TestDiscussionPlainEditRevoked
+dialect	./internal/store	TestDiscussionPlainEditTarget
+dialect	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
 dialect	./internal/store	TestDiscussionPushRecipients
 dialect	./internal/store	TestDiscussionRows
 dialect	./internal/store	TestDiscussionSubTeamIssueReadersSurviveConcurrentRootResize
@@ -3392,6 +3418,7 @@ dialect	./internal/store	TestIssueBatchTargetPeerDelete
 dialect	./internal/store	TestIssueBatchTargetReadOnlyBoundary
 dialect	./internal/store	TestIssueBatchVersionsWriters
 dialect	./internal/store	TestIssueCallbackCycleEdit
+dialect	./internal/store	TestIssueCandidateVisibilityDifferential
 dialect	./internal/store	TestIssueCanonicalDifferential
 dialect	./internal/store	TestIssueCanonicalLargeAndRelease
 dialect	./internal/store	TestIssueCanonicalSupportedContentDataDepth
@@ -3490,6 +3517,9 @@ dialect	./internal/store	TestIssueEstimateSettingsPages
 dialect	./internal/store	TestIssueExistingProjectProgressRead
 dialect	./internal/store	TestIssueFamilyEditLocksInOnePass
 dialect	./internal/store	TestIssueFamilyLockOrder
+dialect	./internal/store	TestIssueFamilyStatusPreimages
+dialect	./internal/store	TestIssueFamilyStatusReleasesOptionalRows
+dialect	./internal/store	TestIssueFamilyStatusWriteDifferential
 dialect	./internal/store	TestIssueFamilyWriterPairs
 dialect	./internal/store	TestIssueFinalPointReads
 dialect	./internal/store	TestIssueFrameCompareAboveWorkspaceRootCap
@@ -4939,6 +4969,8 @@ dialect	./internal/store	TestScaleResourceDirectoryBodyGrowthAndFailure
 dialect	./internal/store	TestScaleResourceDirectoryFilterActorAndSearchOwnership
 dialect	./internal/store	TestScaleResourceDirectoryMemoAuthorityBoundaries
 dialect	./internal/store	TestScaleResourceDirectoryMemoSourcePrecedence
+dialect	./internal/store	TestScaleResourceDirectoryPermissionHandoff
+dialect	./internal/store	TestScaleResourceDirectoryPolicyWork
 dialect	./internal/store	TestScaleResourceDirectoryProjectedHandoff
 dialect	./internal/store	TestScaleResourceDirectorySnapshotAuthorityAndAdmission
 dialect	./internal/store	TestScaleResourceDirectorySourcesAndOwnership
@@ -5330,6 +5362,9 @@ dialect	./internal/store	TestWorkflowActionFieldsKeepEditorFrames
 dialect	./internal/store	TestWorkflowBudgetCancellationAndRelease
 dialect	./internal/store	TestWorkflowCallbackNativeOwnership
 dialect	./internal/store	TestWorkflowCanonicalFrames
+dialect	./internal/store	TestWorkflowDeletionCountsMigratedIssues
+dialect	./internal/store	TestWorkflowDeletionInlineTeamSettings
+dialect	./internal/store	TestWorkflowDeletionRechecksParentChain
 dialect	./internal/store	TestWorkflowDeletionRefreshesProjectProgress
 dialect	./internal/store	TestWorkflowDueRead
 dialect	./internal/store	TestWorkflowDueReadInstalledChoiceAndGeneration
@@ -5438,6 +5473,7 @@ dialect	./internal/store	TestWriterTakesConnectionBeforeStoreLock
 dialect	./internal/store	TestWritesAndRecoveryIgnoreReadPins
 mysql-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 mysql-capture	./internal/store	TestCanonicalRecordWriterCoverage
+mysql-capture	./internal/store	TestDiscussionPublishesOnlyCommittedEventID
 mysql-capture	./internal/store	TestMovedDocumentsDifferential
 mysql-capture	./internal/store	TestMySQLAccountLockOrderUpgrade
 mysql-capture	./internal/store	TestMySQLAuthorizationEpochTriggerUpgrade
@@ -5499,6 +5535,7 @@ mysql-capture	./internal/store	TestScaleTransactionalJournal
 mysql-capture	./internal/store	TestScaleUnchangedSummaryKeepsRelations
 mysql-capture	./internal/store	TestScaleUnreadyJournalPreservesLegacyRecords
 mysql-capture	./internal/store	TestScaleUsageTelemetryDoesNotRevoke
+mysql-capture	./internal/store	TestWorkflowDeletionRechecksParentChain
 mysql-capture	./internal/store	TestWorkspaceAuthorizationEpochScope
 race-alone	./cmd/server	TestIssueDeleteSelectionContentPeak
 race-alone	./cmd/server	TestLargeDocumentFullSaveWithoutCheckpoints

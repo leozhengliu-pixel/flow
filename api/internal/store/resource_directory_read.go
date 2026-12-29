@@ -510,7 +510,7 @@ func (r *ResourceDirectoryRead) policy(ctx context.Context) error {
 				// The window is dropped with this visit; nodes keep none.
 				read = node.windowed()
 			}
-			value, err := (&DocumentDirectoryRead{owner: r.owner}).header(ctx, read, fields)
+			value, err := (&DocumentDirectoryRead{owner: r.owner}).decodeHeader(ctx, read, fields, r.kind != "labels")
 			if err != nil {
 				return err
 			}

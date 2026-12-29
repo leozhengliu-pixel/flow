@@ -41,6 +41,7 @@ type issueUpdatePeers struct {
 	createdAt time.Time // Optional creation time for seeded issues.
 	agent     string    // A user who takes delegated issues.
 	installed *store.SQLiteStore
+	childText string
 }
 
 func newIssueUpdatePeers(t *testing.T) *issueUpdatePeers {
@@ -127,6 +128,7 @@ func (p *issueUpdatePeers) seed(t *testing.T, team string, issues ...[2]string) 
 				Project: &domain.ProjectSummary{ID: "edit-project", Name: "Edit project"}, Labels: []domain.IssueLabel{label}, SubscriberIDs: []string{data.Viewer.ID}, CreatedAt: now, UpdatedAt: now}
 			if item[1] != "" {
 				issue.ParentID = &item[1]
+				issue.Description = p.childText
 			}
 			data.Issues = append(data.Issues, issue)
 		}

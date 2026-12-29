@@ -3233,6 +3233,7 @@ type Bootstrap struct {
 	// which of these people can open the issue. A failed read reports nobody,
 	// and the store then refuses the write. Nil outside a write.
 	IssueReaders func(issue Issue, people []User) map[string]bool `json:"-"`
+	HasAudience  *bool                                            `json:"-"` // Set before filtering recipients when a write needs to check its inputs.
 	// ActiveDocumentSubscribers checks only the IDs passed by a document write
 	// callback, using the write's SQL reader. It is nil outside that callback.
 	ActiveDocumentSubscribers func(ids []string) (map[string]bool, error) `json:"-"`
