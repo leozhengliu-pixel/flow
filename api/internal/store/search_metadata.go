@@ -398,6 +398,10 @@ func (s *SQLiteStore) searchMetadataCollection(ctx context.Context, policy domai
 		last := rows[len(rows)-1]
 		lastID, lastValue = last.Key, last.Sort
 	}
+	if room > 0 {
+		pending = nil
+		release()
+	}
 	if len(acceptedKeys) > 0 {
 		textDone := startSearchMetadataPhase(ctx, "text_"+kind.kind)
 		text, err := s.searchMetadataText(ctx, q.Scope.Workspace, kind.field, textField, acceptedKeys)
