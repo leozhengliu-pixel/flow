@@ -5660,8 +5660,7 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 			versionsBefore[issue.ID] = issue.Version
 		}
 		var replacement []domain.IssueLabel
-		// Only moves can change the directory. Each issue still checks its team.
-		if bounded && input.Update.LabelIDs != nil && input.Update.TeamID == nil && !editSet {
+		if bounded && input.Update.LabelIDs != nil && !editSet {
 			replacement = labelsByID(data, *input.Update.LabelIDs)
 		}
 		for _, id := range input.IssueIDs {
@@ -5717,6 +5716,9 @@ func (s *server) batchUpdate(w http.ResponseWriter, r *http.Request) {
 				postCommit.BatchTargets[current.ID] = current.Version > versionsBefore[current.ID]
 				if !editSet || postCommit.BatchTargets[current.ID] {
 					updated[index] = *current
+					if replacement != nil {
+						updated[index].Labels = replacement
+					}
 				}
 			}
 		}

@@ -14,15 +14,18 @@ func (s *SQLiteStore) KeepIssueResults(ctx context.Context, issues []domain.Issu
 	if !s.BoundedMetadataEnabled() || !metadataOutputOwnerPresent(ctx) {
 		return ErrBoundedMetadataCoverage
 	}
-	// Mirror the native slice charge, counting identical views of the first label array once.
 	cost, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issues[:0]), 0)
 	if err != nil {
 		return err
 	}
-	for i, issue := range issues {
-		first, labels := issues[0].Labels, issue.Labels
-		if i > 0 && len(labels) > 0 && len(labels) == len(first) && cap(labels) == cap(first) && &labels[0] == &first[0] {
-			issue.Labels = nil
+	seen := map[[3]any]bool{}
+	for _, issue := range issues {
+		if labels := issue.Labels; len(labels) > 0 {
+			view := [3]any{&labels[0], len(labels), cap(labels)}
+			if seen[view] {
+				issue.Labels = nil
+			}
+			seen[view] = true
 		}
 		part, err := metadataAggregateNativeCost(ctx, reflect.ValueOf(issue), 1)
 		cost += uint64(reflect.TypeFor[domain.Issue]().Size())*2 + 64 + part

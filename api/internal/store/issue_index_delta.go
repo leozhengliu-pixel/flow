@@ -105,6 +105,9 @@ func syncIssueIndexRowsGuarded(ctx context.Context, tx *sqlTx, workspace, table 
 		return nil
 	}
 	key := func(row []string) string { raw, _ := json.Marshal(row[:keyColumns]); return string(raw) }
+	if table == "issue_label_records" { // A complete JSON string delimits the issue ID before the raw label ID.
+		key = func(row []string) string { prefix, _ := json.Marshal(row[0]); return string(prefix) + row[1] }
+	}
 	previous := map[string][]string{}
 	from, lock := table, ""
 	if tx.dialect == "mysql" {
