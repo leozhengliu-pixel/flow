@@ -30,7 +30,7 @@ export function retryAfter(error: unknown, minimum = 0) {
 export async function pausePaging(signal = currentReadSession(), scroller?: string, error?: unknown) {
   const scroll = new AbortController()
   const wake = (event: Event) => { if (event.target instanceof Element && scroller && event.target.matches(scroller)) scroll.abort() }
-  if (scroller && !retryAfter(error)) window.addEventListener('scroll', wake, true)
+  if (scroller && (!retryAfter(error) || (error instanceof ApiError && error.status === 503))) window.addEventListener('scroll', wake, true)
   try { await abortableDelay(Math.max(5000, retryAfter(error, 5000)), AbortSignal.any([signal, scroll.signal])) }
   catch { signal.throwIfAborted() }
   finally { if (scroller) window.removeEventListener('scroll', wake, true) }
