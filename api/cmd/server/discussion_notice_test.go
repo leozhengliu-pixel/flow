@@ -976,7 +976,13 @@ func TestIssueStatusInboxStatements(t *testing.T) {
 		s := discussionRequest(t, f, nil, db.driver, size, "status", 0)
 		common := s.sql - s.inboxCapture
 		t.Logf("%s %s n=%d sql=%d inbox capture=%d common=%d locks=%d/%d probes=%d", db.driver, f.repository.RecordJournalCapture(), size.recipients, s.sql, s.inboxCapture, common, s.notices, s.deliveries, s.probes)
-		if size.recipients == 5 && common > 88 || size.recipients == 799 && common > 160 {
+		// Without triggers the server also sends the journal rows of the issue,
+		// its activity and its event. Only the inbox part is counted apart.
+		small := 88
+		if f.repository.RecordJournalCapture() == store.RecordJournalCaptureApplication {
+			small = 89
+		}
+		if size.recipients == 5 && common > small || size.recipients == 799 && common > 160 {
 			t.Errorf("%s status n=%d observed %d common statements", db.driver, size.recipients, common)
 		}
 		if s.probes != 0 || s.versionLocks != s.notices+s.deliveries {
