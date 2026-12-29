@@ -16,6 +16,7 @@ const chat = (id: string, title: string): AgentSession => ({
     { id: id + '-answer', role: 'assistant', content: title + ' answer', createdAt: stamp }],
 })
 const original = chat('q', 'Original'), other = chat('other', 'Other')
+const summarySkill = { id: 'summary', userId: 'user-1', name: 'Summarize', instructions: 'Summarize', createdAt: stamp, updatedAt: stamp }
 const target = '/api/agent/sessions/q/stop?messageId=reply'
 const stops: { url: string; workspace: string | null }[] = []
 const streams: ReturnType<typeof openStream>[] = []
@@ -321,16 +322,53 @@ it.each([
   expect(visible).toBe(message)
 })
 
+function mockStreamRequest(url: string) {
+  const streamRequest = vi.fn(fetch)
+  const otherRequests = vi.fn(fetch)
+  vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
+    input === url ? streamRequest(input, init) : otherRequests(input, init))
+  return { streamRequest, otherRequests }
+}
+
+async function addSummarySkill() {
+  await userEvent.click(button('Add files and more'))
+  await userEvent.click(screen.getByRole('menuitem', { name: /^Skill/ }))
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Summarize' }))
+}
+
+it.each(['Stop', '503'])('retries the revised message after picking a file and skill during an edit interrupted by %s', async outcome => {
+  const { container } = show('page', true, [summarySkill])
+  await userEvent.click(button('Edit message'))
+  await userEvent.clear(editor())
+  const { streamRequest, otherRequests } = mockStreamRequest('/api/agent/sessions/q/messages/q-question/stream')
+  let fail!: (response: Response) => void
+  if (outcome === '503') streamRequest.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
+  const stream = await send('Revised question')
+  await userEvent.click(button('Add files and more'))
+  await userEvent.click(screen.getByRole('menuitem', { name: /^File/ }))
+  await userEvent.upload(container.querySelector<HTMLInputElement>('input[type=file]')!, new File(['pdf'], 'notes.pdf', { type: 'application/pdf' }))
+  expect(otherRequests).not.toHaveBeenCalledWith('/api/agent/uploads', expect.anything())
+  expect(editor().querySelector('[data-agent-block]')).toBeNull()
+  await addSummarySkill()
+  expect.soft(editor().querySelector('[data-mention-id="summary"]')).toBeNull()
+  if (outcome === 'Stop') {
+    await userEvent.click(button('Stop responding'))
+    await stream.start()
+  } else await act(async () => fail(new Response(null, { status: 503 })))
+  expect.soft(text()).toBe('Revised question')
+  await userEvent.click(button('Send message'))
+  expect(streamRequest).toHaveBeenCalledTimes(2)
+  expect(streamRequest.mock.calls[1][1]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ message: 'Revised question' }) })
+})
+
 it.each(['Stop', '503'])('shows the first message sent again after adding a skill and %s', async outcome => {
-  show('page', false, [{ id: 'summary', userId: 'user-1', name: 'Summarize', instructions: 'Summarize', createdAt: stamp, updatedAt: stamp }])
+  show('page', false, [summarySkill])
   const request = vi.fn(fetch)
   vi.stubGlobal('fetch', request)
   let fail!: (response: Response) => void
   if (outcome === '503') request.mockReturnValueOnce(new Promise(resolve => { fail = resolve }))
   const stream = await send('Original question')
-  await userEvent.click(button('Add files and more'))
-  await userEvent.click(screen.getByRole('menuitem', { name: /^Skill/ }))
-  await userEvent.click(screen.getByRole('menuitem', { name: 'Summarize' }))
+  await addSummarySkill()
   expect(editor().querySelector('[data-mention-id="summary"]')).toBeInTheDocument()
   if (outcome === 'Stop') {
     await userEvent.click(button('Stop responding'))

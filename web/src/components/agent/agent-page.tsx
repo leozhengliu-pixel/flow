@@ -864,8 +864,8 @@ export function AgentPage({
               }}
               onSubmit={() => void send()}
               onUploadFile={file => uploadAgentFile(file)}
-              insertFilesRef={insertFilesRef}
-              insertSkillRef={insertSkillRef}
+              insertFilesRef={edit && busy ? undefined : insertFilesRef}
+              insertSkillRef={edit && busy ? undefined : insertSkillRef}
               onBusyChange={setFilesUploading}
             />
           </div>
