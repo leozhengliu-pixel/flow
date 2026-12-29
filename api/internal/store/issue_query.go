@@ -1218,7 +1218,7 @@ func drivableLabelFilter(filter IssueFilter) (IssueFilter, []string, bool) {
 	if ids, ok := labelLeafIDs(filter); ok {
 		return IssueFilter{}, ids, true
 	}
-	if filter.Not != nil || len(filter.Or) > 0 || len(filter.And) == 0 {
+	if filter.Field != "" || filter.Not != nil || len(filter.Or) > 0 || len(filter.And) == 0 {
 		return filter, nil, false
 	}
 	rest := make([]IssueFilter, 0, len(filter.And))

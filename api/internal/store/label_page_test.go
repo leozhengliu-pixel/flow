@@ -200,4 +200,13 @@ func TestLabelCustomerFilterScope(t *testing.T) {
 		}
 		assertLabelEquivalence(t, f.SQLiteStore, query)
 	})
+	t.Run("outer field", func(t *testing.T) {
+		query := q
+		query.Filter = IssueFilter{Field: "id", Values: []string{"child"}, And: []IssueFilter{label}}
+		page, err := f.queryIssueRecordsSQL(t.Context(), query)
+		if err != nil || page.Total != 1 || !slices.Equal(issueIDs(page.Items), []string{"child"}) {
+			t.Fatalf("issues %v total %d err %v", issueIDs(page.Items), page.Total, err)
+		}
+		assertLabelEquivalence(t, f.SQLiteStore, query)
+	})
 }
