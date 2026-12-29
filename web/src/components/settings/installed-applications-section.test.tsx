@@ -1,3 +1,4 @@
+import { clearSessionCaches } from '@/lib/session-cache-registry'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
@@ -115,6 +116,20 @@ describe('InstalledApplicationsPage', () => {
 })
 
 describe('InstalledApplicationPage', () => {
+  it('checks the session between application revocations', async () => {
+    const user = userEvent.setup()
+    dialogs.confirmAction.mockResolvedValue(true)
+    api.fetchAuthorizedApplications.mockResolvedValue([{
+      clientId: authorization.clientId, name: authorization.clientName,
+      authorizations: [authorization, { ...authorization, id: 'auth-2' }],
+    }])
+    api.revokeOAuthAuthorization.mockImplementationOnce(async () => clearSessionCaches(viewer.id))
+    renderAt(<InstalledApplicationPage data={data} clientId={authorization.clientId} onReload={async () => {}}/>)
+    await user.click(await screen.findByRole('button', { name: 'Open menu' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke access' }))
+    expect(api.revokeOAuthAuthorization).toHaveBeenCalledExactlyOnceWith(authorization.id)
+  })
+
   it('shows the permissions and members, and revokes every token after confirmation', async () => {
     const user = userEvent.setup()
     dialogs.confirmAction.mockResolvedValue(true)

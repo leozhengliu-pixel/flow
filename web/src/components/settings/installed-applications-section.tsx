@@ -1,3 +1,4 @@
+import { captureWriteScope } from '@/lib/api-client'
 import { refreshAfterConfirmedWrite } from '@/lib/confirmed-write'
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -151,12 +152,16 @@ export function InstalledApplicationPage({ data, clientId, onReload }: { data: B
   const back = () => navigate(settingsPath(workspace, 'applications'))
 
   const revokeTokens = async () => {
+    const isCurrent = captureWriteScope()
     const confirmed = await confirmAction(t('Revoke access for "{name}"?').replace('{name}', () => name), { description: t('This will revoke all existing tokens for "{name}". You cannot undo this action.').replace('{name}', () => name), confirmLabel: t('Revoke'), danger: true })
-    if (!confirmed) return
+    if (!confirmed || !isCurrent()) return
     try {
       // MCP: every MCP client's authorizations at once (an admin's revoke covers every member, a member's their own).
       if (mcp) await revokeMCPAccess()
-      else for (const item of authorizations) await revokeOAuthAuthorization(item.id)
+      else for (const item of authorizations) {
+        await revokeOAuthAuthorization(item.id)
+        if (!isCurrent()) return
+      }
       refreshAfterConfirmedWrite(async () => Promise.all([reload(), onReload()]))
       toast.success(t('Tokens revoked'), { description: t('The tokens for "{name}" have been revoked.').replace('{name}', () => name) })
     } catch (error) {
