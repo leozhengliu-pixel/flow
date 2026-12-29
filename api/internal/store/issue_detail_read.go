@@ -192,3 +192,45 @@ func authorizedIssueStatement(dialect string, query IssueRecordQuery, id, column
 	// current identifier over one another issue had before it moved.
 	return prefix + "SELECT " + column + " FROM issue_records i WHERE " + where + " AND i.id IN (SELECT id FROM issue_records WHERE workspace_key=? AND id=? UNION SELECT id FROM issue_records WHERE workspace_key=? AND identifier=? UNION SELECT issue_id FROM issue_identifier_aliases WHERE workspace_key=? AND identifier=?) ORDER BY CASE WHEN i.id=? THEN 0 WHEN i.identifier=? THEN 1 ELSE 2 END LIMIT 1", args, nil
 }
+
+// TextIssueRecords returns small current matches. Callers use their original
+// point lookup for every miss, including aliases, wide rows and read errors.
+func (s *SQLiteStore) TextIssueRecords(ctx context.Context, q IssueRecordQuery, keys []string, identifiers bool) map[string]*domain.Issue {
+	if len(keys) < 2 || len(keys) > MetadataRecordBatchMaxKeys || DeliveryWorkspaceID(ctx) != "" {
+		return nil
+	}
+	where, args, err := issueDetailPredicate(s.dialect, q)
+	if err != nil {
+		return nil
+	}
+	column := "i.id"
+	if identifiers {
+		column = "i.identifier"
+	}
+	selection, values := bindList(column, keys)
+	if identifiers {
+		selection += " AND NOT EXISTS (SELECT 1 FROM issue_records shadow WHERE shadow.workspace_key=i.workspace_key AND shadow.id=i.identifier)"
+	}
+	prefix, params := issueSelectedAccessCTE(q, selection, values)
+	statement := prefix + "SELECT " + column + ",i.data FROM issue_records i WHERE " + where + " AND " + selection + " AND " + metadataByteLength(s.dialect, "i.data") + "<=?"
+	rows, err := queryContentRecords[domain.Issue](ctx, s, statement, append(append(append(params, args...), values...), MetadataRecordPageMaxBytes/len(keys))...)
+	if err != nil {
+		return nil
+	}
+	issues := make([]domain.Issue, 0, len(rows))
+	found := make(map[string]*domain.Issue, len(rows))
+	for key, row := range rows {
+		normalizeIssueRecord(&row[0])
+		issues = append(issues, row[0])
+		found[key] = &issues[len(issues)-1]
+	}
+	limit := 0
+	if !identifiers {
+		// Loop instructions can replay mentions individually in order.
+		limit = MetadataRecordPageMaxBytes - metadataPageOverhead
+	}
+	if s.resolveIssueReferencesWithin(ctx, q.Workspace, issues, limit) != nil {
+		return nil
+	}
+	return found
+}

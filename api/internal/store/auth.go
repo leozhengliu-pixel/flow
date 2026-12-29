@@ -1932,10 +1932,12 @@ func (s *SQLiteStore) projectBootstrapForMembership(ctx context.Context, data do
 	return data, true, nil
 }
 
-const workspaceMembersSQL = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,m.joined_at,m.last_seen_at,
+const workspaceMembersSQL = workspaceMemberJoin + ` WHERE m.workspace_id=?`
+
+const workspaceMemberJoin = `SELECT u.id,u.email,u.name,u.display_name,u.avatar_url,u.email_verified_at,u.active,u.deleted_at,m.role,m.status,m.joined_at,m.last_seen_at,
 		COALESCE((SELECT i.subject FROM auth_identities i WHERE i.user_id=u.id AND (i.provider IN ('oidc','saml') OR (i.provider='scim' AND i.issuer=m.workspace_id)) ORDER BY CASE WHEN i.provider='scim' THEN 0 ELSE 1 END,i.created_at,i.id LIMIT 1),''),
 		CASE WHEN ` + scimManagedMemberSQL + ` THEN 1 ELSE 0 END
-		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id WHERE m.workspace_id=?`
+		FROM workspace_memberships m JOIN auth_users u ON u.id=m.user_id`
 
 func (s *SQLiteStore) WorkspaceMember(ctx context.Context, workspaceID, userID string) (domain.WorkspaceMember, error) {
 	member, err := scanWorkspaceMember(s.db.QueryRowContext(ctx, workspaceMembersSQL+` AND m.user_id=?`, workspaceID, userID))
@@ -2449,6 +2451,7 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				}
 			}
 		}
+		confirmed := newConfirmedParents(ctx)
 		for _, teamID := range allowed {
 			teamRole := "member"
 			if role == "owner" && invited == "owner" {
@@ -2467,14 +2470,14 @@ func (s *SQLiteStore) AcceptInvitationWithChanges(ctx context.Context, token, us
 				}
 				changes = append(changes, change)
 			}
-			inherited, err := addTeamAncestorMemberships(ctx, tx, policy, teamChain(policy.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false)
+			inherited, err := addTeamAncestorMemberships(ctx, tx, policy, teamChain(policy.TeamSettings, teamID), userID, role, domain.TeamMemberOriginInvitation, false, confirmed)
 			if err != nil {
 				return err
 			}
 			changes = append(changes, inherited...)
 		}
 		if restore {
-			added, err := addExistingTeamParents(ctx, tx, policy, userID, role)
+			added, err := addExistingTeamParents(ctx, tx, policy, userID, role, confirmed)
 			if err != nil {
 				return err
 			}
@@ -3919,7 +3922,7 @@ func (s *SQLiteStore) restoreSCIMParents(ctx context.Context, ws, user string) [
 		if err != nil {
 			return err
 		}
-		changes, err = addExistingTeamParents(ctx, tx, data, user, role)
+		changes, err = addExistingTeamParents(ctx, tx, data, user, role, newConfirmedParents(ctx))
 		return err
 	}); err != nil {
 		slog.WarnContext(ctx, "directory parent membership update failed", "workspace", ws, "error", err)

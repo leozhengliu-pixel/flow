@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"slices"
 	"strings"
 
 	"flow/api/internal/domain"
@@ -12,7 +14,7 @@ import (
 
 // A project reference needs four display fields. Reading its full body here
 // would make a small issue event scale with an unrelated project's history.
-func (s *SQLiteStore) realtimeReferenceRows(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
+func (s *SQLiteStore) realtimeReferenceRows(ctx context.Context, workspace string, ids []string, grouped bool) (issueReferences, error) {
 	refs := newIssueReferences(domain.Bootstrap{})
 	keys := []string{}
 	seen := map[string]bool{}
@@ -41,14 +43,14 @@ func (s *SQLiteStore) realtimeReferenceRows(ctx context.Context, workspace strin
 	used := 0
 	for start := 0; start < len(keys); start += 200 {
 		where, args := bindList("record_key", keys[start:min(start+200, len(keys))])
-		rows, err := s.db.QueryContext(ctx, `SELECT field,CASE WHEN LENGTH(`+value+`)<=16384 THEN `+value+` ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND `+where, append([]any{workspace}, args...)...)
+		rows, err := s.db.QueryContext(ctx, `SELECT field,record_key,CASE WHEN LENGTH(`+value+`)<=16384 THEN `+value+` ELSE NULL END FROM workspace_metadata_records WHERE workspace_key=? AND field IN ('teams','states','users','labels','projects') AND `+where, append([]any{workspace}, args...)...)
 		if err != nil {
 			return refs, err
 		}
 		for rows.Next() {
-			var field string
+			var field, key string
 			var raw []byte
-			if err := rows.Scan(&field, &raw); err != nil {
+			if err := rows.Scan(&field, &key, &raw); err != nil {
 				rows.Close()
 				return refs, err
 			}
@@ -57,28 +59,21 @@ func (s *SQLiteStore) realtimeReferenceRows(ctx context.Context, workspace strin
 				rows.Close()
 				return refs, ErrEventSourceBudget
 			}
-			switch field {
-			case "teams":
-				var item domain.Team
-				err = json.Unmarshal(raw, &item)
-				refs.teams[item.ID] = item
-			case "states":
-				var item domain.WorkflowState
-				err = json.Unmarshal(raw, &item)
-				refs.states[item.ID] = item
-			case "users":
-				var item domain.User
-				err = json.Unmarshal(raw, &item)
-				refs.users[item.ID] = item
-			case "labels":
-				var item domain.IssueLabel
-				err = json.Unmarshal(raw, &item)
-				refs.labels[item.ID] = item
-			case "projects":
-				var item domain.ProjectSummary
-				err = json.Unmarshal(raw, &item)
-				refs.projects[item.ID] = item
-			}
+			err = refs.decodeReference(field, nil, func(target any) error {
+				if err := json.Unmarshal(raw, target); err != nil {
+					if grouped {
+						return ErrEventSourceBudget // Repeat in request order for the original error.
+					}
+					return err
+				}
+				// A shared lookup must not supply another key's display value.
+				if grouped {
+					if id, ok := metadataRecordValueKey(reflect.ValueOf(target).Elem()); !ok || id != key {
+						return ErrEventSourceBudget
+					}
+				}
+				return nil
+			})
 			if err != nil {
 				rows.Close()
 				return refs, err
@@ -93,8 +88,8 @@ func (s *SQLiteStore) realtimeReferenceRows(ctx context.Context, workspace strin
 	return refs, nil
 }
 
-func (s *SQLiteStore) resolveRealtimeIssueReferences(ctx context.Context, workspace string, issue domain.Issue) (domain.Issue, error) {
-	ids := []string{issue.Team.ID, issue.State.ID, issue.Creator.ID}
+func appendRealtimeReferences(ids []string, issue domain.Issue) []string {
+	ids = append(ids, issue.Team.ID, issue.State.ID, issue.Creator.ID)
 	for i := range issue.Attachments {
 		ids = append(ids, issue.Attachments[i].Creator.ID)
 	}
@@ -110,7 +105,11 @@ func (s *SQLiteStore) resolveRealtimeIssueReferences(ctx context.Context, worksp
 	for _, label := range issue.Labels {
 		ids = append(ids, label.ID)
 	}
-	refs, err := s.realtimeReferenceRows(ctx, workspace, ids)
+	return ids
+}
+
+func (s *SQLiteStore) resolveRealtimeIssueReferences(ctx context.Context, workspace string, issue domain.Issue) (domain.Issue, error) {
+	refs, err := s.realtimeReferenceRows(ctx, workspace, appendRealtimeReferences(nil, issue), false)
 	if err != nil {
 		return issue, err
 	}
@@ -119,6 +118,74 @@ func (s *SQLiteStore) resolveRealtimeIssueReferences(ctx context.Context, worksp
 		return issue, err
 	}
 	return issues[0], nil
+}
+
+// Stage only complete groups. Even the last body must fit the original
+// 1 MiB allowance after charging every preceding body twice plus 512 bytes.
+// Leave the source empty for ordered point reads on any uncertain match.
+func (s *SQLiteStore) readShortRealtimeIssues(ctx context.Context, source *RealtimeIssueSource, ids []string, versionSQL string) error {
+	where, args := bindList("id", ids)
+	limit := ((1<<20)/len(ids) - 512) / 2
+	rows, err := s.db.QueryContext(ctx, `SELECT id,LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END,`+versionSQL+
+		` FROM issue_records WHERE workspace_key=? AND `+where, append([]any{limit, source.workspace}, args...)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	issues := make(map[string]domain.Issue, len(ids))
+	var keys []string
+	versions := make(map[string]int64, len(ids))
+	used := 0
+	for rows.Next() {
+		var id string
+		var raw []byte
+		var size int
+		var version int64
+		if err := rows.Scan(&id, &size, &raw, &version); err != nil {
+			return err
+		}
+		if raw == nil || !slices.Contains(ids, id) {
+			return nil
+		}
+		issue, err := unmarshalIssueRecord(raw)
+		if err != nil || issue.ID != id || issue.AgentSessionID != "" {
+			return nil
+		}
+		used += size*2 + 512
+		versions[id] = version
+		issues[id] = issue
+		keys = appendRealtimeReferences(keys, issue)
+	}
+	if err := rows.Err(); err != nil || len(issues) != len(ids) {
+		return err
+	}
+	refs, err := s.realtimeReferenceRows(ctx, source.workspace, keys, true)
+	individual := errors.Is(err, ErrEventSourceBudget)
+	if individual {
+		refs = issueReferences{}
+	} else if err != nil {
+		return err
+	}
+	// Reuse admitted bodies even when references only fit individually.
+	// Keep the label work allowance independent for every issue.
+	for _, id := range ids {
+		if individual {
+			issues[id], err = s.resolveRealtimeIssueReferences(ctx, source.workspace, issues[id])
+		} else {
+			item := []domain.Issue{refs.resolve(issues[id])}
+			err = s.HideDeletedIssueLabels(ctx, source.workspace, item)
+			issues[id] = item[0]
+		}
+		if err != nil {
+			return err
+		}
+	}
+	source.issues = issues
+	if source.recordVersions != nil {
+		source.recordVersions = versions
+	}
+	source.bytes = used
+	return nil
 }
 
 // ReadRealtimeDocumentComments transfers a complete bounded comment set.
@@ -155,7 +222,7 @@ func (s *SQLiteStore) ReadRealtimeDocumentComments(ctx context.Context, workspac
 	if err != nil {
 		return nil, 0, err
 	}
-	refs, err := s.realtimeReferenceRows(ctx, workspace, ids)
+	refs, err := s.realtimeReferenceRows(ctx, workspace, ids, false)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -126,6 +126,7 @@ func TestDocumentLegacyBoundary(t *testing.T) {
 			"parity_core.go:documentContentHistory":                     1,
 			"public_api_resources.go:listCommentsConnection":            2,
 			"reference_authorization.go:boundedSelectedDocument":        1,
+			"resource_reads.go:scaleBatch":                              1,
 			"resource_reads.go:selectScaleDocument":                     1,
 		},
 		"documentPresenceAllowed": {

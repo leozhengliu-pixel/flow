@@ -706,32 +706,22 @@ func (r *IssueWriteAuthorizationRead) refreshReferences(ctx context.Context, tx 
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return err
 		}
-		for _, header := range headers {
-			var target any
-			switch header.field {
-			case "teams":
-				target = &domain.Team{}
-			case "states":
-				target = &domain.WorkflowState{}
-			case "users":
-				target = &domain.User{}
-			case "labels":
-				target = &domain.IssueLabel{}
-			case "projects":
-				target = &domain.ProjectSummary{}
-			default:
-				continue
+		// Keep header order, including repeated JSON IDs under different keys.
+		for len(headers) > 0 {
+			n, size, keys := 1, headers[0].row.size, len(headers[0].row.id)
+			for n < len(headers) && n < 100 && headers[n].field == headers[0].field {
+				row := headers[n].row
+				if row.size > taskIssueBatchBytes-size || len(row.id) > (16<<10)-keys {
+					break
+				}
+				size += row.size
+				keys += len(row.id)
+				n++
 			}
-			args := []any{r.query.Workspace, header.field, issueAuthorizationLocator(r.owner.store, header.row.id, header.row.idBlob)}
-			if err := r.referenceRow(ctx, tx, args, header.row.size, target); err != nil {
+			if err := r.referencePage(ctx, tx, headers[:n], size, teams, users); err != nil {
 				return err
 			}
-			switch value := target.(type) {
-			case *domain.Team:
-				teams[value.ID] = *value
-			case *domain.User:
-				users[value.ID] = *value
-			}
+			headers = headers[n:]
 		}
 	}
 	for index := range issues {
@@ -747,23 +737,112 @@ func (r *IssueWriteAuthorizationRead) refreshReferences(ctx context.Context, tx 
 	return nil
 }
 
-func (r *IssueWriteAuthorizationRead) referenceRow(ctx context.Context, tx *sqlTx, args []any, size int64, target any) error {
-	const where = "workspace_key=? AND field=? AND record_key=?"
-	if size > taskIssueBatchBytes {
-		return r.streamRow(ctx, tx, "workspace_metadata_records", "data", where, args, size, target)
+type optionalReferenceProjection struct{}
+
+const authorizationReferenceWhere = "workspace_key=? AND field=? AND record_key=?"
+
+func (r *IssueWriteAuthorizationRead) referencePage(ctx context.Context, tx *sqlTx, headers []issueAuthorizationReference, size int64, teams map[string]domain.Team, users map[string]domain.User) error {
+	newTarget := map[string]func() any{
+		"teams":    func() any { return &domain.Team{} },
+		"states":   func() any { return &domain.WorkflowState{} },
+		"users":    func() any { return &domain.User{} },
+		"labels":   func() any { return &domain.IssueLabel{} },
+		"projects": func() any { return &domain.ProjectSummary{} },
+	}[headers[0].field]
+	if newTarget == nil {
+		return nil
 	}
-	if size < 0 {
-		return ErrMetadataRecordQuery
+	rowCtx := ctx
+	var releasePage func()
+	var rows *sql.Rows
+	if len(headers) > 1 {
+		if _, release, err := r.owner.store.tryMetadataWork(ctx, int(size)*3+len(headers)*512+64<<10, true); err == nil {
+			defer release()
+			releasePage = release
+			rowCtx = context.WithValue(ctx, optionalReferenceProjection{}, true)
+			queries := make([]string, len(headers))
+			args := make([]any, 0, 4*len(headers))
+			for j, item := range headers {
+				queries[j] = "SELECT " + strconv.Itoa(j) + " AS ordinal,CASE WHEN " + r.owner.byteLength("data") + "<=? THEN data ELSE NULL END AS data FROM workspace_metadata_records WHERE " + authorizationReferenceWhere
+				args = append(args, item.row.size, r.query.Workspace, item.field, issueAuthorizationLocator(r.owner.store, item.row.id, item.row.idBlob))
+			}
+			rows, err = tx.QueryContext(ctx, strings.Join(queries, " UNION ALL ")+" ORDER BY ordinal", args...)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+		}
 	}
-	_, release, err := r.owner.store.tryAdmitAdditionalMetadataWork(ctx, int(size)*3+64<<10)
-	if err != nil {
-		return err
+	for i := 0; i < len(headers); {
+		held := len(r.owner.release)
+		target := newTarget()
+		if err := r.referenceRow(rowCtx, tx, headers[i], rows, i, target); err != nil {
+			if rows == nil || !errors.Is(err, ErrMetadataWorkBudget) {
+				return err
+			}
+			// Body lengths cannot predict projection charges. Retry this row and the rest singly.
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			releasePage()
+			for _, undo := range r.owner.release[held:] {
+				undo()
+			}
+			r.owner.release = slices.Delete(r.owner.release, held, len(r.owner.release))
+			rows, rowCtx = nil, ctx
+			continue
+		}
+		i++
+		switch value := target.(type) {
+		case *domain.Team:
+			teams[value.ID] = *value
+		case *domain.User:
+			users[value.ID] = *value
+		}
 	}
-	defer release()
-	values := append([]any{size}, args...)
+	if rows != nil {
+		if rows.Next() {
+			return io.ErrUnexpectedEOF
+		}
+		return errors.Join(rows.Err(), rows.Close())
+	}
+	return nil
+}
+
+func (r *IssueWriteAuthorizationRead) referenceRow(ctx context.Context, tx *sqlTx, header issueAuthorizationReference, rows *sql.Rows, index int, target any) error {
+	size := header.row.size
 	var raw []byte
-	if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN "+r.owner.byteLength("data")+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE "+where, values...).Scan(&raw); err != nil {
-		return err
+	if rows != nil {
+		if !rows.Next() {
+			if err := rows.Err(); err != nil {
+				return err
+			}
+			return sql.ErrNoRows
+		}
+		var ordinal int
+		if err := rows.Scan(&ordinal, &raw); err != nil {
+			return err
+		}
+		if ordinal != index {
+			return sql.ErrNoRows
+		}
+	} else {
+		args := []any{r.query.Workspace, header.field, issueAuthorizationLocator(r.owner.store, header.row.id, header.row.idBlob)}
+		if size > taskIssueBatchBytes {
+			return r.streamRow(ctx, tx, "workspace_metadata_records", "data", authorizationReferenceWhere, args, size, target)
+		}
+		if size < 0 {
+			return ErrMetadataRecordQuery
+		}
+		_, release, err := r.owner.store.tryAdmitAdditionalMetadataWork(ctx, int(size)*3+64<<10)
+		if err != nil {
+			return err
+		}
+		defer release()
+		values := append([]any{size}, args...)
+		if err := tx.QueryRowContext(ctx, "SELECT CASE WHEN "+r.owner.byteLength("data")+"<=? THEN data ELSE NULL END FROM workspace_metadata_records WHERE "+authorizationReferenceWhere, values...).Scan(&raw); err != nil {
+			return err
+		}
 	}
 	if int64(len(raw)) != size {
 		return io.ErrUnexpectedEOF

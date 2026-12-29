@@ -522,6 +522,15 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 	refs, projectIDs, labelIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
 		refs[id] = true
+	}
+	if hydrate && len(ids) > 1 && len(refs) == len(ids) {
+		if err := s.readShortRealtimeIssues(ctx, source, ids, versionSQL); err != nil {
+			return nil, err
+		}
+	}
+	var storedID, team, parent string
+	var hasGrants bool
+	for _, id := range ids {
 		if !hydrate {
 			continue
 		}
@@ -531,8 +540,6 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		var raw []byte
 		var size int
 		var recordVersion int64
-		var storedID, team, parent string
-		var hasGrants bool
 		var err error
 		body := `SELECT LENGTH(data),CASE WHEN LENGTH(data)<=? THEN data ELSE NULL END,` + versionSQL
 		const point = ` FROM issue_records WHERE workspace_key=? AND id=?`
@@ -575,6 +582,8 @@ func (s *SQLiteStore) readRealtimeIssueSource(ctx context.Context, workspace str
 		if source.recordVersions != nil {
 			source.recordVersions[id] = recordVersion
 		}
+	}
+	for id, issue := range source.issues {
 		if issue.ParentID != nil {
 			refs[*issue.ParentID] = true
 		}

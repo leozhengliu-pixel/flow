@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"iter"
 	"slices"
 	"strconv"
 	"strings"
@@ -257,6 +259,10 @@ func (names IssueMilestoneNames) Context(ctx context.Context) context.Context {
 type issueMilestoneNamesKey struct{}
 
 func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace string, issues []domain.Issue) error {
+	return s.resolveIssueReferencesWithin(ctx, workspace, issues, 0)
+}
+
+func (s *SQLiteStore) resolveIssueReferencesWithin(ctx context.Context, workspace string, issues []domain.Issue, maxBytes int) error {
 	if len(issues) == 0 {
 		return nil
 	}
@@ -283,7 +289,7 @@ func (s *SQLiteStore) resolveIssueReferences(ctx context.Context, workspace stri
 			ids = append(ids, label.ID)
 		}
 	}
-	refs, err := s.readIssueReferences(ctx, workspace, ids)
+	refs, err := s.readIssueReferencesWithin(ctx, workspace, ids, maxBytes)
 	if err != nil {
 		return err
 	}
@@ -331,10 +337,61 @@ func issueReferenceProjection(dialect string, milestones bool) string {
 	}
 }
 
-// Build the window around the shared metadata selection once for all pages.
-func issueReferenceWindow(dialect string, milestones bool) (prefix, suffix string) {
+// Keep the first occurrence of each reference in request order. A nil
+// set preserves repeated labels, with a separate charge for each occurrence.
+func referencePages(ids []string, seen map[string]bool, limit int, separateNUL bool) iter.Seq[[]string] {
+	return func(yield func([]string) bool) {
+		var page []string
+		size := 0
+		for _, id := range ids {
+			if seen[id] {
+				continue
+			}
+			if seen != nil {
+				seen[id] = true
+			}
+			// Detail reads need the requested spelling even when PostgreSQL
+			// strips NUL on binding. Oversized keys also stay point reads.
+			point := len(id) > 16<<10 || separateNUL && strings.IndexByte(id, 0) >= 0
+			if len(page) > 0 && (point || len(page) == limit || size+len(id) > 16<<10 || seen == nil && slices.Contains(page, id)) {
+				if !yield(page) {
+					return
+				}
+				page, size = nil, 0
+			}
+			if point {
+				if !yield([]string{id}) {
+					return
+				}
+				continue
+			}
+			page = append(page, id)
+			size += len(id)
+		}
+		if len(page) > 0 {
+			yield(page)
+		}
+	}
+}
+
+func (s *SQLiteStore) visitReferenceRows(ctx context.Context, query string, args []any, visit func(*sql.Rows) error) error {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := visit(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// Build the window around the shared metadata selection for the current allowance.
+func issueReferenceWindow(dialect string, milestones bool, pageBytes int) (prefix, suffix string) {
 	length := metadataByteLength(dialect, "data")
-	limit := strconv.Itoa(MetadataRecordPageMaxBytes - metadataPageOverhead)
+	limit := strconv.Itoa(pageBytes)
 	if dialect == "postgres" {
 		// Sorting keys and lengths and fetching the rows that fit costs less
 		// than scanning wide project descriptions with a regular expression.
@@ -375,31 +432,34 @@ func issueReferenceWindow(dialect string, milestones bool) (prefix, suffix strin
 // Validators may call queries while holding the workspace mutation lock.
 // Resolve references through bounded SQL reads rather than reacquiring that lock.
 func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string, ids []string) (issueReferences, error) {
+	return s.readIssueReferencesWithin(ctx, workspace, ids, 0)
+}
+
+func (s *SQLiteStore) readIssueReferencesWithin(ctx context.Context, workspace string, ids []string, maxBytes int) (issueReferences, error) {
 	refs := newIssueReferences(domain.Bootstrap{})
-	seen := map[string]bool{}
-	unique := []string{}
-	for _, id := range ids {
-		if id != "" && !seen[id] {
-			unique = append(unique, id)
-			seen[id] = true
-		}
-	}
+	used := 0
 	names, _ := ctx.Value(issueMilestoneNamesKey{}).(IssueMilestoneNames)
 	const budget = MetadataRecordPageMaxBytes - metadataPageOverhead
-	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0)
+	prefix, suffix := issueReferenceWindow(s.dialect, len(names) > 0, budget)
 	var pending []issueCandidateReferenceRow
 	read := func(where string, args []any) error {
+		if maxBytes > 0 && maxBytes-used < budget {
+			prefix, suffix = issueReferenceWindow(s.dialect, len(names) > 0, maxBytes-used)
+		}
 		filter, args := s.deliveryOwnerFilter(ctx, workspace, append([]any{workspace}, args...))
 		query := prefix + "FROM workspace_metadata_records WHERE workspace_key=? AND (" + where + ")" + filter + suffix
-		rows, err := s.db.QueryContext(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
+		return s.visitReferenceRows(ctx, query, args, func(rows *sql.Rows) error {
 			var row issueCandidateReferenceRow
 			if err := rows.Scan(&row.field, &row.key, &row.size, &row.raw); err != nil {
 				return err
+			}
+			// A limited group shares one allowance across all pages. An
+			// omitted row already exceeded the SQL window for this page.
+			if maxBytes > 0 {
+				if row.raw == nil || len(row.raw) > maxBytes-used {
+					return ErrMetadataPageBudget
+				}
+				used += len(row.raw)
 			}
 			if row.raw == nil {
 				pending = append(pending, row)
@@ -408,10 +468,10 @@ func (s *SQLiteStore) readIssueReferences(ctx context.Context, workspace string,
 			}); err != nil {
 				return err
 			}
-		}
-		return rows.Err()
+			return nil
+		})
 	}
-	for ids := range slices.Chunk(unique, MetadataRecordBatchMaxKeys) {
+	for ids := range referencePages(ids, map[string]bool{"": true}, MetadataRecordBatchMaxKeys, false) {
 		where, args := bindList("record_key", ids)
 		if err := read("field IN ('teams','states','users','labels','projects') AND "+where, args); err != nil {
 			return refs, err

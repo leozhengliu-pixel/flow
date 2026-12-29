@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strconv"
@@ -870,35 +871,48 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 		writeSyncError(w, err)
 		return true
 	}
+	var window *store.DocumentRead
+	if len(keys) > 1 && s.store.BoundedMetadataEnabled() && !s.authDisabled {
+		window, err = s.store.BeginDocumentRead(r.Context(), workspaceKey(r), authUser(r).ID, documentRecordCredential(r), store.DocumentReadRequest{Window: keys})
+		if err == nil {
+			filterBootstrapForAPIKey(&window.Data, r)
+		}
+	}
 	remaining := store.MetadataRecordPageMaxBytes - 4096
 	for _, key := range keys {
 		if key.Kind != "documents" {
 			writeSyncError(w, store.ErrMetadataRecordQuery)
 			return true
 		}
-		// Reuse the selected resource windows authorization, but keep missing keys anonymous.
-		probe := *r
-		probe.SetPathValue("id", key.ID)
-		recorder := newScaleReadRecorder()
-		_, doc, _, closeRead, found := s.scaleDocumentMetadata(recorder, &probe, key.ID, false)
-		item := store.MetadataRecord{Key: key, Missing: !found}
-		if !found && recorder.code != http.StatusNotFound {
-			closeRead()
-			if s.validateResourceWindowAccess(w, r, access) {
-				writeSyncError(w, errors.New("record read unavailable"))
+		var doc domain.Document
+		var found bool
+		closeRead := func() {}
+		if window != nil {
+			doc, found = window.WindowDocument(key.ID)
+			found = found && s.projectedDocumentVisible(window.Data, doc)
+		} else {
+			recorder := &httptest.ResponseRecorder{}
+			// A declined window can retry individually. An access denial is final.
+			if !errors.Is(err, store.ErrAuthForbidden) {
+				probe := *r
+				probe.SetPathValue("id", key.ID)
+				_, doc, _, closeRead, found = s.scaleDocumentMetadata(recorder, &probe, key.ID, false)
 			}
-			return true
-		}
-		if found {
-			if doc.DeletedAt != nil {
-				item.Missing = true
-			} else {
-				item.Version = revision
-				item.Data, _ = json.Marshal(scaleDocumentJSON(doc))
-				encoded, _ := json.Marshal(item)
-				if len(encoded)+1 > remaining {
-					item.Data, item.Omitted, item.Detail = nil, true, &item.Key
+			if !found && recorder.Code != http.StatusNotFound {
+				closeRead()
+				if s.validateResourceWindowAccess(w, r, access) {
+					writeSyncError(w, errors.New("record read unavailable"))
 				}
+				return true
+			}
+		}
+		item := store.MetadataRecord{Key: key, Missing: !found || doc.DeletedAt != nil}
+		if !item.Missing {
+			item.Version = revision
+			item.Data, _ = json.Marshal(scaleDocumentJSON(doc))
+			encoded, _ := json.Marshal(item)
+			if len(encoded)+1 > remaining {
+				item.Data, item.Omitted, item.Detail = nil, true, &item.Key
 			}
 		}
 		closeRead()
@@ -906,6 +920,7 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 		remaining -= len(encoded) + 1
 		batch.Items = append(batch.Items, item)
 	}
+	window.Close()
 	current, err := s.store.ResourceWindowRevision(r.Context(), workspaceKey(r))
 	if !s.validateResourceWindowAccess(w, r, access) {
 		return true
@@ -917,18 +932,6 @@ func (s *server) scaleBatch(w http.ResponseWriter, r *http.Request, keys []store
 	s.writeSyncJSON(w, r, batch, store.MetadataRecordPageMaxBytes)
 	return true
 }
-
-type scaleReadRecorder struct {
-	header http.Header
-	code   int
-}
-
-func newScaleReadRecorder() *scaleReadRecorder {
-	return &scaleReadRecorder{header: http.Header{}}
-}
-func (w *scaleReadRecorder) Header() http.Header            { return w.header }
-func (w *scaleReadRecorder) WriteHeader(code int)           { w.code = code }
-func (w *scaleReadRecorder) Write(data []byte) (int, error) { return len(data), nil }
 
 func (s *server) resourceReadsScaleChanges(w http.ResponseWriter, r *http.Request) bool {
 	if s.localStoreChanges(w, r) {

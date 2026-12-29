@@ -7,7 +7,33 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+- Batch edits can save 1,000 issues with hundreds of different creators and subscribers.
+- Moving an issue between teams keeps the latest saved text and revision history of attached documents.
+- Opening a project through an old address takes fewer database reads when several projects have used it.
+- Opening several documents together takes fewer database reads.
+- Live updates for multiple issues fetch issue details and shared references together.
+- Directory sync saves group additions and removals in batches when both change together.
+- Invitations check shared parent memberships once, and application installations check selected teams together.
+- Moving a document to trash checks people’s roles and team access in groups and checks each subscribed application individually.
+- Directory group lists read team keys and small team records in pages.
+- Automatic issue closing and archiving check current settings, keep older issues first across teams and process up to 100 candidates per team for each action. Conflicting updates wait for a later pass while other work continues.
+- Deleting a project or initiative removes related drafts, favorites, subscriptions and relations in groups.
+- Clearing many drafts avoids repeated writes to an existing catalog revision.
+- Automatic cleanup now reads less data when closing or archiving small issues.
+- Loops look up the issues named in their instructions together when preparing a run.
+- Saving loop instructions with several issue references takes fewer database reads.
+- Agent chats load mentioned people and projects in groups.
+- Project and initiative pages use fewer database queries to load linked projects.
+- When you edit several issues at once, Flow groups permission checks to save database queries and can finish them individually when memory is tight.
+- Preparing notification emails and digests takes fewer database reads when many messages are due together.
+- Moving an issue between teams takes fewer database requests when it has many linked documents.
+- Triage checks for stalled suggestions with fewer database requests in workspaces with many teams.
+- Saving a project or initiative with many linked projects checks their permissions together.
+- Issue edits can wait up to two seconds for recent API key activity to appear.
+- Offline sync checks issue versions in bounded groups, keeping the same page and batch order even for long issue IDs.
 - Permission checks are faster when opening documents, viewing issues and looking up issues in chat.
+- Retrying a worker’s thread output with the same activity ID returns the original result and keeps one copy in the thread.
+- Repeated merge deliveries update the Merged filter for the agent sessions linked at merge time.
 - CSV imports save changes in batches and rebuild progress charts only when project data has changed or totals are out of date.
 - Saving or discarding a draft takes less work in large workspaces.
 - Switching to a parent team’s cycles can skip issues that have no links to the removed cycles.
@@ -15,14 +41,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 - When you change a project’s start date, Flow recalculates progress in one pass through each issue’s status and estimate history.
 - Flow reuses the member directory when checking the people on a new or edited project.
 - Team sync checks sub-team memberships in batches when previewing or applying removals.
-- Offline sync checks issue versions together when loading a page or refreshing a batch.
 - Issue lists can skip long project descriptions and member profiles they don’t display.
 - You can page through larger lists of projects and initiatives within the same memory limit.
 - You can’t select a suspended member as a new project lead or initiative owner.
 - Triage keeps suggestions for issues and active projects restored before cleanup.
 - Moving an issue from triage to another team takes less time in workspaces with many documents.
 - Issue history fills in missing status types from the team or shared workflow when available.
-- Issue edits can wait up to two seconds for recent API key activity to appear.
 - Comment edits and deletions load replies in groups. Posting or editing a comment checks unread notifications in batches.
 - Deleting a label or label group reads references in batches and can update many projects together.
 - Flow clears temporary sync records in batches after large updates.
