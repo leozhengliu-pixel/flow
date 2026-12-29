@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/i18n'
 
@@ -64,7 +64,7 @@ it('keeps custom status names in the issue property picker', ({ onTestFinished }
   localStorage.setItem('flow:locale', 'zh-CN')
   onTestFinished(() => localStorage.removeItem('flow:locale'))
   const state = { id: 'custom', name: 'Review', type: 'started', position: 0, color: '#888' } as const
-  render(<I18nProvider><StatusPicker value={state} states={[state]} onChange={() => {}}/></I18nProvider>)
+  render(<I18nProvider><StatusPicker value={state} states={[state]} onChange={vi.fn()}/></I18nProvider>)
   const trigger = screen.getByRole('combobox')
   expect.soft(trigger).toHaveTextContent('Review')
   expect(trigger).toHaveAccessibleName('更改状态。当前状态为Review')
@@ -74,7 +74,7 @@ it('localizes built-in issue choices with both search names', ({ onTestFinished 
   localStorage.setItem('flow:locale', 'zh-CN')
   onTestFinished(() => localStorage.removeItem('flow:locale'))
   const state = { id: 'todo', name: 'Todo', type: 'unstarted', position: 0, color: '#888' } as const
-  render(<I18nProvider><StatusPicker value={state} states={[state]} onChange={() => {}}/></I18nProvider>)
+  render(<I18nProvider><StatusPicker value={state} states={[state]} onChange={vi.fn()}/></I18nProvider>)
   fireEvent.click(screen.getByRole('combobox'))
   for (const value of ['待办', 'Todo']) {
     fireEvent.change(document.querySelector('input')!, { target: { value } })
