@@ -2,7 +2,7 @@ import { clearSessionCaches } from './session-cache-registry'
 import apiSource from './api.ts?raw'
 import { request } from './api-client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { authorizeIntegration, batchUpdateIssues, createReleaseNote, setTeamMembership, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
+import { authorizeIntegration, batchUpdateIssues, createReleaseNote, revokeOAuthAuthorization, setTeamMembership, toggleIssueReaction, updateIssue, updateIssueRecord, updateRelease, updateReleaseNote } from './api'
 import { resetFavoriteIntents, toggleFavorite } from './favorites'
 import { resetIssueMutationQueue } from './issue-mutation-queue'
 import { onTeamResourcesChange, pinResource, unpinResource, updateResource } from './team-resource-sync'
@@ -32,6 +32,12 @@ it('matches the membership header to the addressed team after a workspace switch
   visit('other')
   await setTeamMembership('first', 'team', 'six', true)
   expect(vi.mocked(fetch).mock.calls[0][0]).toBe('/api/workspaces/first/teams/team/members/six')
+  expect(workspaces()).toEqual(['first'])
+})
+
+it('revokes a grant in the confirmed workspace after a workspace switch', async () => {
+  visit('other')
+  await revokeOAuthAuthorization('grant', 'first')
   expect(workspaces()).toEqual(['first'])
 })
 

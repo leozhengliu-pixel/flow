@@ -1323,8 +1323,8 @@ export function decideOAuthAuthorization(input: {
     jsonRequest("POST", input),
   );
 }
-export function revokeOAuthAuthorization(id: string): Promise<void> {
-  return request(`/api/oauth/authorizations/${id}`, { method: "DELETE" });
+export function revokeOAuthAuthorization(id: string, workspace?: string): Promise<void> {
+  return workspaceRequest(workspace)(`/api/oauth/authorizations/${id}`, { method: "DELETE" });
 }
 /** Revokes MCP access: every MCP client's authorizations and tokens (an admin's: every member's; otherwise the viewer's own). */
 export function revokeMCPAccess(): Promise<{ revoked: number }> {
