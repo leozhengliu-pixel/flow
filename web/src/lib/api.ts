@@ -129,7 +129,7 @@ import { rememberUploadLimit } from "@/lib/upload-limit";
 import { rememberChatPlatform } from "@/lib/chat-platform-cache";
 import { markSuspendedMembersInactive } from "@/lib/people";
 import { decodeBase64Url, encodeBase64Url } from "@/lib/webauthn";
-import { apiFetch, ApiError as PulseApiError, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
+import { apiFetch, ApiError as PulseApiError, captureWriteScope, currentWorkspaceKey, currentWriteSession, jsonRequest, request, requestRetryingBusy } from "@/lib/api-client";
 import { queueIssuesWrite, queueIssueUpdate, queueIssueWrite } from "@/lib/issue-mutation-queue";
 import { modelChanges, modelManifest, modelRecordBatch, modelRecordPage, wireRecordKind, type SyncWireRecord } from '@/lib/sync-wire';
 
@@ -1048,10 +1048,12 @@ export function fetchPasskeys(): Promise<Passkey[]> {
  * when a factor change asks for a recent verification.
  */
 export async function verifyMfaWithPasskey(canceledMessage = "Verification was canceled"): Promise<void> {
+  const isCurrent = captureWriteScope();
   const start = await request<{
     challengeId: string;
     options: { publicKey: PublicKeyCredentialRequestOptions & { challenge: string; allowCredentials?: { id: string; type: "public-key" }[] } };
   }>("/api/account/mfa/start", { method: "POST" });
+  if (!isCurrent()) throw new Error(canceledMessage);
   const source = start.options.publicKey;
   const credential = (await navigator.credentials.get({
     publicKey: {
@@ -1060,7 +1062,7 @@ export async function verifyMfaWithPasskey(canceledMessage = "Verification was c
       allowCredentials: source.allowCredentials?.map((item) => ({ ...item, id: decodeBase64Url(String(item.id)) })),
     },
   })) as PublicKeyCredential | null;
-  if (!credential) throw new Error(canceledMessage);
+  if (!credential || !isCurrent()) throw new Error(canceledMessage);
   const response = credential.response as AuthenticatorAssertionResponse;
   await request(
     "/api/account/mfa/finish",
@@ -1079,14 +1081,17 @@ export async function verifyMfaWithPasskey(canceledMessage = "Verification was c
       },
     }),
   );
+  if (!isCurrent()) throw new Error(canceledMessage);
 }
 /** Changing a registered factor needs a recent verification: ask for it once, then retry. */
 async function withMfaReauth<T>(run: () => Promise<T>): Promise<T> {
+  const isCurrent = captureWriteScope();
   try {
     return await run();
   } catch (error) {
-    if (error instanceof PulseApiError && error.code === "mfa_reauth_required") {
+    if (error instanceof PulseApiError && error.code === "mfa_reauth_required" && isCurrent()) {
       await verifyMfaWithPasskey();
+      if (!isCurrent()) throw new Error("Verification was canceled");
       return run();
     }
     throw error;
